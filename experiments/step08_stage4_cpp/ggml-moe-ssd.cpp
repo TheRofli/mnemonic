@@ -30,7 +30,7 @@ namespace {
 
 static constexpr uint64_t ALIGN_4K        = 4096ULL;
 static constexpr int      MAX_SLICES      = 4;
-static constexpr int      N_STAGING_SLOTS = 8;
+static constexpr int      N_STAGING_SLOTS = 12;
 static constexpr int      N_PREFILL_RING  = 4;
 static constexpr int      N_IO_WORKERS    = 4;
 static constexpr int      LFU_DECAY_STEPS = 32;
@@ -292,11 +292,15 @@ struct Engine {
         }
         if (const char * v = std::getenv("LLAMA_MOE_SSD_PF_MAX")) {
             int m = std::atoi(v);
-            if (m >= 1 && m <= 3) pf_max_experts = m;
+            if (m >= 1 && m <= 8) pf_max_experts = m;
         }
         if (const char * v = std::getenv("LLAMA_MOE_SSD_SLICE_QD")) {
             int q = std::atoi(v);
-            if (q >= 2 && q <= 12) max_inflight_slices = q;
+            if (q >= 2 && q <= 16) max_inflight_slices = q;
+        }
+        if (const char * v = std::getenv("LLAMA_MOE_SSD_BG_QD")) {
+            int b = std::atoi(v);
+            if (b >= 1 && b <= 12) max_bg_slices = b;
         }
         if (!cli_stats_set) {
             if (const char * v = std::getenv("LLAMA_MOE_SSD_STATS")) {
@@ -554,9 +558,9 @@ struct Engine {
             }
         }
 
-        const int k_pf = std::min(pf_k_effective, n_exp);
-        int   top_id[16];
-        float top_val[16];
+        const int k_pf = std::min(std::min(pf_k_effective, n_exp), 32);
+        int   top_id[32];
+        float top_val[32];
         for (int k = 0; k < k_pf; ++k) {
             top_id[k]  = -1;
             top_val[k] = -1e30f;
@@ -1312,7 +1316,7 @@ void ggml_moe_ssd_finalize(void) {
         auto sp        = std::make_unique<Slot>();
         sp->is_staging = true;
         uint8_t * p    = stg_cur;
-        const bool use_common = (i < N_STAGING_SLOTS - 2);
+        const bool use_common = (i < N_STAGING_SLOTS / 2);
         for (int s = 0; s < MAX_SLICES; ++s) {
             sp->slice_buf[s]   = p;
             sp->slice_alloc[s] = (use_common && common_slice_alloc[s] > 0) ? common_slice_alloc[s] : max_slice_alloc[s];

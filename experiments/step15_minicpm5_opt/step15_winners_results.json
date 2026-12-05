@@ -1,0 +1,848 @@
+{
+  "note": "Step 15 Part 2 — Optimal low-RA Naive1L (k=8, m=2) on C2 (near-lossless KLD 0.026), C3 (Q3_K exps), and unmodified Q4_K_M (-t 4, 0 UI drops).",
+  "orig_clean": {
+    "orig_6.2G_5400_t4_top16_prose": {
+      "tag": "orig_6.2G_5400_t4_top16_prose",
+      "rc": 0,
+      "binary": "build-mnemo-noomp",
+      "threads": 4,
+      "prompt": "prose",
+      "n_gen": 256,
+      "wall_s": 19.91,
+      "prompt_tok_s": 29.3,
+      "gen_tok_s": 16.6,
+      "ms_per_tok": 60.24,
+      "peak_ws_gib": 6.25,
+      "peak_priv_gib": 6.34,
+      "ui_jitter": {
+        "n_ticks": 3705,
+        "p50_ms": 5.49,
+        "p95_ms": 5.65,
+        "p99_ms": 5.76,
+        "max_ms": 5.99,
+        "over_16ms": 0
+      },
+      "phys_disk_total_gib": 17.716,
+      "moe_lines": [
+        "[moe-ssd] v5 (mnemo) ACTIVE (CPU-only): layers=27 experts=160 slots/layer=109 (68.1%) | VirtualAlloc=5392.9 MiB (main=5366.1 + stg=23.5 + ring=3.3) | slice_QD=6 (workers=4) | repack8x8=OFF | Naive1L=ON (k=8, hooks=28)",
+        "[moe-ssd STATS] decode_toks=249.7 (batch_steps=1) | main_hit=94.4% | hit+pf=95.4% | pf_issued=1862 pf_hit=1167 (prec=62.7%, ontime=1165, late=2) | decode_SSD=51.1 MiB/tok (RA=1.111x) | decode_wait=9.13 ms/tok | prefill_SSD=4.65 GiB (wait=895.1 ms) | repacked8x8=0",
+        "[moe-ssd PROF] early=0.15 ms/tok (6940 calls) | prep=0.15 | fin=0.33 | ReadFile=14.16 ms/tok | first_role=1"
+      ]
+    },
+    "orig_6.2G_5400_t4_top16_code": {
+      "tag": "orig_6.2G_5400_t4_top16_code",
+      "rc": 0,
+      "binary": "build-mnemo-noomp",
+      "threads": 4,
+      "prompt": "code",
+      "n_gen": 256,
+      "wall_s": 19.16,
+      "prompt_tok_s": 31.4,
+      "gen_tok_s": 17.3,
+      "ms_per_tok": 57.8,
+      "peak_ws_gib": 6.25,
+      "peak_priv_gib": 6.34,
+      "ui_jitter": {
+        "n_ticks": 3574,
+        "p50_ms": 5.49,
+        "p95_ms": 5.64,
+        "p99_ms": 5.73,
+        "max_ms": 6.2,
+        "over_16ms": 0
+      },
+      "phys_disk_total_gib": 17.311,
+      "moe_lines": [
+        "[moe-ssd] v5 (mnemo) ACTIVE (CPU-only): layers=27 experts=160 slots/layer=109 (68.1%) | VirtualAlloc=5392.9 MiB (main=5366.1 + stg=23.5 + ring=3.3) | slice_QD=6 (workers=4) | repack8x8=OFF | Naive1L=ON (k=8, hooks=28)",
+        "[moe-ssd STATS] decode_toks=249.7 (batch_steps=1) | main_hit=94.3% | hit+pf=95.3% | pf_issued=1767 pf_hit=1168 (prec=66.1%, ontime=1168, late=0) | decode_SSD=51.1 MiB/tok (RA=1.094x) | decode_wait=9.57 ms/tok | prefill_SSD=4.46 GiB (wait=865.0 ms) | repacked8x8=0",
+        "[moe-ssd PROF] early=0.15 ms/tok (6940 calls) | prep=0.14 | fin=0.31 | ReadFile=13.51 ms/tok | first_role=1"
+      ]
+    },
+    "orig_5.5G_4600_t4_top12_prose": {
+      "tag": "orig_5.5G_4600_t4_top12_prose",
+      "rc": 0,
+      "binary": "build-mnemo-noomp",
+      "threads": 4,
+      "prompt": "prose",
+      "n_gen": 256,
+      "wall_s": 17.81,
+      "prompt_tok_s": 32.4,
+      "gen_tok_s": 18.6,
+      "ms_per_tok": 53.76,
+      "peak_ws_gib": 5.43,
+      "peak_priv_gib": 5.51,
+      "ui_jitter": {
+        "n_ticks": 3323,
+        "p50_ms": 5.49,
+        "p95_ms": 5.64,
+        "p99_ms": 5.75,
+        "max_ms": 6.41,
+        "over_16ms": 0
+      },
+      "phys_disk_total_gib": 18.6,
+      "moe_lines": [
+        "[moe-ssd] v5 (mnemo) ACTIVE (CPU-only): layers=27 experts=160 slots/layer=92 (57.5%) | VirtualAlloc=4556.0 MiB (main=4529.2 + stg=23.5 + ring=3.3) | slice_QD=6 (workers=4) | repack8x8=OFF | Naive1L=ON (k=8, hooks=28)",
+        "[moe-ssd STATS] decode_toks=249.7 (batch_steps=1) | main_hit=92.6% | hit+pf=94.3% | pf_issued=2956 pf_hit=1496 (prec=50.6%, ontime=1488, late=8) | decode_SSD=56.7 MiB/tok (RA=1.234x) | decode_wait=9.42 ms/tok | prefill_SSD=4.28 GiB (wait=884.6 ms) | repacked8x8=0",
+        "[moe-ssd PROF] early=0.14 ms/tok (6940 calls) | prep=0.13 | fin=0.39 | ReadFile=14.16 ms/tok | first_role=1"
+      ]
+    },
+    "orig_5.5G_4600_t4_top12_code": {
+      "tag": "orig_5.5G_4600_t4_top12_code",
+      "rc": 0,
+      "binary": "build-mnemo-noomp",
+      "threads": 4,
+      "prompt": "code",
+      "n_gen": 256,
+      "wall_s": 17.65,
+      "prompt_tok_s": 34.7,
+      "gen_tok_s": 18.7,
+      "ms_per_tok": 53.48,
+      "peak_ws_gib": 5.43,
+      "peak_priv_gib": 5.51,
+      "ui_jitter": {
+        "n_ticks": 3292,
+        "p50_ms": 5.49,
+        "p95_ms": 5.64,
+        "p99_ms": 5.73,
+        "max_ms": 7.12,
+        "over_16ms": 0
+      },
+      "phys_disk_total_gib": 18.703,
+      "moe_lines": [
+        "[moe-ssd] v5 (mnemo) ACTIVE (CPU-only): layers=27 experts=160 slots/layer=92 (57.5%) | VirtualAlloc=4556.0 MiB (main=4529.2 + stg=23.5 + ring=3.3) | slice_QD=6 (workers=4) | repack8x8=OFF | Naive1L=ON (k=8, hooks=28)",
+        "[moe-ssd STATS] decode_toks=249.7 (batch_steps=1) | main_hit=92.1% | hit+pf=94.2% | pf_issued=2929 pf_hit=1732 (prec=59.1%, ontime=1711, late=21) | decode_SSD=57.0 MiB/tok (RA=1.182x) | decode_wait=9.65 ms/tok | prefill_SSD=4.13 GiB (wait=836.4 ms) | repacked8x8=0",
+        "[moe-ssd PROF] early=0.14 ms/tok (6940 calls) | prep=0.11 | fin=0.48 | ReadFile=14.36 ms/tok | first_role=1"
+      ]
+    }
+  },
+  "c2_kld_combined": {
+    "C2_top12_k2_16": {
+      "lines": [
+        "chunk             PPL               ln(PPL(Q)/PPL(base))          KL Divergence              Δp RMS            Same top p",
+        "Mean PPL(Q)                   :   8.187464 ±   0.509962",
+        "Mean PPL(base)                :   8.083786 ±   0.507918",
+        "Cor(ln(PPL(Q)), ln(PPL(base))):  98.54%",
+        "Mean PPL(Q)/PPL(base)         :   1.012825 ±   0.010853",
+        "Mean PPL(Q)-PPL(base)         :   0.103678 ±   0.087088",
+        "Mean    KLD:   0.077864 ±   0.003696",
+        "Maximum KLD:   3.163160",
+        "99.0%   KLD:   0.701022",
+        "Median  KLD:   0.031852",
+        "Same top p: 87.059 ± 0.743 %"
+      ],
+      "ppl": 8.187464,
+      "ppl_base": 8.083786,
+      "ppl_rel_pct": 1.283,
+      "mean_kld": 0.077864,
+      "p99_kld": 0.701022,
+      "max_kld": 3.16316,
+      "median_kld": 0.031852,
+      "same_top1_pct": 87.059,
+      "tag": "C2_top12_k2_16",
+      "rc": 0,
+      "wall_s": 34.1
+    }
+  },
+  "c2_live": {
+    "c2_fullram_t4_top16_prose": {
+      "tag": "c2_fullram_t4_top16_prose",
+      "rc": 0,
+      "binary": "build-mnemo-noomp",
+      "threads": 4,
+      "prompt": "prose",
+      "n_gen": 256,
+      "wall_s": 17.96,
+      "prompt_tok_s": 74.6,
+      "gen_tok_s": 22.2,
+      "ms_per_tok": 45.05,
+      "peak_ws_gib": 8.1,
+      "peak_priv_gib": 8.19,
+      "ui_jitter": {
+        "n_ticks": 3337,
+        "p50_ms": 5.5,
+        "p95_ms": 5.66,
+        "p99_ms": 5.78,
+        "max_ms": 6.91,
+        "over_16ms": 0
+      },
+      "phys_disk_total_gib": 7.884,
+      "moe_lines": []
+    },
+    "c2_fullram_t4_top12_prose": {
+      "tag": "c2_fullram_t4_top12_prose",
+      "rc": 0,
+      "binary": "build-mnemo-noomp",
+      "threads": 4,
+      "prompt": "prose",
+      "n_gen": 256,
+      "wall_s": 16.15,
+      "prompt_tok_s": 87.8,
+      "gen_tok_s": 25.7,
+      "ms_per_tok": 38.91,
+      "peak_ws_gib": 8.1,
+      "peak_priv_gib": 8.18,
+      "ui_jitter": {
+        "n_ticks": 3015,
+        "p50_ms": 5.5,
+        "p95_ms": 5.65,
+        "p99_ms": 5.78,
+        "max_ms": 6.01,
+        "over_16ms": 0
+      },
+      "phys_disk_total_gib": 7.879,
+      "moe_lines": []
+    },
+    "c2_6.2G_5400_t4_top16_prose": {
+      "tag": "c2_6.2G_5400_t4_top16_prose",
+      "rc": 0,
+      "binary": "build-mnemo-noomp",
+      "threads": 4,
+      "prompt": "prose",
+      "n_gen": 256,
+      "wall_s": 18.86,
+      "prompt_tok_s": 30.9,
+      "gen_tok_s": 18.6,
+      "ms_per_tok": 53.76,
+      "peak_ws_gib": 6.25,
+      "peak_priv_gib": 6.33,
+      "ui_jitter": {
+        "n_ticks": 3516,
+        "p50_ms": 5.49,
+        "p95_ms": 5.64,
+        "p99_ms": 5.75,
+        "max_ms": 6.07,
+        "over_16ms": 0
+      },
+      "phys_disk_total_gib": 14.866,
+      "moe_lines": [
+        "[moe-ssd] v5 (mnemo) ACTIVE (CPU-only): layers=27 experts=160 slots/layer=117 (73.1%) | VirtualAlloc=5390.5 MiB (main=5367.8 + stg=20.4 + ring=2.3) | slice_QD=6 (workers=4) | repack8x8=OFF | Naive1L=ON (k=8, hooks=28)",
+        "[moe-ssd STATS] decode_toks=249.7 (batch_steps=1) | main_hit=95.2% | hit+pf=96.1% | pf_issued=1590 pf_hit=987 (prec=62.1%, ontime=985, late=2) | decode_SSD=40.6 MiB/tok (RA=1.113x) | decode_wait=8.75 ms/tok | prefill_SSD=4.34 GiB (wait=858.8 ms) | repacked8x8=0",
+        "[moe-ssd PROF] early=0.13 ms/tok (6940 calls) | prep=0.13 | fin=0.01 | ReadFile=10.95 ms/tok | first_role=1"
+      ]
+    },
+    "c2_6.2G_5400_t4_top16_code": {
+      "tag": "c2_6.2G_5400_t4_top16_code",
+      "rc": 0,
+      "binary": "build-mnemo-noomp",
+      "threads": 4,
+      "prompt": "code",
+      "n_gen": 256,
+      "wall_s": 21.91,
+      "prompt_tok_s": 32.1,
+      "gen_tok_s": 18.3,
+      "ms_per_tok": 54.64,
+      "peak_ws_gib": 6.25,
+      "peak_priv_gib": 6.33,
+      "ui_jitter": {
+        "n_ticks": 4086,
+        "p50_ms": 5.5,
+        "p95_ms": 5.64,
+        "p99_ms": 5.78,
+        "max_ms": 6.41,
+        "over_16ms": 0
+      },
+      "phys_disk_total_gib": 14.976,
+      "moe_lines": [
+        "[moe-ssd] v5 (mnemo) ACTIVE (CPU-only): layers=27 experts=160 slots/layer=117 (73.1%) | VirtualAlloc=5390.5 MiB (main=5367.8 + stg=20.4 + ring=2.3) | slice_QD=6 (workers=4) | repack8x8=OFF | Naive1L=ON (k=8, hooks=28)",
+        "[moe-ssd STATS] decode_toks=249.7 (batch_steps=1) | main_hit=94.9% | hit+pf=95.9% | pf_issued=1583 pf_hit=1086 (prec=68.6%, ontime=1082, late=4) | decode_SSD=42.2 MiB/tok (RA=1.087x) | decode_wait=8.08 ms/tok | prefill_SSD=4.16 GiB (wait=785.8 ms) | repacked8x8=0",
+        "[moe-ssd PROF] early=0.14 ms/tok (6940 calls) | prep=0.15 | fin=0.01 | ReadFile=12.21 ms/tok | first_role=1"
+      ]
+    },
+    "c2_6.2G_5400_t4_top16_ru": {
+      "tag": "c2_6.2G_5400_t4_top16_ru",
+      "rc": 0,
+      "binary": "build-mnemo-noomp",
+      "threads": 4,
+      "prompt": "russian",
+      "n_gen": 256,
+      "wall_s": 18.43,
+      "prompt_tok_s": 36.8,
+      "gen_tok_s": 18.3,
+      "ms_per_tok": 54.64,
+      "peak_ws_gib": 6.26,
+      "peak_priv_gib": 6.34,
+      "ui_jitter": {
+        "n_ticks": 3440,
+        "p50_ms": 5.5,
+        "p95_ms": 5.65,
+        "p99_ms": 5.75,
+        "max_ms": 6.03,
+        "over_16ms": 0
+      },
+      "phys_disk_total_gib": 15.827,
+      "moe_lines": [
+        "[moe-ssd] v5 (mnemo) ACTIVE (CPU-only): layers=27 experts=160 slots/layer=117 (73.1%) | VirtualAlloc=5390.5 MiB (main=5367.8 + stg=20.4 + ring=2.3) | slice_QD=6 (workers=4) | repack8x8=OFF | Naive1L=ON (k=8, hooks=28)",
+        "[moe-ssd STATS] decode_toks=249.7 (batch_steps=1) | main_hit=94.7% | hit+pf=95.6% | pf_issued=1783 pf_hit=1078 (prec=60.5%, ontime=1076, late=2) | decode_SSD=45.3 MiB/tok (RA=1.118x) | decode_wait=8.02 ms/tok | prefill_SSD=4.48 GiB (wait=844.1 ms) | repacked8x8=0",
+        "[moe-ssd PROF] early=0.15 ms/tok (6940 calls) | prep=0.14 | fin=0.01 | ReadFile=12.84 ms/tok | first_role=1"
+      ]
+    },
+    "c2_5.5G_4600_t4_top16_prose": {
+      "tag": "c2_5.5G_4600_t4_top16_prose",
+      "rc": 0,
+      "binary": "build-mnemo-noomp",
+      "threads": 4,
+      "prompt": "prose",
+      "n_gen": 256,
+      "wall_s": 19.01,
+      "prompt_tok_s": 30.6,
+      "gen_tok_s": 17.3,
+      "ms_per_tok": 57.8,
+      "peak_ws_gib": 5.44,
+      "peak_priv_gib": 5.52,
+      "ui_jitter": {
+        "n_ticks": 3549,
+        "p50_ms": 5.5,
+        "p95_ms": 5.65,
+        "p99_ms": 5.76,
+        "max_ms": 6.08,
+        "over_16ms": 0
+      },
+      "phys_disk_total_gib": 18.438,
+      "moe_lines": [
+        "[moe-ssd] v5 (mnemo) ACTIVE (CPU-only): layers=27 experts=160 slots/layer=99 (61.9%) | VirtualAlloc=4564.7 MiB (main=4542.0 + stg=20.4 + ring=2.3) | slice_QD=6 (workers=4) | repack8x8=OFF | Naive1L=ON (k=8, hooks=28)",
+        "[moe-ssd STATS] decode_toks=249.7 (batch_steps=1) | main_hit=93.4% | hit+pf=94.7% | pf_issued=2296 pf_hit=1427 (prec=62.2%, ontime=1426, late=1) | decode_SSD=56.2 MiB/tok (RA=1.118x) | decode_wait=9.53 ms/tok | prefill_SSD=4.34 GiB (wait=852.1 ms) | repacked8x8=0",
+        "[moe-ssd PROF] early=0.17 ms/tok (6940 calls) | prep=0.17 | fin=0.01 | ReadFile=15.86 ms/tok | first_role=1"
+      ]
+    },
+    "c2_5.5G_4600_t4_top16_code": {
+      "tag": "c2_5.5G_4600_t4_top16_code",
+      "rc": 0,
+      "binary": "build-mnemo-noomp",
+      "threads": 4,
+      "prompt": "code",
+      "n_gen": 256,
+      "wall_s": 19.47,
+      "prompt_tok_s": 33.1,
+      "gen_tok_s": 16.8,
+      "ms_per_tok": 59.52,
+      "peak_ws_gib": 5.44,
+      "peak_priv_gib": 5.52,
+      "ui_jitter": {
+        "n_ticks": 3633,
+        "p50_ms": 5.5,
+        "p95_ms": 5.62,
+        "p99_ms": 5.72,
+        "max_ms": 6.01,
+        "over_16ms": 0
+      },
+      "phys_disk_total_gib": 19.837,
+      "moe_lines": [
+        "[moe-ssd] v5 (mnemo) ACTIVE (CPU-only): layers=27 experts=160 slots/layer=99 (61.9%) | VirtualAlloc=4564.7 MiB (main=4542.0 + stg=20.4 + ring=2.3) | slice_QD=6 (workers=4) | repack8x8=OFF | Naive1L=ON (k=8, hooks=28)",
+        "[moe-ssd STATS] decode_toks=249.7 (batch_steps=1) | main_hit=92.5% | hit+pf=94.1% | pf_issued=2480 pf_hit=1717 (prec=69.2%, ontime=1714, late=3) | decode_SSD=61.8 MiB/tok (RA=1.092x) | decode_wait=10.59 ms/tok | prefill_SSD=4.16 GiB (wait=817.0 ms) | repacked8x8=0",
+        "[moe-ssd PROF] early=0.18 ms/tok (6940 calls) | prep=0.15 | fin=0.02 | ReadFile=17.47 ms/tok | first_role=1"
+      ]
+    },
+    "c2_5.5G_4600_t4_top16_ru": {
+      "tag": "c2_5.5G_4600_t4_top16_ru",
+      "rc": 0,
+      "binary": "build-mnemo-noomp",
+      "threads": 4,
+      "prompt": "russian",
+      "n_gen": 256,
+      "wall_s": 19.62,
+      "prompt_tok_s": 36.5,
+      "gen_tok_s": 16.9,
+      "ms_per_tok": 59.17,
+      "peak_ws_gib": 5.45,
+      "peak_priv_gib": 5.53,
+      "ui_jitter": {
+        "n_ticks": 3665,
+        "p50_ms": 5.5,
+        "p95_ms": 5.63,
+        "p99_ms": 5.75,
+        "max_ms": 6.34,
+        "over_16ms": 0
+      },
+      "phys_disk_total_gib": 20.76,
+      "moe_lines": [
+        "[moe-ssd] v5 (mnemo) ACTIVE (CPU-only): layers=27 experts=160 slots/layer=99 (61.9%) | VirtualAlloc=4564.7 MiB (main=4542.0 + stg=20.4 + ring=2.3) | slice_QD=6 (workers=4) | repack8x8=OFF | Naive1L=ON (k=8, hooks=28)",
+        "[moe-ssd STATS] decode_toks=249.7 (batch_steps=1) | main_hit=92.4% | hit+pf=93.9% | pf_issued=2610 pf_hit=1599 (prec=61.3%, ontime=1598, late=1) | decode_SSD=64.3 MiB/tok (RA=1.120x) | decode_wait=10.90 ms/tok | prefill_SSD=4.48 GiB (wait=821.6 ms) | repacked8x8=0",
+        "[moe-ssd PROF] early=0.19 ms/tok (6940 calls) | prep=0.15 | fin=0.02 | ReadFile=18.08 ms/tok | first_role=1"
+      ]
+    },
+    "c2_5.5G_4600_t4_top12_prose": {
+      "tag": "c2_5.5G_4600_t4_top12_prose",
+      "rc": 0,
+      "binary": "build-mnemo-noomp",
+      "threads": 4,
+      "prompt": "prose",
+      "n_gen": 256,
+      "wall_s": 16.75,
+      "prompt_tok_s": 34.2,
+      "gen_tok_s": 20.1,
+      "ms_per_tok": 49.75,
+      "peak_ws_gib": 5.44,
+      "peak_priv_gib": 5.52,
+      "ui_jitter": {
+        "n_ticks": 3130,
+        "p50_ms": 5.5,
+        "p95_ms": 5.65,
+        "p99_ms": 5.76,
+        "max_ms": 6.01,
+        "over_16ms": 0
+      },
+      "phys_disk_total_gib": 16.029,
+      "moe_lines": [
+        "[moe-ssd] v5 (mnemo) ACTIVE (CPU-only): layers=27 experts=160 slots/layer=99 (61.9%) | VirtualAlloc=4564.7 MiB (main=4542.0 + stg=20.4 + ring=2.3) | slice_QD=6 (workers=4) | repack8x8=OFF | Naive1L=ON (k=8, hooks=28)",
+        "[moe-ssd STATS] decode_toks=249.7 (batch_steps=1) | main_hit=93.4% | hit+pf=95.0% | pf_issued=2729 pf_hit=1318 (prec=48.3%, ontime=1297, late=21) | decode_SSD=47.1 MiB/tok (RA=1.256x) | decode_wait=7.74 ms/tok | prefill_SSD=4.00 GiB (wait=844.9 ms) | repacked8x8=0",
+        "[moe-ssd PROF] early=0.13 ms/tok (6940 calls) | prep=0.11 | fin=0.01 | ReadFile=12.74 ms/tok | first_role=1"
+      ]
+    },
+    "c2_5.5G_4600_t4_top12_code": {
+      "tag": "c2_5.5G_4600_t4_top12_code",
+      "rc": 0,
+      "binary": "build-mnemo-noomp",
+      "threads": 4,
+      "prompt": "code",
+      "n_gen": 256,
+      "wall_s": 20.33,
+      "prompt_tok_s": 36.3,
+      "gen_tok_s": 20.1,
+      "ms_per_tok": 49.75,
+      "peak_ws_gib": 5.44,
+      "peak_priv_gib": 5.52,
+      "ui_jitter": {
+        "n_ticks": 3786,
+        "p50_ms": 5.5,
+        "p95_ms": 5.64,
+        "p99_ms": 5.74,
+        "max_ms": 5.96,
+        "over_16ms": 0
+      },
+      "phys_disk_total_gib": 15.745,
+      "moe_lines": [
+        "[moe-ssd] v5 (mnemo) ACTIVE (CPU-only): layers=27 experts=160 slots/layer=99 (61.9%) | VirtualAlloc=4564.7 MiB (main=4542.0 + stg=20.4 + ring=2.3) | slice_QD=6 (workers=4) | repack8x8=OFF | Naive1L=ON (k=8, hooks=28)",
+        "[moe-ssd STATS] decode_toks=249.7 (batch_steps=1) | main_hit=93.2% | hit+pf=95.1% | pf_issued=2644 pf_hit=1528 (prec=57.8%, ontime=1493, late=35) | decode_SSD=46.1 MiB/tok (RA=1.197x) | decode_wait=7.61 ms/tok | prefill_SSD=3.83 GiB (wait=787.8 ms) | repacked8x8=0",
+        "[moe-ssd PROF] early=0.13 ms/tok (6940 calls) | prep=0.12 | fin=0.01 | ReadFile=12.67 ms/tok | first_role=1"
+      ]
+    },
+    "c2_5.5G_4600_t4_top12_ru": {
+      "tag": "c2_5.5G_4600_t4_top12_ru",
+      "rc": 0,
+      "binary": "build-mnemo-noomp",
+      "threads": 4,
+      "prompt": "russian",
+      "n_gen": 256,
+      "wall_s": 17.21,
+      "prompt_tok_s": 40.3,
+      "gen_tok_s": 19.9,
+      "ms_per_tok": 50.25,
+      "peak_ws_gib": 5.44,
+      "peak_priv_gib": 5.52,
+      "ui_jitter": {
+        "n_ticks": 3219,
+        "p50_ms": 5.5,
+        "p95_ms": 5.63,
+        "p99_ms": 5.74,
+        "max_ms": 6.15,
+        "over_16ms": 0
+      },
+      "phys_disk_total_gib": 16.256,
+      "moe_lines": [
+        "[moe-ssd] v5 (mnemo) ACTIVE (CPU-only): layers=27 experts=160 slots/layer=99 (61.9%) | VirtualAlloc=4564.7 MiB (main=4542.0 + stg=20.4 + ring=2.3) | slice_QD=6 (workers=4) | repack8x8=OFF | Naive1L=ON (k=8, hooks=28)",
+        "[moe-ssd STATS] decode_toks=249.7 (batch_steps=1) | main_hit=93.1% | hit+pf=94.8% | pf_issued=2785 pf_hit=1460 (prec=52.4%, ontime=1446, late=14) | decode_SSD=48.3 MiB/tok (RA=1.230x) | decode_wait=8.44 ms/tok | prefill_SSD=4.13 GiB (wait=824.1 ms) | repacked8x8=0",
+        "[moe-ssd PROF] early=0.13 ms/tok (6940 calls) | prep=0.13 | fin=0.01 | ReadFile=13.00 ms/tok | first_role=1"
+      ]
+    },
+    "c2_4G_3100_t4_top16_prose": {
+      "tag": "c2_4G_3100_t4_top16_prose",
+      "rc": 0,
+      "binary": "build-mnemo-noomp",
+      "threads": 4,
+      "prompt": "prose",
+      "n_gen": 256,
+      "wall_s": 21.86,
+      "prompt_tok_s": 31.1,
+      "gen_tok_s": 14.3,
+      "ms_per_tok": 69.93,
+      "peak_ws_gib": 4.01,
+      "peak_priv_gib": 4.09,
+      "ui_jitter": {
+        "n_ticks": 4080,
+        "p50_ms": 5.49,
+        "p95_ms": 5.63,
+        "p99_ms": 5.73,
+        "max_ms": 6.15,
+        "over_16ms": 0
+      },
+      "phys_disk_total_gib": 31.896,
+      "moe_lines": [
+        "[moe-ssd] v5 (mnemo) ACTIVE (CPU-only): layers=27 experts=160 slots/layer=67 (41.9%) | VirtualAlloc=3096.5 MiB (main=3073.9 + stg=20.4 + ring=2.3) | slice_QD=6 (workers=4) | repack8x8=OFF | Naive1L=ON (k=8, hooks=28)",
+        "[moe-ssd STATS] decode_toks=249.7 (batch_steps=1) | main_hit=86.4% | hit+pf=89.2% | pf_issued=4494 pf_hit=3141 (prec=69.9%, ontime=3137, late=4) | decode_SSD=112.2 MiB/tok (RA=1.089x) | decode_wait=18.67 ms/tok | prefill_SSD=4.34 GiB (wait=865.6 ms) | repacked8x8=0",
+        "[moe-ssd PROF] early=0.26 ms/tok (6940 calls) | prep=0.16 | fin=0.02 | ReadFile=28.64 ms/tok | first_role=1"
+      ]
+    },
+    "c2_4G_3100_t4_top16_code": {
+      "tag": "c2_4G_3100_t4_top16_code",
+      "rc": 0,
+      "binary": "build-mnemo-noomp",
+      "threads": 4,
+      "prompt": "code",
+      "n_gen": 256,
+      "wall_s": 22.76,
+      "prompt_tok_s": 33.3,
+      "gen_tok_s": 13.6,
+      "ms_per_tok": 73.53,
+      "peak_ws_gib": 4.01,
+      "peak_priv_gib": 4.09,
+      "ui_jitter": {
+        "n_ticks": 4247,
+        "p50_ms": 5.49,
+        "p95_ms": 5.63,
+        "p99_ms": 5.76,
+        "max_ms": 6.19,
+        "over_16ms": 0
+      },
+      "phys_disk_total_gib": 35.046,
+      "moe_lines": [
+        "[moe-ssd] v5 (mnemo) ACTIVE (CPU-only): layers=27 experts=160 slots/layer=67 (41.9%) | VirtualAlloc=3096.5 MiB (main=3073.9 + stg=20.4 + ring=2.3) | slice_QD=6 (workers=4) | repack8x8=OFF | Naive1L=ON (k=8, hooks=28)",
+        "[moe-ssd STATS] decode_toks=249.7 (batch_steps=1) | main_hit=84.4% | hit+pf=87.8% | pf_issued=4988 pf_hit=3808 (prec=76.3%, ontime=3806, late=2) | decode_SSD=126.1 MiB/tok (RA=1.068x) | decode_wait=20.99 ms/tok | prefill_SSD=4.16 GiB (wait=805.6 ms) | repacked8x8=0",
+        "[moe-ssd PROF] early=0.29 ms/tok (6940 calls) | prep=0.17 | fin=0.03 | ReadFile=31.86 ms/tok | first_role=1"
+      ]
+    },
+    "c2_4G_3100_t4_top12_prose": {
+      "tag": "c2_4G_3100_t4_top12_prose",
+      "rc": 0,
+      "binary": "build-mnemo-noomp",
+      "threads": 4,
+      "prompt": "prose",
+      "n_gen": 256,
+      "wall_s": 19.01,
+      "prompt_tok_s": 33.8,
+      "gen_tok_s": 16.7,
+      "ms_per_tok": 59.88,
+      "peak_ws_gib": 4.0,
+      "peak_priv_gib": 4.08,
+      "ui_jitter": {
+        "n_ticks": 3552,
+        "p50_ms": 5.49,
+        "p95_ms": 5.63,
+        "p99_ms": 5.73,
+        "max_ms": 6.05,
+        "over_16ms": 0
+      },
+      "phys_disk_total_gib": 25.82,
+      "moe_lines": [
+        "[moe-ssd] v5 (mnemo) ACTIVE (CPU-only): layers=27 experts=160 slots/layer=67 (41.9%) | VirtualAlloc=3096.5 MiB (main=3073.9 + stg=20.4 + ring=2.3) | slice_QD=6 (workers=4) | repack8x8=OFF | Naive1L=ON (k=8, hooks=28)",
+        "[moe-ssd STATS] decode_toks=249.7 (batch_steps=1) | main_hit=86.8% | hit+pf=90.4% | pf_issued=5170 pf_hit=2995 (prec=57.9%, ontime=2958, late=37) | decode_SSD=89.8 MiB/tok (RA=1.197x) | decode_wait=14.39 ms/tok | prefill_SSD=4.00 GiB (wait=833.2 ms) | repacked8x8=0",
+        "[moe-ssd PROF] early=0.21 ms/tok (6940 calls) | prep=0.13 | fin=0.02 | ReadFile=22.55 ms/tok | first_role=1"
+      ]
+    },
+    "c2_4G_3100_t4_top12_code": {
+      "tag": "c2_4G_3100_t4_top12_code",
+      "rc": 0,
+      "binary": "build-mnemo-noomp",
+      "threads": 4,
+      "prompt": "code",
+      "n_gen": 256,
+      "wall_s": 19.31,
+      "prompt_tok_s": 36.2,
+      "gen_tok_s": 16.5,
+      "ms_per_tok": 60.61,
+      "peak_ws_gib": 4.01,
+      "peak_priv_gib": 4.08,
+      "ui_jitter": {
+        "n_ticks": 3605,
+        "p50_ms": 5.5,
+        "p95_ms": 5.64,
+        "p99_ms": 5.73,
+        "max_ms": 6.17,
+        "over_16ms": 0
+      },
+      "phys_disk_total_gib": 25.588,
+      "moe_lines": [
+        "[moe-ssd] v5 (mnemo) ACTIVE (CPU-only): layers=27 experts=160 slots/layer=67 (41.9%) | VirtualAlloc=3096.5 MiB (main=3073.9 + stg=20.4 + ring=2.3) | slice_QD=6 (workers=4) | repack8x8=OFF | Naive1L=ON (k=8, hooks=28)",
+        "[moe-ssd STATS] decode_toks=249.7 (batch_steps=1) | main_hit=86.4% | hit+pf=90.4% | pf_issued=5193 pf_hit=3308 (prec=63.7%, ontime=3271, late=37) | decode_SSD=89.8 MiB/tok (RA=1.167x) | decode_wait=14.12 ms/tok | prefill_SSD=3.83 GiB (wait=777.6 ms) | repacked8x8=0",
+        "[moe-ssd PROF] early=0.22 ms/tok (6940 calls) | prep=0.16 | fin=0.02 | ReadFile=23.57 ms/tok | first_role=1"
+      ]
+    }
+  },
+  "c3_live": {
+    "c3_5.5G_4600_t4_top16_prose": {
+      "tag": "c3_5.5G_4600_t4_top16_prose",
+      "rc": 0,
+      "binary": "build-mnemo-noomp",
+      "threads": 4,
+      "prompt": "prose",
+      "n_gen": 256,
+      "wall_s": 18.55,
+      "prompt_tok_s": 36.9,
+      "gen_tok_s": 21.4,
+      "ms_per_tok": 46.73,
+      "peak_ws_gib": 5.46,
+      "peak_priv_gib": 5.54,
+      "ui_jitter": {
+        "n_ticks": 3460,
+        "p50_ms": 5.5,
+        "p95_ms": 5.66,
+        "p99_ms": 5.77,
+        "max_ms": 7.64,
+        "over_16ms": 0
+      },
+      "phys_disk_total_gib": 10.416,
+      "moe_lines": [
+        "[moe-ssd] v5 (mnemo) ACTIVE (CPU-only): layers=27 experts=160 slots/layer=130 (81.2%) | VirtualAlloc=4583.1 MiB (main=4565.7 + stg=15.6 + ring=1.7) | slice_QD=6 (workers=4) | repack8x8=OFF | Naive1L=ON (k=8, hooks=28)",
+        "[moe-ssd STATS] decode_toks=249.7 (batch_steps=1) | main_hit=96.0% | hit+pf=96.8% | pf_issued=1390 pf_hit=882 (prec=63.5%, ontime=882, late=0) | decode_SSD=26.0 MiB/tok (RA=1.113x) | decode_wait=6.00 ms/tok | prefill_SSD=3.32 GiB (wait=304.9 ms) | repacked8x8=0",
+        "[moe-ssd PROF] early=0.10 ms/tok (6940 calls) | prep=0.11 | fin=0.01 | ReadFile=6.73 ms/tok | first_role=1"
+      ]
+    },
+    "c3_5.5G_4600_t4_top16_code": {
+      "tag": "c3_5.5G_4600_t4_top16_code",
+      "rc": 0,
+      "binary": "build-mnemo-noomp",
+      "threads": 4,
+      "prompt": "code",
+      "n_gen": 256,
+      "wall_s": 16.63,
+      "prompt_tok_s": 34.3,
+      "gen_tok_s": 20.9,
+      "ms_per_tok": 47.85,
+      "peak_ws_gib": 5.46,
+      "peak_priv_gib": 5.54,
+      "ui_jitter": {
+        "n_ticks": 3104,
+        "p50_ms": 5.5,
+        "p95_ms": 5.63,
+        "p99_ms": 5.76,
+        "max_ms": 8.47,
+        "over_16ms": 0
+      },
+      "phys_disk_total_gib": 10.312,
+      "moe_lines": [
+        "[moe-ssd] v5 (mnemo) ACTIVE (CPU-only): layers=27 experts=160 slots/layer=130 (81.2%) | VirtualAlloc=4583.1 MiB (main=4565.7 + stg=15.6 + ring=1.7) | slice_QD=6 (workers=4) | repack8x8=OFF | Naive1L=ON (k=8, hooks=28)",
+        "[moe-ssd STATS] decode_toks=249.7 (batch_steps=1) | main_hit=95.8% | hit+pf=96.6% | pf_issued=1235 pf_hit=871 (prec=70.5%, ontime=870, late=1) | decode_SSD=26.1 MiB/tok (RA=1.078x) | decode_wait=6.40 ms/tok | prefill_SSD=3.17 GiB (wait=619.9 ms) | repacked8x8=0",
+        "[moe-ssd PROF] early=0.12 ms/tok (6940 calls) | prep=0.13 | fin=0.01 | ReadFile=7.43 ms/tok | first_role=1"
+      ]
+    },
+    "c3_5.5G_4600_t4_top16_ru": {
+      "tag": "c3_5.5G_4600_t4_top16_ru",
+      "rc": 0,
+      "binary": "build-mnemo-noomp",
+      "threads": 4,
+      "prompt": "russian",
+      "n_gen": 256,
+      "wall_s": 16.33,
+      "prompt_tok_s": 42.3,
+      "gen_tok_s": 20.9,
+      "ms_per_tok": 47.85,
+      "peak_ws_gib": 5.47,
+      "peak_priv_gib": 5.55,
+      "ui_jitter": {
+        "n_ticks": 3048,
+        "p50_ms": 5.5,
+        "p95_ms": 5.66,
+        "p99_ms": 5.78,
+        "max_ms": 8.28,
+        "over_16ms": 0
+      },
+      "phys_disk_total_gib": 10.888,
+      "moe_lines": [
+        "[moe-ssd] v5 (mnemo) ACTIVE (CPU-only): layers=27 experts=160 slots/layer=130 (81.2%) | VirtualAlloc=4583.1 MiB (main=4565.7 + stg=15.6 + ring=1.7) | slice_QD=6 (workers=4) | repack8x8=OFF | Naive1L=ON (k=8, hooks=28)",
+        "[moe-ssd STATS] decode_toks=249.7 (batch_steps=1) | main_hit=95.6% | hit+pf=96.5% | pf_issued=1483 pf_hit=947 (prec=63.9%, ontime=947, late=0) | decode_SSD=28.0 MiB/tok (RA=1.111x) | decode_wait=4.96 ms/tok | prefill_SSD=3.46 GiB (wait=293.5 ms) | repacked8x8=0",
+        "[moe-ssd PROF] early=0.12 ms/tok (6940 calls) | prep=0.12 | fin=0.01 | ReadFile=8.47 ms/tok | first_role=1"
+      ]
+    },
+    "c3_4G_3100_t4_top16_prose": {
+      "tag": "c3_4G_3100_t4_top16_prose",
+      "rc": 0,
+      "binary": "build-mnemo-noomp",
+      "threads": 4,
+      "prompt": "prose",
+      "n_gen": 256,
+      "wall_s": 17.5,
+      "prompt_tok_s": 36.7,
+      "gen_tok_s": 18.4,
+      "ms_per_tok": 54.35,
+      "peak_ws_gib": 3.99,
+      "peak_priv_gib": 4.07,
+      "ui_jitter": {
+        "n_ticks": 3269,
+        "p50_ms": 5.49,
+        "p95_ms": 5.62,
+        "p99_ms": 5.76,
+        "max_ms": 8.6,
+        "over_16ms": 0
+      },
+      "phys_disk_total_gib": 18.032,
+      "moe_lines": [
+        "[moe-ssd] v5 (mnemo) ACTIVE (CPU-only): layers=27 experts=160 slots/layer=87 (54.4%) | VirtualAlloc=3072.9 MiB (main=3055.5 + stg=15.6 + ring=1.7) | slice_QD=6 (workers=4) | repack8x8=OFF | Naive1L=ON (k=8, hooks=28)",
+        "[moe-ssd STATS] decode_toks=249.7 (batch_steps=1) | main_hit=91.1% | hit+pf=93.0% | pf_issued=3248 pf_hit=2124 (prec=65.4%, ontime=2124, late=0) | decode_SSD=57.7 MiB/tok (RA=1.113x) | decode_wait=9.35 ms/tok | prefill_SSD=3.32 GiB (wait=313.2 ms) | repacked8x8=0",
+        "[moe-ssd PROF] early=0.20 ms/tok (6940 calls) | prep=0.14 | fin=0.02 | ReadFile=16.65 ms/tok | first_role=1"
+      ]
+    },
+    "c3_4G_3100_t4_top16_code": {
+      "tag": "c3_4G_3100_t4_top16_code",
+      "rc": 0,
+      "binary": "build-mnemo-noomp",
+      "threads": 4,
+      "prompt": "code",
+      "n_gen": 256,
+      "wall_s": 20.67,
+      "prompt_tok_s": 38.6,
+      "gen_tok_s": 17.7,
+      "ms_per_tok": 56.5,
+      "peak_ws_gib": 3.99,
+      "peak_priv_gib": 4.07,
+      "ui_jitter": {
+        "n_ticks": 3850,
+        "p50_ms": 5.5,
+        "p95_ms": 5.65,
+        "p99_ms": 5.8,
+        "max_ms": 14.68,
+        "over_16ms": 0
+      },
+      "phys_disk_total_gib": 18.475,
+      "moe_lines": [
+        "[moe-ssd] v5 (mnemo) ACTIVE (CPU-only): layers=27 experts=160 slots/layer=87 (54.4%) | VirtualAlloc=3072.9 MiB (main=3055.5 + stg=15.6 + ring=1.7) | slice_QD=6 (workers=4) | repack8x8=OFF | Naive1L=ON (k=8, hooks=28)",
+        "[moe-ssd STATS] decode_toks=249.7 (batch_steps=1) | main_hit=90.4% | hit+pf=92.5% | pf_issued=3140 pf_hit=2270 (prec=72.3%, ontime=2270, late=0) | decode_SSD=60.1 MiB/tok (RA=1.082x) | decode_wait=9.88 ms/tok | prefill_SSD=3.17 GiB (wait=287.6 ms) | repacked8x8=0",
+        "[moe-ssd PROF] early=0.22 ms/tok (6940 calls) | prep=0.16 | fin=0.02 | ReadFile=17.99 ms/tok | first_role=1"
+      ]
+    },
+    "c3_4G_3100_t4_top12_prose": {
+      "tag": "c3_4G_3100_t4_top12_prose",
+      "rc": 0,
+      "binary": "build-mnemo-noomp",
+      "threads": 4,
+      "prompt": "prose",
+      "n_gen": 256,
+      "wall_s": 15.26,
+      "prompt_tok_s": 40.5,
+      "gen_tok_s": 21.4,
+      "ms_per_tok": 46.73,
+      "peak_ws_gib": 3.98,
+      "peak_priv_gib": 4.06,
+      "ui_jitter": {
+        "n_ticks": 2855,
+        "p50_ms": 5.5,
+        "p95_ms": 5.63,
+        "p99_ms": 5.76,
+        "max_ms": 6.05,
+        "over_16ms": 0
+      },
+      "phys_disk_total_gib": 13.747,
+      "moe_lines": [
+        "[moe-ssd] v5 (mnemo) ACTIVE (CPU-only): layers=27 experts=160 slots/layer=87 (54.4%) | VirtualAlloc=3072.9 MiB (main=3055.5 + stg=15.6 + ring=1.7) | slice_QD=6 (workers=4) | repack8x8=OFF | Naive1L=ON (k=8, hooks=28)",
+        "[moe-ssd STATS] decode_toks=249.7 (batch_steps=1) | main_hit=91.9% | hit+pf=94.2% | pf_issued=3467 pf_hit=1855 (prec=53.5%, ontime=1854, late=1) | decode_SSD=43.5 MiB/tok (RA=1.239x) | decode_wait=7.14 ms/tok | prefill_SSD=3.06 GiB (wait=335.7 ms) | repacked8x8=0",
+        "[moe-ssd PROF] early=0.14 ms/tok (6940 calls) | prep=0.12 | fin=0.01 | ReadFile=12.21 ms/tok | first_role=1"
+      ]
+    },
+    "c3_4G_3100_t4_top12_code": {
+      "tag": "c3_4G_3100_t4_top12_code",
+      "rc": 0,
+      "binary": "build-mnemo-noomp",
+      "threads": 4,
+      "prompt": "code",
+      "n_gen": 256,
+      "wall_s": 15.7,
+      "prompt_tok_s": 43.2,
+      "gen_tok_s": 21.0,
+      "ms_per_tok": 47.62,
+      "peak_ws_gib": 3.98,
+      "peak_priv_gib": 4.06,
+      "ui_jitter": {
+        "n_ticks": 2934,
+        "p50_ms": 5.5,
+        "p95_ms": 5.63,
+        "p99_ms": 5.73,
+        "max_ms": 6.01,
+        "over_16ms": 0
+      },
+      "phys_disk_total_gib": 14.016,
+      "moe_lines": [
+        "[moe-ssd] v5 (mnemo) ACTIVE (CPU-only): layers=27 experts=160 slots/layer=87 (54.4%) | VirtualAlloc=3072.9 MiB (main=3055.5 + stg=15.6 + ring=1.7) | slice_QD=6 (workers=4) | repack8x8=OFF | Naive1L=ON (k=8, hooks=28)",
+        "[moe-ssd STATS] decode_toks=249.7 (batch_steps=1) | main_hit=91.9% | hit+pf=94.2% | pf_issued=3429 pf_hit=1961 (prec=57.2%, ontime=1958, late=3) | decode_SSD=43.0 MiB/tok (RA=1.216x) | decode_wait=6.73 ms/tok | prefill_SSD=2.93 GiB (wait=323.9 ms) | repacked8x8=0",
+        "[moe-ssd PROF] early=0.15 ms/tok (6940 calls) | prep=0.12 | fin=0.01 | ReadFile=12.54 ms/tok | first_role=1"
+      ]
+    }
+  },
+  "limiter_4_53g": {
+    "c2_4G_3100_top16_prose": {
+      "tag": "lim4.5G_c2_3100_top16_prose",
+      "rc": 0,
+      "binary": "build-mnemo-noomp",
+      "threads": 4,
+      "prompt": "prose",
+      "n_gen": 256,
+      "wall_s": 23.67,
+      "prompt_tok_s": 30.0,
+      "gen_tok_s": 13.7,
+      "ms_per_tok": 72.99,
+      "peak_ws_gib": 4.01,
+      "peak_priv_gib": 4.09,
+      "ui_jitter": {
+        "n_ticks": 4421,
+        "p50_ms": 5.49,
+        "p95_ms": 5.65,
+        "p99_ms": 5.82,
+        "max_ms": 6.32,
+        "over_16ms": 0
+      },
+      "phys_disk_total_gib": 32.265,
+      "moe_lines": [
+        "[moe-ssd] v5 (mnemo) ACTIVE (CPU-only): layers=27 experts=160 slots/layer=67 (41.9%) | VirtualAlloc=3096.5 MiB (main=3073.9 + stg=20.4 + ring=2.3) | slice_QD=6 (workers=4) | repack8x8=OFF | Naive1L=ON (k=8, hooks=28)",
+        "[moe-ssd STATS] decode_toks=249.7 (batch_steps=1) | main_hit=86.4% | hit+pf=89.1% | pf_issued=4377 pf_hit=3029 (prec=69.2%, ontime=3011, late=18) | decode_SSD=112.1 MiB/tok (RA=1.089x) | decode_wait=21.66 ms/tok | prefill_SSD=4.34 GiB (wait=723.7 ms) | repacked8x8=0",
+        "[moe-ssd PROF] early=0.26 ms/tok (6940 calls) | prep=0.18 | fin=0.02 | ReadFile=57.30 ms/tok | first_role=1"
+      ]
+    },
+    "c2_4G_3100_top12_prose": {
+      "tag": "lim4.5G_c2_3100_top12_prose",
+      "rc": 0,
+      "binary": "build-mnemo-noomp",
+      "threads": 4,
+      "prompt": "prose",
+      "n_gen": 256,
+      "wall_s": 25.85,
+      "prompt_tok_s": 33.1,
+      "gen_tok_s": 16.1,
+      "ms_per_tok": 62.11,
+      "peak_ws_gib": 4.0,
+      "peak_priv_gib": 4.08,
+      "ui_jitter": {
+        "n_ticks": 4832,
+        "p50_ms": 5.48,
+        "p95_ms": 5.63,
+        "p99_ms": 5.77,
+        "max_ms": 6.23,
+        "over_16ms": 0
+      },
+      "phys_disk_total_gib": 26.22,
+      "moe_lines": [
+        "[moe-ssd] v5 (mnemo) ACTIVE (CPU-only): layers=27 experts=160 slots/layer=67 (41.9%) | VirtualAlloc=3096.5 MiB (main=3073.9 + stg=20.4 + ring=2.3) | slice_QD=6 (workers=4) | repack8x8=OFF | Naive1L=ON (k=8, hooks=28)",
+        "[moe-ssd STATS] decode_toks=249.7 (batch_steps=1) | main_hit=86.8% | hit+pf=90.2% | pf_issued=4999 pf_hit=2868 (prec=57.4%, ontime=2686, late=182) | decode_SSD=89.5 MiB/tok (RA=1.193x) | decode_wait=17.55 ms/tok | prefill_SSD=4.00 GiB (wait=770.7 ms) | repacked8x8=0",
+        "[moe-ssd PROF] early=0.21 ms/tok (6940 calls) | prep=0.14 | fin=0.02 | ReadFile=49.05 ms/tok | first_role=1"
+      ]
+    },
+    "c3_4G_3100_top16_prose": {
+      "tag": "lim4.5G_c3_3100_top16_prose",
+      "rc": 0,
+      "binary": "build-mnemo-noomp",
+      "threads": 4,
+      "prompt": "prose",
+      "n_gen": 256,
+      "wall_s": 18.25,
+      "prompt_tok_s": 34.8,
+      "gen_tok_s": 17.6,
+      "ms_per_tok": 56.82,
+      "peak_ws_gib": 3.98,
+      "peak_priv_gib": 4.07,
+      "ui_jitter": {
+        "n_ticks": 3411,
+        "p50_ms": 5.49,
+        "p95_ms": 5.65,
+        "p99_ms": 5.79,
+        "max_ms": 6.48,
+        "over_16ms": 0
+      },
+      "phys_disk_total_gib": 17.645,
+      "moe_lines": [
+        "[moe-ssd] v5 (mnemo) ACTIVE (CPU-only): layers=27 experts=160 slots/layer=87 (54.4%) | VirtualAlloc=3072.9 MiB (main=3055.5 + stg=15.6 + ring=1.7) | slice_QD=6 (workers=4) | repack8x8=OFF | Naive1L=ON (k=8, hooks=28)",
+        "[moe-ssd STATS] decode_toks=249.7 (batch_steps=1) | main_hit=91.1% | hit+pf=92.9% | pf_issued=3208 pf_hit=2101 (prec=65.5%, ontime=2082, late=19) | decode_SSD=57.6 MiB/tok (RA=1.111x) | decode_wait=11.47 ms/tok | prefill_SSD=3.32 GiB (wait=369.9 ms) | repacked8x8=0",
+        "[moe-ssd PROF] early=0.20 ms/tok (6940 calls) | prep=0.14 | fin=0.02 | ReadFile=30.77 ms/tok | first_role=1"
+      ]
+    }
+  },
+  "c2_bit_exact": {
+    "fullram": "9c3938d9af067f67fb5cc330f0fa620845f5871f3d5c70802311f48060ec24ba",
+    "mnemo3100": "9c3938d9af067f67fb5cc330f0fa620845f5871f3d5c70802311f48060ec24ba",
+    "exact": true
+  }
+}

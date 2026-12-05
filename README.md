@@ -2,11 +2,11 @@
 
 > **Run 24B–80B+ sparse Mixture-of-Experts (MoE) LLMs on a regular Windows CPU PC with 16 GB RAM and a consumer NVMe SSD — leaving RAM free for your browser and IDE, without touching a GPU, and with 100% bit-exact output.**
 
-[![Engine](https://img.shields.io/badge/engine-ggml--moe--ssd%20v5.2-blue)]()
-[![Exactness](https://img.shields.io/badge/bit--exactness-66%2F66%20SHA--256%20PASS-brightgreen)]()
+[![Engine](https://img.shields.io/badge/engine-ggml--moe--ssd%20v5.3-blue)]()
+[![Exactness](https://img.shields.io/badge/bit--exactness-74%2F74%20SHA--256%20PASS-brightgreen)]()
 [![Compiler](https://img.shields.io/badge/compiler-LLVM%2023.1.7%20clang--cl-0078D6)]()
 [![Base](https://img.shields.io/badge/upstream-llama.cpp%20b12499%20%2B%20Qwen4%20%2B%20MiniCPM5-orange)]()
-[![Focus](https://img.shields.io/badge/focus-Pure%20CPU%20%2B%204--8GB%20WS%20%2B%2020%2B%20tok%2Fs-purple)]()
+[![Focus](https://img.shields.io/badge/focus-Pure%20CPU%20%2B%204--8GB%20WS%20%2B%2020--21%20tok%2Fs%20SSD-purple)]()
 
 ---
 
@@ -36,7 +36,7 @@ Modern sparse MoE models (`24B–80B+` total parameters, `2B–3B` active per to
   └─────────────────────────────────────────────────────────────────────┘
         │
         ▼  ggml_compute_forward_mul_mat_id (+ tiled path)
-  100% Bit-Exact Token Output (47/47 SHA-256 verified across 4 models)
+  100% Bit-Exact Token Output (74/74 SHA-256 verified across 5 MoE models)
 ```
 
 ---
@@ -45,18 +45,20 @@ Modern sparse MoE models (`24B–80B+` total parameters, `2B–3B` active per to
 
 Measured on `AMD Ryzen 7 5800XT` (plus `-t 5` thread-capped **Ryzen 5 5600** simulation) + `Samsung 970 EVO Plus 1TB PCIe 3.0 (D:)` using a physical **Zero-Commit `HARDWS_MIN` RAM limiter** (verified with Windows PerfMon `\PhysicalDisk(1 D: E:)`, `GetProcessMemoryInfo`, and greedy SHA-256 checks). Full scientific report: **[REPORT.md](REPORT.md)**.
 
-### 1. NEW (`mnemo v5.2`, Pure CPU, Clang 23.1.7) — 2026 Flagships & Dense Ternary Showdown
+### 1. NEW (`mnemo v5.3`, Pure CPU, Clang 23.1.7) — **`20–21+ tok/s` Straight from NVMe SSD** (`3.98–5.46 GiB` WS, `0` UI Drops!)
 
-#### `openbmb/MiniCPM5-15B-A2.5B-Q4_K_M` (`8.49 GiB`, `90.1%` routed, `160` experts, `top-16 + 1 sh`, `1.50 GiB/tok` active) vs `Ternary-Bonsai-2.5-27B` (`7.37 GiB` Dense)
+#### `openbmb/MiniCPM5-15B-A2.5B` (`8.49 → 7.97 / 6.29 GiB` with KLD-gated `E5`, `90.1%` routed, `160` experts, `top-16 + 1 sh`) vs `Ternary-Bonsai-2.5-27B` (`7.37 GiB` Dense)
 
-| Configuration (`n=256`, Pure CPU `-ngl 0`, `build-mnemo-noomp`, `-nr --prio -1 --poll 50`, `0` UI drops `>16.6 ms`) | Threads | Prose / Code / RU `tok/s` | Peak RAM WS | UI `p99` / `max` | Notes |
+| Configuration (`n=256`, Pure CPU `-ngl 0`, `build-mnemo-noomp`, `-nr --prio -1 --poll 50`, `0` UI drops `>16.6 ms`) | Threads | Prose / Code / RU `tok/s` | Peak RAM WS | UI `max` (`>16.6 ms`) | Notes |
 |---|---:|---:|---:|---:|---|
-| **`MiniCPM5` Full-RAM (`100%` lossless `top-16`)** | **`-t 4`** / `-t 5` | **`20.10`** / (`-t 5`: **`20.5 / 20.6 / 19.6`**) | `8.63 GiB` | **`5.7 / 6.0 ms` (`0`)** | **20+ tok/s lossless on just 4 Zen 3 cores (50% CPU free!)** |
-| **`MiniCPM5` `mnemo 3100 MiB` (`38.8%` cache, lossless)** | **`-t 4`** | **`12.00` / `11.50` / `11.80`** | **`3.98 GiB`** | **`5.7 / 7.0–11.0 ms` (`0`)** | **100% lossless strictly in `< 4.0 GiB` RAM + KV (`Naive1L 99.8%` on-time!)** |
-| **`MiniCPM5` `mnemo 3100 MiB` + `top-12 (k2=16)`** ⭐ | **`-t 4`** | **`14.80` / `14.80` / `12.30`** | **`3.98 GiB`** | **`5.7 / 6.1–8.8 ms` (`0`)** | **`PPL +1.14%`, `Mean KLD 0.071`; `4.0×` faster than Bonsai in HALF the RAM!** |
-| **`MiniCPM5` `mnemo 4600 MiB` (`58.1%` cache, lossless / `top-12`)** | **`-t 4`** | **`15.80`** / **`18.50`** (`top-8`: **`21.80`**) | **`5.47 GiB`** | **`5.7 / 6.1–6.7 ms` (`0`)** | **`94.5%` hit+pf, `9.5 ms` SSD wait — `~19–22 tok/s` from SSD on 4 cores!** |
-| **Busy 16 GB PC (`4.53 GiB` limiter, `-t 4`):** `Stock mmap` vs **`mnemo 3100 top-12`** | `-t 4` | `12.90` (`wall 26.5 s`) vs **`12.30` (`wall 20.5 s`)** | `7.15 GiB` vs **`3.98 GiB`** | **`210.6 ms` (2 freezes!)** vs **`7.5 ms` (`0`)** | **`mnemo` finishes `6.0 s` faster, `-3.17 GiB` RAM, zero UI freeze!** |
-| **`Ternary-Bonsai-2.5-27B-Q2_0-mtp`** (Dense 27B Ternary, `100%` RAM) | `-t 4` / `-t 5` | `3.30` / **`3.90`** (MTP `n=1 p=0.6`) | `7.84–8.31 GiB` | `5.8 / 6.5–10.7 ms` (`0`) | **`7.17 GiB/tok` DDR4 wall — `3.1×–4.5×` slower than `MiniCPM5` in `3.98 GiB`!** |
+| **`MiniCPM5` `Q4_K_M` Full-RAM (`100%` lossless `top-16`)** | **`-t 4`** / `-t 5` | **`20.10`** / (`-t 5`: **`20.5 / 20.6 / 19.6`**) | `8.63 GiB` | **`6.0 ms` (`0`)** | **20+ tok/s lossless on 4 Zen 3 cores (50% CPU free!)** |
+| **`MiniCPM5` `C2` (`E5`: 13 `ffn_down_exps → Q4_K`, `ΔPPL +0.40%`, `KLD 0.026`) Full-RAM** | **`-t 4`** | **`22.20`** (`top-12`: **`25.70`**) | `8.10 GiB` | **`6.0–6.9 ms` (`0`)** | **`-536 MiB`, uniform 27-layer `Q4_K`, SHA-256 matches orig!** |
+| **`MiniCPM5` `C2` `mnemo 4600 MiB` (`62.5%` cache, `top-12 k2=16`)** ⭐ | **`-t 4`** | **`20.10` / `20.10` / `19.90`** | **`5.44 GiB`** | **`6.0–6.2 ms` (`0`)** | **NORTH STAR HIT! `20+ tok/s` straight from SSD (`ΔPPL +1.28%`, `KLD 0.078`)!** |
+| **`MiniCPM5` `C3` (`E5`: `_exps → Q3_K`, dense & `output Q6_K` untouched) `mnemo 4600 MiB` (ALL `top-16`!)** ⭐ | **`-t 4`** | **`21.40` / `20.90` / `20.90`** | **`5.46 GiB`** | **`7.6–8.5 ms` (`0`)** | **`21+ tok/s` straight from SSD with ALL `top-16` (`KLD 0.085`, `wait 5–6 ms`)!** |
+| **`MiniCPM5` `C2` `mnemo 3100 MiB` (`top-16` / `top-12 k2=16`)** | **`-t 4`** | **`14.30` / `16.70`** (Code `13.6`/`16.5`) | **`4.00 GiB`** | **`6.0–6.2 ms` (`0`)** | Near-lossless strictly in `4.0 GiB` RAM + KV (`4.3×` faster than Bonsai in HALF the RAM!) |
+| **`MiniCPM5` `C3` `mnemo 3100 MiB` (`top-16` / `top-12 k2=16`)** ⭐ | **`-t 4`** | **`18.40`** / **`21.40` (`21.00` Code)** | **`3.98 GiB`** | **`6.0–8.6 ms` (`0`)** | **`21.4 tok/s` of a 15B MoE strictly inside `3.98 GiB` RAM on 4 cores!** |
+| **Busy 16 GB PC (`4.53 GiB` limiter, `-t 4`):** `Stock mmap` vs **`mnemo v5.3 (C2 / C3)`** | `-t 4` | `12.90` (`26.5 s`) vs **`13.7 / 16.1 / 17.6`** (`18.2 s`) | `7.15 GiB` vs **`3.98 GiB`** | **`210.6 ms` (2 freezes!)** vs **`6.2–6.5 ms` (`0`)** | **Up to `8.3 s` faster wall-clock, `-3.17 GiB` RAM, zero UI freeze!** |
+| **`Ternary-Bonsai-2.5-27B-Q2_0-mtp`** (Dense 27B Ternary, `100%` RAM) | `-t 4` / `-t 5` | `3.30` / **`3.90`** (MTP `n=1 p=0.6`) | `7.84–8.31 GiB` | `6.5–10.7 ms` (`0`) | **`7.17 GiB/tok` DDR4 wall — `3.5×–5.5×` slower than `MiniCPM5` in `3.98 GiB`!** |
 
 #### `LiquidAI/LFM2.5-24B-A2B-Q4_K_M` (`13.53 GiB`, `24B / 2.3B` active) + `DSpark-Q4_K_M` (`190.4 MiB`)
 
@@ -69,18 +71,16 @@ Measured on `AMD Ryzen 7 5800XT` (plus `-t 5` thread-capped **Ryzen 5 5600** sim
 | Stock `llama.cpp -lm mmap -nr` (`-t 5`) | `-t 5` | `3.80` (`TTFT ~25.3 s`) | `7.58 GiB` | `0.61 GB/s` (cliff) | `Standby 3.10 GiB` |
 | **`mnemo v5 --moe-ssd-mb auto` + `DSpark-Q4`** | **`-t 5`** | **`5.40` (`1.42×`, `TTFT ~8.0 s`)** | **`3.72 GiB`** | **`2.47 GB/s` (`4.0×`)** | **`3.16×` TTFT, `2.0×` less RAM, `3.3×` less Standby** |
 
-#### `unsloth/Qwen4-35B-A3B-UD-Q4_K_M` (`32.77 GiB` = `22.04 GiB` MoE + `10.73 GiB` 20B PLE Engram) + `FR-Spec 65k MTP` (`820 MiB`) — **`mnemo v5.1` Strict `≤ 8.0 GiB` WS & Zero UI Lag**
+#### `unsloth/Qwen4-35B-A3B-UD-Q4_K_M` (`32.77 GiB` = `22.04 GiB` MoE + `10.73 GiB` 20B PLE Engram) + `FR-Spec 65k MTP` + `E5` — **`mnemo v5.3` Strict `≤ 8.0 GiB` WS & Zero UI Lag**
 
 | Configuration (`n=256`, Pure CPU `-ngl 0`, `-t 5`, `0` UI drops `>16.6 ms`) | Prose / Code / RU `tok/s` | Peak RAM WS | UI `p99` / `max` | Quality / Notes |
 |---|---:|---:|---:|---|
-| Full-RAM `-lm dio` (`NO-SPEC`, `ompBT1 -t 5`) | `9.40` / — / — | `21.92 GiB` | `5.8 / 8.4 ms` (`0`) | `+22.1%` vs old `-t 7 ACTIVE` (`7.70`, 2 UI drops) |
-| **Full-RAM + `FR-Spec 65k MTP (n=1, p=0)`** | **`11.00`** / — / — | `22.95 GiB` | **`5.6 / 10.7 ms` (`0`)** | **100% lossless (`+13.4%` vs `248k` `9.70`)** |
-| **`mnemo v5.1 3650 MiB` + `FR-Spec 65k` (`top-8`, lossless)** | **`7.80`** / **`8.10–8.30`** / **`7.70`** | **`7.95 GiB`** | **`5.5 / 7.1–8.0 ms` (`0`)** | **100% lossless (`+11.6%` RU vs `248k`, `-0.39 GiB`)** |
-| **`mnemo v5.1 3650 MiB` + `FR-Spec 65k` + `top-6 (k2=8)`** ⭐ | **`9.10`** / **`9.00`** / **`8.20`** | **`7.95 GiB`** | **`5.5 / 6.8–12.7 ms` (`0`)** | **`PPL +0.72%`, `-38%` KLD vs `std`; `95.8%` of Full-RAM!** |
-| `mnemo v5.1 3650 MiB` + `FR-Spec 65k` + `top-4 (k2=8)` | **`9.50`** / — / — | **`7.95 GiB`** | `5.6 / 9.4 ms` (`0`) | `PPL +5.61%` (`4.8×` better than `top-4 std`), `13.2 ms` wait |
-| **Strict Busy 16 GB PC (`4.68 GiB` limiter):** | | | | |
-| Stock `llama.cpp -lm mmap -nr` (`-t 7`) | `3.30` (`TTFT ~27.7 s`) | `7.69 GiB` | — | `Standby 6.62 GiB`, `0.39 GB/s` cliff |
-| **`mnemo v5 --moe-ssd-mb auto` (`4.7%` cache)** | **`4.20` (`1.27×`, `TTFT ~9.9 s`)** | **`4.06 GiB`** | — | **`2.80×` TTFT, `1.9×` less RAM, `6.1×` less Standby** |
+| Full-RAM `orig` + `FR-Spec 65k MTP (n=1, p=0)` | **`11.00`** / — / — | `22.95 GiB` | `5.6 / 10.7 ms` (`0`) | 100% lossless (`+13.4%` vs `248k` `9.70`) |
+| **Full-RAM `E5 V2a` (`-617 MiB` dense `Q4_K`) + `FR-Spec 65k`** ⭐ | **`13.00`** / — / — | `22.34 GiB` | **`5.8 / 6.5 ms` (`0`)** | **`+18.2%` Full-RAM, `PPL -0.89%` (`Mean KLD 0.041`, `hc_*` kept `Q8_0`)!** |
+| `orig` `mnemo 3650 MiB` + `FR-Spec 65k` (`top-8`, lossless) | `7.80` / `8.10–8.30` / `7.70` | `7.95 GiB` | `5.5 / 7.9 ms` (`0`) | 100% lossless (`48/256` hot experts/layer) |
+| **`E5 V2a` `mnemo 4250 MiB` + `FR-Spec 65k` (`top-8`, `KLD 0.041`)** ⭐ | **`9.30` / `9.00` / `9.50`** | **`7.87 GiB`** | **`5.8 / 6.2–7.9 ms` (`0`)** | **`+19%` to `+23%` vs `orig` (`55/256` hot cache, RU faster than Full-RAM!)** |
+| **`E5 V4` (`-902 MiB`) `mnemo 4550 MiB` + `FR-Spec 65k` + `top-6 (k2=8)`** ⭐ | **`10.90` / `10.30` / `10.40`** | **`7.88 GiB`** | **`5.8 / 7.2–9.6 ms` (`0`)** | **`~11 tok/s` of 57B flagship in `7.88 GiB` RAM (`6.8 s` faster wall-clock than Full-RAM; measured combined `ΔPPL +2.12%`, `KLD 0.106`)!** |
+| **Strict Busy 16 GB PC (`4.68 GiB` limiter):** Stock `mmap` vs **`mnemo auto`** | `3.30` vs **`4.20` (`1.27×`, `TTFT 9.9 s`)** | `7.69 GiB` vs **`4.06 GiB`** | — | **`2.80×` TTFT, `1.9×` less RAM, `6.1×` less Standby** |
 
 ### 2. Pure CPU (`-ngl 0`, `v4.1`) — `Qwen3-Next-80B-A3B-Instruct-Q4_K_M` (`45.09 GiB`, `96.7%` routed)
 
@@ -114,53 +114,50 @@ Measured on `AMD Ryzen 7 5800XT` (plus `-t 5` thread-capped **Ryzen 5 5600** sim
 
 ## Core Engineering Discoveries & Golden Rules for `20+ tok/s` on Pure CPU (`DDR4` + `4–8 GB` RAM)
 
-Validated across 5 MoE architectures (`66/66` SHA-256 bit-exact) plus a dense 1.76-bit ternary 27B baseline (`Ternary-Bonsai-2.5-27B`):
+Validated across 5 MoE architectures (`74/74` SHA-256 bit-exact) plus a dense 1.76-bit ternary 27B baseline (`Ternary-Bonsai-2.5-27B`):
 
 1. **Golden Rule #1 — Active Bytes/Token `≤ 1.5 GiB` (The DDR4 Law):** Even 1.76-bit dense 27B (`Ternary-Bonsai-2.5`: `7.17 GiB/tok` → `3.3–3.9 tok/s`) and `Q8_0`-heavy dense tensors in `Qwen4` (`3.04 GiB/tok` → `7.8–11.0 tok/s`) hit the `~40 GB/s` DDR4-3200 memory wall. Only sparse MoE models with **`≤ 1.5 GiB/tok` active bytes** (`MiniCPM5-15B-A2.5B`, `LFM2.5-24B-A2B`) break **`20+ tok/s`** on DDR4.
-2. **Golden Rule #2 — Routed Share `≥ 85–90%` & Resident Dense `≤ 1.0 GiB`:** High routed sparsity is what lets `mnemo` shrink RAM dramatically (`MiniCPM5`: `90.1%` routed, `0.84 GiB` dense → fits **`38.8%` of experts** inside **`3.98 GiB` total RAM + KV** at `~89%` hit+pf!).
+2. **Golden Rule #2 — Routed Share `≥ 85–90%` & Resident Dense `≤ 1.0 GiB`:** High routed sparsity is what lets `mnemo` shrink RAM dramatically (`MiniCPM5`: `90.1%` routed, `0.84 GiB` dense → fits **`42%–54%` of experts** inside **`3.98 GiB` total RAM + KV** at `90%–94%` hit+pf!).
 3. **Golden Rule #3 — Unloaded CPU (`-t 4` / `-t 5`) + Zero-Lag Threading (`GGML_OPENMP=OFF --prio -1 --poll 50` or `KMP_BLOCKTIME=1`):** On dual-channel DDR4, 4–5 threads saturate memory bandwidth while leaving 30–50% of cores free for Windows/browser/IDE → **`0` UI frame drops `> 16.6 ms`** and often **faster** than 7–8 threads (plus `-nr` beats `8x8` repack by `+10.9%` on narrow `512`-row experts!).
-4. **Golden Rule #4 — Adaptive Prefetch (`Naive0.5L` / `Naive1L`) + `k2 = k_train` Normalization (`arXiv 2609.04575`):** Use `Naive0.5L` on heavy-attention models (`95–98%` prec on 80B) and `Naive1L` on fast-layer models (`99.8%` on-time on `MiniCPM5`); never run low-precision `Naive1L` under MTP on `qwen4exp`. Setting **`LLAMA_MOE_NORM_K2 = k_train`** (`8` on `Qwen4`, `16` on `MiniCPM5`) cuts top-K by 25% (`top-6` / `top-12`) with only **`+0.72%…+1.14%` PPL** (`5.3×–7.2×` smaller error than naive re-normalization!).
-5. **Windows NTFS Hard Rule — Never mix `mmap` (`CreateFileMappingA`) and `FILE_FLAG_NO_BUFFERING` on the same GGUF file:** Any live `DataSectionObject` serializes async `QD=6` Direct I/O down to `QD=1` (`-2.4×` throughput); dispatch `ReadFile()` from a 4-thread IOCP pool outside `cache_mu`/`io_mu`.
-6. **Universal SSD-MoE Latency Law:**
+4. **Golden Rule #4 — Low-RA Adaptive Prefetch + `k2 = k_train` Normalization (`arXiv 2609.04575`):** Use `Naive0.5L` on heavy-attention models (`95–98%` prec on 80B) and `Naive1L (k=8, m=2, RA ≈ 1.1×)` on fast-layer models (`99.8%` on-time on `MiniCPM5`); disable low-precision `Naive1L` under MTP on `qwen4exp`. Setting **`LLAMA_MOE_NORM_K2 = k_train`** (`8` on `Qwen4`, `16` on `MiniCPM5`) cuts top-K by 25% with only **`+0.72%…+1.28%` PPL** (`5.3×–7.2×` smaller error than naive re-normalization!).
+5. **Golden Rule #5 — Speculation Cost-Ratio Law on MoE:** External dense 1B draft models (`MiniCPM5-1B`, `1 : 3.8` cost ratio) **slow down** ultra-sparse `top-16` MoEs on CPU (`20.3 → 14.5 tok/s`) by exploding unique verified experts (`16 → 27–38`). Speculation wins on CPU only when dense weight share is high (`Qwen4`: `75%` dense) and/or the draft head is ultra-cheap (`FR-Spec 65k MTP` `8.3 ms`, `DSpark-Q4` `190 MiB`, ratio `≥ 1 : 12`).
+6. **Golden Rule #6 — KLD-Gated Surgical Requantization (`E5`):** At identical `4.50 bpw`, **`Q4_K` beats `Q4_0`** (`-21%` KLD, `1.55×` prefill); never guess tensor sensitivity (`output.weight → Q4_K` costs `+0.009` KLD on `Qwen4` but `+0.055` KLD / `+3.24%` PPL on `MiniCPM5`!), always protect Hyper-Connections (`hc_* = Q8_0`), and reinvest saved RAM directly into `--moe-ssd-mb` expert cache!
+7. **Windows NTFS Hard Rule — Never mix `mmap` (`CreateFileMappingA`) and `FILE_FLAG_NO_BUFFERING` on the same GGUF file:** Any live `DataSectionObject` serializes async `QD=6` Direct I/O down to `QD=1` (`-2.4×` throughput); dispatch `ReadFile()` from a 4-thread IOCP pool outside `cache_mu`/`io_mu`.
+8. **Universal SSD-MoE Latency Law:**
    $$T_{\text{token}} \approx T_{\text{compute}}(\text{Active\_Bytes}) + T_{\text{SSD\_wait}}\big(\text{Active\_Routed\_Bytes} \times \text{MissRate}(\text{RAM\_Pool} / \text{Total\_Routed})\big)$$
 
 ---
 
-## CLI Usage (`mnemo v5.1`, Clang 23.1.7, Zero Windows UI Lag)
+## CLI Usage (`mnemo v5.3`, Clang 23.1.7, Zero Windows UI Lag)
 
 ```powershell
-# 1. Qwen4-35B-A3B (32.77 GiB) strictly <= 8.0 GiB WS (7.95 GiB), 100% lossless, 0 UI drops (>16ms):
-$env:KMP_BLOCKTIME="1"
-llama-cli -m Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf `
+# 1. MiniCPM5-15B-A2.5B (C2 E5, ΔPPL +1.28%) — 20.1 tok/s STRAIGHT FROM SSD in 5.44 GiB RAM, 4 cores (50% CPU free, 0 UI drops!):
+$env:LLAMA_MOE_SSD_PF_1L="1"; $env:LLAMA_MOE_SSD_PF_K="8"; $env:LLAMA_MOE_NORM_K2="16"
+build-mnemo-noomp\bin\llama-cli -m MiniCPM5-15B-A2.5B-Q4_K_exps.gguf `
+  -ngl 0 -t 4 -td 4 -nr --prio -1 --poll 50 -c 4096 -ub 128 -ctk q8_0 -ctv q8_0 `
+  --override-kv minicpm5_moe.expert_used_count=int:12 --moe-ssd-mb 4600 --moe-ssd-stats -p "..."
+
+# 2. Qwen4-35B-A3B (32.77 GiB -> E5 V2a/V4) strictly <= 7.88 GiB WS, 9.3–10.9 tok/s, 0 UI drops:
+$env:KMP_BLOCKTIME="1"; $env:LLAMA_MOE_NORM_K2="8"
+build-mnemo-clang\bin\llama-cli -m qwen4_e5-00001-of-00002.gguf `
   -md mtp-Qwen4-35B-A3B-Q4_0-65k.gguf --spec-type draft-mtp --spec-draft-n-max 1 --spec-draft-p-min 0.0 `
   -ngl 0 -t 5 -td 5 -c 4096 -ub 128 -ctk q8_0 -ctv q8_0 `
-  --moe-ssd-mb 3650 --moe-ssd-prefetch 0 --moe-ssd-stats -p "..."
-
-# 2. Same in 7.95 GiB WS with KLD-verified top-6 + k2=8 norm (9.0–9.1 tok/s, PPL +0.72%):
-$env:KMP_BLOCKTIME="1"; $env:LLAMA_MOE_NORM_K2="8"
-llama-cli ... --override-kv qwen4exp.expert_used_count=int:6
-
-# 3. LFM2.5-24B-A2B + quantized DSpark-Q4_K_M (190 MiB) lossless speculative batch-decode:
-llama-cli -m LFM2.5-24B-A2B-Q4_K_M.gguf -md LFM2.5-24B-A2B-DSpark-Q4_K_M.gguf `
-  --spec-type draft-dspark --spec-draft-n-max 4 --spec-draft-p-min 0.5 `
-  -ngl 0 -t 5 --moe-ssd-mb 6000 --moe-ssd-stats -p "..."
+  --override-kv qwen4exp.expert_used_count=int:6 --moe-ssd-mb 4550 --moe-ssd-prefetch 0 --moe-ssd-stats -p "..."
 ```
 
 ---
 
-## Status & Next Steps (`mnemo v5.1` → `v5.2`)
+## Status & Next Steps (`mnemo v5.3`)
 
-Completed in **`mnemo v5.1`**:
-- [x] **Engine concurrency & responsiveness fixes (`F1/F2/F4/F5` + `ARGSORT` batch barrier):** zero mutex-spin, `seq_cst` wakeups, auto-suppress low-precision `Naive1L` under MTP (`+12.5%`), `-DGGML_OPENMP=OFF` + `KMP_BLOCKTIME=1` (`+22.1%` vs old `-t 7 ACTIVE` and **`0` UI frames `>16.6 ms`**!)
-- [x] **`FR-Spec 65k d2t` MTP sidecar (`qwen4exp.cpp` + `build_frspec_65k_mtp.py`):** `output.weight` `272.8 → 72.0 MiB`, `8.3 ms/draft`, `72.2%` acceptance, **`11.0 tok/s` Full-RAM lossless** and **`7.7–8.3 tok/s` strictly inside `7.95 GiB` WS** (including `+11.6%` on Russian!)
-- [x] **KLD-verified `top-k2` denominator norm (`LLAMA_MOE_NORM_K2=8`, `arXiv 2609.04575`):** `top-6 (k2=8)` cuts PPL delta `7.2×` (`+5.16% → +0.72%`) and reaches **`9.0–9.1 tok/s` in `7.95 GiB` WS** (`95.8%` of Full-RAM)
-- [x] **63/63 SHA-256 bit-exactness verified** across 4 MoE architectures + `100.000%` prefill KLD identity
+Completed through **`mnemo v5.3`**:
+- [x] **Engine v5.1–v5.3 (`F1/F2/F4/F5`, `ARGSORT` barrier, `N_STAGING_SLOTS=12` 6+6 zero-copy, surgical `llama-quantize COPY --allow-requantize --tensor-type` + 0-byte split hardlink):** `0` UI drops `>16.6 ms`, **`74/74` SHA-256 bit-exactness verified across 5 MoE architectures**.
+- [x] **`Qwen4-35B-A3B` (`E1–E5`, `E7`, `FR-Spec 65k d2t`):** Full-RAM **`13.0 tok/s` (`V2a`, `PPL -0.89%`)**, strictly inside **`7.87–7.88 GiB` WS**: **`9.0–9.5 tok/s` (`V2a top-8`, `KLD 0.041`)** and **`10.3–10.9 tok/s` (`V4 + top-6 k2=8`, `ΔPPL +2.12%`)**.
+- [x] **`MiniCPM5-15B-A2.5B` (`v5.3` + `E5` `C2`/`C3`) vs `Ternary-Bonsai-2.5-27B`:** **`20.1 tok/s` (`C2 top-12`, `ΔPPL +1.28%`) & `21.4 tok/s` (`C3 ALL top-16`) in `5.44–5.46 GiB` WS**, and **`18.4` (`top-16`) / `21.4 tok/s` (`top-12`) strictly inside `3.98 GiB` RAM on 4 cores with `0` UI drops** (`3.5×–5.5×` faster than dense ternary 27B!).
 
-Next (`v5.2` — see **[NEXT-STEPS.md](NEXT-STEPS.md)**):
-- [ ] Evaluate new 2026 candidate architectures: **`Ternary-Bonsai-2.5-27B`** and **`MiniCPM5-15B-A2.5B`**
-- [ ] Optional Stage 3 (`E5`): sensitivity-guided surgical requantizing of `Qwen4` dense `Q8_0` (`attn_qkv_gate` `765 MiB → Q4_K`/`Q4_0`) with real KLD gating
-- [ ] Enable `Naive1L` prefetch during `batch_decode` (`2 ≤ n_tokens ≤ 8`, `n_experts ≤ 128`) for `LFM2.5`
-- [ ] Physical `Ryzen 5 5600 + 16 GB RAM` hardware validation
+Next (`v5.4` — see **[NEXT-STEPS.md](NEXT-STEPS.md)**):
+- [ ] Enable `Naive1L` prefetch during `batch_decode` (`2 ≤ n_tokens ≤ 8`, `n_experts ≤ 128`) for `LFM2.5-24B-A2B`
+- [ ] Evaluate official sub-4-bit QAD/LCO releases (`LFM2.5-24B-QAD-Q2_K_L`, `MiniCPM5-15B-Q3_gud-LCO`, `Qwen4-UD-IQ3_XXS`)
+- [ ] Physical `Ryzen 5 5600 + 16 GB RAM` hardware validation & auto-select `Naive1L` on short-attention layers (`attn_ms < 0.6 ms`)
 
 ---
 
