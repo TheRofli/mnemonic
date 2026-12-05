@@ -2,11 +2,11 @@
 
 > **Run 24B–80B+ sparse Mixture-of-Experts (MoE) LLMs on a regular Windows CPU PC with 16 GB RAM and a consumer NVMe SSD — leaving RAM free for your browser and IDE, without touching a GPU, and with 100% bit-exact output.**
 
-[![Engine](https://img.shields.io/badge/engine-ggml--moe--ssd%20v5.1-blue)]()
-[![Exactness](https://img.shields.io/badge/bit--exactness-63%2F63%20SHA--256%20PASS-brightgreen)]()
+[![Engine](https://img.shields.io/badge/engine-ggml--moe--ssd%20v5.2-blue)]()
+[![Exactness](https://img.shields.io/badge/bit--exactness-66%2F66%20SHA--256%20PASS-brightgreen)]()
 [![Compiler](https://img.shields.io/badge/compiler-LLVM%2023.1.7%20clang--cl-0078D6)]()
-[![Base](https://img.shields.io/badge/upstream-llama.cpp%20b12499%20%2B%20Qwen4-orange)]()
-[![Focus](https://img.shields.io/badge/focus-Pure%20CPU%20%2B%208GB%20WS%20%2B%20Zero%20UI%20Lag-purple)]()
+[![Base](https://img.shields.io/badge/upstream-llama.cpp%20b12499%20%2B%20Qwen4%20%2B%20MiniCPM5-orange)]()
+[![Focus](https://img.shields.io/badge/focus-Pure%20CPU%20%2B%204--8GB%20WS%20%2B%2020%2B%20tok%2Fs-purple)]()
 
 ---
 
@@ -45,7 +45,18 @@ Modern sparse MoE models (`24B–80B+` total parameters, `2B–3B` active per to
 
 Measured on `AMD Ryzen 7 5800XT` (plus `-t 5` thread-capped **Ryzen 5 5600** simulation) + `Samsung 970 EVO Plus 1TB PCIe 3.0 (D:)` using a physical **Zero-Commit `HARDWS_MIN` RAM limiter** (verified with Windows PerfMon `\PhysicalDisk(1 D: E:)`, `GetProcessMemoryInfo`, and greedy SHA-256 checks). Full scientific report: **[REPORT.md](REPORT.md)**.
 
-### 1. NEW (`mnemo v5`, Pure CPU, Clang 23.1.7) — 2026 Flagships with Speculative Decoding
+### 1. NEW (`mnemo v5.2`, Pure CPU, Clang 23.1.7) — 2026 Flagships & Dense Ternary Showdown
+
+#### `openbmb/MiniCPM5-15B-A2.5B-Q4_K_M` (`8.49 GiB`, `90.1%` routed, `160` experts, `top-16 + 1 sh`, `1.50 GiB/tok` active) vs `Ternary-Bonsai-2.5-27B` (`7.37 GiB` Dense)
+
+| Configuration (`n=256`, Pure CPU `-ngl 0`, `build-mnemo-noomp`, `-nr --prio -1 --poll 50`, `0` UI drops `>16.6 ms`) | Threads | Prose / Code / RU `tok/s` | Peak RAM WS | UI `p99` / `max` | Notes |
+|---|---:|---:|---:|---:|---|
+| **`MiniCPM5` Full-RAM (`100%` lossless `top-16`)** | **`-t 4`** / `-t 5` | **`20.10`** / (`-t 5`: **`20.5 / 20.6 / 19.6`**) | `8.63 GiB` | **`5.7 / 6.0 ms` (`0`)** | **20+ tok/s lossless on just 4 Zen 3 cores (50% CPU free!)** |
+| **`MiniCPM5` `mnemo 3100 MiB` (`38.8%` cache, lossless)** | **`-t 4`** | **`12.00` / `11.50` / `11.80`** | **`3.98 GiB`** | **`5.7 / 7.0–11.0 ms` (`0`)** | **100% lossless strictly in `< 4.0 GiB` RAM + KV (`Naive1L 99.8%` on-time!)** |
+| **`MiniCPM5` `mnemo 3100 MiB` + `top-12 (k2=16)`** ⭐ | **`-t 4`** | **`14.80` / `14.80` / `12.30`** | **`3.98 GiB`** | **`5.7 / 6.1–8.8 ms` (`0`)** | **`PPL +1.14%`, `Mean KLD 0.071`; `4.0×` faster than Bonsai in HALF the RAM!** |
+| **`MiniCPM5` `mnemo 4600 MiB` (`58.1%` cache, lossless / `top-12`)** | **`-t 4`** | **`15.80`** / **`18.50`** (`top-8`: **`21.80`**) | **`5.47 GiB`** | **`5.7 / 6.1–6.7 ms` (`0`)** | **`94.5%` hit+pf, `9.5 ms` SSD wait — `~19–22 tok/s` from SSD on 4 cores!** |
+| **Busy 16 GB PC (`4.53 GiB` limiter, `-t 4`):** `Stock mmap` vs **`mnemo 3100 top-12`** | `-t 4` | `12.90` (`wall 26.5 s`) vs **`12.30` (`wall 20.5 s`)** | `7.15 GiB` vs **`3.98 GiB`** | **`210.6 ms` (2 freezes!)** vs **`7.5 ms` (`0`)** | **`mnemo` finishes `6.0 s` faster, `-3.17 GiB` RAM, zero UI freeze!** |
+| **`Ternary-Bonsai-2.5-27B-Q2_0-mtp`** (Dense 27B Ternary, `100%` RAM) | `-t 4` / `-t 5` | `3.30` / **`3.90`** (MTP `n=1 p=0.6`) | `7.84–8.31 GiB` | `5.8 / 6.5–10.7 ms` (`0`) | **`7.17 GiB/tok` DDR4 wall — `3.1×–4.5×` slower than `MiniCPM5` in `3.98 GiB`!** |
 
 #### `LiquidAI/LFM2.5-24B-A2B-Q4_K_M` (`13.53 GiB`, `24B / 2.3B` active) + `DSpark-Q4_K_M` (`190.4 MiB`)
 
@@ -169,5 +180,6 @@ mnemonic/
     ├── step09_qwen3_80b/              # Phase C: Live 80B-A3B Pure CPU benchmarks
     ├── step10_gpu_hybrid/             # Step 10: Live small-GPU (1.8–2.5 GiB) + RAM + SSD hybrid
     ├── step11_mnemo_v5/               # Step 11: Live Clang 23.1.7 + LFM2.5/Qwen4 + DSpark/MTP + 16 GB caps
-    └── step12_qwen4_opt/              # Step 12 (v5.1): Qwen4 <= 8 GiB zero-lag, FR-Spec 65k, k2=8 KLD
+    ├── step12_qwen4_opt/              # Step 12 (v5.1): Qwen4 <= 8 GiB zero-lag, FR-Spec 65k, k2=8 KLD
+    └── step13_minicpm5_bonsai/        # Step 13 (v5.2): MiniCPM5 20+ tok/s (-t 4, 3.98 GiB WS) vs Bonsai 2.5 27B
 ```

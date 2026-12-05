@@ -1287,7 +1287,7 @@ void ggml_moe_ssd_finalize(void) {
     const uint64_t main_budget_bytes  = total_budget_bytes > overhead_bytes ? (total_budget_bytes - overhead_bytes) : 0;
 
     int slots_per_layer = (int) (main_budget_bytes / sum_slot_stride);
-    slots_per_layer     = std::max(12, std::min(slots_per_layer, max_n_experts));
+    slots_per_layer     = std::max(18, std::min(slots_per_layer, max_n_experts));
 
     g_eng.slab_main_sz = (size_t) slots_per_layer * (size_t) sum_slot_stride;
     g_eng.slab_main    = VirtualAlloc(nullptr, g_eng.slab_main_sz, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
