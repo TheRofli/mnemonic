@@ -112,13 +112,17 @@ Measured on `AMD Ryzen 7 5800XT` (plus `-t 5` thread-capped **Ryzen 5 5600** sim
 
 ---
 
-## Core Engineering Discoveries (Windows NTFS + MoE)
+## Core Engineering Discoveries & Golden Rules for `20+ tok/s` on Pure CPU (`DDR4` + `4–8 GB` RAM)
 
-1. **Never mix `CreateFileMappingA` (`mmap`) and `FILE_FLAG_NO_BUFFERING` on the same GGUF file:** Windows `ntfs.sys` serializes async `QD=6` Direct I/O down to `QD=1` (`-2.4×` throughput) whenever a live `DataSectionObject` exists on that file.
-2. **4-thread IOCP pool with unlocked `ReadFile()`:** Under `mem_load ≥ 93%`, a single Windows `ReadFile()` call can stall ~0.28 ms in kernel space; dispatching from 4 IOCP workers outside `cache_mu`/`io_mu` recovers `+20%` decode throughput.
-3. **Training-free `Naive0.5L` beats trained neural prefetchers:** Intercepting fused `RMS_NORM+MUL` and multiplying by the layer's resident router achieves **`92.8%–97.7%` precision** (`RA = 1.006×–1.025×`) with zero training and zero quality loss (closed neural MLP prefetchers/evictors and `KEEP` in Steps 0–3).
-4. **Model selection law for SSD MoE:**
-   $$T_{\text{token}} \approx T_{\text{compute}}(\text{Active}) + T_{\text{SSD\_wait}}\big(\text{Active\_Routed\_Bytes} \times \text{MissRate}(\text{RAM} / \text{Total})\big)$$
+Validated across 5 MoE architectures (`66/66` SHA-256 bit-exact) plus a dense 1.76-bit ternary 27B baseline (`Ternary-Bonsai-2.5-27B`):
+
+1. **Golden Rule #1 — Active Bytes/Token `≤ 1.5 GiB` (The DDR4 Law):** Even 1.76-bit dense 27B (`Ternary-Bonsai-2.5`: `7.17 GiB/tok` → `3.3–3.9 tok/s`) and `Q8_0`-heavy dense tensors in `Qwen4` (`3.04 GiB/tok` → `7.8–11.0 tok/s`) hit the `~40 GB/s` DDR4-3200 memory wall. Only sparse MoE models with **`≤ 1.5 GiB/tok` active bytes** (`MiniCPM5-15B-A2.5B`, `LFM2.5-24B-A2B`) break **`20+ tok/s`** on DDR4.
+2. **Golden Rule #2 — Routed Share `≥ 85–90%` & Resident Dense `≤ 1.0 GiB`:** High routed sparsity is what lets `mnemo` shrink RAM dramatically (`MiniCPM5`: `90.1%` routed, `0.84 GiB` dense → fits **`38.8%` of experts** inside **`3.98 GiB` total RAM + KV** at `~89%` hit+pf!).
+3. **Golden Rule #3 — Unloaded CPU (`-t 4` / `-t 5`) + Zero-Lag Threading (`GGML_OPENMP=OFF --prio -1 --poll 50` or `KMP_BLOCKTIME=1`):** On dual-channel DDR4, 4–5 threads saturate memory bandwidth while leaving 30–50% of cores free for Windows/browser/IDE → **`0` UI frame drops `> 16.6 ms`** and often **faster** than 7–8 threads (plus `-nr` beats `8x8` repack by `+10.9%` on narrow `512`-row experts!).
+4. **Golden Rule #4 — Adaptive Prefetch (`Naive0.5L` / `Naive1L`) + `k2 = k_train` Normalization (`arXiv 2609.04575`):** Use `Naive0.5L` on heavy-attention models (`95–98%` prec on 80B) and `Naive1L` on fast-layer models (`99.8%` on-time on `MiniCPM5`); never run low-precision `Naive1L` under MTP on `qwen4exp`. Setting **`LLAMA_MOE_NORM_K2 = k_train`** (`8` on `Qwen4`, `16` on `MiniCPM5`) cuts top-K by 25% (`top-6` / `top-12`) with only **`+0.72%…+1.14%` PPL** (`5.3×–7.2×` smaller error than naive re-normalization!).
+5. **Windows NTFS Hard Rule — Never mix `mmap` (`CreateFileMappingA`) and `FILE_FLAG_NO_BUFFERING` on the same GGUF file:** Any live `DataSectionObject` serializes async `QD=6` Direct I/O down to `QD=1` (`-2.4×` throughput); dispatch `ReadFile()` from a 4-thread IOCP pool outside `cache_mu`/`io_mu`.
+6. **Universal SSD-MoE Latency Law:**
+   $$T_{\text{token}} \approx T_{\text{compute}}(\text{Active\_Bytes}) + T_{\text{SSD\_wait}}\big(\text{Active\_Routed\_Bytes} \times \text{MissRate}(\text{RAM\_Pool} / \text{Total\_Routed})\big)$$
 
 ---
 
