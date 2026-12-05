@@ -1,0 +1,37 @@
+# Large binary artifacts, models, toolchains, and upstream checkout
+models/
+tools/
+third_party/
+*.gguf
+*.bin
+*.pt
+*.pth
+*.safetensors
+*.npz
+*.npy
+*.tar
+*.tar.xz
+*.tar.zst
+*.zip
+*.7z
+*.msi
+*.exe
+*.dll
+*.lib
+*.obj
+*.pdb
+*.ilk
+*.exp
+
+# Python / IDE / OS noise
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.vscode/
+.idea/
+Thumbs.db
+Desktop.ini
+*.log
+*.tmp

@@ -1,0 +1,102 @@
+{
+  "params": 27201,
+  "size_kib_fp32": 106.3,
+  "seeds": {
+    "42": {
+      "ram_20pct_208slots": {
+        "flashmoe_evict_only_QD4": {
+          "mean_stall_ms": 62.1,
+          "ood_stall_ms": 69.52,
+          "sim_tok_s": 10.38,
+          "demand_miss_rate": 0.4414,
+          "ssd_mib_per_tok": 197.8
+        },
+        "flashmoe_plus_naive1l_dp_QD4": {
+          "mean_stall_ms": 45.34,
+          "ood_stall_ms": 49.79,
+          "sim_tok_s": 12.41,
+          "demand_miss_rate": 0.2234,
+          "ssd_mib_per_tok": 244.6
+        },
+        "flashmoe_plus_naive1l_dp_q2_75_QD4": {
+          "mean_stall_ms": 33.1,
+          "ood_stall_ms": 36.33,
+          "sim_tok_s": 14.55,
+          "demand_miss_rate": 0.2496,
+          "ssd_mib_per_tok": 205.5
+        }
+      },
+      "ram_25pct_256slots": {
+        "flashmoe_evict_only_QD4": {
+          "mean_stall_ms": 53.92,
+          "ood_stall_ms": 61.55,
+          "sim_tok_s": 11.36,
+          "demand_miss_rate": 0.3833,
+          "ssd_mib_per_tok": 171.7
+        },
+        "flashmoe_plus_naive1l_dp_QD4": {
+          "mean_stall_ms": 38.8,
+          "ood_stall_ms": 43.48,
+          "sim_tok_s": 13.53,
+          "demand_miss_rate": 0.1854,
+          "ssd_mib_per_tok": 219.6
+        },
+        "flashmoe_plus_naive1l_dp_q2_75_QD4": {
+          "mean_stall_ms": 29.08,
+          "ood_stall_ms": 32.34,
+          "sim_tok_s": 15.45,
+          "demand_miss_rate": 0.2118,
+          "ssd_mib_per_tok": 188.4
+        }
+      }
+    },
+    "1337": {
+      "ram_20pct_208slots": {
+        "flashmoe_evict_only_QD4": {
+          "mean_stall_ms": 61.96,
+          "ood_stall_ms": 69.34,
+          "sim_tok_s": 10.39,
+          "demand_miss_rate": 0.4405,
+          "ssd_mib_per_tok": 197.3
+        },
+        "flashmoe_plus_naive1l_dp_QD4": {
+          "mean_stall_ms": 45.27,
+          "ood_stall_ms": 49.72,
+          "sim_tok_s": 12.42,
+          "demand_miss_rate": 0.2229,
+          "ssd_mib_per_tok": 244.3
+        },
+        "flashmoe_plus_naive1l_dp_q2_75_QD4": {
+          "mean_stall_ms": 33.04,
+          "ood_stall_ms": 36.24,
+          "sim_tok_s": 14.56,
+          "demand_miss_rate": 0.249,
+          "ssd_mib_per_tok": 205.3
+        }
+      },
+      "ram_25pct_256slots": {
+        "flashmoe_evict_only_QD4": {
+          "mean_stall_ms": 53.82,
+          "ood_stall_ms": 61.45,
+          "sim_tok_s": 11.37,
+          "demand_miss_rate": 0.3826,
+          "ssd_mib_per_tok": 171.4
+        },
+        "flashmoe_plus_naive1l_dp_QD4": {
+          "mean_stall_ms": 38.67,
+          "ood_stall_ms": 43.29,
+          "sim_tok_s": 13.55,
+          "demand_miss_rate": 0.1846,
+          "ssd_mib_per_tok": 219.2
+        },
+        "flashmoe_plus_naive1l_dp_q2_75_QD4": {
+          "mean_stall_ms": 29.02,
+          "ood_stall_ms": 32.22,
+          "sim_tok_s": 15.47,
+          "demand_miss_rate": 0.2111,
+          "ssd_mib_per_tok": 188.3
+        }
+      }
+    }
+  }
+}

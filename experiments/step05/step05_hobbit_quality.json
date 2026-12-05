@@ -1,0 +1,73 @@
+{
+  "quant_method": "group-64/32 asymmetric uniform fake-quant (conservative bound vs GGUF Q2_K/IQ2_XXS)",
+  "n_eval_docs": 14,
+  "baseline_fp16": {
+    "nll_all": 1.6351262203284673,
+    "ppl_all": 5.130105479762287,
+    "ppl_id": 4.119694538184606,
+    "ppl_ood": 19.129074942895436
+  },
+  "hobbit_mixed": {
+    "all_100pct_q4": {
+      "nll_all": 1.652164712548256,
+      "ppl_all": 5.21826365046087,
+      "ppl_id": 4.185134897492701,
+      "ppl_ood": 19.607641562311866,
+      "delta_vs_fp16_pct": 1.7184475260081435,
+      "delta_ood_vs_fp16_pct": 2.5017760704323564,
+      "delta_vs_q4_pct": 0.0,
+      "delta_ood_vs_q4_pct": 0.0
+    },
+    "hot25_q4_cold75_q3": {
+      "nll_all": 1.6809204242059164,
+      "ppl_all": 5.37049683221125,
+      "ppl_id": 4.320688398472339,
+      "ppl_ood": 19.805397926308444,
+      "delta_vs_fp16_pct": 4.685894927448979,
+      "delta_ood_vs_fp16_pct": 3.5355760037115433,
+      "delta_vs_q4_pct": 2.917314876126178,
+      "delta_ood_vs_q4_pct": 1.0085678247846446
+    },
+    "hot50_q4_cold50_q2": {
+      "nll_all": 1.7492957349334444,
+      "ppl_all": 5.75055133714478,
+      "ppl_id": 4.609759284075162,
+      "ppl_ood": 21.671896020038027,
+      "delta_vs_fp16_pct": 12.094212484130884,
+      "delta_ood_vs_fp16_pct": 13.292964164411924,
+      "delta_vs_q4_pct": 10.20047514534646,
+      "delta_ood_vs_q4_pct": 10.52780596363968
+    },
+    "hot25_q4_cold75_q2": {
+      "nll_all": 1.8444129015718187,
+      "ppl_all": 6.3243856633475115,
+      "ppl_id": 5.091609198262647,
+      "ppl_ood": 23.227263360732504,
+      "delta_vs_fp16_pct": 23.27983680445813,
+      "delta_ood_vs_fp16_pct": 21.42387141077693,
+      "delta_vs_q4_pct": 21.197127760858727,
+      "delta_ood_vs_q4_pct": 18.460260949373772
+    },
+    "hot25_q4_cold75_q2_g32": {
+      "nll_all": 1.7741434701851435,
+      "ppl_all": 5.895229533342844,
+      "ppl_id": 4.731200651449815,
+      "ppl_ood": 22.063623225001102,
+      "delta_vs_fp16_pct": 14.914392240059954,
+      "delta_ood_vs_fp16_pct": 15.340774662998335,
+      "delta_vs_q4_pct": 12.973010338835314,
+      "delta_ood_vs_q4_pct": 12.52563524727989
+    },
+    "all_100pct_q2": {
+      "nll_all": 2.2623153690780913,
+      "ppl_all": 9.605303262084373,
+      "ppl_id": 7.945776666830509,
+      "ppl_ood": 29.975017350537126,
+      "delta_vs_fp16_pct": 87.23403056674485,
+      "delta_ood_vs_fp16_pct": 56.698729238184555,
+      "delta_vs_q4_pct": 84.07086926771215,
+      "delta_ood_vs_q4_pct": 52.87416008334498
+    }
+  },
+  "elapsed_sec": 639.6
+}
