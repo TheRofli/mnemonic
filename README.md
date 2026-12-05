@@ -2,11 +2,11 @@
 
 > **Run 24B–80B+ sparse Mixture-of-Experts (MoE) LLMs on a regular Windows CPU PC with 16 GB RAM and a consumer NVMe SSD — leaving RAM free for your browser and IDE, without touching a GPU, and with 100% bit-exact output.**
 
-[![Engine](https://img.shields.io/badge/engine-ggml--moe--ssd%20v5-blue)]()
-[![Exactness](https://img.shields.io/badge/bit--exactness-47%2F47%20SHA--256%20PASS-brightgreen)]()
+[![Engine](https://img.shields.io/badge/engine-ggml--moe--ssd%20v5.1-blue)]()
+[![Exactness](https://img.shields.io/badge/bit--exactness-63%2F63%20SHA--256%20PASS-brightgreen)]()
 [![Compiler](https://img.shields.io/badge/compiler-LLVM%2023.1.7%20clang--cl-0078D6)]()
 [![Base](https://img.shields.io/badge/upstream-llama.cpp%20b12499%20%2B%20Qwen4-orange)]()
-[![Focus](https://img.shields.io/badge/focus-Pure%20CPU%20%2B%2016GB%20RAM%20%2B%20NVMe-purple)]()
+[![Focus](https://img.shields.io/badge/focus-Pure%20CPU%20%2B%208GB%20WS%20%2B%20Zero%20UI%20Lag-purple)]()
 
 ---
 
@@ -58,17 +58,18 @@ Measured on `AMD Ryzen 7 5800XT` (plus `-t 5` thread-capped **Ryzen 5 5600** sim
 | Stock `llama.cpp -lm mmap -nr` (`-t 5`) | `-t 5` | `3.80` (`TTFT ~25.3 s`) | `7.58 GiB` | `0.61 GB/s` (cliff) | `Standby 3.10 GiB` |
 | **`mnemo v5 --moe-ssd-mb auto` + `DSpark-Q4`** | **`-t 5`** | **`5.40` (`1.42×`, `TTFT ~8.0 s`)** | **`3.72 GiB`** | **`2.47 GB/s` (`4.0×`)** | **`3.16×` TTFT, `2.0×` less RAM, `3.3×` less Standby** |
 
-#### `unsloth/Qwen4-35B-A3B-UD-Q4_K_M` (`32.77 GiB` = `22.04 GiB` MoE + `10.73 GiB` 20B PLE Engram) + `MTP-Q4_0` (`1.00 GiB`)
+#### `unsloth/Qwen4-35B-A3B-UD-Q4_K_M` (`32.77 GiB` = `22.04 GiB` MoE + `10.73 GiB` 20B PLE Engram) + `FR-Spec 65k MTP` (`820 MiB`) — **`mnemo v5.1` Strict `≤ 8.0 GiB` WS & Zero UI Lag**
 
-| Configuration (`n=256`, Pure CPU `-ngl 0`) | Threads | Prose / Code `tok/s` | Peak RAM WS | `decode_SSD` / `wait` | Notes |
-|---|---:|---:|---:|---:|---|
-| Full-RAM `-lm dio` + `MTP-Q4_0 (n=3, p=0.5)` | `-t 7` / **`-t 5`** | **`9.70` / `9.50`** (`-t 5`: **`8.80` / `9.50`**) | `23.85 GiB` | `0` | Reference ceiling (`NO-SPEC`: `8.60 / 8.10`) |
-| **`mnemo v5 8000 MiB` (`41%`) + `MTP-Q4_0`** | `-t 7` | **`8.00` / `8.70`** | `13.29 GiB` | `53.0 MiB/t` / `10.7–12.2 ms` | **Faster wall-clock (`41.4 s`) than Full-RAM (`50.1 s`)!** |
-| **`mnemo v5 6000 MiB` (`31%`) + `MTP-Q4_0`** | `-t 7` / **`-t 5`** | **`7.4–7.8` / `7.3–8.0`** (`-t 5`: **`7.6` / `7.1`**) | `11.37 GiB` | `67.7–74.2 MiB/t` / `13.4–15.6 ms` | **`98.7%` of Full-RAM NO-SPEC; beats `MTP-Q8_0` (`7.2`)** |
-| Controlled Lossy Pareto: `top-6` / `top-4` (`6000 MiB`) | `-t 7` | **`8.80` (`+19%`)** / **`9.80` (`+32%`)** | `11.37 GiB` | `49.5` / `36.3 MiB/t` | `top-6` retains near-identical coherent output |
-| **Strict Busy 16 GB PC (`4.68 GiB` limiter):** | | | | | |
-| Stock `llama.cpp -lm mmap -nr` (`-t 7`) | `-t 7` | `3.30` (`TTFT ~27.7 s`) | `7.69 GiB` | `0.39 GB/s` (cliff) | `Standby 6.62 GiB` |
-| **`mnemo v5 --moe-ssd-mb auto` (`4.7%` cache)** | `-t 7` | **`4.20` (`1.27×`, `TTFT ~9.9 s`)** | **`4.06 GiB`** | **`1.44 GB/s` (`3.7×`)** | **`2.80×` TTFT, `1.9×` less RAM, `6.1×` less Standby** |
+| Configuration (`n=256`, Pure CPU `-ngl 0`, `-t 5`, `0` UI drops `>16.6 ms`) | Prose / Code / RU `tok/s` | Peak RAM WS | UI `p99` / `max` | Quality / Notes |
+|---|---:|---:|---:|---|
+| Full-RAM `-lm dio` (`NO-SPEC`, `ompBT1 -t 5`) | `9.40` / — / — | `21.92 GiB` | `5.8 / 8.4 ms` (`0`) | `+22.1%` vs old `-t 7 ACTIVE` (`7.70`, 2 UI drops) |
+| **Full-RAM + `FR-Spec 65k MTP (n=1, p=0)`** | **`11.00`** / — / — | `22.95 GiB` | **`5.6 / 10.7 ms` (`0`)** | **100% lossless (`+13.4%` vs `248k` `9.70`)** |
+| **`mnemo v5.1 3650 MiB` + `FR-Spec 65k` (`top-8`, lossless)** | **`7.80`** / **`8.10–8.30`** / **`7.70`** | **`7.95 GiB`** | **`5.5 / 7.1–8.0 ms` (`0`)** | **100% lossless (`+11.6%` RU vs `248k`, `-0.39 GiB`)** |
+| **`mnemo v5.1 3650 MiB` + `FR-Spec 65k` + `top-6 (k2=8)`** ⭐ | **`9.10`** / **`9.00`** / **`8.20`** | **`7.95 GiB`** | **`5.5 / 6.8–12.7 ms` (`0`)** | **`PPL +0.72%`, `-38%` KLD vs `std`; `95.8%` of Full-RAM!** |
+| `mnemo v5.1 3650 MiB` + `FR-Spec 65k` + `top-4 (k2=8)` | **`9.50`** / — / — | **`7.95 GiB`** | `5.6 / 9.4 ms` (`0`) | `PPL +5.61%` (`4.8×` better than `top-4 std`), `13.2 ms` wait |
+| **Strict Busy 16 GB PC (`4.68 GiB` limiter):** | | | | |
+| Stock `llama.cpp -lm mmap -nr` (`-t 7`) | `3.30` (`TTFT ~27.7 s`) | `7.69 GiB` | — | `Standby 6.62 GiB`, `0.39 GB/s` cliff |
+| **`mnemo v5 --moe-ssd-mb auto` (`4.7%` cache)** | **`4.20` (`1.27×`, `TTFT ~9.9 s`)** | **`4.06 GiB`** | — | **`2.80×` TTFT, `1.9×` less RAM, `6.1×` less Standby** |
 
 ### 2. Pure CPU (`-ngl 0`, `v4.1`) — `Qwen3-Next-80B-A3B-Instruct-Q4_K_M` (`45.09 GiB`, `96.7%` routed)
 
@@ -110,36 +111,40 @@ Measured on `AMD Ryzen 7 5800XT` (plus `-t 5` thread-capped **Ryzen 5 5600** sim
 
 ---
 
-## CLI Usage (`mnemo v5`, Clang 23.1.7)
+## CLI Usage (`mnemo v5.1`, Clang 23.1.7, Zero Windows UI Lag)
 
-```bash
-# 1. Auto-size safe RAM pool (leaves ~2.2 GiB headroom for OS / browser / IDE)
-llama-cli -m LFM2.5-24B-A2B-Q4_K_M.gguf -ngl 0 -t 5 --moe-ssd-mb auto --moe-ssd-stats -p "..."
+```powershell
+# 1. Qwen4-35B-A3B (32.77 GiB) strictly <= 8.0 GiB WS (7.95 GiB), 100% lossless, 0 UI drops (>16ms):
+$env:KMP_BLOCKTIME="1"
+llama-cli -m Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf `
+  -md mtp-Qwen4-35B-A3B-Q4_0-65k.gguf --spec-type draft-mtp --spec-draft-n-max 1 --spec-draft-p-min 0.0 `
+  -ngl 0 -t 5 -td 5 -c 4096 -ub 128 -ctk q8_0 -ctv q8_0 `
+  --moe-ssd-mb 3650 --moe-ssd-prefetch 0 --moe-ssd-stats -p "..."
 
-# 2. LFM2.5-24B-A2B + quantized DSpark-Q4_K_M (190 MiB) lossless speculative batch-decode
-llama-cli -m LFM2.5-24B-A2B-Q4_K_M.gguf -md LFM2.5-24B-A2B-DSpark-Q4_K_M.gguf \
-  --spec-type draft-dspark --spec-draft-n-max 4 --spec-draft-p-min 0.5 \
-  -ngl 0 -t 5 --moe-ssd-mb 6000 --moe-ssd-stats -p "..."
+# 2. Same in 7.95 GiB WS with KLD-verified top-6 + k2=8 norm (9.0–9.1 tok/s, PPL +0.72%):
+$env:KMP_BLOCKTIME="1"; $env:LLAMA_MOE_NORM_K2="8"
+llama-cli ... --override-kv qwen4exp.expert_used_count=int:6
 
-# 3. Qwen4-35B-A3B (32.77 GiB split + 20B Engram) + quantized MTP-Q4_0 (1.00 GiB)
-llama-cli -m Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf -md mtp-Qwen4-35B-A3B-Q4_0.gguf \
-  --spec-type draft-mtp --spec-draft-n-max 3 --spec-draft-p-min 0.5 \
+# 3. LFM2.5-24B-A2B + quantized DSpark-Q4_K_M (190 MiB) lossless speculative batch-decode:
+llama-cli -m LFM2.5-24B-A2B-Q4_K_M.gguf -md LFM2.5-24B-A2B-DSpark-Q4_K_M.gguf `
+  --spec-type draft-dspark --spec-draft-n-max 4 --spec-draft-p-min 0.5 `
   -ngl 0 -t 5 --moe-ssd-mb 6000 --moe-ssd-stats -p "..."
 ```
 
 ---
 
-## Status & Next Steps (`mnemo v5` → `v5.1`)
+## Status & Next Steps (`mnemo v5.1` → `v5.2`)
 
-Completed in **`mnemo v5`**:
-- [x] **Portable LLVM 23.1.7 (`clang-cl` + `lld-link`) AVX2/FMA/OpenMP build** (`+6–8%` over MSVC; raw `Q4_K` within `1.6%` of `8x8` repack!)
-- [x] **`batch_decode` (`1 ≤ n_tokens ≤ 8`) Direct I/O engine** + quantized **`DSpark-Q4_K_M` (`190 MiB`)** & **`MTP-Q4_0` (`1.00 GiB`)** lossless speculative decoding
-- [x] **Split-GGUF NTFS guard (`init_mappings`)** for `Qwen4-35B-A3B` (`00001` Direct I/O + `00002` lazy 20B Engram with zero `DataSectionObject` conflict)
-- [x] **Live 16 GB PC RAM limiter & `-t 5` (`Ryzen 5 5600` sim) verification** + `top-K` Pareto curve (`47/47` SHA-256 bit-exact)
+Completed in **`mnemo v5.1`**:
+- [x] **Engine concurrency & responsiveness fixes (`F1/F2/F4/F5` + `ARGSORT` batch barrier):** zero mutex-spin, `seq_cst` wakeups, auto-suppress low-precision `Naive1L` under MTP (`+12.5%`), `-DGGML_OPENMP=OFF` + `KMP_BLOCKTIME=1` (`+22.1%` vs old `-t 7 ACTIVE` and **`0` UI frames `>16.6 ms`**!)
+- [x] **`FR-Spec 65k d2t` MTP sidecar (`qwen4exp.cpp` + `build_frspec_65k_mtp.py`):** `output.weight` `272.8 → 72.0 MiB`, `8.3 ms/draft`, `72.2%` acceptance, **`11.0 tok/s` Full-RAM lossless** and **`7.7–8.3 tok/s` strictly inside `7.95 GiB` WS** (including `+11.6%` on Russian!)
+- [x] **KLD-verified `top-k2` denominator norm (`LLAMA_MOE_NORM_K2=8`, `arXiv 2609.04575`):** `top-6 (k2=8)` cuts PPL delta `7.2×` (`+5.16% → +0.72%`) and reaches **`9.0–9.1 tok/s` in `7.95 GiB` WS** (`95.8%` of Full-RAM)
+- [x] **63/63 SHA-256 bit-exactness verified** across 4 MoE architectures + `100.000%` prefill KLD identity
 
-Next (`v5.1` — see **[NEXT-STEPS.md](NEXT-STEPS.md)**):
-- [ ] Enable `Naive1L` prefetch during `batch_decode` (`2 ≤ n_tokens ≤ 8`, `n_experts ≤ 128`) to cut `LFM2.5` SSD wait further (`14 → ~16+ tok/s`)
-- [ ] Evaluate official sub-4-bit quants (`LFM2.5-24B-A2B-QAD-Q2_K_L` `8.88 GiB` & `Qwen4-35B-A3B-UD-IQ3_XXS` `16.03 GiB`) for `15–20+ tok/s` inside 6–8 GiB RAM
+Next (`v5.2` — see **[NEXT-STEPS.md](NEXT-STEPS.md)**):
+- [ ] Evaluate new 2026 candidate architectures: **`Ternary-Bonsai-2.5-27B`** and **`MiniCPM5-15B-A2.5B`**
+- [ ] Optional Stage 3 (`E5`): sensitivity-guided surgical requantizing of `Qwen4` dense `Q8_0` (`attn_qkv_gate` `765 MiB → Q4_K`/`Q4_0`) with real KLD gating
+- [ ] Enable `Naive1L` prefetch during `batch_decode` (`2 ≤ n_tokens ≤ 8`, `n_experts ≤ 128`) for `LFM2.5`
 - [ ] Physical `Ryzen 5 5600 + 16 GB RAM` hardware validation
 
 ---
@@ -163,5 +168,6 @@ mnemonic/
     ├── step08_stage4_cpp/             # Core C++ engine: ggml-moe-ssd.{h,cpp} (v5) + llama.cpp b12499 patch
     ├── step09_qwen3_80b/              # Phase C: Live 80B-A3B Pure CPU benchmarks
     ├── step10_gpu_hybrid/             # Step 10: Live small-GPU (1.8–2.5 GiB) + RAM + SSD hybrid
-    └── step11_mnemo_v5/               # Step 11: Live Clang 23.1.7 + LFM2.5/Qwen4 + DSpark/MTP + 16 GB caps
+    ├── step11_mnemo_v5/               # Step 11: Live Clang 23.1.7 + LFM2.5/Qwen4 + DSpark/MTP + 16 GB caps
+    └── step12_qwen4_opt/              # Step 12 (v5.1): Qwen4 <= 8 GiB zero-lag, FR-Spec 65k, k2=8 KLD
 ```

@@ -696,9 +696,10 @@ struct Engine {
                 if (req->is_prefill_ring) {
                     PrefillRingSlot * rs = req->ring_slot;
                     rs->ready.store(true, std::memory_order_release);
-                    rs->inflight.fetch_sub(1, std::memory_order_release);
+                    rs->inflight.fetch_sub(1, std::memory_order_acq_rel);
                     delete req;
-                    if (waiters.load(std::memory_order_relaxed) > 0) {
+                    std::atomic_thread_fence(std::memory_order_seq_cst);
+                    if (waiters.load(std::memory_order_seq_cst) > 0) {
                         std::lock_guard<std::mutex> wlk(wait_mu);
                         ready_cv.notify_all();
                     }
@@ -722,7 +723,8 @@ struct Engine {
                     slot->slice_ready[sidx].store(true, std::memory_order_release);
                     slot->inflight_slices.fetch_sub(1, std::memory_order_acq_rel);
 
-                    if (waiters.load(std::memory_order_relaxed) > 0) {
+                    std::atomic_thread_fence(std::memory_order_seq_cst);
+                    if (waiters.load(std::memory_order_seq_cst) > 0) {
                         std::lock_guard<std::mutex> wlk(wait_mu);
                         ready_cv.notify_all();
                     }
@@ -789,9 +791,9 @@ struct Engine {
         }
         const bool     track = (ith == 0);
         const uint64_t t0    = track ? now_ns() : 0;
-        waiters.fetch_add(1, std::memory_order_acq_rel);
+        waiters.fetch_add(1, std::memory_order_seq_cst);
 
-        for (int sp = 0; sp < 500; ++sp) {
+        for (int sp = 0; sp < 64; ++sp) {
             if (slot->slice_ready[slice_idx].load(std::memory_order_acquire)) {
                 goto done;
             }
@@ -799,9 +801,11 @@ struct Engine {
         }
         {
             std::unique_lock<std::mutex> lk(wait_mu);
-            ready_cv.wait(lk, [&] {
-                return slot->slice_ready[slice_idx].load(std::memory_order_acquire);
-            });
+            while (!slot->slice_ready[slice_idx].load(std::memory_order_acquire)) {
+                ready_cv.wait_for(lk, std::chrono::milliseconds(1), [&] {
+                    return slot->slice_ready[slice_idx].load(std::memory_order_acquire);
+                });
+            }
         }
     done:
         waiters.fetch_sub(1, std::memory_order_acq_rel);
@@ -817,15 +821,19 @@ struct Engine {
 
     void wait_until_ring_ready(PrefillRingSlot * rs) {
         if (rs->ready.load(std::memory_order_acquire)) return;
-        waiters.fetch_add(1, std::memory_order_acq_rel);
+        waiters.fetch_add(1, std::memory_order_seq_cst);
         const uint64_t t0 = now_ns();
-        for (int sp = 0; sp < 500; ++sp) {
+        for (int sp = 0; sp < 64; ++sp) {
             if (rs->ready.load(std::memory_order_acquire)) goto done;
             _mm_pause();
         }
         {
             std::unique_lock<std::mutex> lk(wait_mu);
-            ready_cv.wait(lk, [&] { return rs->ready.load(std::memory_order_acquire); });
+            while (!rs->ready.load(std::memory_order_acquire)) {
+                ready_cv.wait_for(lk, std::chrono::milliseconds(1), [&] {
+                    return rs->ready.load(std::memory_order_acquire);
+                });
+            }
         }
     done:
         stat_wait_ns_prefill.fetch_add(now_ns() - t0, std::memory_order_relaxed);
@@ -965,7 +973,8 @@ struct Engine {
         }
     }
 
-    void drain_all_io() {
+    void drain_all_io(int max_wait_ms = 500) {
+        const uint64_t t0 = now_ns();
         while (true) {
             bool busy = false;
             {
@@ -976,6 +985,13 @@ struct Engine {
                 if (prefill_ring[r].inflight.load(std::memory_order_acquire) > 0) busy = true;
             }
             if (!busy) break;
+            if ((int) ((now_ns() - t0) / 1000000ULL) >= max_wait_ms) {
+                // F5 safety guard: avoid infinite loop in DLL_PROCESS_DETACH if ExitProcess killed workers!
+                for (HANDLE h : file_handles) {
+                    if (h && h != INVALID_HANDLE_VALUE) CancelIoEx(h, nullptr);
+                }
+                break;
+            }
             Sleep(1);
         }
     }
@@ -1614,11 +1630,24 @@ void ggml_moe_ssd_finish_op(const struct ggml_tensor * src0, int64_t n_tokens) {
     if (g_eng.op_is_decode) {
         const uint64_t fin_t0 = now_ns();
         if (!L.pending_promotions.empty()) {
+            // F1 fix: wait for staging slice completions OUTSIDE cache_mu using ready_cv (zero mutex-spin!)
+            for (auto & prom : L.pending_promotions) {
+                Slot * stg = prom.second;
+                if (stg->inflight_slices.load(std::memory_order_acquire) > 0) {
+                    g_eng.waiters.fetch_add(1, std::memory_order_seq_cst);
+                    {
+                        std::unique_lock<std::mutex> wlk(g_eng.wait_mu);
+                        while (stg->inflight_slices.load(std::memory_order_acquire) > 0) {
+                            g_eng.ready_cv.wait_for(wlk, std::chrono::milliseconds(1), [stg] {
+                                return stg->inflight_slices.load(std::memory_order_acquire) == 0;
+                            });
+                        }
+                    }
+                    g_eng.waiters.fetch_sub(1, std::memory_order_acq_rel);
+                }
+            }
             std::lock_guard<std::mutex> clk(g_eng.cache_mu);
             for (auto & [e, stg] : L.pending_promotions) {
-                while (stg->inflight_slices.load(std::memory_order_acquire) > 0) {
-                    _mm_pause();
-                }
                 if (L.expert_to_slot[e] < 0) {
                     Slot * victim = g_eng.pick_victim_locked(L);
                     if (victim) {
@@ -1665,12 +1694,23 @@ void ggml_moe_ssd_finish_op(const struct ggml_tensor * src0, int64_t n_tokens) {
         L.batch_decode_active = false;
         g_eng.stat_t_fin_ns.fetch_add(now_ns() - fin_t0, std::memory_order_relaxed);
     } else {
+        // F1 fix: wait for prefill ring & warm-load completions via ready_cv instead of tight io_mu spin!
         for (int r = 0; r < N_PREFILL_RING; ++r) {
-            while (g_eng.prefill_ring[r].inflight.load(std::memory_order_acquire) > 0) {
-                _mm_pause();
+            if (g_eng.prefill_ring[r].inflight.load(std::memory_order_acquire) > 0) {
+                g_eng.waiters.fetch_add(1, std::memory_order_seq_cst);
+                {
+                    std::unique_lock<std::mutex> wlk(g_eng.wait_mu);
+                    while (g_eng.prefill_ring[r].inflight.load(std::memory_order_acquire) > 0) {
+                        g_eng.ready_cv.wait_for(wlk, std::chrono::milliseconds(1), [&] {
+                            return g_eng.prefill_ring[r].inflight.load(std::memory_order_acquire) == 0;
+                        });
+                    }
+                }
+                g_eng.waiters.fetch_sub(1, std::memory_order_acq_rel);
             }
         }
         // Drain any remaining warmed-slot reads for this prefill pass
+        g_eng.waiters.fetch_add(1, std::memory_order_seq_cst);
         while (true) {
             bool busy = false;
             {
@@ -1678,8 +1718,10 @@ void ggml_moe_ssd_finish_op(const struct ggml_tensor * src0, int64_t n_tokens) {
                 busy = (g_eng.inflight_demand_slices > 0 || !g_eng.demand_q.empty());
             }
             if (!busy) break;
-            _mm_pause();
+            std::unique_lock<std::mutex> wlk(g_eng.wait_mu);
+            g_eng.ready_cv.wait_for(wlk, std::chrono::milliseconds(1));
         }
+        g_eng.waiters.fetch_sub(1, std::memory_order_acq_rel);
     }
 }
 
@@ -1750,6 +1792,12 @@ void ggml_moe_ssd_maybe_prefetch_rms_norm_mul(const struct ggml_tensor * rms_nod
 void ggml_moe_ssd_maybe_prefetch_next_layer(const struct ggml_tensor * src0, const struct ggml_tensor * src1, int64_t n_tokens) {
     if (!g_eng.finalized || !g_eng.prefetch_enable || !g_eng.use_1l_prefetch) return;
     if (n_tokens != 1 || !src0 || !src1 || src1->type != GGML_TYPE_F32 || !src1->data) return;
+    // F4 fix: on 256-expert HC models (qwen4exp, no attn_norm), low-precision (~32%) Naive1L hurts MTP by +12.5%;
+    // automatically suppress Naive1L once speculative batch_decode is active!
+    if (g_eng.attn_norm_to_layer.empty() &&
+        g_eng.stat_batch_decode_steps.load(std::memory_order_relaxed) > (uint64_t) (4 * std::max<size_t>(1, g_eng.layers.size()))) {
+        return;
+    }
     auto it = g_eng.tensor_map.find(src0);
     if (it == g_eng.tensor_map.end()) return;
     const TensorMeta & tm = it->second;

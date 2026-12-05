@@ -1,0 +1,406 @@
+=== REPORT.md ===
+# Полный отчёт: Шаг 0, локальный NVMe-бенчмарк и Шаг 0.5 (`OLMoE-1B-7B`, `Samsung 970 EVO Plus`, `Ryzen 7 5800XT`)
+
+Дата: **4 декабря 2026**  
+Модель тестовых трасс и качества: `allenai/OLMoE-1B-7B-0924` (16 слоёв, 64 эксперта/слой, `top-8`, Apache-2.0, `trust_remote_code=False`, ~`3.50 MiB` на эксперта в Q4, ~`1.75 MiB` в Q2).  
+Общий расход Colab на все прогоны (Шаг 0 + Шаг 0.5 + качество): **~3.5 ед. Colab** (баланс `976.49 → 972.99`).
+
+---
+
+## 1. Предыстория и эволюция вопроса
+
+1. **Исходная идея:** сделать аналог **AMD MEXT Predictive Memory** для разреженных MoE-моделей — маленькую обученную нейросеть, которая предсказывает нужных экспертов наперёд и подтягивает их с NVMe SSD в RAM (при бюджете 20–25% экспертов в RAM, 75–80% на SSD), в первую очередь для **CPU-only Windows-ПК с малым объёмом RAM**.
+2. **Шаг 0 (`experiments/step0/`):** проверили обученные предсказатели `P1` (1.81M пар., после L0), `P2` (3.94M пар., до L0), `MTP` (`t+1, t+2`) и `P3_evict` на реальных авторегрессивных трассах `OLMoE-1B-7B` (2 сида `42`/`1337`, строгий SHA256 split: 120 train / 12 dev / 32 test, включая 8 документов полностью невидимого OOD-домена `gbharti/finance-alpaca`).
+   - **Ключевой итог Шага 0:** обученные MLP получили recall `68.7%/67.8%` ID (`62.7%/61.3%` OOD) и **проиграли бесплатному роутеру следующего слоя (`Naive1L`, 0 обучения): `76.5%` ID / `77.4%` OOD**. MTP на `t+1`/`t+2` просел до `51.2%`/`39.7%` ID (`40.8%`/`28.5%` OOD) и ухудшил скорость.
+   - Аудит `eval-engineer` и `Claude Science` (`literature/CLAUDE-SCIENCE-LIT-REVIEW-2026-12-04.md`) подтвердил совпадение с литературой 2024–2026 гг. (FlashMoE, HOBBIT, KEEP, MatMoE, MoE-CORE, arXiv 2611.15842, arXiv 2608.12103) и указал на 3 бага симулятора Шага 0 (заниженный индекс `Naive1L`, сломанная калибровка `pos_weight=7.0`, невалидный флаг `use_staging_buffer=False`) и на 4 рычага, которые действительно уменьшают байты с диска.
+3. **Трек B (локальный ПК) + Шаг 0.5 (Colab + локальный симулятор):** исправили все баги симулятора, измерили реальный `Direct I/O` NVMe и CPU DRAM BW на железе автора, проверили DP-распределение слоёв, глобальный пул, 106 КБ нейровытеснитель FlashMoE (2 сида), батч-амортизацию и реальный ΔPPL `OLMoE-1B-7B` для `KEEP`, `AdapSkip` и `HOBBIT Q4/Q3/Q2`.
+
+---
+
+## 2. Реальные замеры железа (Трек B — `experiments/step05/local_hw_bench.json`)
+
+### Стенд и методика (по протоколу `ssd-inference-benchmark`)
+- **Диск:** `D:` `Samsung SSD 970 EVO Plus 1TB` (PhysicalDisk 1).
+- **Режим кэша:** `direct` (`Win32 CreateFileW` с `FILE_FLAG_NO_BUFFERING | FILE_FLAG_RANDOM_ACCESS`, буфер выровнен на 4096 байт).
+- **Тестовый файл:** существующий `D:\Research\mneme\models\LFM3-1.7B\model.safetensors` (`3297.5 MiB`), **read-only, 0 байт записи**.
+- **Подтверждение обхода кэша ОС:** счётчик Windows `PhysicalDisk D: Disk Read Bytes` зафиксировал `6.917 GiB` физического чтения с NVMe за прогон.
+- **Протокол:** 3 перемешанных повтора × 96 случайных чтений на каждую пару `(block_size, QD)`.
+- **CPU:** `Ryzen 7 5800XT` (`AMD64 Family 25 Model 33 Stepping 2`), 8 потоков, GPU отключён (`torch 2.6.0`). *Оговорка: это домашний ПК автора (80 ГБ RAM), а не целевой бюджетный ПК `Ryzen 5 5600 + 16 ГБ RAM`.*
+
+### Измеренные скорости NVMe `Samsung 970 EVO Plus (D:)`
+
+| Блок (модель / квант) | QD1: эфф. мс / GB/s / p99 | **QD2: эфф. мс / GB/s / p50 op** | QD4: эфф. мс / GB/s / p50 op | QD8: эфф. мс / GB/s / p50 op |
+|---|---:|---:|---:|---:|
+| `3.50 MiB` (OLMoE Q4) | `1.399 мс` / `2.62` / `1.60` | **`1.097 мс` / `3.35` / `2.17 мс`** | `1.099 мс` / `3.34` / `4.34 мс` | `1.101 мс` / `3.33` / `8.69 мс` |
+| `1.75 MiB` (OLMoE Q2 / Qwen3.6 Q4) | `0.783 мс` / `2.34` / `0.96` | **`0.557 мс` / `3.30` / `1.09 мс`** | `0.551 мс` / `3.33` / `2.17 мс` | `0.554 мс` / `3.31` / `4.33 мс` |
+| `0.90 MiB` (Qwen3.6 Q2) | `0.511 мс` / `1.84` / `0.67` | `0.301 мс` / `3.13` / `0.57 мс` | **`0.286 мс` / `3.29` / `1.11 мс`** | `0.288 мс` / `3.27` / `2.21 мс` |
+
+**Вывод по NVMe:**
+- Очередь `QD2–QD4` даёт **+27.5% на `3.50 MiB`**, **+42.1% на `1.75 MiB`** и **+78.7% на `0.90 MiB`** относительно `QD1`, упираясь в линейный потолок `~3.35 GB/s` (PCIe 3.0 x4).
+- **Оптимум для движка — `QD2` (для 1.75–3.50 MiB):** та же полоса `3.30–3.35 GB/s`, что у QD4/QD8, но время завершения одной операции (`single_op_p50`) в 2–4 раза ниже (`2.17 мс` против `4.34 / 8.69 мс`), т.е. невытесняемый фоновый префетч вдвое слабее задерживает срочный промах.
+
+### Измеренный CPU floor (`Ryzen 7 5800XT`, 8 потоков)
+- Синтетический `torch.mv` DRAM BW: **`25.35 GB/s`** (однопоточный NumPy read: `4.39 GB/s`).
+- Нижняя оценка RAM-BW без деквантизации: `OLMoE-1B-7B` Q4 — `29.75 мс/ток` (`1.86 мс/слой`); `Qwen3.6-35B-A3B` Q4 — `68.64 мс/ток` (`1.72 мс/слой`).
+- Оценка с учётом AVX2-деквантизации (использована в симуляторе): `OLMoE` **`2.25 мс/слой` (`36.0 мс/ток`)**, `Qwen3.6` **`~2.10 мс/слой` (`~84 мс/ток`)**.
+
+---
+
+## 3. Результаты исправленного симулятора Шага 0.5 (`OLMoE-1B-7B`)
+
+Исправления в `experiments/step05/step05_sim.py` (4/4 юнит-теста `test_step05_sim.py` PASS; 108/108 проверок учёта `hit + miss + ontime + late == 1.0`, `0 ≤ pf_precision ≤ 1.0` PASS):
+- Исправлен индекс `Naive1L` (выпуск в `(t, l-2)`, для `l=1` в `(t, -1)`).
+- Очередь префетча переведена с FIFO на priority min-heap `(target_step, -priority)`.
+- Точные бюджеты слотов `208` (20.3%) и `256` (25.0%) вместо округления `//16`.
+- Калибровка NVMe по реальной прямой `local_hw_bench.json`: `QD1` (`2.8409 MiB/ms + 0.167 ms seek`), `QD4` (`3.1934 MiB/ms + 0.003 ms seek`), CPU `2.25 ms/layer` (`36.0 ms/tok`).
+
+### 3.1. Главная таблица (32 test-документа, 64 warm-up токена вне зачёта, 8 OOD Finance)
+
+| Конфигурация | 20% RAM (208): stall / OOD / p95 / tok/s | 25% RAM (256): stall / OOD / p95 / tok/s | SSD MiB/ток (20% / 25%) | Примечание |
+|---|---:|---:|---:|---|
+| `lfu_uniform_QD1` | `79.44` / `88.54` / `119.89 мс` (`8.84`) | `69.10` / `78.51` / `109.02 мс` (`9.76`) | `198.8` / `172.9` | База QD1 |
+| `lru_uniform_QD4` | `67.21` / `73.17` / `103.78 мс` (`9.85`) | `58.84` / `65.60` / `96.09 мс` (`10.76`) | `214.0` / `187.4` | Хуже LFU |
+| `lru_global_QD4` | `73.42` / `80.27` / `112.47 мс` (`9.34`) | `63.36` / `70.31` / `103.31 мс` (`10.28`) | `233.8` / `201.8` | Global хуже! |
+| `lfu_global_QD4` | `70.88` / `80.93` / `102.58 мс` (`9.59`) | `62.06` / `71.78` / `95.41 мс` (`10.48`) | `225.7` / `197.7` | Global хуже! |
+| `lfu_uniform_QD4` | `62.41` / `69.55` / `94.18 мс` (`10.34`) | `54.28` / `61.67` / `85.64 мс` (`11.30`) | `198.8` / `172.9` | -21.4% от QD4 |
+| `lfu_dp_nonuniform_QD4` | `62.22` / `69.23` / `93.99 мс` (`10.36`) | `54.17` / `61.55` / `85.52 мс` (`11.32`) | `198.2` / `172.5` | DP = -0.2% |
+| `flashmoe_evict_106KB` (s=42 / 1337) | `62.10` / `61.96 мс` (OOD `69.52`/`69.34`) | `53.92` / `53.82 мс` (OOD `61.55`/`61.45`) | `197.6` / `171.6` | MLP ≈ LFU |
+| **`fixed_naive1l_uni_QD4` (lossless)** | **`45.43` / `49.75` / `69.14 мс` (`12.39`)** | **`38.85` / `43.44` / `62.01 мс` (`13.51`)** | `245.0` / `220.5` | **-42.8% к QD1, 0 обуч.** |
+| `fixed_naive1l_dp_QD4` | `45.43*` / `49.75` (`12.39`) | `38.78` / `43.28` / `62.08 мс` (`13.52`) | `245.0` / `220.0` | *см. оговорку 2 |
+| `fixed_naive2l_uni_QD4` | `48.96` / `53.25` / `72.91 мс` (`11.88`) | `42.08` / `46.79` / `65.50 мс` (`12.95`) | `259.3` / `234.5` | Хуже `Naive1L` |
+| `flashmoe + naive1l_dp` (s=42 / 1337) | `45.34` / `45.27 мс` (OOD `49.79`/`49.72`) | `38.80` / `38.67 мс` (OOD `43.48`/`43.29`) | `244.5` / `219.4` | MLP = ~0 мс |
+| `stack_n1l_dp_q3_75_QD4` (2.625 MiB) | `41.29` / `45.47` / `58.76 мс` (`13.03`) | `36.05` / `40.10` / `53.98 мс` (`13.98`) | `232.0` / `211.0` | Опция Q3 |
+| `stack_n1l_dp_q2_50_QD4` (1.75 MiB) | `34.73` / `38.41` / `51.17 мс` (`14.23`) | `30.29` / `33.89` / `46.64 мс` (`15.19`) | `210.8` / `192.6` | См. оговорку 1 |
+| `stack_n1l_dp_q2_75_QD4` (1.75 MiB) | `33.10` / `36.27` / `46.18 мс` (`14.55`) | `29.07` / `32.17` / `42.83 мс` (`15.45`) | `205.8` / `188.7` | См. оговорку 1 |
+| *`oracle_belady_uni_QD4`* | *`48.76` / `54.29 мс` (`11.97`)* | *`38.67` / `43.93 мс` (`13.59`)* | *`155.3` / `123.2`* | *Потолок вытесн.* |
+| *`oracle_belady_global_QD4`* | *`39.64` / `44.85 мс` (`13.41`)* | *`32.42` / `36.99 мс` (`14.80`)* | *`126.2` / `103.2`* | *Потолок global* |
+| *`oracle_pf1_uni_QD4`* | *`33.66` / `39.55 мс` (`14.62`)* | *`26.32` / `32.03 мс` (`16.36`)* | *`208.6` / `181.0`* | *Идеал 1-tok PF* |
+| *`oracle_belady_pf3_dp_QD4`* | *`18.40` / `22.66 мс` (`18.69`)* | *`8.08` / `11.30 мс` (`23.00`)* | *`169.1` / `132.4`* | *Абс. потолок* |
+
+### 3.2. Вспомогательные метрики трасс `OLMoE-1B-7B`
+- **Raw Top-8 Recall без обучения:** `Naive1L = 76.5% ID / 77.4% OOD`; `Naive2L = 71.5% ID / 73.0% OOD`.
+- **Precision префетча (`fixed_naive1l_uni_QD4`):** `74.3%` на 20% RAM (`79.4%` на OOD), `70.5%` на 25% RAM.
+- **Свип по размеру RAM (miss rate `LFU` / `LRU` / `Belady`):**
+  - `12.5%` (128 слотов): `0.591 / 0.591 / 0.591`
+  - `25.0%` (256 слотов): `0.386 / 0.418 / 0.275`
+  - `34.4%` (352 слота): `0.292 / 0.320 / 0.181`
+  - `50.0%` (512 слотов): `0.170 / 0.195 / 0.090`
+  - `59.4%` (608 слотов): `0.115 / 0.135 / 0.056`
+- **Батч-амортизация (уникальные эксперты на активный слот за `k` подряд идущих токенов):** `k=1: 1.000`, `k=2: 0.796 (-20.4%)`, `k=4: 0.618 (-38.2%)`, `k=8: 0.454 (-54.6%)`.
+
+---
+
+## 4. Реальные замеры качества `OLMoE-1B-7B` (Colab T4, 14 held-out документов)
+
+Файлы: `experiments/step05/step05_hobbit_quality.json` и `experiments/step05/step05_quality_keep_adapskip_summary.json`.  
+База `FP16`: **`PPL_all = 5.130`**, `PPL_ID = 4.120`, `PPL_OOD (Finance) = 19.129`.  
+Квантизация HOBBIT: асимметричный uniform fake-quant (`group_size=64` и `32`, консервативная верхняя граница потерь относительно GGUF `Q3_K`/`IQ2` с imatrix), рейтинг горячести экспертов собран строго по префиксу (токены `0..127`), оценка PPL — строго по продолжению (`128..255`).
+
+| Метод | PPL общий | Δ к FP16 | Δ к Q4 | OOD Finance PPL | Δ OOD к Q4 | Вердикт |
+|---|---:|---:|---:|---:|---:|---|
+| `all_100pct_q4` (g64) |
+
+=== ggml-moe-ssd.cpp ===
+#include "ggml-moe-ssd.h"
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <immintrin.h>
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <condition_variable>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <deque>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <unordered_map>
+#include <vector>
+
+namespace {
+
+static constexpr uint64_t ALIGN_4K        = 4096ULL;
+static constexpr int      MAX_SLICES      = 4;
+static constexpr int      N_STAGING_SLOTS = 8;
+static constexpr int      N_PREFILL_RING  = 4;
+static constexpr int      N_IO_WORKERS    = 4;
+static constexpr int      LFU_DECAY_STEPS = 32;
+
+static constexpr ULONG_PTR IOCP_KEY_STOP     = 1;
+static constexpr ULONG_PTR IOCP_KEY_KICK     = 2;
+static constexpr ULONG_PTR IOCP_KEY_PREFETCH = 3;
+static constexpr ULONG_PTR IOCP_KEY_IO_DONE  = 4;
+
+static inline uint64_t pad_4k(uint64_t x) {
+    return (x + ALIGN_4K - 1ULL) & ~(ALIGN_4K - 1ULL);
+}
+
+static inline uint64_t now_ns() {
+    using clock = std::chrono::steady_clock;
+    return (uint64_t) std::chrono::duration_cast<std::chrono::nanoseconds>(
+               clock::now().time_since_epoch())
+        .count();
+}
+
+static void pretouch_pages(void * base, size_t size_bytes) {
+    volatile uint8_t * p = (volatile uint8_t *) base;
+    for (size_t off = 0; off < size_bytes; off += ALIGN_4K) {
+        p[off] = 0;
+    }
+}
+
+struct TensorMeta {
+    int      layer_idx = -1;
+    int      role      = -1; // 0..3
+    int      slice_idx = -1; // 0..n_slices-1
+    int      file_idx  = -1;
+    uint64_t abs_off   = 0;
+    uint64_t exp_bytes = 0;
+    int      n_experts = 0;
+};
+
+struct Slot {
+    uint8_t * slice_buf[MAX_SLICES]      = {nullptr, nullptr, nullptr, nullptr};
+    uint8_t * slice_data_ptr[MAX_SLICES] = {nullptr, nullptr, nullptr, nullptr};
+    uint64_t  slice_alloc[MAX_SLICES]    = {0, 0, 0, 0};
+
+    int      owner_layer = -1;
+    int      expert_id   = -1;
+    uint64_t pin_gen     = 0;
+    bool     is_staging  = false;
+    bool     pinned      = false;
+
+    std::atomic<bool> slice_ready[MAX_SLICES];
+    std::atomic<bool> slice_repacked[MAX_SLICES];
+    std::atomic<int>  inflight_slices{0};
+
+    Slot() {
+        for (int s = 0; s < MAX_SLICES; ++s) {
+            slice_ready[s].store(false, std::memory_order_relaxed);
+            slice_repacked[s].store(false, std::memory_order_relaxed);
+        }
+    }
+    Slot(const Slot &) = delete;
+    Slot & operator=(const Slot &) = delete;
+};
+
+struct PrefillRingSlot {
+    uint8_t *         buf      = nullptr;
+    uint8_t *         data_ptr = nullptr;
+    uint64_t          alloc    = 0;
+    std::atomic<bool> ready{false};
+    std::atomic<int>  inflight{0};
+};
+
+// One individual Direct I/O slice request submitted to Win32 Overlapped + IOCP
+struct IoSliceReq {
+    OVERLAPPED        ov{};
+    int               layer_idx       = -1;
+    int               expert_id       = -1;
+    int               slice_idx       = 0;
+    uint32_t          min_valid_bytes = 0;
+    bool              is_bg           = false;
+    bool              is_prefill_ring = false;
+    Slot *            slot            = nullptr;
+    PrefillRingSlot * ring_slot       = nullptr;
+};
+
+struct QueuedSlice {
+    int    layer_idx       = -1;
+    int    expert_id       = -1;
+    int    slice_idx       = 0;
+    Slot * slot            = nullptr;
+    bool   is_bg           = false;
+    bool   is_prefill_warm = false;
+};
+
+struct LayerState {
+    int      layer_idx = -1;
+    int      n_experts = 0;
+    int      n_slices  = 0;
+    int      role_to_slice[MAX_SLICES] = {-1, -1, -1, -1};
+    uint32_t all_roles_mask            = 0;
+
+    int      slice_file_idx[MAX_SLICES]  = {-1, -1, -1, -1};
+    uint64_t slice_base_off[MAX_SLICES]  = {0, 0, 0, 0};
+    uint64_t slice_exp_bytes[MAX_SLICES] = {0, 0, 0, 0};
+    uint64_t slice_alloc[MAX_SLICES]     = {0, 0, 0, 0};
+    int      slice_type[MAX_SLICES]      = {0, 0, 0, 0};
+    int64_t  slice_ne0[MAX_SLICES]       = {0, 0, 0, 0};
+    int64_t  slice_ne1[MAX_SLICES]       = {0, 0, 0, 0};
+    uint64_t slot_stride                 = 0;
+
+    // Resident pointers for Naive0.5L (and compact INT8 host mirrors when dense layers live on GPU!)
+    const ggml_tensor *  gate_inp    = nullptr;
+    const ggml_tensor *  exp_probs_b = nullptr;
+    const ggml_tensor *  attn_norm   = nullptr;
+    const ggml_tensor *  post_norm   = nullptr;
+    std::vector<int8_t>  host_gate_inp_i8;
+    std::vector<float>   host_gate_scales;
+    std::vector<float>   host_post_norm;
+
+    // Main cache (per-layer LFU-decay)
+    int                          cap = 0;
+    std::vector<Slot *>          slots;
+    std::vector<int>             expert_to_slot; // [n_experts] -> main slot index or -1
+    std::vector<float>           lfu_freq;       // [n_experts]
+    std::vector<uint64_t>        last_use;       // [n_experts]
+    uint64_t                     token_clock          = 0;
+    uint64_t                     pin_gen              = 0;
+    bool                         prefill_warm_planned = false;
+
+    // Per-token active state across up -> gate -> down ops
+    bool                                pre_dispatched   = false;
+    bool                                batch_decode_active = false;
+    uint32_t                            active_role_mask = 0;
+    std::vector<int>                    active_experts;
+    std::vector<Slot *>                 active_slot_map; // [n_experts] -> Slot* (main or staging)
+    std::vector<std::pair<int, Slot *>> pending_promotions;
+};
+
+struct Engine {
+    bool     checked_env         = false;
+    int64_t  budget_mb           = 0;     // 0 = disabled, -1 = auto, >0 = explicit MiB
+    bool     cli_budget_set      = false;
+    bool     cli_prefetch_set    = false;
+    bool     cli_stats_set       = false;
+    bool     cli_repack_set      = false;
+    bool     prefetch_enable     = true;
+    bool     repack_enable       = false; // Clang AVX2 raw Q4_K is ~98.4% of 8x8 & avoids miss-path repack stalls; opt-in via --moe-ssd-repack 1
+    bool     use_1l_prefetch     = false; // auto-enabled on gpu_hybrid or fast-conv <=128-expert models (e.g. LFM2.5)
+    int      pf_1l_override      = -1;    // -1 = auto, 0 = force 0.5L, 1 = force 1L
+    ggml_moe_ssd_repack_fn repack_fn = nullptr;
+    int      pf_k_override       = 0;
+    int      pf_max_experts      = 2; // up to 2 predicted experts (6 slices = 3slice_QD6, prec ~94-96%, RA ~1.01-1.02x!)
+    int      max_inflight_slices = 6; // 6 slices = 3slice_QD6 (3.32 GB/s!), phase-first ordered!
+    int      max_bg_slices       = 3; // 1 predicted expert = 3 slices (3slice_QD3 = 3.26 GB/s)
+    bool     print_stats         = false;
+    bool     finalized           = false;
+    bool     atexit_reg          = false;
+    bool     gpu_hybrid          = false;
+
+    std::vector<std::string> file_paths;
+    std::vector<HANDLE>      file_handles;
+    HANDLE                   h_iocp = nullptr;
+
+    std::unordered_map<const ggml_tensor *, TensorMeta> tensor_map;
+    std::unordered_map<const ggml_tensor *, int>        attn_norm_to_layer;
+    std::vector<LayerState>                             layers;
+
+    // Slab allocations via VirtualAlloc
+    void * slab_main    = nullptr;
+    size_t slab_main_sz = 0;
+    void * slab_stg     = nullptr;
+    size_t slab_stg_sz  = 0;
+    void * slab_pf_ring = nullptr;
+    size_t slab_pf_sz   = 0;
+
+    std::vector<std::unique_ptr<Slot>> all_slots;
+    Slot *                             staging_slots[N_STAGING_SLOTS] = {};
+    PrefillRingSlot                    prefill_ring[N_PREFILL_RING];
+
+    // Strict lock order: cache_mu -> io_mu -> wait_mu
+    std::mutex              cache_mu;
+    std::mutex              io_mu;
+    std::deque<QueuedSlice> demand_q;
+    std::deque<QueuedSlice> bg_q;
+    int                     inflight_demand_slices = 0;
+    int                     inflight_bg_slices     = 0;
+
+    std::mutex              wait_mu;
+    std::condition_variable ready_cv;
+    std::atomic<int>        waiters{0};
+
+    std::vector<std::thread> workers;
+    std::atomic<bool>        worker_running{false};
+
+    // Naive0.5L prefetch mailbox
+    std::mutex            pf_mail_mu;
+    int                   pf_mail_layer   = -1;
+    bool                  pf_mail_raw_rms = false;
+    float                 pf_mail_eps     = 1e-6f;
+    std::vector<float>    pf_mail_h;
+    std::atomic<uint64_t> pf_mail_gen{0};
+    uint64_t              pf_mail_seen   = 0;
+    int                   pf_k_effective = 3;
+
+    // Active mul_mat_id op plan (written by ith==0 before barrier, read-only after!)
+    std::vector<int>     op_order;
+    std::vector<uint8_t> op_is_ring_miss;
+    int                  op_n_active      = 0;
+    int                  op_first_miss_oi = 0;
+    int                  op_n_misses      = 0;
+    int                  op_layer_idx     = -1;
+    int                  op_slice_idx     = -1;
+    bool                 op_is_decode     = false;
+    bool                 op_needs_finish  = false;
+    const char *         op_prefill_ptr   = nullptr;
+    std::vector<Slot *>  op_slot_for_expert;
+
+    // Telemetry
+    std::atomic<uint64_t> stat_decode_layers{0};
+    std::atomic<uint64_t> stat_decode_lookups{0};
+    std::atomic<uint64_t> stat_decode_hits{0};
+    std::atomic<uint64_t> stat_decode_misses{0};
+    std::atomic<uint64_t> stat_pf_issued{0};
+    std::atomic<uint64_t> stat_pf_hits{0};
+    std::atomic<uint64_t> stat_pf_ontime{0};
+    std::atomic<uint64_t> stat_pf_late{0};
+    std::atomic<uint64_t> stat_bytes_demand{0};
+    std::atomic<uint64_t> stat_bytes_pf{0};
+    std::atomic<uint64_t> stat_bytes_prefill{0};
+    std::atomic<uint64_t> stat_wait_ns_decode{0};
+    std::atomic<uint64_t> stat_wait_ns_prefill{0};
+    std::atomic<uint64_t> stat_t_early_ns{0};
+    std::atomic<uint64_t> stat_t_prep_ns{0};
+    std::atomic<uint64_t> stat_t_fin_ns{0};
+    std::atomic<uint64_t> stat_t_readfile_ns{
+
+=== MNEMO-2026-MOE-MODEL-SURVEY.md ===
+# `mnemonic` (`mnemo`) — Обзор новейших разреженных MoE-моделей (2025–2026) под Pure CPU + 16 ГБ RAM
+
+Дата: **5 декабря 2026**.  
+Цель проекта **`mnemonic` (`mnemo`)**: запуск крупных разреженных MoE-моделей на **чистом CPU + 16 ГБ RAM** (оставляя свободной память под Windows, браузер и VS Code — рабочий набор модели `~5–8 GiB`) с выходом на **`20+ tok/s`** при **нулевой потере качества** (плюс честная Парето-кривая с `Q3`/`IQ3` и динамической обрезкой для сравнения).
+
+---
+
+## 1. Кандидаты 2025–2026 (все архитектуры уже есть в нашем `third_party/llama.cpp b12499`)
+
+| # | Модель (Hugging Face) | Год / архитектура в `llama.cpp` | Total / Active | Эксперты / `top-K` | Размер `Q4_K_M` (`Q3`/`IQ3`) | MTP / Speculative Draft | Прогноз на `Ryzen 5 5600 + 16 ГБ RAM` (`mnemo v5`: `clang-cl` + repack + spec) |
+|---|---|---|---|---|---|---|---|
+| **1** | **`LiquidAI/LFM2.5-24B-A2B`** (`LFM2.5-24B-A2B-GGUF`) | 2026 / `lfm2moe.cpp` (30 conv + 10 GQA, 131K ctx) | **`24B` / `2.0–2.3B`** | `64` / **`top-4`** | `~14.4 GiB` (`~10.5 GiB`) | `LFM2.5-350M` (`~250 МБ`, нужно проверить conv-rollback) / `DSpark` / `ngram-mod` | База: `~13–15 tok/s`; с `v5` lossless: **`~20–26 tok/s`** (`~6–8 GiB` RAM = `~45–50%` кэша!) |
+| **2** | **`Qwen/Qwen4-35B-A3B`** (`unsloth/Qwen4-35B-A3B-GGUF`) | Дек 2026 / `qwen4exp.cpp` (DeltaNet + QSA + 20B Engram, 1M ctx) | **`~57B`** (`35B` MoE + `20B` Engram + `2B` MTP) / **`3.0–3.8B`** | `256` / `top-8 + 1 sh` | `~35.2–37.3 GiB` (`UD-IQ3_XXS ~28.7 GiB`) | **Встроенный родной `2B` MTP** (`--spec-type draft-mtp`) | С `v5` + `MTP`: **`~12–17 tok/s`** (`Q4_K_M`) / **`~16–21 tok/s`** (`IQ3_XXS`); идеальная демонстрация `mnemo` (файл 37 ГБ > RAM!) |
+| **3** | **`Qwen3.6-35B-A3B-MTP`** (`unsloth/Qwen3.6-35B-A3B-MTP-GGUF`) | 2026 / `qwen35moe.cpp` (уже проверено на `D:`!) | **`35B` / `3.0B`** | `256` / `top-8 + 1 sh` | `~22.7 GiB` (`UD-IQ3_XXS ~14.1 GiB`, отдельный MTP sidecar `~1.51 GiB`) | **Встроенный родной MTP** (`--spec-type draft-mtp`); внешний `Qwen3.5-0.8B` даёт регресс `-3…-12%` | С `v5` + `MTP`: **`~14–18 tok/s`** (`Q4_K_M`) / **`~18–23 tok/s`** (`IQ3_XXS`) |
+| **4** | **`inclusionAI/Ling-mini-2.0`** | 2025–2026 / MoE | **`16B` / `1.4B`** | — | `~9–10 GiB` | Опционально | База уже **`~18–22 tok/s`**, с `v5`: **`~22–28+ tok/s`** в `4–5 GiB` RAM |
+| **5** | **`NVIDIA-Nemotron-3.5-Lightning-30B-A3B`** / **`GLM-4.7-Flash`** / **`Qwen3-30B-A3B`** | 2026 / `nemotron-h-moe.cpp`, `glm4-moe.cpp`, `qwen3moe.cpp` | `30–31B` / `3.0–3.3B` | Mamba-2 / MLA / Attn + MoE | `~18–25 GiB` | Для `Qwen3-30B-A3B` есть готовые **`EAGLE-3`** (`Tengyunw/qwen3_30b_moe_eagle3`, `AngelSlim/Qwen3-a3B_eagle3`) | С `v5` + `EAGLE-3`: **`~14–20 tok/s`** |
+
+*(Также в `D:\Research\moe-ssd-cpu\models\` уже лежат `Qwen3.6-35B-A3B-UD-Q4_K_M.gguf` (`20.61 GiB`, без MTP-головы) и `Qwen3-Next-80B-A3B-Instruct-Q4_K_M.gguf` (`45.09 GiB`, без MTP-головы).)*
+
+---
+
+## 2. Технический план **`mnemo v5`** (Pure CPU, путь к `20+ tok/s` без потери качества)
+
+1. **Онлайн-репак `Q4_K → Q4_K_8x8` в горячем RAM-кэше (`ggml-moe-ssd.cpp` + `ggml-cpu/repack.cpp`):**
+   - После Direct I/O чтения слайса с NVMe перепаковывать `Q4_K` в `block_q4_Kx8` прямо на фоновом IOCP-потоке (1 раз при промоуте в LFU-кэш, 0 перепаковки GGUF на диске).
+   - Вызывать нативные AVX2 ядра `ggml_gemv_q4_K_8x8_q8_K` (`n_tokens=1`) и `ggml_gemm_q4_K_8x8_q8_K` (`n_tokens=2..8`) → **`+10–20%` чистой скорости CPU, 100% lossless**.
+2. **Сборка `clang-cl` / LLVM (AVX2 + FMA + F16C + BMI2):**
+   - Установить LLVM (`clang-cl.exe`) и собрать `build-mnemo-clang` → **`+6–8%` к MSVC**.
+3. **Поддержка Speculative / MTP батчей (`n_tokens = 2..8`) в `ggml-moe-ssd`:**
+   - Сейчас `op_is_decode = (n_tokens == 1)` отправляет батч верификации (`n_tokens = 2..8`) в медленную prefill-ветку (кольцо `QD=2` без LFU).
+   - Добавить режим `batch_decode` (`1 <= n_tokens <= 8`): объединение уникальных экспертов всего батча верификации, параллельная догрузка промахов через 4 IOCP-потока при `QD=6`, обновление LFU и расчёт через `ggml_gemm_q4_K_8x8_q8_K`.
+4. **Интеграция `--spec-type draft-mtp` / `draft-eagle3` / `draft-simple`:**
+   - Проверить вживую на выбранной модели (`LFM2.5-24B-A2B`, `Qwen3.6-35B-A3B-MTP` или `Qwen4-35B-A3B`) + снять полную Парето-таблицу (`Q4_K_M` lossless vs `IQ3_XXS`/`Q3_K_S` vs dynamic Top-P) в режиме эмуляции `Ryzen 5 5600` (`-t 5` + `ZeroCommitRAMLimiter` `6–8 GiB` под процесс) и затем на реальном `Ryzen 5 5600 + 16 ГБ RAM`.
+
+

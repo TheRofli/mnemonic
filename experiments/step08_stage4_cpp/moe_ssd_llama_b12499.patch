@@ -1,5 +1,5 @@
-diff --git a/common/arg.cpp b/common/arg.cpp
-index 192f706..60dd7f8 100644
+﻿diff --git a/common/arg.cpp b/common/arg.cpp
+index 192f706..3de2b5b 100644
 --- a/common/arg.cpp
 +++ b/common/arg.cpp
 @@ -8,6 +8,7 @@
@@ -34,7 +34,7 @@ index 192f706..60dd7f8 100644
 +    ).set_env("LLAMA_MOE_SSD_PREFETCH"));
 +    add_opt(common_arg(
 +        {"--moe-ssd-repack"}, "0|1",
-+        "enable online 8x8 hot-cache weight repacking (Q4_K/Q4_0/Q5_K/Q6_K) for --moe-ssd-mb (default: 1)",
++        "enable online 8x8 hot-cache weight repacking (Q4_K/Q4_0/Q5_K/Q6_K) for --moe-ssd-mb (default: 0)",
 +        [](common_params & /*params*/, const std::string & value) {
 +            ggml_moe_ssd_set_repack_enable(value != "0" && value != "false" && value != "off");
 +        }
@@ -49,6 +49,37 @@ index 192f706..60dd7f8 100644
      add_opt(common_arg(
          {"--numa"}, "TYPE",
          "attempt optimizations that help on some NUMA systems\n"
+diff --git a/common/common.cpp b/common/common.cpp
+index 657dcdb..a2eb673 100644
+--- a/common/common.cpp
++++ b/common/common.cpp
+@@ -1717,7 +1717,9 @@ struct llama_model_params common_model_params_to_llama(common_params & params) {
+     mparams.progress_callback           = params.load_progress_callback;
+     mparams.progress_callback_user_data = params.load_progress_callback_user_data;
+     mparams.no_alloc                    = params.no_alloc;
+-    mparams.load_mtp                    = params.load_mtp || std::find(params.speculative.types.begin(), params.speculative.types.end(), COMMON_SPECULATIVE_TYPE_DRAFT_MTP) != params.speculative.types.end();
++    const bool spec_mtp = std::find(params.speculative.types.begin(), params.speculative.types.end(), COMMON_SPECULATIVE_TYPE_DRAFT_MTP) != params.speculative.types.end();
++    // Skip loading unused embedded MTP layer (e.g. 566 MiB blk.40 in Qwen4) on the target model when an external -md MTP model is supplied!
++    mparams.load_mtp = params.load_mtp || (spec_mtp && !params.speculative.has_dft());
+ 
+     return mparams;
+ }
+diff --git a/common/speculative.cpp b/common/speculative.cpp
+index b40eb55..4616772 100644
+--- a/common/speculative.cpp
++++ b/common/speculative.cpp
+@@ -3032,6 +3032,11 @@ common_params common_base_params_to_speculative(const common_params & params) {
+     result.pooling_type = LLAMA_POOLING_TYPE_UNSPECIFIED;
+ 
+     if (has_draft) {
++        const bool spec_mtp = std::find(params.speculative.types.begin(), params.speculative.types.end(),
++            COMMON_SPECULATIVE_TYPE_DRAFT_MTP) != params.speculative.types.end();
++        if (spec_mtp) {
++            result.load_mtp = true;
++        }
+         // default to global devices value
+         if (!params_spec.devices.empty()) {
+             result.devices           = params_spec.devices;
 diff --git a/ggml/src/CMakeLists.txt b/ggml/src/CMakeLists.txt
 index 5ff78f2..ec77617 100644
 --- a/ggml/src/CMakeLists.txt
@@ -91,7 +122,7 @@ index 2e2f9c0..a5ef308 100644
                          if (ggml_backend_supports_op(sched->backends[b], tensor) && ggml_backend_offload_op(sched->backends[b], tensor)) {
                              SET_CAUSE(tensor, "1.off");
 diff --git a/ggml/src/ggml-cpu/ggml-cpu.c b/ggml/src/ggml-cpu/ggml-cpu.c
-index a76af84..4856418 100644
+index a76af84..311f45c 100644
 --- a/ggml/src/ggml-cpu/ggml-cpu.c
 +++ b/ggml/src/ggml-cpu/ggml-cpu.c
 @@ -13,9 +13,19 @@
@@ -160,17 +191,17 @@ index a76af84..4856418 100644
 +            }
 +        } else {
 +            src0_cur = (const char *) src0->data + cur_a * nb02;
-         }
- 
--        const char * src0_cur = (const char *) src0->data + cur_a * nb02;
++        }
++
 +        // Fast path for mnemo v5 hot-cache 8x8 repacked experts (Q4_K / Q4_0 / Q5_K / Q6_K)
 +        if (use_moe_ssd && !ssd_ring_miss[loop_i] && ggml_moe_ssd_is_slice_repacked(src0, cur_a)) {
 +            const void * wdata_rep = (src1->type == vec_dot_type) ? src1->data : params->wdata;
 +            if (ggml_cpu_moe_ssd_mul_mat_id_repacked(params, dst, cur_a, cne1, (const int32_t *) &MMID_MATRIX_ROW(cur_a, 0), src0_cur, wdata_rep)) {
 +                continue;
 +            }
-+        }
-+
+         }
+ 
+-        const char * src0_cur = (const char *) src0->data + cur_a * nb02;
 +        // tiled takes over if profitable for this expert (see tiled.h) - now works with moe_ssd too!
 +        if (ggml_compute_forward_mul_mat_id_tiled(params, dst, cur_a, cne1, (const int32_t *) &MMID_MATRIX_ROW(cur_a, 0), tiled_scratch, src0_cur)) {
 +            continue;
@@ -202,17 +233,20 @@ index a76af84..4856418 100644
                  ggml_compute_forward_mul(params, tensor);
              } break;
          case GGML_OP_DIV:
-@@ -2017,6 +2074,9 @@ static void ggml_compute_forward(struct ggml_compute_params * params, struct ggm
+@@ -2017,6 +2074,12 @@ static void ggml_compute_forward(struct ggml_compute_params * params, struct ggm
          case GGML_OP_ARGSORT:
              {
                  ggml_compute_forward_argsort(params, tensor);
++                if (tensor->ne[1] > 1 && tensor->ne[1] <= 8 && ggml_moe_ssd_is_active()) {
++                    ggml_barrier(params->threadpool);
++                }
 +                if (params->ith == 0) {
 +                    ggml_moe_ssd_maybe_dispatch_exact_topk(tensor);
 +                }
              } break;
          case GGML_OP_TOP_K:
              {
-@@ -3098,6 +3158,9 @@ static int ggml_cpu_try_fuse_ops(
+@@ -3098,6 +3161,9 @@ static int ggml_cpu_try_fuse_ops(
                  mul_w->ne[0]        == node->ne[0]   &&
                  mul_w->nb[0]        == sizeof(float)) {
  
@@ -491,6 +525,37 @@ index 6f3e8dc..604935b 100644
  
  #ifdef __cplusplus
  }
+diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
+index 01354c3..aa980f4 100644
+--- a/src/llama-graph.cpp
++++ b/src/llama-graph.cpp
+@@ -2395,9 +2395,25 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
+     }
+ 
+     if (norm_w) {
++        // Optional arXiv 2609.04575 top-k2 normalization: preserve residual scale when pruning top-K (e.g. K=6, k2=16)
++        static const int moe_norm_k2 = []() {
++            const char * env = std::getenv("LLAMA_MOE_NORM_K2");
++            return env ? std::atoi(env) : 0;
++        }();
+         weights = ggml_reshape_2d(ctx0, weights, n_expert_used, n_tokens);
+ 
+-        ggml_tensor * weights_sum = ggml_sum_rows(ctx0, weights); // [1, n_tokens]
++        ggml_tensor * weights_sum = nullptr;
++        if (moe_norm_k2 > n_expert_used && selected_experts->src[0] != nullptr &&
++            selected_experts->src[0]->ne[0] >= std::min<int64_t>(moe_norm_k2, n_expert)) {
++            const int64_t k2 = std::min<int64_t>(moe_norm_k2, n_expert);
++            ggml_tensor * top_k2 = ggml_view_2d(ctx0, selected_experts->src[0], k2, n_tokens,
++                                                selected_experts->src[0]->nb[1], 0);
++            ggml_tensor * weights_k2 = ggml_get_rows(ctx0, probs, top_k2); // [1, k2, n_tokens]
++            weights_k2 = ggml_reshape_2d(ctx0, weights_k2, k2, n_tokens);
++            weights_sum = ggml_sum_rows(ctx0, weights_k2); // [1, n_tokens]
++        } else {
++            weights_sum = ggml_sum_rows(ctx0, weights); // [1, n_tokens]
++        }
+         cb(weights_sum, "ffn_moe_weights_sum", il);
+ 
+         if (arch == LLM_ARCH_DEEPSEEK41) {
 diff --git a/src/llama-model-loader.cpp b/src/llama-model-loader.cpp
 index 548ade1..4b428d5 100644
 --- a/src/llama-model-loader.cpp
@@ -948,7 +1013,7 @@ index 9546fba..ffaa7b1 100644
          ggml_tensor * moe_out =
              build_moe_ffn(cur,
 diff --git a/src/models/qwen4exp.cpp b/src/models/qwen4exp.cpp
-index 7bf9b3f..6595957 100644
+index 7bf9b3f..48dc458 100644
 --- a/src/models/qwen4exp.cpp
 +++ b/src/models/qwen4exp.cpp
 @@ -2,6 +2,7 @@
@@ -967,7 +1032,25 @@ index 7bf9b3f..6595957 100644
          case 48: type = LLM_TYPE_A3B; break;
          default: type = LLM_TYPE_UNKNOWN;
      }
-@@ -294,7 +296,7 @@ void llama_model_qwen4exp::load_arch_tensors(llama_model_loader & ml) {
+@@ -190,7 +192,16 @@ void llama_model_qwen4exp::load_arch_tensors(llama_model_loader & ml) {
+     hc_head_down = create_tensor(tn(LLM_TENSOR_HC_HEAD_DOWN, "weight"), { hc_dim, hc_lr }, trunk_flags);
+     hc_head_up   = create_tensor(tn(LLM_TENSOR_HC_HEAD_UP,   "weight"), { hc_lr, hc_dim }, trunk_flags);
+ 
+-    output = create_tensor(tn(LLM_TENSOR_OUTPUT, "weight"), { n_embd, n_vocab }, TENSOR_NOT_REQUIRED);
++    int64_t n_vocab_out = n_vocab;
++    const struct ggml_tensor * d2t_meta = ml.get_tensor_meta("d2t");
++    if (d2t_meta != nullptr) {
++        n_vocab_out = d2t_meta->ne[0];
++        d2t = create_tensor(tn(LLM_TENSOR_D2T), { n_vocab_out }, 0);
++        LLAMA_LOG_INFO("%s: qwen4exp MTP using FR-Spec d2t mapping (draft_vocab = %" PRId64 " / %" PRId64 ")\n",
++                       __func__, n_vocab_out, n_vocab);
++    }
++
++    output = create_tensor(tn(LLM_TENSOR_OUTPUT, "weight"), { n_embd, n_vocab_out }, TENSOR_NOT_REQUIRED);
+     if (output == NULL) {
+         output = create_tensor(tn(LLM_TENSOR_TOKEN_EMBD, "weight"), { n_embd, n_vocab }, TENSOR_DUPLICATED);
+     }
+@@ -294,7 +305,7 @@ void llama_model_qwen4exp::load_arch_tensors(llama_model_loader & ml) {
              layer.ple_norm_key   = create_tensor(tn(LLM_TENSOR_PLE_NORM_KEY,   "weight", il), { n_embd, hc }, flags | TENSOR_ALLOW_RESHAPE);
              layer.ple_norm_query = create_tensor(tn(LLM_TENSOR_PLE_NORM_QUERY, "weight", il), { n_embd, hc }, flags | TENSOR_ALLOW_RESHAPE);
              layer.ple_norm_conv  = create_tensor(tn(LLM_TENSOR_PLE_NORM_CONV,  "weight", il), { n_embd, hc }, flags | TENSOR_ALLOW_RESHAPE);
@@ -976,7 +1059,49 @@ index 7bf9b3f..6595957 100644
          }
  
          layer.ffn_gate_inp  = create_tensor(tn(LLM_TENSOR_FFN_GATE_INP,  "weight", il), { n_embd, n_expert }, flags);
-@@ -1220,6 +1222,64 @@ ggml_tensor * llama_model_qwen4exp::graph::build_layer_attn_linear(
+@@ -575,6 +586,20 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
+     res->t_embd = cur;
+ 
+     cur = build_lora_mm(model.output, cur, model.output_s);
++    if (model.d2t) {
++        const int64_t n_draft_vocab = cur->ne[0];
++        const int64_t n_outputs     = cur->ne[1];
++        const int64_t n_vocab_full  = (int64_t) model.vocab.n_tokens();
++
++        GGML_ASSERT(model.d2t->type == GGML_TYPE_I64);
++        GGML_ASSERT(model.d2t->ne[0] == n_draft_vocab);
++
++        ggml_tensor * logits = ggml_fill(ctx0, ggml_new_tensor_3d(ctx0, GGML_TYPE_F32, 1, n_vocab_full, n_outputs), -INFINITY);
++        cur = ggml_set_rows(ctx0, logits,
++                ggml_reshape_3d(ctx0, cur,       1,             n_draft_vocab, n_outputs),
++                ggml_reshape_3d(ctx0, model.d2t, n_draft_vocab, 1,             1));
++        cur = ggml_reshape_2d(ctx0, cur, n_vocab_full, n_outputs);
++    }
+     cb(cur, "result_output", -1);
+     res->t_logits = cur;
+ }
+@@ -666,6 +691,20 @@ llama_model_qwen4exp::graph_mtp::graph_mtp(const llm_graph_params & params) :
+     res->t_embd = cur;
+ 
+     cur = build_lora_mm(model.output, cur, model.output_s);
++    if (model.d2t) {
++        const int64_t n_draft_vocab = cur->ne[0];
++        const int64_t n_outputs     = cur->ne[1];
++        const int64_t n_vocab_full  = (int64_t) model.vocab.n_tokens();
++
++        GGML_ASSERT(model.d2t->type == GGML_TYPE_I64);
++        GGML_ASSERT(model.d2t->ne[0] == n_draft_vocab);
++
++        ggml_tensor * logits = ggml_fill(ctx0, ggml_new_tensor_3d(ctx0, GGML_TYPE_F32, 1, n_vocab_full, n_outputs), -INFINITY);
++        cur = ggml_set_rows(ctx0, logits,
++                ggml_reshape_3d(ctx0, cur,       1,             n_draft_vocab, n_outputs),
++                ggml_reshape_3d(ctx0, model.d2t, n_draft_vocab, 1,             1));
++        cur = ggml_reshape_2d(ctx0, cur, n_vocab_full, n_outputs);
++    }
+     cb(cur, "result_output", -1);
+     res->t_logits = cur;
+ }
+@@ -1220,6 +1259,64 @@ ggml_tensor * llama_model_qwen4exp::graph::build_layer_attn_linear(
  ggml_tensor * llama_model_qwen4exp::graph::build_layer_ffn(ggml_tensor * cur, const int il) {
      GGML_ASSERT(model.layers[il].ffn_gate_inp != nullptr);
  
