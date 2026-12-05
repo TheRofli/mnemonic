@@ -17,13 +17,21 @@ enum ggml_moe_ssd_role {
     GGML_MOE_SSD_ROLE_GATE_UP = 3,
 };
 
+// Callback registered by ggml-cpu to repack hot-cached slices in-place (e.g., Q4_K -> Q4_K_8x8).
+typedef bool (*ggml_moe_ssd_repack_fn)(int ggml_type, int64_t ne0, int64_t ne1, void * data, size_t data_bytes);
+
 // Returns true if LLAMA_MOE_SSD_MB > 0 (or "auto") or configured via CLI --moe-ssd-mb.
 GGML_API bool ggml_moe_ssd_is_enabled(void);
+
+// Returns true if a primary MoE model is currently finalized and active (protects against draft/MTP reset).
+GGML_API bool ggml_moe_ssd_is_active(void);
 
 // CLI / programmatic configuration (pass budget_mb = -1 for automatic safe RAM sizing).
 GGML_API void ggml_moe_ssd_set_budget_mb(int64_t budget_mb);
 GGML_API void ggml_moe_ssd_set_prefetch(bool enable);
 GGML_API void ggml_moe_ssd_set_stats(bool enable);
+GGML_API void ggml_moe_ssd_set_repack_enable(bool enable);
+GGML_API void ggml_moe_ssd_set_repack_fn(ggml_moe_ssd_repack_fn fn);
 
 // Reset / release any previous model state before loading a new model.
 GGML_API void ggml_moe_ssd_reset(void);
@@ -38,8 +46,9 @@ GGML_API void ggml_moe_ssd_register_expert_tensor(
     uint64_t single_exp_bytes,
     int n_experts);
 
-// Register resident router, attn_norm, and post-attention norm tensors for Naive0.5L prefetch.
+// Register resident router, router bias, attn_norm, and post-attention norm tensors for Naive0.5L prefetch.
 GGML_API void ggml_moe_ssd_register_router(int layer_idx, const struct ggml_tensor * gate_inp);
+GGML_API void ggml_moe_ssd_register_router_bias(int layer_idx, const struct ggml_tensor * exp_probs_b);
 GGML_API void ggml_moe_ssd_register_attn_norm(int layer_idx, const struct ggml_tensor * attn_norm);
 GGML_API void ggml_moe_ssd_register_post_norm(int layer_idx, const struct ggml_tensor * post_norm);
 
@@ -70,6 +79,9 @@ GGML_API void ggml_moe_ssd_get_op_plan(
 // Called by ALL threads for decode experts & cached prefill hits.
 // Fast path: 1 atomic acquire load (~2 ns). Slow path: waits for IOCP completion of this slice.
 GGML_API const char * ggml_moe_ssd_wait_slice_ptr(const struct ggml_tensor * src0, int expert_id, int ith);
+
+// Must be called AFTER ggml_moe_ssd_wait_slice_ptr: returns true if the slice was repacked to 8x8 layout.
+GGML_API bool ggml_moe_ssd_is_slice_repacked(const struct ggml_tensor * src0, int expert_id);
 
 // Called by ith == 0 between two barriers ONLY when is_ring_miss[oi] == 1 (prefill miss).
 GGML_API void ggml_moe_ssd_prefill_acquire(

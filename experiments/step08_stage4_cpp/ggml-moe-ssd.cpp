@@ -80,11 +80,13 @@ struct Slot {
     bool     pinned      = false;
 
     std::atomic<bool> slice_ready[MAX_SLICES];
+    std::atomic<bool> slice_repacked[MAX_SLICES];
     std::atomic<int>  inflight_slices{0};
 
     Slot() {
         for (int s = 0; s < MAX_SLICES; ++s) {
             slice_ready[s].store(false, std::memory_order_relaxed);
+            slice_repacked[s].store(false, std::memory_order_relaxed);
         }
     }
     Slot(const Slot &) = delete;
@@ -132,12 +134,16 @@ struct LayerState {
     uint64_t slice_base_off[MAX_SLICES]  = {0, 0, 0, 0};
     uint64_t slice_exp_bytes[MAX_SLICES] = {0, 0, 0, 0};
     uint64_t slice_alloc[MAX_SLICES]     = {0, 0, 0, 0};
+    int      slice_type[MAX_SLICES]      = {0, 0, 0, 0};
+    int64_t  slice_ne0[MAX_SLICES]       = {0, 0, 0, 0};
+    int64_t  slice_ne1[MAX_SLICES]       = {0, 0, 0, 0};
     uint64_t slot_stride                 = 0;
 
     // Resident pointers for Naive0.5L (and compact INT8 host mirrors when dense layers live on GPU!)
-    const ggml_tensor *  gate_inp  = nullptr;
-    const ggml_tensor *  attn_norm = nullptr;
-    const ggml_tensor *  post_norm = nullptr;
+    const ggml_tensor *  gate_inp    = nullptr;
+    const ggml_tensor *  exp_probs_b = nullptr;
+    const ggml_tensor *  attn_norm   = nullptr;
+    const ggml_tensor *  post_norm   = nullptr;
     std::vector<int8_t>  host_gate_inp_i8;
     std::vector<float>   host_gate_scales;
     std::vector<float>   host_post_norm;
@@ -154,6 +160,7 @@ struct LayerState {
 
     // Per-token active state across up -> gate -> down ops
     bool                                pre_dispatched   = false;
+    bool                                batch_decode_active = false;
     uint32_t                            active_role_mask = 0;
     std::vector<int>                    active_experts;
     std::vector<Slot *>                 active_slot_map; // [n_experts] -> Slot* (main or staging)
@@ -166,7 +173,12 @@ struct Engine {
     bool     cli_budget_set      = false;
     bool     cli_prefetch_set    = false;
     bool     cli_stats_set       = false;
+    bool     cli_repack_set      = false;
     bool     prefetch_enable     = true;
+    bool     repack_enable       = false; // Clang AVX2 raw Q4_K is ~98.4% of 8x8 & avoids miss-path repack stalls; opt-in via --moe-ssd-repack 1
+    bool     use_1l_prefetch     = false; // auto-enabled on gpu_hybrid or fast-conv <=128-expert models (e.g. LFM2.5)
+    int      pf_1l_override      = -1;    // -1 = auto, 0 = force 0.5L, 1 = force 1L
+    ggml_moe_ssd_repack_fn repack_fn = nullptr;
     int      pf_k_override       = 0;
     int      pf_max_experts      = 2; // up to 2 predicted experts (6 slices = 3slice_QD6, prec ~94-96%, RA ~1.01-1.02x!)
     int      max_inflight_slices = 6; // 6 slices = 3slice_QD6 (3.32 GB/s!), phase-first ordered!
@@ -253,6 +265,9 @@ struct Engine {
     std::atomic<uint64_t> stat_t_fin_ns{0};
     std::atomic<uint64_t> stat_t_readfile_ns{0};
     std::atomic<uint64_t> stat_early_calls{0};
+    std::atomic<uint64_t> stat_repacked_slices{0};
+    std::atomic<uint64_t> stat_batch_decode_steps{0};
+    std::atomic<uint64_t> stat_decode_tokens_sum{0};
     std::atomic<int>      stat_first_role{-1};
 
     void init_env() {
@@ -287,6 +302,14 @@ struct Engine {
             if (const char * v = std::getenv("LLAMA_MOE_SSD_STATS")) {
                 print_stats = (std::atoi(v) != 0);
             }
+        }
+        if (!cli_repack_set) {
+            if (const char * v = std::getenv("LLAMA_MOE_SSD_REPACK")) {
+                repack_enable = (std::atoi(v) != 0);
+            }
+        }
+        if (const char * v = std::getenv("LLAMA_MOE_SSD_PF_1L")) {
+            pf_1l_override = (std::atoi(v) != 0) ? 1 : 0;
         }
     }
 
@@ -496,11 +519,13 @@ struct Engine {
         }
         if (il <= 0 || il >= (int) layers.size()) return; // skip layer 0 (low recall)
         LayerState & L = layers[il];
-        if (!L.gate_inp || !L.post_norm) return;
+        if (!L.gate_inp) return;
         const bool    use_i8 = !L.host_gate_inp_i8.empty();
         const float * W      = (!use_i8 && !gpu_hybrid && L.gate_inp->data  && L.gate_inp->type  == GGML_TYPE_F32) ? (const float *) L.gate_inp->data  : nullptr;
-        const float * nw     = !L.host_post_norm.empty() ? L.host_post_norm.data() : (!gpu_hybrid && L.post_norm->data && L.post_norm->type == GGML_TYPE_F32 ? (const float *) L.post_norm->data : nullptr);
-        if ((!use_i8 && !W) || !nw) return;
+        const float * nw     = !L.host_post_norm.empty() ? L.host_post_norm.data()
+                             : (!gpu_hybrid && L.post_norm && L.post_norm->data && L.post_norm->type == GGML_TYPE_F32 ? (const float *) L.post_norm->data : nullptr);
+        if (!use_i8 && !W) return;
+        if (L.post_norm && !nw) return;
 
         const int hidden = (int) L.gate_inp->ne[0];
         const int n_exp  = (int) L.gate_inp->ne[1];
@@ -514,10 +539,16 @@ struct Engine {
                 sum_sq += (double) h_buf[i] * (double) h_buf[i];
             }
             const float inv_rms = 1.0f / std::sqrt((float) (sum_sq / (double) hidden) + eps);
-            for (int i = 0; i < hidden; ++i) {
-                h_buf[i] = h_buf[i] * inv_rms * nw[i];
+            if (nw) {
+                for (int i = 0; i < hidden; ++i) {
+                    h_buf[i] = h_buf[i] * inv_rms * nw[i];
+                }
+            } else {
+                for (int i = 0; i < hidden; ++i) {
+                    h_buf[i] = h_buf[i] * inv_rms;
+                }
             }
-        } else {
+        } else if (nw) {
             for (int i = 0; i < hidden; ++i) {
                 h_buf[i] *= nw[i];
             }
@@ -530,10 +561,16 @@ struct Engine {
             top_id[k]  = -1;
             top_val[k] = -1e30f;
         }
+        const float * bias_p = (!gpu_hybrid && L.exp_probs_b && L.exp_probs_b->data &&
+                                L.exp_probs_b->type == GGML_TYPE_F32 && (int) L.exp_probs_b->ne[0] >= n_exp)
+            ? (const float *) L.exp_probs_b->data : nullptr;
         for (int e = 0; e < n_exp; ++e) {
             float v = use_i8
                 ? dot_i8_f32_avx2(L.host_gate_inp_i8.data() + (size_t) e * hidden, h_buf.data(), hidden) * L.host_gate_scales[e]
                 : dot_f32_avx2(W + (size_t) e * hidden, h_buf.data(), hidden);
+            if (bias_p) {
+                v = (1.0f / (1.0f + std::exp(-v))) + bias_p[e];
+            }
             if (v > top_val[k_pf - 1]) {
                 int pos = k_pf - 1;
                 while (pos > 0 && v > top_val[pos - 1]) {
@@ -551,14 +588,14 @@ struct Engine {
         {
             std::lock_guard<std::mutex> clk(cache_mu);
             std::lock_guard<std::mutex> ilk(io_mu);
-            if ((!gpu_hybrid && !demand_q.empty()) || !bg_q.empty() || inflight_bg_slices > 0) {
+            if ((!use_1l_prefetch && !demand_q.empty()) || !bg_q.empty() || inflight_bg_slices > 0) {
                 return;
             }
 
             std::vector<std::pair<int, Slot *>> chosen_list;
             const int pf_cap = pf_max_experts; // up to 2 predicted experts (demand_q strictly preempts bg_q!)
             for (int k = 0; k < k_pf && (int) chosen_list.size() < pf_cap; ++k) {
-                if (!gpu_hybrid && inflight_demand_slices + ((int) chosen_list.size() + 1) * L.n_slices > max_inflight_slices) {
+                if (!use_1l_prefetch && inflight_demand_slices + ((int) chosen_list.size() + 1) * L.n_slices > max_inflight_slices) {
                     break;
                 }
                 int e = top_id[k];
@@ -598,6 +635,7 @@ struct Engine {
                 stg->inflight_slices.store(L.n_slices, std::memory_order_release);
                 for (int s = 0; s < L.n_slices; ++s) {
                     stg->slice_ready[s].store(false, std::memory_order_release);
+                    stg->slice_repacked[s].store(false, std::memory_order_release);
                 }
                 stat_pf_issued.fetch_add(1, std::memory_order_relaxed);
                 chosen_list.emplace_back(e, stg);
@@ -666,10 +704,21 @@ struct Engine {
                     }
                 } else {
                     Slot *     slot   = req->slot;
+                    const int  lidx   = req->layer_idx;
                     const int  sidx   = req->slice_idx;
                     const bool was_bg = req->is_bg;
                     delete req;
 
+                    bool repacked = false;
+                    if (repack_enable && repack_fn != nullptr && lidx >= 0 && lidx < (int) layers.size()) {
+                        const LayerState & L = layers[lidx];
+                        repacked = repack_fn(L.slice_type[sidx], L.slice_ne0[sidx], L.slice_ne1[sidx],
+                                             slot->slice_data_ptr[sidx], (size_t) L.slice_exp_bytes[sidx]);
+                        if (repacked) {
+                            stat_repacked_slices.fetch_add(1, std::memory_order_relaxed);
+                        }
+                    }
+                    slot->slice_repacked[sidx].store(repacked, std::memory_order_release);
                     slot->slice_ready[sidx].store(true, std::memory_order_release);
                     slot->inflight_slices.fetch_sub(1, std::memory_order_acq_rel);
 
@@ -873,6 +922,7 @@ struct Engine {
                 victim->inflight_slices.store(L.n_slices, std::memory_order_release);
                 for (int sl = 0; sl < L.n_slices; ++sl) {
                     victim->slice_ready[sl].store(false, std::memory_order_release);
+                    victim->slice_repacked[sl].store(false, std::memory_order_release);
                 }
                 L.expert_to_slot[e]  = v_idx;
                 L.active_slot_map[e] = victim;
@@ -986,6 +1036,10 @@ bool ggml_moe_ssd_is_enabled(void) {
     return g_eng.budget_mb != 0;
 }
 
+bool ggml_moe_ssd_is_active(void) {
+    return g_eng.finalized;
+}
+
 void ggml_moe_ssd_set_budget_mb(int64_t budget_mb) {
     g_eng.cli_budget_set = true;
     g_eng.budget_mb      = budget_mb;
@@ -999,6 +1053,15 @@ void ggml_moe_ssd_set_prefetch(bool enable) {
 void ggml_moe_ssd_set_stats(bool enable) {
     g_eng.cli_stats_set = true;
     g_eng.print_stats   = enable;
+}
+
+void ggml_moe_ssd_set_repack_enable(bool enable) {
+    g_eng.cli_repack_set = true;
+    g_eng.repack_enable  = enable;
+}
+
+void ggml_moe_ssd_set_repack_fn(ggml_moe_ssd_repack_fn fn) {
+    g_eng.repack_fn = fn;
 }
 
 void ggml_moe_ssd_reset(void) {
@@ -1020,9 +1083,12 @@ void ggml_moe_ssd_reset(void) {
     g_eng.stat_t_early_ns      = 0;
     g_eng.stat_t_prep_ns       = 0;
     g_eng.stat_t_fin_ns        = 0;
-    g_eng.stat_t_readfile_ns   = 0;
-    g_eng.stat_early_calls     = 0;
-    g_eng.stat_first_role      = -1;
+    g_eng.stat_t_readfile_ns      = 0;
+    g_eng.stat_early_calls        = 0;
+    g_eng.stat_repacked_slices    = 0;
+    g_eng.stat_batch_decode_steps = 0;
+    g_eng.stat_decode_tokens_sum  = 0;
+    g_eng.stat_first_role         = -1;
 }
 
 void ggml_moe_ssd_register_expert_tensor(
@@ -1048,6 +1114,9 @@ void ggml_moe_ssd_register_expert_tensor(
     L.slice_base_off[sidx]  = abs_offset;
     L.slice_exp_bytes[sidx] = single_exp_bytes;
     L.slice_alloc[sidx]     = pad_4k(ALIGN_4K + single_exp_bytes);
+    L.slice_type[sidx]      = (int) tensor->type;
+    L.slice_ne0[sidx]       = tensor->ne[0];
+    L.slice_ne1[sidx]       = tensor->ne[1];
 
     TensorMeta tm;
     tm.layer_idx = layer_idx;
@@ -1063,6 +1132,11 @@ void ggml_moe_ssd_register_expert_tensor(
 void ggml_moe_ssd_register_router(int layer_idx, const struct ggml_tensor * gate_inp) {
     if (layer_idx < 0 || !gate_inp) return;
     g_eng.ensure_layer(layer_idx).gate_inp = gate_inp;
+}
+
+void ggml_moe_ssd_register_router_bias(int layer_idx, const struct ggml_tensor * exp_probs_b) {
+    if (layer_idx < 0 || !exp_probs_b) return;
+    g_eng.ensure_layer(layer_idx).exp_probs_b = exp_probs_b;
 }
 
 void ggml_moe_ssd_register_attn_norm(int layer_idx, const struct ggml_tensor * attn_norm) {
@@ -1264,6 +1338,8 @@ void ggml_moe_ssd_finalize(void) {
 
     const double cache_pct = 100.0 * (double) slots_per_layer / std::max(1, max_n_experts);
     g_eng.pf_k_effective   = g_eng.pf_k_override > 0 ? g_eng.pf_k_override : (cache_pct >= 20.0 ? 3 : 4);
+    g_eng.use_1l_prefetch  = (g_eng.pf_1l_override >= 0) ? (g_eng.pf_1l_override != 0)
+                                                         : (g_eng.gpu_hybrid || max_n_experts <= 128 || g_eng.attn_norm_to_layer.empty());
 
     g_eng.worker_running.store(true);
     g_eng.workers.reserve(N_IO_WORKERS);
@@ -1279,15 +1355,16 @@ void ggml_moe_ssd_finalize(void) {
 
     const double total_mib = (g_eng.slab_main_sz + g_eng.slab_stg_sz + g_eng.slab_pf_sz) / (1024.0 * 1024.0);
     std::fprintf(stderr,
-                 "[moe-ssd] v4 ACTIVE (%s): layers=%d experts=%d slots/layer=%d (%.1f%%) | VirtualAlloc=%.1f MiB "
-                 "(main=%.1f + stg=%.1f + ring=%.1f) | slice_QD=%d (workers=%d) | %s=%s (k=%d, hooks=%zu)\n",
+                 "[moe-ssd] v5 (mnemo) ACTIVE (%s): layers=%d experts=%d slots/layer=%d (%.1f%%) | VirtualAlloc=%.1f MiB "
+                 "(main=%.1f + stg=%.1f + ring=%.1f) | slice_QD=%d (workers=%d) | repack8x8=%s | %s=%s (k=%d, hooks=%zu)\n",
                  g_eng.gpu_hybrid ? "GPU+CPU hybrid" : "CPU-only",
                  n_moe_layers, max_n_experts, slots_per_layer, cache_pct, total_mib,
                  g_eng.slab_main_sz / (1024.0 * 1024.0),
                  g_eng.slab_stg_sz / (1024.0 * 1024.0),
                  g_eng.slab_pf_sz / (1024.0 * 1024.0),
                  g_eng.max_inflight_slices, N_IO_WORKERS,
-                 g_eng.gpu_hybrid ? "Naive1L" : "Naive0.5L",
+                 (g_eng.repack_enable && g_eng.repack_fn != nullptr) ? "ON" : "OFF",
+                 g_eng.use_1l_prefetch ? "Naive1L" : "Naive0.5L",
                  g_eng.prefetch_enable ? "ON" : "OFF", g_eng.pf_k_effective,
                  g_eng.attn_norm_to_layer.size());
 }
@@ -1307,20 +1384,36 @@ void ggml_moe_ssd_prepare_op(
     const uint64_t prep_t0 = now_ns();
     const TensorMeta & tm = it->second;
     LayerState &       L  = g_eng.layers[tm.layer_idx];
-    if (n_tokens == 1 && L.active_role_mask == 0 && g_eng.stat_first_role.load() < 0) {
+    int n_unique_active = 0;
+    if (n_tokens > 1 && n_tokens <= 8) {
+        for (int e = 0; e < n_as; ++e) {
+            if (matrix_row_counts[e] > 0) n_unique_active++;
+        }
+    }
+    const bool use_decode_path = (n_tokens == 1) ||
+                                 (n_tokens <= 8 && (L.batch_decode_active || n_unique_active <= L.cap - 2));
+
+    if (use_decode_path && L.active_role_mask == 0 && g_eng.stat_first_role.load() < 0) {
         g_eng.stat_first_role.store(tm.role);
     }
 
     g_eng.op_layer_idx    = tm.layer_idx;
     g_eng.op_slice_idx    = tm.slice_idx;
-    g_eng.op_is_decode    = (n_tokens == 1);
+    g_eng.op_is_decode    = use_decode_path;
     g_eng.op_n_active     = 0;
     g_eng.op_n_misses     = 0;
     g_eng.op_needs_finish = false;
 
-    if (n_tokens == 1) {
-        // ---- DECODE PATH: Phase-First Slice Scheduling + Intra-Layer Pipelining ----
+    if (use_decode_path) {
+        // ---- DECODE / SPECULATIVE BATCH-DECODE PATH (1 <= n_tokens <= 8): LFU + Phase-First QD=6 ----
         const bool is_first_op = (L.active_role_mask == 0) || ((L.active_role_mask & (1u << tm.role)) != 0);
+        if (is_first_op) {
+            L.batch_decode_active = (n_tokens > 1);
+            g_eng.stat_decode_tokens_sum.fetch_add((uint64_t) n_tokens, std::memory_order_relaxed);
+            if (n_tokens > 1) {
+                g_eng.stat_batch_decode_steps.fetch_add(1, std::memory_order_relaxed);
+            }
+        }
 
         if (is_first_op && L.pre_dispatched) {
             // Early dispatch ALREADY ran right after router top-K (before ffn_shexp!)!
@@ -1407,6 +1500,7 @@ void ggml_moe_ssd_prepare_op(
                     s->expert_id = e;
                     for (int sl = 0; sl < L.n_slices; ++sl) {
                         s->slice_ready[sl].store(false, std::memory_order_release);
+                        s->slice_repacked[sl].store(false, std::memory_order_release);
                     }
                     L.expert_to_slot[e] = i;
                     L.lfu_freq[e]       = std::sqrt((float) ranked[i].first);
@@ -1479,6 +1573,13 @@ const char * ggml_moe_ssd_wait_slice_ptr(const struct ggml_tensor * src0, int ex
     return (const char *) s->slice_data_ptr[sidx];
 }
 
+bool ggml_moe_ssd_is_slice_repacked(const struct ggml_tensor * src0, int expert_id) {
+    (void) src0;
+    Slot *    s    = g_eng.op_slot_for_expert[expert_id];
+    const int sidx = g_eng.op_slice_idx;
+    return s != nullptr && s->slice_repacked[sidx].load(std::memory_order_acquire);
+}
+
 void ggml_moe_ssd_prefill_acquire(const struct ggml_tensor * src0, int oi) {
     (void) src0;
     const int         miss_idx = oi - g_eng.op_first_miss_oi;
@@ -1505,11 +1606,12 @@ bool ggml_moe_ssd_needs_finish(void) {
 }
 
 void ggml_moe_ssd_finish_op(const struct ggml_tensor * src0, int64_t n_tokens) {
+    (void) n_tokens;
     auto it = g_eng.tensor_map.find(src0);
     if (it == g_eng.tensor_map.end()) return;
     LayerState & L = g_eng.layers[it->second.layer_idx];
 
-    if (n_tokens == 1) {
+    if (g_eng.op_is_decode) {
         const uint64_t fin_t0 = now_ns();
         if (!L.pending_promotions.empty()) {
             std::lock_guard<std::mutex> clk(g_eng.cache_mu);
@@ -1533,6 +1635,9 @@ void ggml_moe_ssd_finish_op(const struct ggml_tensor * src0, int64_t n_tokens) {
                             for (int s = 0; s < L.n_slices; ++s) {
                                 std::swap(victim->slice_buf[s], stg->slice_buf[s]);
                                 std::swap(victim->slice_data_ptr[s], stg->slice_data_ptr[s]);
+                                const bool stg_rep = stg->slice_repacked[s].load(std::memory_order_acquire);
+                                victim->slice_repacked[s].store(stg_rep, std::memory_order_release);
+                                stg->slice_repacked[s].store(false, std::memory_order_release);
                                 victim->slice_ready[s].store(true, std::memory_order_release);
                             }
                         } else {
@@ -1540,6 +1645,8 @@ void ggml_moe_ssd_finish_op(const struct ggml_tensor * src0, int64_t n_tokens) {
                             for (int s = 0; s < L.n_slices; ++s) {
                                 std::memcpy(victim->slice_buf[s], stg->slice_data_ptr[s], L.slice_exp_bytes[s]);
                                 victim->slice_data_ptr[s] = victim->slice_buf[s];
+                                const bool stg_rep = stg->slice_repacked[s].load(std::memory_order_acquire);
+                                victim->slice_repacked[s].store(stg_rep, std::memory_order_release);
                                 victim->slice_ready[s].store(true, std::memory_order_release);
                             }
                         }
@@ -1554,7 +1661,8 @@ void ggml_moe_ssd_finish_op(const struct ggml_tensor * src0, int64_t n_tokens) {
             }
             L.pending_promotions.clear();
         }
-        L.active_role_mask = 0;
+        L.active_role_mask    = 0;
+        L.batch_decode_active = false;
         g_eng.stat_t_fin_ns.fetch_add(now_ns() - fin_t0, std::memory_order_relaxed);
     } else {
         for (int r = 0; r < N_PREFILL_RING; ++r) {
@@ -1576,7 +1684,7 @@ void ggml_moe_ssd_finish_op(const struct ggml_tensor * src0, int64_t n_tokens) {
 }
 
 void ggml_moe_ssd_maybe_prefetch_attn_norm(const struct ggml_tensor * mul_tensor) {
-    if (!g_eng.finalized || !g_eng.prefetch_enable) return;
+    if (!g_eng.finalized || !g_eng.prefetch_enable || g_eng.use_1l_prefetch) return;
     if (!mul_tensor || mul_tensor->ne[1] != 1) return;
 
     // Fast pointer lookup against registered blk.<il>.attn_norm.weight tensors!
@@ -1612,7 +1720,7 @@ void ggml_moe_ssd_maybe_prefetch_attn_norm(const struct ggml_tensor * mul_tensor
 }
 
 void ggml_moe_ssd_maybe_prefetch_rms_norm_mul(const struct ggml_tensor * rms_node, const struct ggml_tensor * mul_w) {
-    if (!g_eng.finalized || !g_eng.prefetch_enable) return;
+    if (!g_eng.finalized || !g_eng.prefetch_enable || g_eng.use_1l_prefetch) return;
     if (!rms_node || !mul_w || rms_node->ne[1] != 1) return;
 
     auto it = g_eng.attn_norm_to_layer.find(mul_w);
@@ -1640,7 +1748,7 @@ void ggml_moe_ssd_maybe_prefetch_rms_norm_mul(const struct ggml_tensor * rms_nod
 }
 
 void ggml_moe_ssd_maybe_prefetch_next_layer(const struct ggml_tensor * src0, const struct ggml_tensor * src1, int64_t n_tokens) {
-    if (!g_eng.finalized || !g_eng.prefetch_enable || !g_eng.gpu_hybrid) return;
+    if (!g_eng.finalized || !g_eng.prefetch_enable || !g_eng.use_1l_prefetch) return;
     if (n_tokens != 1 || !src0 || !src1 || src1->type != GGML_TYPE_F32 || !src1->data) return;
     auto it = g_eng.tensor_map.find(src0);
     if (it == g_eng.tensor_map.end()) return;
@@ -1649,7 +1757,9 @@ void ggml_moe_ssd_maybe_prefetch_next_layer(const struct ggml_tensor * src0, con
     const int next_il = tm.layer_idx + 1;
     if (next_il <= 0 || next_il >= (int) g_eng.layers.size()) return;
     const LayerState & Lnext = g_eng.layers[next_il];
-    if (!Lnext.gate_inp || Lnext.host_gate_inp_i8.empty()) return;
+    if (!Lnext.gate_inp) return;
+    const bool has_w = !Lnext.host_gate_inp_i8.empty() || (!g_eng.gpu_hybrid && Lnext.gate_inp->data && Lnext.gate_inp->type == GGML_TYPE_F32);
+    if (!has_w) return;
     const int hidden = (int) Lnext.gate_inp->ne[0];
     if ((int) src1->ne[0] != hidden) return;
 
@@ -1666,7 +1776,7 @@ void ggml_moe_ssd_maybe_prefetch_next_layer(const struct ggml_tensor * src0, con
 }
 
 void ggml_moe_ssd_maybe_dispatch_exact_topk(const struct ggml_tensor * argsort_tensor) {
-    if (!g_eng.finalized || !argsort_tensor || argsort_tensor->ne[1] != 1) return;
+    if (!g_eng.finalized || !argsort_tensor || argsort_tensor->ne[1] < 1 || argsort_tensor->ne[1] > 8) return;
     if (argsort_tensor->name[0] != 'm' || std::strncmp(argsort_tensor->name, "moe_ssd_topk-", 13) != 0) return;
 
     int il = -1, k = 0;
@@ -1675,19 +1785,24 @@ void ggml_moe_ssd_maybe_dispatch_exact_topk(const struct ggml_tensor * argsort_t
     LayerState & L = g_eng.layers[il];
     if (L.n_slices == 0 || L.pre_dispatched) return;
 
-    const int32_t * ids = (const int32_t *) argsort_tensor->data;
-    if (!ids) return;
+    const uint8_t * base = (const uint8_t *) argsort_tensor->data;
+    if (!base) return;
+    const int n_tok = (int) argsort_tensor->ne[1];
     std::vector<int> active_ids;
-    active_ids.reserve(k);
-    for (int i = 0; i < k; ++i) {
-        int e = (int) ids[i];
-        if (e >= 0 && e < L.n_experts) {
-            if (std::find(active_ids.begin(), active_ids.end(), e) == active_ids.end()) {
-                active_ids.push_back(e);
+    active_ids.reserve((size_t) k * (size_t) n_tok);
+    for (int t = 0; t < n_tok; ++t) {
+        const int32_t * ids = (const int32_t *) (base + (size_t) t * argsort_tensor->nb[1]);
+        for (int i = 0; i < k; ++i) {
+            int e = (int) ids[i];
+            if (e >= 0 && e < L.n_experts) {
+                if (std::find(active_ids.begin(), active_ids.end(), e) == active_ids.end()) {
+                    active_ids.push_back(e);
+                }
             }
         }
     }
     if (active_ids.empty()) return;
+    if (n_tok > 1 && (int) active_ids.size() > L.cap - 2) return;
 
     // First op in ggml_swiglu_split(gate, up) is GATE (or GATE_UP if merged, else UP)
     int first_s = L.role_to_slice[GGML_MOE_SSD_ROLE_GATE];
@@ -1709,7 +1824,9 @@ void ggml_moe_ssd_print_stats(void) {
     if (lookups == 0) return;
 
     const int      n_layers = std::max(1, (int) g_eng.layers.size());
-    const double   n_toks   = (double) g_eng.stat_decode_layers.load() / (double) n_layers;
+    const uint64_t tok_sum  = g_eng.stat_decode_tokens_sum.load();
+    const double   n_toks   = tok_sum > 0 ? ((double) tok_sum / (double) n_layers)
+                                          : ((double) g_eng.stat_decode_layers.load() / (double) n_layers);
     const uint64_t hits     = g_eng.stat_decode_hits.load();
     const uint64_t pf_iss   = g_eng.stat_pf_issued.load();
     const uint64_t pf_hit   = g_eng.stat_pf_hits.load();
@@ -1728,17 +1845,19 @@ void ggml_moe_ssd_print_stats(void) {
     const double ra         = useful_mib > 0.0 ? (dem_mib + pf_mib) / useful_mib : 1.0;
 
     std::fprintf(stderr,
-                 "\n[moe-ssd STATS] decode_toks=%.1f | main_hit=%.1f%% | hit+pf=%.1f%% | "
+                 "\n[moe-ssd STATS] decode_toks=%.1f (batch_steps=%llu) | main_hit=%.1f%% | hit+pf=%.1f%% | "
                  "pf_issued=%llu pf_hit=%llu (prec=%.1f%%, ontime=%llu, late=%llu) | "
                  "decode_SSD=%.1f MiB/tok (RA=%.3fx) | decode_wait=%.2f ms/tok | "
-                 "prefill_SSD=%.2f GiB (wait=%.1f ms)\n"
+                 "prefill_SSD=%.2f GiB (wait=%.1f ms) | repacked8x8=%llu\n"
                  "[moe-ssd PROF] early=%.2f ms/tok (%llu calls) | prep=%.2f | fin=%.2f | ReadFile=%.2f ms/tok | first_role=%d\n",
-                 n_toks, hit_pct, eff_hit,
+                 n_toks, (unsigned long long) (g_eng.stat_batch_decode_steps.load() / (uint64_t) n_layers),
+                 hit_pct, eff_hit,
                  (unsigned long long) pf_iss, (unsigned long long) pf_hit, pf_prec,
                  (unsigned long long) pf_on, (unsigned long long) pf_late,
                  (dem_mib + pf_mib) / std::max(1.0, n_toks), ra,
                  wait_ms / std::max(1.0, n_toks),
                  pre_gib, pre_w_ms,
+                 (unsigned long long) g_eng.stat_repacked_slices.load(),
                  (g_eng.stat_t_early_ns.load() / 1e6) / std::max(1.0, n_toks),
                  (unsigned long long) g_eng.stat_early_calls.load(),
                  (g_eng.stat_t_prep_ns.load() / 1e6) / std::max(1.0, n_toks),
@@ -1753,12 +1872,16 @@ void ggml_moe_ssd_print_stats(void) {
 
 extern "C" {
 bool ggml_moe_ssd_is_enabled(void) { return false; }
+bool ggml_moe_ssd_is_active(void) { return false; }
 void ggml_moe_ssd_set_budget_mb(int64_t) {}
 void ggml_moe_ssd_set_prefetch(bool) {}
 void ggml_moe_ssd_set_stats(bool) {}
+void ggml_moe_ssd_set_repack_enable(bool) {}
+void ggml_moe_ssd_set_repack_fn(ggml_moe_ssd_repack_fn) {}
 void ggml_moe_ssd_reset(void) {}
 void ggml_moe_ssd_register_expert_tensor(const struct ggml_tensor *, int, int, const char *, uint64_t, uint64_t, int) {}
 void ggml_moe_ssd_register_router(int, const struct ggml_tensor *) {}
+void ggml_moe_ssd_register_router_bias(int, const struct ggml_tensor *) {}
 void ggml_moe_ssd_register_attn_norm(int, const struct ggml_tensor *) {}
 void ggml_moe_ssd_register_post_norm(int, const struct ggml_tensor *) {}
 void ggml_moe_ssd_set_host_router(int, const float *, size_t) {}
@@ -1768,6 +1891,7 @@ bool ggml_moe_ssd_has_tensor(const struct ggml_tensor *) { return false; }
 void ggml_moe_ssd_prepare_op(const struct ggml_tensor *, int64_t, const int64_t *, int) {}
 void ggml_moe_ssd_get_op_plan(const int **, const uint8_t **, int *) {}
 const char * ggml_moe_ssd_wait_slice_ptr(const struct ggml_tensor *, int, int) { return nullptr; }
+bool ggml_moe_ssd_is_slice_repacked(const struct ggml_tensor *, int) { return false; }
 void ggml_moe_ssd_prefill_acquire(const struct ggml_tensor *, int) {}
 const char * ggml_moe_ssd_prefill_current(void) { return nullptr; }
 bool ggml_moe_ssd_needs_finish(void) { return false; }
