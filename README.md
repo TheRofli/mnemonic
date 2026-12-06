@@ -1,98 +1,118 @@
-# `mnemonic` (`mnemo`) — Run 15B–80B+ MoE LLMs Straight from NVMe SSD on Pure CPU
+<p align="center">
+  <img src="assets/hero-banner.svg" alt="MNEMONIC — Run 15B–80B+ MoE LLMs straight from NVMe SSD on Pure CPU" width="100%" />
+</p>
 
-> **20+ tok/s on a regular Windows CPU PC with 4–8 GB RAM, 0% GPU usage, 0 Windows UI frame drops, and 100% bit-exact output.**
+<p align="center">
+  <img src="https://img.shields.io/badge/RELEASE-v5.4.1-2FE6FF?style=for-the-badge&labelColor=111015" alt="v5.4.1" />
+  <img src="https://img.shields.io/badge/BIT--EXACT-80%2F80%20SHA--256-18D860?style=for-the-badge&labelColor=111015" alt="80/80 SHA-256" />
+  <img src="https://img.shields.io/badge/UI%20JITTER-0%20DROPS-FFD600?style=for-the-badge&labelColor=111015" alt="0 UI drops" />
+  <img src="https://img.shields.io/badge/GPU%20USAGE-0%25%20PURE%20CPU-FF2A2A?style=for-the-badge&labelColor=111015" alt="Pure CPU" />
+</p>
 
-[![Engine](https://img.shields.io/badge/engine-ggml--moe--ssd%20v5.4.1-2FE6FF?style=flat-square&labelColor=111015)]()
-[![Exactness](https://img.shields.io/badge/bit--exactness-80%2F80%20SHA--256%20PASS-18D860?style=flat-square&labelColor=111015)]()
-[![UI Lag](https://img.shields.io/badge/windows%20UI%20jitter-0%20drops%20%3E16.6ms-FFD600?style=flat-square&labelColor=111015)]()
-[![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64%20CPU%20%2B%20NVMe-EAE5D9?style=flat-square&labelColor=111015)]()
-
----
-
-## What `mnemonic` Does
-
-Modern sparse Mixture-of-Experts (MoE) models activate only **2B–3B parameters per token**, which a consumer CPU computes effortlessly — yet their full weights (**8–45 GB**) cannot fit in a 16 GB PC alongside a browser and IDE. Standard `llama.cpp` falls back to OS `mmap`, thrashing Windows Standby memory (`25–48 s` TTFT and `200+ ms` UI freezes).
-
-**`mnemonic`** replaces `mmap` for routed MoE experts with a zero-training, lossless **Win32 Direct I/O (`FILE_FLAG_NO_BUFFERING`) + 4-thread IOCP** streaming cache (`ggml-moe-ssd`) built directly into `llama.cpp`:
-
-- **Fixed RAM Budget (`4–8 GiB` total Working Set):** Pre-touched `VirtualAlloc` per-layer LFU-decay pool — **16×–60× less Windows Standby bloat**, zero swap storms, browser & VS Code stay untouched.
-- **Zero-Lag 50% CPU Lock:** Uses 4–5 threads (`--prio -1 --poll 50` or `KMP_BLOCKTIME=1`), saturating DDR4 bandwidth while leaving 30–50% of CPU cores free → **`0` UI frame drops `> 16.6 ms`**.
-- **Training-Free Overlap & Prefetch:** `Naive0.5L` / `Naive1L` (including speculative `batch_decode` `1..8` tokens), early `ARGSORT → ffn_shexp` overlap, and `k2 = k_train` router normalization (`arXiv 2609.04575`).
+<p align="center">
+  <b>Run modern 15B–80B+ Mixture-of-Experts models on a regular 16 GB Windows PC — straight from your NVMe SSD, with browser &amp; IDE running smoothly alongside.</b>
+</p>
 
 ---
 
-## Verified Flagship Models (Pure CPU `-ngl 0`, DDR4-3200, 0 UI Drops)
+### How It Works
 
-Measured on **AMD Ryzen 7 5800XT** (`-t 4`/`-t 5` thread-capped **Ryzen 5 5600** emulation) + **Samsung 970 EVO Plus PCIe 3.0 NVMe (`3.32 GB/s`)**, verified with `GetProcessMemoryInfo`, `5 ms` Windows UI jitter sampling, and greedy SHA-256 parity.
+Standard `llama.cpp` falls back to OS `mmap` when a model doesn't fit in RAM — causing 25–48 s prompt stalls, 200+ ms Windows freezes, and swap storms. **`mnemonic`** streams only the cold routed experts directly from NVMe via **Win32 Direct I/O (`FILE_FLAG_NO_BUFFERING`) + 4-thread IOCP** into a fixed `4–8 GiB` LFU cache, locking CPU usage to ~50% (`0` frame drops `> 16.6 ms`).
 
-| Curated Model | Total / Active | Mode | Peak RAM WS | Pure-CPU SSD Speed (Prose / Code / RU) | UI `max` (`>16.6 ms`) |
-|---|---:|---|---:|---:|---:|
-| **`MiniCPM5-15B-A2.5B`** (`E5 C2`, `Q4_K`) ⭐ | `7.97 GiB` / `1.45 GiB` | `Lossless` (`top-16`) | **`5.44 GiB`** | **`17.3 / 16.8 / 16.9 tok/s`** | `6.0 ms` (**`0`**) |
-| **`MiniCPM5-15B-A2.5B`** (`E5 C2`, `Q4_K`) ⭐ | `7.97 GiB` / `1.12 GiB` | `Balanced` (`top-12 k2=16`, `ΔPPL +1.28%`) | **`5.44 GiB`** | **`20.1 / 20.1 / 19.9 tok/s`** | `6.2 ms` (**`0`**) |
-| **`MiniCPM5-15B-A2.5B`** (`E5 C2`, `Q4_K`) | `7.97 GiB` / `1.12 GiB` | `Balanced` (4 GB Ultra-Low RAM) | **`4.00 GiB`** | **`16.7 / 16.5 tok/s`** | `6.2 ms` (**`0`**) |
-| **`LFM2.5-24B-A2B`** + `DSpark-Q4` ⭐ | `13.72 GiB` / `1.66 GiB` | **`100%` Lossless** (`batch Naive1L`) | **`6.93` / `8.95 GiB`** | **`11.9` / `14.7 tok/s`** (`Full-RAM: 21.0`) | `6.4 ms` (**`0`**) |
-| **`Qwen4-35B-A3B` (57B)** (`E5 V2a` + `MTP 65k`) ⭐ | `32.9 GiB` / `2.48 GiB` | Near-Lossless (`PPL -0.89%`, `top-8`) | **`7.87 GiB`** | **`9.3 / 9.0 / 9.5 tok/s`** (`Full-RAM: 13.0`) | `7.9 ms` (**`0`**) |
-| **`Qwen4-35B-A3B` (57B)** (`E5 V4` + `MTP 65k`) | `32.6 GiB` / `2.28 GiB` | `Balanced` (`top-6 k2=8`, `ΔPPL +2.12%`) | **`7.88 GiB`** | **`10.9 / 10.3 / 10.4 tok/s`** | `9.6 ms` (**`0`**) |
-
-> **DDR4-3200 (Measured) vs. DDR5-5600/6000 (Hardware Scaling):**
-> All numbers above were measured on **Zen 3 + dual-channel DDR4-3200 (`~27–30 GB/s` effective single-process)** and **PCIe 3.0 NVMe**. Because Pure-CPU decode is physically memory-bandwidth bound, the exact same `mnemonic v5.4.1` engine on **DDR5-5600/6000 (`~54–75 GB/s`, ~1.8×–2.0× bandwidth) + Zen 4/5 + PCIe 4.0/5.0 NVMe** scales to **`~17–22+ tok/s` on `Qwen4-35B-A3B`** and **`~30–35+ tok/s` on `MiniCPM5-15B-A2.5B`**.
->
-> *Additional benchmarks (`Qwen3-Next-80B-A3B` in `2.8–6.1 GiB` RAM, `Qwen3.6-35B-A3B`, `Ternary-Bonsai-2.5-27B` 3.9 tok/s dense comparison, 1.8–2.5 GiB VRAM GPU-hybrid, and full KLD matrices) are documented in **[REPORT.md](REPORT.md)**.*
+<p align="center">
+  <img src="assets/pipeline.svg" alt="NVMe SSD -> Direct I/O IOCP -> Fixed RAM Pool -> Pure-CPU Compute" width="100%" />
+</p>
 
 ---
 
-## Desktop App (`Mnemonic.exe` — Portable Windows Tray Overlay + Chat)
+### Curated Models & Live Speed
 
-No Python, no terminal, no Electron RAM bloat: a native **`.NET 9` + `WebView2`** tray app with an **ARC Raiders** industrial control panel, automatic CPU + RAM + **DDR4/DDR5 MHz** detection, resumable model downloads with optional `E5` optimization, real-time RAM↔Speed slider, built-in streaming **Chat** (keeps streaming in C# even when hidden to tray), and a **1-click Benchmark** tab.
+Measured on **Zen 3 + Dual-Channel DDR4-3200** (`4–5` threads, `0%` GPU, `0` UI drops `> 16.6 ms`, PCIe 3.0 NVMe). Because CPU decode scales directly with memory bandwidth, **DDR5-5600/6000** (~1.8×–2.0× bandwidth) unlocks substantially higher throughput on the exact same engine.
 
+| Model | RAM Used | DDR4-3200 (Measured) | DDR5-5600+ (Est.) | Quality | Best For |
+|---|---:|---:|---:|---|---|
+| **MiniCPM5-15B-A2.5B** *(E5 C2)* | **5.4 GiB** | **20.1 tok/s** *(17.3 lossless)* | **~32–36 tok/s** | `ΔPPL +1.28%` / `0.40%` | Daily driver on 16 GB PCs |
+| **MiniCPM5-15B-A2.5B** *(4 GB Mode)* | **4.0 GiB** | **16.7 tok/s** *(14.3 lossless)* | **~26–30 tok/s** | `ΔPPL +1.28%` / `0.40%` | Ultra-low RAM / gaming PCs |
+| **LFM2.5-24B-A2B** *(+ DSpark)* | **6.9 / 8.9 GiB** | **11.9 / 14.7 tok/s** | **~21–26 tok/s** | **100% Lossless** | Strict zero-loss coding & chat |
+| **Qwen4-35B-A3B** *(57B + MTP)* | **7.9 GiB** | **9.5 tok/s** *(10.9 balanced)* | **~17–22 tok/s** | `PPL -0.89%` *(V2a)* | Heavy flagship reasoning in 8 GB |
+
+> Looking for **Qwen3-Next-80B-A3B** (in `2.8–6.1 GiB` RAM), **Qwen3.6-35B**, **1.8–2.5 GiB GPU-hybrid**, or the **27B dense ternary comparison** (`3.9 tok/s`)? All full tables and KLD matrices live in **[REPORT.md](REPORT.md)**.
+
+---
+
+### Choose How to Run `mnemonic`
+
+<table>
+<tr>
+<td width="50%" valign="top">
+
+#### Option A — Desktop Tray App (`Mnemonic.exe`)
+*Zero Python. Zero terminal. Zero Electron RAM bloat.*
+
+- Lives cleanly in the **Windows system tray** (`0` background WebView2 processes when hidden)
+- Auto-detects **CPU, cores, RAM, and DDR4/DDR5 MHz**
+- One-click **model download + resume + optional E5 optimization**
+- Live **RAM ↔ Speed slider** with zero-lag 50% CPU lock
+- Built-in **streaming Chat** (`:11435` OpenAI API) & **1-click Benchmark**
+
+**Build & Launch Portable Bundle:**
 ```powershell
-# Build & package self-contained portable folder -> dist/mnemonic-win64/ (includes all engine .exe + runtime DLLs)
+# Produces self-contained dist\mnemonic-win64\
 powershell -ExecutionPolicy Bypass -File app\Scripts\package_portable.ps1
 
-# Launch (starts silently in Windows system tray; double-click icon to open panel, or pass --show)
+# Start in system tray (or pass --show to open immediately)
 .\dist\mnemonic-win64\Mnemonic.exe --show
 ```
 
-- **OpenAI-compatible local API:** `http://127.0.0.1:11435/v1/chat/completions` (plug straight into Continue, Cursor, Open WebUI, or use the built-in `CHAT` tab).
-- **Zero orphaned processes:** Child `llama-server` / `llama-cli` processes run inside a Win32 Job Object (`KILL_ON_JOB_CLOSE`).
+</td>
+<td width="50%" valign="top">
 
----
+#### Option B — Standalone CLI / Self-Build (`mnemo.cmd`)
+*For terminal workflows, automation, or custom `llama.cpp` builds.*
 
-## Zero-Config CLI (`mnemo.cmd` — Stdlib Python Only)
+- Zero-dependency Python stdlib CLI (`mnemo.py` / `mnemo.cmd`)
+- Auto-inspects any GGUF header in `< 5 ms` (`--ram auto|50%|6G|8G`)
+- Same Direct I/O engine (`ggml-moe-ssd v5.4.1`) & zero-lag profiles
 
-Prefer the terminal or scripting? `mnemo.py` / `mnemo.cmd` auto-inspects any GGUF header in `< 5 ms` and runs the exact same zero-lag profiles:
-
+**CLI Quickstart:**
 ```powershell
+# Inspect any GGUF & RAM slider bounds
 .\mnemo.cmd inspect models\minicpm5\E5_work\MiniCPM5-15B-A2.5B-Q4_K_exps.gguf --ram 5.5G
-.\mnemo.cmd run     models\minicpm5\E5_work\MiniCPM5-15B-A2.5B-Q4_K_exps.gguf --ram 5.5G --mode balanced -p "Explain NVMe FTL"
-.\mnemo.cmd serve   models\qwen4\E5_work\qwen4_e5-00001-of-00002.gguf --ram 8G --port 11435
-.\mnemo.cmd bench   models\minicpm5\E5_work\MiniCPM5-15B-A2.5B-Q4_K_exps.gguf --ram 5.5G --out r5_5600_bench.json
+
+# Run chat or balanced mode (top-75% with k2=k_train norm)
+.\mnemo.cmd run models\minicpm5\E5_work\MiniCPM5-15B-A2.5B-Q4_K_exps.gguf --ram 5.5G --mode balanced
+
+# Local OpenAI API server (Continue, Cursor, Open WebUI)
+.\mnemo.cmd serve models\qwen4\E5_work\qwen4_e5-00001-of-00002.gguf --ram 8G --port 11435
+
+# Standardized benchmark (tok/s + Peak WS + Windows UI Jitter)
+.\mnemo.cmd bench models\minicpm5\E5_work\MiniCPM5-15B-A2.5B-Q4_K_exps.gguf --ram 5.5G
 ```
+
+</td>
+</tr>
+</table>
+
+<details>
+<summary><b>Building the C++ Engine (`ggml-moe-ssd v5.4.1`) from Scratch on Windows</b></summary>
+
+1. Clone `llama.cpp` at commit `b12499` into `third_party/llama.cpp`.
+2. Apply [`experiments/step08_stage4_cpp/moe_ssd_llama_b12499.patch`](experiments/step08_stage4_cpp/moe_ssd_llama_b12499.patch) and copy [`ggml-moe-ssd.h`](experiments/step08_stage4_cpp/ggml-moe-ssd.h) + [`ggml-moe-ssd.cpp`](experiments/step08_stage4_cpp/ggml-moe-ssd.cpp) into `ggml/src/ggml-cpu/`.
+3. Build with **LLVM `clang-cl` + Ninja** in two profiles:
+   - `build-mnemo-noomp` (`-DGGML_OPENMP=OFF`) — fastest for narrow-expert models (`MiniCPM5`)
+   - `build-mnemo-clang` (`-DGGML_OPENMP=ON`, run with `KMP_BLOCKTIME=1`) — fastest for wide-dense / speculative models (`LFM2.5`, `Qwen4`)
+4. Run `app\Scripts\package_portable.ps1` to bundle `Mnemonic.exe`, all engine executables, and verified VC++/OpenMP runtime DLLs into `dist/mnemonic-win64/`.
+
+</details>
 
 ---
 
-## Companion & Architecture Notes
+### Ecosystem & Deep Documentation
 
-- **Long-Context KV-Cache on NVMe (`32K–256K`):** [`TheRofli/mneme-kv`](https://github.com/TheRofli/mneme-kv) — pure C99/Direct I/O sparse KV-cache engine designed to pair with `mnemonic` in upcoming v6 releases.
-- **Why Sparse MoE Beats Dense Models on CPU:** Active bytes/token `≤ 1.5 GiB` + `≥ 85%` routed weights + unloaded 4–5 CPU threads + Windows NTFS rule (*never open `CreateFileMapping` `mmap` on the same GGUF used for `FILE_FLAG_NO_BUFFERING` Direct I/O*). Full technical proofs: **[REPORT.md](REPORT.md)** & **[AGENTS.md](AGENTS.md)**.
-
----
-
-## Repository Map
-
-```text
-mnemonic/
-├── README.md                          # Product overview & quickstart (this file)
-├── REPORT.md                          # Complete scientific report & KLD/speed audit
-├── AGENTS.md                          # Verified engineering laws & Windows NTFS rules
-├── mnemo.py / mnemo.cmd               # Zero-dependency CLI launcher & benchmarker
-├── app/                               # .NET 9 + WebView2 Desktop Tray App (ARC Raiders UI)
-│   ├── Core/                          # HardwareProbe, GgufInspector, ModelCatalog, Downloader, Engine, Chat SSE
-│   ├── Tray/                          # TrayHost, dispose-on-hide OverlayWindow, BridgeController
-│   ├── wwwroot/                       # Vanilla HTML5/CSS3/ES-modules UI (CTRL / CHAT / BENCH)
-│   ├── Tests/                         # xUnit automated test suite
-│   └── Scripts/package_portable.ps1   # Self-contained win-x64 bundler + llvm-objdump DLL verifier
-└── experiments/
-    ├── step08_stage4_cpp/             # Core C++ engine: ggml-moe-ssd.{h,cpp} (v5.4.1) + llama.cpp patch
-    └── step0 .. step16_v54_lossless/  # Reproducible experiments, traces, KLD matrices & live results
-```
+| Resource | What's Inside |
+|---|---|
+| **[REPORT.md](REPORT.md)** | Full scientific paper: 5 MoE architectures, KLD sensitivity matrices, 80B benchmarks, GPU hybrid, & methodology |
+| **[AGENTS.md](AGENTS.md)** | Verified Golden Rules (`≤ 1.5 GiB/tok` DDR4 law, `k2=k_train` norm, Windows NTFS `mmap` vs Direct I/O law) |
+| **[`TheRofli/mneme-kv`](https://github.com/TheRofli/mneme-kv)** | Companion sparse NVMe KV-cache engine (`32K–256K` long context on CPU, planned for `mnemonic v6`) |
+| **[app/](app/)** | `.NET 9` + `WebView2` desktop tray application source code, ARC Raiders UI, & `27` xUnit tests |
+| **[experiments/](experiments/)** | Full reproducible history (`step0` → `step16_v54_lossless`) and `ggml-moe-ssd` C++ engine source |
