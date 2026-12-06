@@ -271,7 +271,65 @@ struct Engine {
     std::atomic<uint64_t> stat_repacked_slices{0};
     std::atomic<uint64_t> stat_batch_decode_steps{0};
     std::atomic<uint64_t> stat_decode_tokens_sum{0};
+    std::atomic<uint64_t> stat_last_live_tok{0};
     std::atomic<int>      stat_first_role{-1};
+    int                   first_moe_layer     = -1;
+    int                   n_moe_layers_active = 0;
+
+    static HANDLE open_direct_io_file_utf8(const std::string & path, DWORD * last_err_out) {
+        auto try_open_cp = [&](UINT cp, DWORD flags) -> HANDLE {
+            int wlen = MultiByteToWideChar(cp, flags, path.c_str(), -1, nullptr, 0);
+            if (wlen <= 0) return INVALID_HANDLE_VALUE;
+            std::wstring wpath((size_t) wlen, L'\0');
+            if (MultiByteToWideChar(cp, flags, path.c_str(), -1, wpath.data(), wlen) <= 0) {
+                return INVALID_HANDLE_VALUE;
+            }
+            return CreateFileW(
+                wpath.c_str(),
+                GENERIC_READ,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                nullptr,
+                OPEN_EXISTING,
+                FILE_FLAG_NO_BUFFERING | FILE_FLAG_OVERLAPPED | FILE_FLAG_RANDOM_ACCESS,
+                nullptr);
+        };
+        HANDLE h = try_open_cp(CP_UTF8, MB_ERR_INVALID_CHARS);
+        if (h == INVALID_HANDLE_VALUE) {
+            DWORD utf8_err = GetLastError();
+            h = try_open_cp(CP_ACP, 0);
+            if (h == INVALID_HANDLE_VALUE && last_err_out) {
+                *last_err_out = utf8_err ? utf8_err : GetLastError();
+            }
+        }
+        return h;
+    }
+
+    void maybe_emit_live_stats() {
+        if (!print_stats || n_moe_layers_active <= 0) return;
+        const uint64_t lookups = stat_decode_lookups.load(std::memory_order_relaxed);
+        if (lookups == 0) return;
+        const uint64_t tok_sum = stat_decode_tokens_sum.load(std::memory_order_relaxed);
+        const uint64_t cur_tok = tok_sum / (uint64_t) std::max(1, n_moe_layers_active);
+        uint64_t last = stat_last_live_tok.load(std::memory_order_relaxed);
+        if (cur_tok < last + 32ULL) return;
+        if (!stat_last_live_tok.compare_exchange_strong(last, cur_tok, std::memory_order_acq_rel)) return;
+
+        const double   n_toks   = (double) tok_sum / (double) std::max(1, n_moe_layers_active);
+        const uint64_t hits     = stat_decode_hits.load(std::memory_order_relaxed);
+        const uint64_t pf_hit   = stat_pf_hits.load(std::memory_order_relaxed);
+        const double   dem_mib  = stat_bytes_demand.load(std::memory_order_relaxed) / (1024.0 * 1024.0);
+        const double   pf_mib   = stat_bytes_pf.load(std::memory_order_relaxed) / (1024.0 * 1024.0);
+        const double   wait_ms  = stat_wait_ns_decode.load(std::memory_order_relaxed) / 1e6;
+        const double   hit_pct  = 100.0 * (double) hits / (double) lookups;
+        const double   eff_hit  = 100.0 * (double) (hits + pf_hit) / (double) lookups;
+
+        std::fprintf(stderr,
+                     "[moe-ssd LIVE] toks=%.1f hit_pf=%.1f%% main_hit=%.1f%% wait=%.2fms ssd=%.1fMiB/t\n",
+                     n_toks, eff_hit, hit_pct,
+                     wait_ms / std::max(1.0, n_toks),
+                     (dem_mib + pf_mib) / std::max(1.0, n_toks));
+        std::fflush(stderr);
+    }
 
     void init_env() {
         if (checked_env) return;
@@ -1158,7 +1216,10 @@ void ggml_moe_ssd_reset(void) {
     g_eng.stat_repacked_slices    = 0;
     g_eng.stat_batch_decode_steps = 0;
     g_eng.stat_decode_tokens_sum  = 0;
+    g_eng.stat_last_live_tok      = 0;
     g_eng.stat_first_role         = -1;
+    g_eng.first_moe_layer         = -1;
+    g_eng.n_moe_layers_active     = 0;
 }
 
 void ggml_moe_ssd_register_expert_tensor(
@@ -1265,17 +1326,11 @@ void ggml_moe_ssd_finalize(void) {
     }
     g_eng.file_handles.resize(g_eng.file_paths.size(), INVALID_HANDLE_VALUE);
     for (size_t i = 0; i < g_eng.file_paths.size(); ++i) {
-        HANDLE h = CreateFileA(
-            g_eng.file_paths[i].c_str(),
-            GENERIC_READ,
-            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-            nullptr,
-            OPEN_EXISTING,
-            FILE_FLAG_NO_BUFFERING | FILE_FLAG_OVERLAPPED | FILE_FLAG_RANDOM_ACCESS,
-            nullptr);
+        DWORD open_err = 0;
+        HANDLE h = Engine::open_direct_io_file_utf8(g_eng.file_paths[i], &open_err);
         if (h == INVALID_HANDLE_VALUE) {
-            std::fprintf(stderr, "[moe-ssd] FATAL CreateFileA(%s) failed err=%lu\n",
-                         g_eng.file_paths[i].c_str(), GetLastError());
+            std::fprintf(stderr, "[moe-ssd] FATAL CreateFileW(%s) failed err=%lu\n",
+                         g_eng.file_paths[i].c_str(), open_err ? open_err : GetLastError());
             std::abort();
         }
         if (!CreateIoCompletionPort(h, g_eng.h_iocp, IOCP_KEY_IO_DONE, 0)) {
@@ -1291,8 +1346,10 @@ void ggml_moe_ssd_finalize(void) {
     uint64_t max_single_slice            = 0;
     int      max_n_experts               = 0;
 
+    g_eng.first_moe_layer = -1;
     for (auto & L : g_eng.layers) {
         if (L.n_slices == 0) continue;
+        if (g_eng.first_moe_layer < 0) g_eng.first_moe_layer = L.layer_idx;
         n_moe_layers++;
         L.slot_stride = 0;
         for (int s = 0; s < L.n_slices; ++s) {
@@ -1304,6 +1361,7 @@ void ggml_moe_ssd_finalize(void) {
         max_n_experts = std::max(max_n_experts, L.n_experts);
     }
     if (n_moe_layers == 0) return;
+    g_eng.n_moe_layers_active = n_moe_layers;
 
     uint64_t stg_stride = 0;
     for (int s = 0; s < MAX_SLICES; ++s) stg_stride += max_slice_alloc[s];
@@ -1490,6 +1548,9 @@ void ggml_moe_ssd_prepare_op(
             g_eng.stat_decode_tokens_sum.fetch_add((uint64_t) n_tokens, std::memory_order_relaxed);
             if (n_tokens > 1) {
                 g_eng.stat_batch_decode_steps.fetch_add(1, std::memory_order_relaxed);
+            }
+            if (tm.layer_idx == g_eng.first_moe_layer) {
+                g_eng.maybe_emit_live_stats();
             }
         }
 
