@@ -29,13 +29,13 @@ Standard `llama.cpp` falls back to OS `mmap` when a model doesn't fit in RAM —
 
 Measured on **Zen 3 + Dual-Channel DDR4-3200** (`4–5` threads, no GPU, `0` UI drops `> 16.6 ms`, PCIe 3.0 NVMe). Because CPU decode scales directly with memory bandwidth, **DDR5-5600/6000** (~1.8×–2.0× bandwidth) unlocks substantially higher speed on the exact same engine.
 
-| Model | RAM Used | DDR4-3200 (Measured) | DDR5-5600+ (Est.) | Quality | Profile |
-|---|---:|---:|---:|---|---|
-| **MiniCPM5-15B-A2.5B** *(E5 C2)* | **8.1 GiB** *(Full-RAM)* | **25.7 tok/s** *(22.2 lossless)* | **~40–46 tok/s** | `ΔPPL +1.28%` / `0.40%` | Max speed when 8 GB is free |
-| **MiniCPM5-15B-A2.5B** *(E5 C2)* | **5.4 GiB** *(SSD)* | **20.1 tok/s** *(17.3 lossless)* | **~32–36 tok/s** | `ΔPPL +1.28%` / `0.40%` | Daily driver on 16 GB PCs |
-| **MiniCPM5-15B-A2.5B** *(E5 C2)* | **4.0 GiB** *(SSD)* | **16.7 tok/s** *(14.3 lossless)* | **~26–30 tok/s** | `ΔPPL +1.28%` / `0.40%` | Ultra-low RAM / gaming PCs |
-| **LFM2.5-24B-A2B** *(+ DSpark)* | **6.9 / 8.9 GiB** *(SSD)* | **11.9 / 14.7 tok/s** *(21.0 full)* | **~21–26 tok/s** | **100% Lossless** | Strict zero-loss coding & chat |
-| **Qwen4-35B-A3B** *(57B + MTP)* | **7.9 GiB** *(SSD)* | **9.5 tok/s** *(10.9 balanced)* | **~17–22 tok/s** | `PPL -0.89%` *(V2a)* | Heavy flagship reasoning in 8 GB |
+| Model | RAM | On NVMe | DDR4-3200 (Measured) | DDR5-5600+ (Est.) | Quality |
+|---|---:|---:|---:|---:|---|
+| **MiniCPM5-15B-A2.5B** *(E5 C2)* | **8.1 GiB** | **0 GiB** | **25.7 tok/s** *(22.2 lossless)* | **~40–46 tok/s** | `ΔPPL +1.28%` / `0.40%` |
+| **MiniCPM5-15B-A2.5B** *(E5 C2)* | **5.4 GiB** | **2.7 GiB** | **20.1 tok/s** *(17.3 lossless)* | **~32–36 tok/s** | `ΔPPL +1.28%` / `0.40%` |
+| **MiniCPM5-15B-A2.5B** *(E5 C2)* | **4.0 GiB** | **4.1 GiB** | **16.7 tok/s** *(14.3 lossless)* | **~26–30 tok/s** | `ΔPPL +1.28%` / `0.40%` |
+| **LFM2.5-24B-A2B** *(+ DSpark)* | **8.9 / 6.9 GiB** | **5.1 / 7.1 GiB** | **14.7 / 11.9 tok/s** *(21.0 in 14G)* | **~26 / 21 tok/s** | **100% Lossless** |
+| **Qwen4-35B-A3B** *(57B + MTP)* | **7.9 GiB** | **25.9 GiB** | **9.5 tok/s** *(10.9 balanced)* | **~17–22 tok/s** | `PPL -0.89%` *(V2a)* |
 
 > Looking for **Qwen3-Next-80B-A3B** (`2.8–6.1 GiB` RAM), **Qwen3.6-35B**, **1.8–2.5 GiB GPU-hybrid**, or the **27B dense ternary comparison** (`3.9 tok/s`)? See the concise English engineering report in **[REPORT.md](REPORT.md)**.
 
