@@ -25,19 +25,24 @@ Standard `llama.cpp` falls back to OS `mmap` when a model doesn't fit in RAM —
 
 ---
 
-### Curated Models & Live Speed
+### Stock `llama.cpp` vs. `mnemonic v5.4.1`
 
-Measured on **Zen 3 + Dual-Channel DDR4-3200** (`4–5` threads, no GPU, `0` UI drops `> 16.6 ms`, PCIe 3.0 NVMe). Because CPU decode scales directly with memory bandwidth, **DDR5-5600/6000** (~1.8×–2.0× bandwidth) unlocks substantially higher speed on the exact same engine.
+Why use `mnemonic` instead of stock `llama.cpp`? Even on smaller MoE models, `mnemonic`'s **Direct I/O IOCP cache, zero-lag thread lock, `E5` compression, `k2 = k_train` router norm, and `FR-Spec`/`DSpark` quantization** deliver higher speed, `2×–3×` less RAM, `3×–4×` faster TTFT, and **zero Windows UI freezes** (measured on **Zen 3 + Dual-Channel DDR4-3200**, `4–5` threads, no GPU, PCIe 3.0 NVMe):
 
-| Model | RAM | On NVMe | DDR4-3200 (Measured) | DDR5-5600+ (Est.) | Quality |
-|---|---:|---:|---:|---:|---|
-| **MiniCPM5-15B-A2.5B** *(E5 C2)* | **8.1 GiB** | **0 GiB** | **25.7 tok/s** *(22.2 lossless)* | **~40–46 tok/s** | `ΔPPL +1.28%` / `0.40%` |
-| **MiniCPM5-15B-A2.5B** *(E5 C2)* | **5.4 GiB** | **2.7 GiB** | **20.1 tok/s** *(17.3 lossless)* | **~32–36 tok/s** | `ΔPPL +1.28%` / `0.40%` |
-| **MiniCPM5-15B-A2.5B** *(E5 C2)* | **4.0 GiB** | **4.1 GiB** | **16.7 tok/s** *(14.3 lossless)* | **~26–30 tok/s** | `ΔPPL +1.28%` / `0.40%` |
-| **LFM2.5-24B-A2B** *(+ DSpark)* | **8.9 / 6.9 GiB** | **5.1 / 7.1 GiB** | **14.7 / 11.9 tok/s** *(21.0 in 14G)* | **~26 / 21 tok/s** | **100% Lossless** |
-| **Qwen4-35B-A3B** *(57B + MTP)* | **7.9 GiB** | **25.9 GiB** | **9.5 tok/s** *(10.9 balanced)* | **~17–22 tok/s** | `PPL -0.89%` *(V2a)* |
+<p align="center">
+  <img src="assets/benchmarks-vs-stock.svg" alt="Head-to-Head: Stock llama.cpp mmap vs mnemonic v5.4.1 on Pure CPU" width="100%" />
+</p>
 
-> Looking for **Qwen3-Next-80B-A3B** (`2.8–6.1 GiB` RAM), **Qwen3.6-35B**, **1.8–2.5 GiB GPU-hybrid**, or the **27B dense ternary comparison** (`3.9 tok/s`)? See the concise English engineering report in **[REPORT.md](REPORT.md)**.
+| Model | RAM / On NVMe | Stock `llama.cpp` *(DDR4)* | **`mnemonic`** *(DDR4)* | **`mnemonic`** *(DDR5-5600+ Est.)* | Key Gain vs. Stock |
+|---|---|---:|---:|---:|---|
+| **MiniCPM5-15B** *(E5 C2)* | **8.1** / **0 GiB** | `20.1 tok/s` *(8.6G)* | **25.7 tok/s** *(22.2 lossless)* | **~40–46 tok/s** | `+28%` speed, `-0.5 GiB` RAM, `0` drops |
+| **MiniCPM5-15B** *(E5 C2)* | **5.4** / **2.7 GiB** | `12.9 tok/s` *(7.2G spill)* | **20.1 tok/s** *(17.3 lossless)* | **~32–36 tok/s** | Matches stock 8.6G in `5.4 GiB`, **`0` freezes** |
+| **MiniCPM5-15B** *(E5 C2)* | **4.0** / **4.1 GiB** | `12.9 tok/s` *(210ms freeze)* | **16.7 tok/s** *(16.1 @ 94% RAM)* | **~26–30 tok/s** | **`-3.2 GiB` RAM**, **`28×` lower UI spike** |
+| **LFM2.5-24B** *(+ DSpark)* | **8.9–6.9** / **5.1–7.1 GiB** | `3.8 tok/s` *(25.3s TTFT)* | **14.7 / 11.9 tok/s** *(5.4 @ 3.7G)* | **~26 / 21 tok/s** | **100% lossless**, **`3.2×` TTFT**, `0` drops |
+| **Qwen4-35B** *(57B + MTP)* | **7.9** / **25.9 GiB** | `3.3 tok/s` *(7.7 @ 21.9G!)* | **9.5 / 10.9 tok/s** *(13.0 @ 22G)* | **~17–22 tok/s** | **Faster in `7.9 GiB` than stock in `22 GiB`!** |
+| **Qwen3-Next-80B** *(45 GB)* | **5.8** / **39.3 GiB** | `3.1 tok/s` *(37.3s TTFT)* | **5.9 tok/s** *(4.8 @ 2.8G)* | **~9–11 tok/s** | **`1.9×` decode, `3.8×` TTFT, `16×` less Standby** |
+
+> Because Pure-CPU decode scales directly with memory bandwidth, **DDR5-5600/6000** (~1.8×–2.0× bandwidth vs DDR4-3200) + PCIe 4.0/5.0 NVMe unlocks proportionally higher speed on the exact same engine. Full KLD matrices, `Qwen3.6-35B`, `1.8–2.5 GiB` GPU-hybrid, and `Ternary-Bonsai-2.5-27B` (`3.9 tok/s` dense) benchmarks live in **[REPORT.md](REPORT.md)**.
 
 ---
 

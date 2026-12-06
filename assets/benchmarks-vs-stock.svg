@@ -1,0 +1,135 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 456" width="1200" height="456" role="img" aria-label="Stock llama.cpp mmap versus mnemonic v5.4.1 benchmark comparison on Pure CPU DDR4-3200">
+  <defs>
+    <clipPath id="clip">
+      <rect x="0" y="0" width="1200" height="456" rx="12" />
+    </clipPath>
+  </defs>
+
+  <g clip-path="url(#clip)">
+    <rect x="0" y="0" width="1200" height="456" fill="#101014" />
+
+    <!-- Top header bar -->
+    <rect x="0" y="0" width="1200" height="36" fill="#18171F" />
+    <line x1="0" y1="36" x2="1200" y2="36" stroke="#2C2A38" stroke-width="1" />
+    <rect x="24" y="14" width="8" height="8" rx="1.5" fill="#2EE6C5" />
+    <text x="40" y="22" fill="#EAE5D9" font-family="'Cascadia Mono', Consolas, ui-monospace, monospace" font-size="11.5" font-weight="700" letter-spacing="1.6">HEAD-TO-HEAD // STOCK llama.cpp (mmap) vs. mnemonic v5.4.1</text>
+    <text x="1176" y="22" text-anchor="end" fill="#8C8799" font-family="'Cascadia Mono', Consolas, ui-monospace, monospace" font-size="11" letter-spacing="1">PURE CPU · DDR4-3200 · 0% GPU</text>
+
+    <!-- ==================== CARD 1: MiniCPM5-15B-A2.5B ==================== -->
+    <g transform="translate(24, 52)" font-family="'Cascadia Mono', Consolas, ui-monospace, monospace">
+      <rect x="0" y="0" width="564" height="182" rx="8" fill="#17161E" stroke="#2C2A38" />
+      <rect x="0" y="0" width="564" height="3" fill="#2EE6C5" />
+      <text x="16" y="24" fill="#EAE5D9" font-family="'Segoe UI', system-ui, sans-serif" font-size="14.5" font-weight="700">MiniCPM5-15B-A2.5B (8.0 GiB)</text>
+      <text x="548" y="24" text-anchor="end" fill="#8C8799" font-size="10.5">4 cores (-t 4) · 50% CPU free</text>
+      <line x1="16" y1="34" x2="548" y2="34" stroke="#262432" />
+
+      <!-- Row 1: Stock mmap (12.9 / 26 max = 49.6% -> 264px) -->
+      <text x="16" y="54" fill="#A09BA8" font-size="11">Stock llama.cpp (4.5G lim.)</text>
+      <text x="548" y="54" text-anchor="end" fill="#FF6B57" font-size="11" font-weight="700">12.9 tok/s · 7.2G RAM · 210ms FREEZE</text>
+      <rect x="16" y="61" width="532" height="11" rx="2" fill="#0E0E13" />
+      <rect x="16" y="61" width="264" height="11" rx="2" fill="#5A3336" />
+      <rect x="276" y="61" width="4" height="11" fill="#FF5722" />
+
+      <!-- Row 2: mnemonic 4.0G / 4.1G NVMe (16.7 / 26 = 64.2% -> 342px) -->
+      <text x="16" y="100" fill="#EAE5D9" font-size="11">mnemonic (4.0G RAM / 4.1G NVMe)</text>
+      <text x="548" y="100" text-anchor="end" fill="#FFB800" font-size="11" font-weight="700">16.7 tok/s · 4.0G fixed · 0 UI drops</text>
+      <rect x="16" y="107" width="532" height="11" rx="2" fill="#0E0E13" />
+      <rect x="16" y="107" width="342" height="11" rx="2" fill="#FFB800" />
+
+      <!-- Row 3: mnemonic 5.4G / 8.1G (20.1 / 25.7 -> 412px / 526px) -->
+      <text x="16" y="146" fill="#EAE5D9" font-size="11" font-weight="700">mnemonic (5.4G / 8.1G RAM · E5 C2)</text>
+      <text x="548" y="146" text-anchor="end" fill="#2EE6C5" font-size="11" font-weight="700">20.1 / 25.7 tok/s · 0 UI drops</text>
+      <rect x="16" y="153" width="532" height="11" rx="2" fill="#0E0E13" />
+      <rect x="16" y="153" width="526" height="11" rx="2" fill="#1D6F66" />
+      <rect x="16" y="153" width="412" height="11" rx="2" fill="#2EE6C5" />
+    </g>
+
+    <!-- ==================== CARD 2: LFM2.5-24B-A2B ==================== -->
+    <g transform="translate(612, 52)" font-family="'Cascadia Mono', Consolas, ui-monospace, monospace">
+      <rect x="0" y="0" width="564" height="182" rx="8" fill="#17161E" stroke="#2C2A38" />
+      <rect x="0" y="0" width="564" height="3" fill="#18D860" />
+      <text x="16" y="24" fill="#EAE5D9" font-family="'Segoe UI', system-ui, sans-serif" font-size="14.5" font-weight="700">LFM2.5-24B-A2B + DSpark (13.7 GiB)</text>
+      <text x="548" y="24" text-anchor="end" fill="#8C8799" font-size="10.5">100% Lossless · -t 5</text>
+      <line x1="16" y1="34" x2="548" y2="34" stroke="#262432" />
+
+      <!-- Row 1: Stock mmap 4.7G lim (3.8 / 16 max = 23.8% -> 126px) -->
+      <text x="16" y="54" fill="#A09BA8" font-size="11">Stock llama.cpp mmap (4.7G lim.)</text>
+      <text x="548" y="54" text-anchor="end" fill="#FF6B57" font-size="11" font-weight="700">3.8 tok/s · 7.6G RAM · 25.3s TTFT</text>
+      <rect x="16" y="61" width="532" height="11" rx="2" fill="#0E0E13" />
+      <rect x="16" y="61" width="126" height="11" rx="2" fill="#5A3336" />
+      <rect x="138" y="61" width="4" height="11" fill="#FF5722" />
+
+      <!-- Row 2: mnemonic auto 4.7G lim (5.4 / 16 = 33.8% -> 180px) -->
+      <text x="16" y="100" fill="#EAE5D9" font-size="11">mnemonic auto (3.7G RAM / 10G NVMe)</text>
+      <text x="548" y="100" text-anchor="end" fill="#FFB800" font-size="11" font-weight="700">5.4 tok/s (1.42×) · 8.0s TTFT (3.2×)</text>
+      <rect x="16" y="107" width="532" height="11" rx="2" fill="#0E0E13" />
+      <rect x="16" y="107" width="180" height="11" rx="2" fill="#FFB800" />
+
+      <!-- Row 3: mnemonic 6.9G / 8.9G (11.9 / 14.7 -> 396px / 489px) -->
+      <text x="16" y="146" fill="#EAE5D9" font-size="11" font-weight="700">mnemonic (6.9G / 8.9G RAM · Naive1L)</text>
+      <text x="548" y="146" text-anchor="end" fill="#18D860" font-size="11" font-weight="700">11.9 / 14.7 tok/s · 0 UI drops</text>
+      <rect x="16" y="153" width="532" height="11" rx="2" fill="#0E0E13" />
+      <rect x="16" y="153" width="489" height="11" rx="2" fill="#16683A" />
+      <rect x="16" y="153" width="396" height="11" rx="2" fill="#18D860" />
+    </g>
+
+    <!-- ==================== CARD 3: Qwen4-35B-A3B (57B) ==================== -->
+    <g transform="translate(24, 252)" font-family="'Cascadia Mono', Consolas, ui-monospace, monospace">
+      <rect x="0" y="0" width="564" height="182" rx="8" fill="#17161E" stroke="#2C2A38" />
+      <rect x="0" y="0" width="564" height="3" fill="#FFB800" />
+      <text x="16" y="24" fill="#EAE5D9" font-family="'Segoe UI', system-ui, sans-serif" font-size="14.5" font-weight="700">Qwen4-35B-A3B (57B · 32.8 GiB)</text>
+      <text x="548" y="24" text-anchor="end" fill="#8C8799" font-size="10.5">Faster in 7.9G than stock in 22G!</text>
+      <line x1="16" y1="34" x2="548" y2="34" stroke="#262432" />
+
+      <!-- Row 1: Stock mmap 4.7G lim (3.3 / 12 max = 27.5% -> 146px) -->
+      <text x="16" y="54" fill="#A09BA8" font-size="11">Stock llama.cpp mmap (4.7G lim.)</text>
+      <text x="548" y="54" text-anchor="end" fill="#FF6B57" font-size="11" font-weight="700">3.3 tok/s · 7.7G RAM · 27.7s TTFT</text>
+      <rect x="16" y="61" width="532" height="11" rx="2" fill="#0E0E13" />
+      <rect x="16" y="61" width="146" height="11" rx="2" fill="#5A3336" />
+      <rect x="158" y="61" width="4" height="11" fill="#FF5722" />
+
+      <!-- Row 2: Stock default Full-RAM 21.9G (-t 7 ACTIVE, 7.7 / 12 = 64.2% -> 342px) -->
+      <text x="16" y="100" fill="#A09BA8" font-size="11">Stock llama.cpp default (21.9G RAM!)</text>
+      <text x="548" y="100" text-anchor="end" fill="#D09A60" font-size="11" font-weight="700">7.7 tok/s · 21.9G RAM · 2 UI drops</text>
+      <rect x="16" y="107" width="532" height="11" rx="2" fill="#0E0E13" />
+      <rect x="16" y="107" width="342" height="11" rx="2" fill="#52463A" />
+
+      <!-- Row 3: mnemonic 7.9G RAM / 25.9G NVMe (9.5 / 10.9 -> 421px / 483px) -->
+      <text x="16" y="146" fill="#EAE5D9" font-size="11" font-weight="700">mnemonic (7.9G RAM / 25.9G NVMe)</text>
+      <text x="548" y="146" text-anchor="end" fill="#FFB800" font-size="11" font-weight="700">9.5 / 10.9 tok/s · 2.8× less RAM · 0 drops</text>
+      <rect x="16" y="153" width="532" height="11" rx="2" fill="#0E0E13" />
+      <rect x="16" y="153" width="483" height="11" rx="2" fill="#8C6708" />
+      <rect x="16" y="153" width="421" height="11" rx="2" fill="#FFB800" />
+    </g>
+
+    <!-- ==================== CARD 4: Qwen3-Next-80B-A3B ==================== -->
+    <g transform="translate(612, 252)" font-family="'Cascadia Mono', Consolas, ui-monospace, monospace">
+      <rect x="0" y="0" width="564" height="182" rx="8" fill="#17161E" stroke="#2C2A38" />
+      <rect x="0" y="0" width="564" height="3" fill="#FF5722" />
+      <text x="16" y="24" fill="#EAE5D9" font-family="'Segoe UI', system-ui, sans-serif" font-size="14.5" font-weight="700">Qwen3-Next-80B-A3B (45.1 GiB)</text>
+      <text x="548" y="24" text-anchor="end" fill="#8C8799" font-size="10.5">100% Bit-Exact · Busy 16 GB PC</text>
+      <line x1="16" y1="34" x2="548" y2="34" stroke="#262432" />
+
+      <!-- Row 1: Stock mmap 6.5G lim (3.1 / 7 max = 44.3% -> 236px) -->
+      <text x="16" y="54" fill="#A09BA8" font-size="11">Stock llama.cpp mmap (6.5G lim.)</text>
+      <text x="548" y="54" text-anchor="end" fill="#FF6B57" font-size="11" font-weight="700">3.1 tok/s · 9.3G RAM · 37.3s TTFT</text>
+      <rect x="16" y="61" width="532" height="11" rx="2" fill="#0E0E13" />
+      <rect x="16" y="61" width="236" height="11" rx="2" fill="#5A3336" />
+      <rect x="248" y="61" width="4" height="11" fill="#FF5722" />
+
+      <!-- Row 2: mnemonic ultra-low 2.8G RAM / 42.3G NVMe (4.8 / 7 = 68.6% -> 365px) -->
+      <text x="16" y="100" fill="#EAE5D9" font-size="11">mnemonic (2.8G RAM / 42.3G NVMe)</text>
+      <text x="548" y="100" text-anchor="end" fill="#FFB800" font-size="11" font-weight="700">4.8 tok/s · 3.3× less RAM · 97.7% prec</text>
+      <rect x="16" y="107" width="532" height="11" rx="2" fill="#0E0E13" />
+      <rect x="16" y="107" width="365" height="11" rx="2" fill="#FFB800" />
+
+      <!-- Row 3: mnemonic auto 5.8G RAM / 39.3G NVMe (5.9 / 7 = 84.3% -> 448px) -->
+      <text x="16" y="146" fill="#EAE5D9" font-size="11" font-weight="700">mnemonic (5.8G RAM / 39.3G NVMe)</text>
+      <text x="548" y="146" text-anchor="end" fill="#2EE6C5" font-size="11" font-weight="700">5.9 tok/s (1.9×) · 3.8× TTFT · 0.5G Standby</text>
+      <rect x="16" y="153" width="532" height="11" rx="2" fill="#0E0E13" />
+      <rect x="16" y="153" width="448" height="11" rx="2" fill="#2EE6C5" />
+    </g>
+
+    <rect x="0.5" y="0.5" width="1199" height="455" rx="12" fill="none" stroke="#2E2C3A" stroke-width="1" />
+  </g>
+</svg>
