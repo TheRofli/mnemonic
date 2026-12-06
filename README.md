@@ -32,26 +32,24 @@ Even when a model fits in RAM, `mnemonic` outperforms stock `llama.cpp` via **ze
 
 | Model | RAM / On NVMe | DDR4-3200<br>Stock → **mnemonic** | DDR5-5600+<br>Stock → **mnemonic** | Key Gain vs. Stock `llama.cpp` |
 |---|---|---:|---:|---|
-| **Qwen4-35B-A3B** *(57B + MTP)* | **22.3** / **10.7 GiB** | `7.7` → **13.0 tok/s** | `~13–14` → **~22–25 tok/s** | `+69%` faster (`E5 V2a` + `FR-Spec 65k`), `0` UI drops |
-| **Qwen4-35B-A3B** *(57B + MTP)* | **7.9** / **25.9 GiB** | `3.3` → **9.5–10.9 tok/s** | `~4–5` → **~17–21 tok/s** | **Faster in `7.9 GiB` than stock in `22 GiB`**, `0` drops |
-| **Qwen4-35B-A3B** *(57B, 4 GB PC)* | **4.1** / **29.7 GiB** | `3.3` → **4.2 tok/s** | `~4` → **~7–8 tok/s** | **`2.8×` faster TTFT (`9.9s`)**, `6.1×` less Standby |
+| **Qwen4-35B-A3B** *(57B + MTP · `1M` native QSA)* | **22.3** / **10.7 GiB** | `7.7` → **13.0 tok/s** | `~13–14` → **~22–25 tok/s** | `+69%` faster (`E5 V2a` + `FR-Spec 65k`), `0` UI drops |
+| **Qwen4-35B-A3B** *(57B + MTP · `1M` native QSA)* | **7.9** / **25.9 GiB** | `3.3` → **9.5–10.9 tok/s** | `~4–5` → **~17–21 tok/s** | **Faster in `7.9 GiB` than stock in `22 GiB`**, `0` drops |
 | **MiniCPM5-15B-A2.5B** *(E5 C2)* | **8.1** / **0 GiB** | `20.1` → **22.2–25.7 tok/s** | `~34–36` → **~39–46 tok/s** | **`+28%` speed** (`Balanced ~1% loss`), `-0.5 GiB` RAM, `0` drops |
 | **MiniCPM5-15B-A2.5B** *(E5 C2)* | **5.4** / **2.7 GiB** | `12.9` → **17.3–20.1 tok/s** | `~16–18` → **~29–36 tok/s** | **Matches stock `8.6 GiB` inside `5.4 GiB`**, `0` UI freezes |
-| **MiniCPM5-15B-A2.5B** *(E5 C2)* | **4.0** / **4.1 GiB** | `12.9` → **14.3–16.7 tok/s** | `~15–17` → **~24–30 tok/s** | **`-3.2 GiB` RAM**, **`28×` lower UI spike** (`6.2` vs `210 ms`) |
-| **MiniCPM5-15B** *(`256K` + `mneme-kv`)* | **7.1** / **8.2 GiB** | `7.0 / 6.3` → **11.9 tok/s** | `~11–12` → **~20–22 tok/s** | **`-5.4 GiB` RAM vs FP16, `+70–89%` decode, `100%` NIAH** |
+| **MiniCPM5-15B** *(`256K` + `mneme-kv`, Lossless @ 6K)* | **7.1** / **8.2 GiB** | `7.0 / 6.3` → **11.9 tok/s** | `~11–12` → **~20–22 tok/s** | **`-5.4 GiB` RAM vs FP16, `+70–89%` decode, `100%` NIAH** |
 | **LFM2.5-24B-A2B** *(+ DSpark)* | **14.0** / **0 GiB** | `19.3` → **21.6 tok/s** | `~33–35` → **~37–40 tok/s** | **100% lossless** + `DSpark-Q4` (`190 MiB`), `0` drops |
 | **LFM2.5-24B-A2B** *(+ DSpark)* | **8.9** / **5.1 GiB** | `3.8` → **14.7 tok/s** | `~5` → **~24–27 tok/s** | **100% lossless**, `batch Naive1L` (`90.2%` hit+pf) |
 | **LFM2.5-24B-A2B** *(+ DSpark)* | **6.9** / **7.1 GiB** | `3.8` → **11.9 tok/s** | `~5` → **~19–22 tok/s** | **100% lossless**, **`3.2×` faster TTFT**, `0` drops |
 
-> *Speed ranges (e.g. `17.3–20.1 tok/s`, `9.5–10.9 tok/s`) span **Lossless → Balanced** (`+15–20%` extra speed at `~1%` quality loss via `k2 = k_train` router normalization; `LFM2.5` stays 100% lossless). DDR4-3200 numbers benchmarked on Zen 3 + Dual-Channel DDR4-3200 (`4–5` threads, no GPU, PCIe 3.0 NVMe); DDR5-5600+ scaled by `~1.8×` memory bandwidth + PCIe 4.0/5.0 NVMe. Full KLD matrices, `Qwen3-Next-80B`, `Qwen3.6-35B`, `1.8–2.5 GiB` GPU-hybrid, and `Ternary-Bonsai-2.5-27B` benchmarks live in **[REPORT.md](REPORT.md)**.*
+> *Speed ranges (e.g. `17.3–20.1 tok/s`, `9.5–10.9 tok/s`) span **Lossless → Balanced** (`+15–20%` extra speed at `~1%` quality loss via `k2 = k_train` router normalization; `LFM2.5` stays 100% lossless). For long contexts, **`Qwen4-35B-A3B`** natively scales up to `1M` via built-in `QSA` sparse attention (30 DeltaNet `O(1)` + 10 QSA layers), while **`MiniCPM5`** (`256K`) and **`LFM2.5`** (`128K`, `4.3×` less KV RAM) automatically engage **`mneme-kv`** at `>= 16K`. DDR4-3200 numbers benchmarked on Zen 3 + Dual-Channel DDR4-3200 (`4–5` threads, no GPU, PCIe 3.0 NVMe); DDR5-5600+ scaled by `~1.8×` memory bandwidth + PCIe 4.0/5.0 NVMe. Full KLD matrices, `4 GB` ultra-low-RAM modes, `Qwen3-Next-80B`, `Qwen3.6-35B`, `1.8–2.5 GiB` GPU-hybrid, and `Ternary-Bonsai-2.5-27B` benchmarks live in **[REPORT.md](REPORT.md)**.*
 
 ---
 
 ### Getting Started
 
-#### Option 1 — Portable Windows Desktop App `v5.6.0` (Recommended)
+#### Option 1 — Windows Desktop App `v5.6.0` (Recommended)
 
-Download **`mnemonic-win64-v5.6.0.zip`** from [**GitHub Releases**](https://github.com/TheRofli/mnemonic/releases/latest) — **zero Python, zero terminal, zero Electron RAM bloat**:
+Download **`mnemonic-setup-v5.6.0.exe`** (1-click Windows Installer — no admin UAC required, custom install path, Desktop & Start Menu shortcuts, clean Windows uninstaller) or the portable **`mnemonic-win64-v5.6.0.zip`** archive from [**GitHub Releases**](https://github.com/TheRofli/mnemonic/releases/latest) — **zero Python, zero terminal, zero Electron RAM bloat**:
 
 - **1-Screen First-Run System Scan & Setup:** Launches cleanly into a guided hardware scan detecting your **CPU, physical cores, available RAM, DDR4/DDR5 MHz, and NVMe free space** — confirm your models folder and initialize in one click.
 - **256K `mneme-kv` Auto-Enabled (`>= 16K`):** Uses compact stock RAM KV at `4K` and automatically engages **`20% RAM / 80% NVMe`** sparse KV at `16K–256K` (`1` clean KV Tier selector in `CFG`).
@@ -59,11 +57,8 @@ Download **`mnemonic-win64-v5.6.0.zip`** from [**GitHub Releases**](https://gith
 - **Ultra-Light Tray Host, Chat, & 1-Click `BENCH`:** Interactive **RAM ↔ Speed slider**, plain-language **Lossless / Balanced (`~1% quality loss`)** toggle, **Zero-Lag 50% CPU lock**, built-in streaming **Chat** (`http://127.0.0.1:11435` OpenAI API), **1-click Hardware Benchmark** export, and **GitHub Auto-Updater**.
 
 ```powershell
-# Or assemble the self-contained portable folder locally -> dist\mnemonic-win64\
+# Or build both dist\mnemonic-setup-v5.6.0.exe and portable dist\mnemonic-win64\ locally
 powershell -ExecutionPolicy Bypass -File app\Scripts\package_portable.ps1
-
-# Launch into the First-Run Setup / Control Panel (or omit --show for silent system tray)
-.\dist\mnemonic-win64\mnemonic.exe --show
 ```
 
 #### Option 2 — Standalone CLI & Source Build (`mnemo.cmd`)

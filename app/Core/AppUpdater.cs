@@ -246,22 +246,24 @@ public sealed class AppUpdater
         string dst = installDir.TrimEnd('\\');
         string exe = Path.Combine(dst, "mnemonic.exe");
 
-        string cmd = $"""
-            @echo off
-            setlocal
-            :waitloop
-            tasklist /FI "PID eq {currentPid}" 2>nul | find "{currentPid}" >nul
-            if not errorlevel 1 (
-              timeout /t 1 /nobreak >nul
-              goto waitloop
-            )
-            robocopy "{src}" "{dst}" /E /IS /IT /R:6 /W:1 /NFL /NDL /NJH /NJS /NP >nul
-            start "" "{exe}" --show
-            rmdir /s /q "{Path.GetDirectoryName(src) ?? src}" >nul 2>&1
-            del "%~f0" >nul 2>&1
-            """;
+        var cmdLines = new[]
+        {
+            "@echo off",
+            "setlocal",
+            ":waitloop",
+            $"tasklist /FI \"PID eq {currentPid}\" 2>nul | find \"{currentPid}\" >nul",
+            "if not errorlevel 1 (",
+            "  ping -n 2 127.0.0.1 >nul",
+            "  goto waitloop",
+            ")",
+            $"robocopy \"{src}\" \"{dst}\" /E /IS /IT /R:6 /W:1 /NFL /NDL /NJH /NJS /NP >nul",
+            $"start \"\" \"{exe}\" --show",
+            $"rmdir /s /q \"{Path.GetDirectoryName(src) ?? src}\" >nul 2>&1",
+            "del \"%~f0\" >nul 2>&1",
+        };
+        string cmd = string.Join("\r\n", cmdLines) + "\r\n";
 
-        File.WriteAllText(scriptPath, cmd);
+        File.WriteAllText(scriptPath, cmd, new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
         var psi = new ProcessStartInfo
         {
             FileName = "cmd.exe",

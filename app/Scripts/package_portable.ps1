@@ -1,16 +1,19 @@
-﻿# Package portable Windows x64 distribution -> dist/mnemonic-win64/ + zip + SHA256SUMS.txt
+﻿# Package portable Windows x64 distribution + GUI Setup .exe -> dist/mnemonic-win64/ + zip + setup.exe + SHA256SUMS.txt
 # Includes self-contained .NET 9 mnemonic.exe, all 5 patched v5.6.0 engine binaries (with mneme-kv),
 # and all 4 verified VC++/OpenMP runtime DLLs (checked via llvm-objdump -p!).
 $ErrorActionPreference = "Stop"
 
-$Version   = "v5.6.0"
-$RepoRoot  = Resolve-Path (Join-Path $PSScriptRoot "..\..")
-$OutDir    = Join-Path $RepoRoot "dist\mnemonic-win64"
-$ZipPath   = Join-Path $RepoRoot "dist\mnemonic-win64-$Version.zip"
-$ShaPath   = Join-Path $RepoRoot "dist\SHA256SUMS.txt"
-$EngineDir = Join-Path $OutDir "engine"
-$AppCsproj = Join-Path $RepoRoot "app\Mnemonic.App.csproj"
-$ObjDump   = Join-Path $RepoRoot "tools\llvm\bin\llvm-objdump.exe"
+$Version         = "v5.6.0"
+$RepoRoot        = Resolve-Path (Join-Path $PSScriptRoot "..\..")
+$OutDir          = Join-Path $RepoRoot "dist\mnemonic-win64"
+$ZipPath         = Join-Path $RepoRoot "dist\mnemonic-win64-$Version.zip"
+$SetupExe        = Join-Path $RepoRoot "dist\mnemonic-setup-$Version.exe"
+$InstallerStage  = Join-Path $RepoRoot "dist\_installer_stage"
+$ShaPath         = Join-Path $RepoRoot "dist\SHA256SUMS.txt"
+$EngineDir       = Join-Path $OutDir "engine"
+$AppCsproj       = Join-Path $RepoRoot "app\Mnemonic.App.csproj"
+$InstallerCsproj = Join-Path $RepoRoot "app\Installer\Mnemonic.Installer.csproj"
+$ObjDump         = Join-Path $RepoRoot "tools\llvm\bin\llvm-objdump.exe"
 
 Write-Host "=== 1. Cleaning $OutDir ==="
 if (Test-Path $OutDir) {
@@ -85,13 +88,35 @@ Zero Python, zero Visual Studio, and zero GPU required.
 "@
 Set-Content -Path (Join-Path $OutDir "QUICKSTART.txt") -Value $qs -Encoding UTF8
 
-Write-Host "=== 7. Creating release archive + SHA256SUMS.txt ==="
+Write-Host "=== 7. Creating portable release archive ==="
 if (Test-Path $ZipPath) { Remove-Item -Force $ZipPath }
 Compress-Archive -Path $OutDir -DestinationPath $ZipPath -CompressionLevel Optimal
-$hash = (Get-FileHash -Path $ZipPath -Algorithm SHA256).Hash.ToLowerInvariant()
-$zipName = Split-Path -Leaf $ZipPath
-Set-Content -Path $ShaPath -Value "$hash  $zipName" -Encoding ASCII
+
+Write-Host "=== 8. Building single-file Windows GUI Installer ($SetupExe) ==="
+if (Test-Path $InstallerStage) { Remove-Item -Recurse -Force $InstallerStage }
+if (Test-Path $SetupExe) { Remove-Item -Force $SetupExe }
+dotnet publish $InstallerCsproj -c Release -r win-x64 --self-contained true `
+    -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true `
+    -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=none -p:DebugSymbols=false `
+    -p:PayloadZipPath="$ZipPath" -o $InstallerStage
+if ($LASTEXITCODE -ne 0) { throw "Installer dotnet publish failed with exit code $LASTEXITCODE" }
+$builtSetup = Join-Path $InstallerStage "mnemonic-setup.exe"
+if (-not (Test-Path $builtSetup)) { throw "Missing built installer binary: $builtSetup" }
+Copy-Item -Force $builtSetup $SetupExe
+Remove-Item -Recurse -Force $InstallerStage
+
+Write-Host "=== 9. Writing SHA256SUMS.txt ==="
+$setupHash = (Get-FileHash -Path $SetupExe -Algorithm SHA256).Hash.ToLowerInvariant()
+$zipHash   = (Get-FileHash -Path $ZipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+$setupName = Split-Path -Leaf $SetupExe
+$zipName   = Split-Path -Leaf $ZipPath
+$sums = @(
+    "$setupHash  $setupName",
+    "$zipHash  $zipName"
+)
+Set-Content -Path $ShaPath -Value $sums -Encoding ASCII
 
 $totalMb = [math]::Round(((Get-ChildItem $OutDir -Recurse -File | Measure-Object Length -Sum).Sum / 1MB), 1)
-$zipMb = [math]::Round(((Get-Item $ZipPath).Length / 1MB), 1)
-Write-Host "=== DONE: Portable bundle at $OutDir ($totalMb MB) | Release zip: $ZipPath ($zipMb MB) ==="
+$zipMb   = [math]::Round(((Get-Item $ZipPath).Length / 1MB), 1)
+$setupMb = [math]::Round(((Get-Item $SetupExe).Length / 1MB), 1)
+Write-Host "=== DONE: Portable $OutDir ($totalMb MB) | Zip: $ZipPath ($zipMb MB) | Installer: $SetupExe ($setupMb MB) ==="

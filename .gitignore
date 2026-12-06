@@ -9,6 +9,8 @@ app/bin/
 app/obj/
 app/Tests/bin/
 app/Tests/obj/
+app/Installer/bin/
+app/Installer/obj/
 *.gguf
 *.bin
 *.pt
