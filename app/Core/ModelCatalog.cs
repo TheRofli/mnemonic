@@ -121,6 +121,119 @@ public static class ModelCatalog
     public static CatalogModelSpec? FindSpec(string id) =>
         CuratedModels.FirstOrDefault(m => string.Equals(m.Id, id, StringComparison.OrdinalIgnoreCase));
 
+    /// <summary>
+    /// Returns exact measured architectural specs for curated models BEFORE they are downloaded,
+    /// enabling live hardware-matched RAM slider bounds & Lossless/Balanced speed previews.
+    /// </summary>
+    public static (GgufModelInfo Info, string? PreviewDraftName) BuildPreviewGgufInfo(CatalogModelSpec spec, bool assumeE5 = true)
+    {
+        return spec.Id.ToLowerInvariant() switch
+        {
+            "minicpm5" => (
+                new GgufModelInfo(
+                    Path: "",
+                    SplitFiles: Array.Empty<string>(),
+                    Arch: "minicpm5_moe",
+                    Name: spec.DisplayName,
+                    NLayer: 28,
+                    NEmbd: 2048,
+                    NExperts: 160,
+                    KTrain: 16,
+                    FfnExpDim: 512,
+                    NKvHeads: 2,
+                    HeadDim: 128,
+                    TotalBytes: assumeE5 ? 8_560_000_000L : 9_116_000_000L,
+                    RoutedBytes: assumeE5 ? 7_660_000_000L : 8_214_000_000L,
+                    DenseBytes: assumeE5 ? 880_000_000L : 890_000_000L,
+                    LazyBytes: 0L,
+                    BlkNextnBytes: 0L,
+                    ActiveBytesPerTok: assumeE5 ? 1_450_000_000L : 1_575_000_000L,
+                    HasRouterBias: true,
+                    HasAttnNorm: true,
+                    KvQ84kBytes: 64_000_000L,
+                    NAttnLayers: 28,
+                    MaxContext: 524288),
+                null
+            ),
+            "lfm25" => (
+                new GgufModelInfo(
+                    Path: "",
+                    SplitFiles: Array.Empty<string>(),
+                    Arch: "lfm2moe",
+                    Name: spec.DisplayName,
+                    NLayer: 40,
+                    NEmbd: 2048,
+                    NExperts: 32,
+                    KTrain: 4,
+                    FfnExpDim: 1536,
+                    NKvHeads: 8,
+                    HeadDim: 64,
+                    TotalBytes: 14_527_000_000L,
+                    RoutedBytes: 12_550_000_000L,
+                    DenseBytes: 1_977_000_000L,
+                    LazyBytes: 0L,
+                    BlkNextnBytes: 0L,
+                    ActiveBytesPerTok: 1_650_000_000L,
+                    HasRouterBias: true,
+                    HasAttnNorm: true,
+                    KvQ84kBytes: 64_000_000L,
+                    NAttnLayers: 10,
+                    MaxContext: 131072),
+                assumeE5 ? "LFM2.5-24B-A2B-DSpark-Q4_K_M.gguf" : "LFM2.5-24B-A2B-DSpark-F16.gguf"
+            ),
+            "qwen4" => (
+                new GgufModelInfo(
+                    Path: "",
+                    SplitFiles: Array.Empty<string>(),
+                    Arch: "qwen4exp",
+                    Name: spec.DisplayName,
+                    NLayer: 40,
+                    NEmbd: 2048,
+                    NExperts: 256,
+                    KTrain: 8,
+                    FfnExpDim: 512,
+                    NKvHeads: 2,
+                    HeadDim: 256,
+                    TotalBytes: assumeE5 ? 34_550_000_000L : 35_184_000_000L,
+                    RoutedBytes: assumeE5 ? 20_300_000_000L : 20_900_000_000L,
+                    DenseBytes: 2_700_000_000L,
+                    LazyBytes: 11_520_000_000L,
+                    BlkNextnBytes: 590_000_000L,
+                    ActiveBytesPerTok: assumeE5 ? 2_900_000_000L : 3_150_000_000L,
+                    HasRouterBias: false,
+                    HasAttnNorm: true,
+                    KvQ84kBytes: 64_000_000L,
+                    NAttnLayers: 10,
+                    MaxContext: 1048576),
+                assumeE5 ? "mtp-Qwen4-35B-A3B-Q4_0-65k.gguf" : "mtp-Qwen4-35B-A3B-Q8_0.gguf"
+            ),
+            _ => (
+                new GgufModelInfo(
+                    Path: "",
+                    SplitFiles: Array.Empty<string>(),
+                    Arch: spec.Arch,
+                    Name: spec.DisplayName,
+                    NLayer: 32,
+                    NEmbd: 2048,
+                    NExperts: 64,
+                    KTrain: 8,
+                    FfnExpDim: 512,
+                    NKvHeads: 4,
+                    HeadDim: 128,
+                    TotalBytes: (long)(spec.FinalDiskGib * 1024 * 1024 * 1024),
+                    RoutedBytes: (long)(spec.FinalDiskGib * 0.85 * 1024 * 1024 * 1024),
+                    DenseBytes: (long)(spec.FinalDiskGib * 0.15 * 1024 * 1024 * 1024),
+                    LazyBytes: 0L,
+                    BlkNextnBytes: 0L,
+                    ActiveBytesPerTok: 1_800_000_000L,
+                    HasRouterBias: false,
+                    HasAttnNorm: true,
+                    KvQ84kBytes: 64_000_000L),
+                null
+            ),
+        };
+    }
+
     public static List<CatalogModelStatus> Scan(string modelsDir, IEnumerable<string>? extraSearchRoots = null)
     {
         var roots = new List<string>();

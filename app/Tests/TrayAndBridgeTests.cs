@@ -123,4 +123,12 @@ public sealed class TrayAndBridgeTests
         Assert.Equal(708, sz144.Width); // 472 * 1.5
         Assert.True(sz144.Height <= wa.Height - 24);
     }
+
+    [Fact]
+    public void OverlayWindow_ShowInTaskbar_IsEnabledSoFocusChangesNeverHideApp()
+    {
+        using var win = new OverlayWindow(Path.GetTempPath(), 0);
+        Assert.True(win.ShowInTaskbar);
+        Assert.NotNull(win.Icon);
+    }
 }

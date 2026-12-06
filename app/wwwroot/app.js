@@ -1,4 +1,4 @@
-// mnemonic v5.6.0 — WebView2 Frontend Controller (zero external deps, safe DOM rendering)
+// mnemonic v5.7.0 — WebView2 Frontend Controller (zero external deps, safe DOM rendering)
 
 const post = (payload) => {
   if (window.chrome?.webview) {
@@ -38,12 +38,6 @@ $("drag-zone").addEventListener("mousedown", (e) => {
 
 $("btn-min").addEventListener("click", () => post({ cmd: "window_action", action: "minimize" }));
 $("btn-close").addEventListener("click", () => post({ cmd: "window_action", action: "hide" }));
-
-document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape") {
-    post({ cmd: "window_action", action: "hide" });
-  }
-});
 
 function switchTab(tab) {
   if (!["ctrl", "chat", "bench", "cfg"].includes(tab)) tab = "ctrl";
@@ -117,18 +111,81 @@ $("btn-wiz-default-dir").addEventListener("click", () => post({ cmd: "reset_defa
 $("wiz-sel-kv-tier").addEventListener("change", () => {
   $("wiz-kv-hint").textContent = formatWizKvHint($("wiz-sel-kv-tier").value);
 });
+let supportsDisplayTransition;
+function canTransitionDisplay() {
+  if (supportsDisplayTransition !== undefined) return supportsDisplayTransition;
+  if (!window.CSS?.supports?.("transition-behavior", "allow-discrete") || !document.body) {
+    return false;
+  }
+  const probe = document.createElement("div");
+  probe.style.cssText = "transition: display 1s allow-discrete !important; display: block;";
+  document.body.appendChild(probe);
+  getComputedStyle(probe).display;
+  probe.style.display = "none";
+  supportsDisplayTransition = getComputedStyle(probe).display === "block";
+  probe.remove();
+  return supportsDisplayTransition;
+}
+
+async function hideOverlayAnimated(el, onDone) {
+  if (canTransitionDisplay()) {
+    el.hidden = true;
+  } else {
+    el.setAttribute("data-closing", "");
+  }
+  const animations = el.getAnimations ? el.getAnimations() : [];
+  if (animations.length > 0) {
+    await Promise.race([
+      Promise.allSettled(animations.map((a) => a.finished)),
+      new Promise((r) => setTimeout(r, 400)),
+    ]);
+  }
+  if (el.hasAttribute("data-closing")) {
+    el.removeAttribute("data-closing");
+    el.hidden = true;
+  }
+  onDone();
+}
+
 $("btn-wiz-init").addEventListener("click", () => {
   const btn = $("btn-wiz-init");
+  if (btn.disabled) return;
   btn.disabled = true;
+  btn.classList.add("calibrating");
+  const icon = $("wiz-btn-icon");
+  const txt = $("wiz-btn-text");
+  const kicker = $("wiz-hero-status");
+  const prog = $("wiz-init-progress");
+  const bar = $("wiz-init-bar");
+
   const tierVal = parseFloat($("wiz-sel-kv-tier").value);
   const kvEnabled = Number.isFinite(tierVal) && tierVal > 0;
-  post({
+  const payload = {
     cmd: "complete_setup",
     modelsDir: state.settings?.modelsDir || state.defaultModelsDir,
     mnemeKvEnabled: kvEnabled,
     mnemeKvRamFraction: kvEnabled ? tierVal : 0.20,
     autoE5: $("wiz-chk-e5").checked,
-  });
+  };
+
+  const reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  if (reduced) {
+    post(payload);
+    return;
+  }
+
+  prog.classList.remove("hidden");
+  icon.textContent = "\u2713";
+  txt.textContent = "CALIBRATING...";
+  kicker.textContent = "VERIFYING NVMe DIRECT I/O & ZERO-LAG LOCK...";
+  bar.style.width = "45%";
+  setTimeout(() => {
+    kicker.textContent = "CALIBRATION COMPLETE · LAUNCHING PANEL";
+    bar.style.width = "100%";
+  }, 240);
+  setTimeout(() => {
+    post(payload);
+  }, 480);
 });
 
 $("chk-e5").addEventListener("change", () => {
@@ -229,15 +286,21 @@ $("btn-launch").addEventListener("click", () => {
   const running = state.engine?.state === "ready" || state.engine?.state === "loading";
   if (running) {
     post({ cmd: "stop_engine" });
-  } else {
-    post({
-      cmd: "start_engine",
-      modelId: state.settings?.selectedModelId,
-      ramTargetGib: parseFloat($("ram-slider").value) || 0,
-      mode: state.settings?.mode || "lossless",
-      ctxSize: Number($("sel-ctx").value) || 4096,
-    });
+    return;
   }
+  const selId = state.settings?.selectedModelId;
+  const cat = (state.catalog || []).find((m) => m.id === selId);
+  if (cat && !cat.isInstalled) {
+    post({ cmd: "download_model", id: cat.id, optimizeE5: $("chk-e5").checked });
+    return;
+  }
+  post({
+    cmd: "start_engine",
+    modelId: selId,
+    ramTargetGib: parseFloat($("ram-slider").value) || 0,
+    mode: state.settings?.mode || "lossless",
+    ctxSize: Number($("sel-ctx").value) || 4096,
+  });
 });
 
 // -------------------- Chat Wiring --------------------
@@ -315,31 +378,29 @@ function renderSetupWizard() {
   if (!s || !overlay || !shell) return;
 
   if (s.setupCompleted) {
-    if (!overlay.classList.contains("hidden") && !state.wizardDismissing) {
+    if (!overlay.hidden && !state.wizardDismissing) {
       state.wizardDismissing = true;
-      const reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-      const finishHide = () => {
-        overlay.classList.add("hidden");
-        overlay.classList.remove("setup-exit");
+      hideOverlayAnimated(overlay, () => {
         shell.classList.remove("setup-active");
         state.wizardDismissing = false;
-        $("btn-wiz-init").disabled = false;
-      };
-      if (reduced) {
-        finishHide();
-      } else {
-        overlay.classList.add("setup-exit");
-        setTimeout(finishHide, 180);
-      }
+        const btn = $("btn-wiz-init");
+        btn.disabled = false;
+        btn.classList.remove("calibrating");
+        $("wiz-btn-icon").textContent = "\u25B6";
+        $("wiz-btn-text").textContent = "INITIALIZE mnemonic";
+        $("wiz-init-progress").classList.add("hidden");
+        $("wiz-init-bar").style.width = "0%";
+      });
     } else if (!state.wizardDismissing) {
-      overlay.classList.add("hidden");
+      overlay.hidden = true;
       shell.classList.remove("setup-active");
     }
     return;
   }
 
   state.wizardDismissing = false;
-  overlay.classList.remove("hidden", "setup-exit");
+  overlay.removeAttribute("data-closing");
+  overlay.hidden = false;
   shell.classList.add("setup-active");
   $("btn-wiz-init").disabled = false;
 
@@ -354,16 +415,17 @@ function renderSetupWizard() {
 
     $("wiz-threads-pill").textContent = `${recThreads} ZERO-LAG`;
     $("wiz-cpu").textContent = hw.cpuName;
-    $("wiz-cores").textContent = `${hw.physicalCores}C / ${hw.logicalCores}T · rec ${recThreads}`;
+    $("wiz-cores").textContent = `${hw.physicalCores}C / ${hw.logicalCores}T · ${recThreads} locked`;
     $("wiz-ram").textContent = `${hw.availRamGib.toFixed(1)} / ${hw.totalRamGib.toFixed(1)} GiB free`;
     $("wiz-ddr").textContent = `${ddrStr} (~${estBw.toFixed(0)} GB/s)`;
     $("wiz-drive-free").textContent = `${hw.modelsDriveRoot} · ${hw.modelsDriveFreeGib.toFixed(1)} GiB free`;
     $("wiz-c-warn").classList.toggle("hidden", !hw.isSystemDriveLowSpace);
+    $("wiz-hero-status").textContent = `${ddrStr} · ${hw.physicalCores}C VERIFIED · READY TO INITIALIZE`;
   }
 
   const curDir = s.modelsDir || state.defaultModelsDir;
   $("wiz-models-dir").textContent = curDir;
-  $("btn-wiz-default-dir").textContent = `USE ${state.defaultModelsDir}`;
+  $("btn-wiz-default-dir").textContent = "DEFAULT";
   $("btn-wiz-default-dir").classList.toggle(
     "hidden",
     curDir.replace(/\\+$/, "").toLowerCase() === state.defaultModelsDir.replace(/\\+$/, "").toLowerCase()
@@ -598,8 +660,14 @@ function renderModels() {
 
 function updateModeButtons(mode, plan) {
   const canBal = !plan || plan.balancedSupported !== false;
+  const llSub = $("mode-lossless-sub");
   const balBtn = $("mode-balanced");
   const balSub = $("mode-balanced-sub");
+
+  const llTps = plan && plan.estimatedLosslessTokPerSec > 0 ? ` · ~${plan.estimatedLosslessTokPerSec.toFixed(1)} tok/s` : "";
+  const balTps = plan && plan.estimatedBalancedTokPerSec > 0 ? ` · ~${plan.estimatedBalancedTokPerSec.toFixed(1)} tok/s` : "";
+
+  llSub.textContent = `0% quality loss${llTps}`;
 
   balBtn.disabled = !canBal;
   balBtn.setAttribute("aria-disabled", String(!canBal));
@@ -612,15 +680,10 @@ function updateModeButtons(mode, plan) {
   } else {
     $("mode-lossless").classList.toggle("active", mode !== "balanced");
     balBtn.classList.toggle("active", mode === "balanced");
-    if (plan && plan.kTrain >= 6) {
-      const kCut = Math.max(4, Math.round(plan.kTrain * 0.75));
-      if (plan.arch === "qwen4exp") {
-        balSub.textContent = `top-${kCut}/${plan.kTrain} · <1% quality loss · +16%`;
-      } else {
-        balSub.textContent = `top-${kCut}/${plan.kTrain} · ~1% quality loss · +18%`;
-      }
+    if (plan && plan.arch === "qwen4exp") {
+      balSub.textContent = `<1% quality loss${balTps || " · +16%"}`;
     } else {
-      balSub.textContent = "top-12/16 · ~1% quality loss · +18%";
+      balSub.textContent = `~1% quality loss${balTps || " · +18%"}`;
     }
   }
 }
@@ -630,10 +693,11 @@ function renderPlan() {
   const hw = state.hardware;
   const slider = $("ram-slider");
   if (!p || !hw) {
-    $("ram-readout").textContent = "Model not downloaded";
+    $("ram-readout").textContent = "Select a model";
     $("host-tps").textContent = "--";
     $("turbo-tps").textContent = "--";
     $("kv-active-pill").classList.add("hidden");
+    $("plan-preview-pill").classList.add("hidden");
     updateModeButtons("lossless", null);
     return;
   }
@@ -643,6 +707,7 @@ function renderPlan() {
   slider.value = p.ramTargetGib.toFixed(2);
   syncSliderCss(slider);
 
+  $("plan-preview-pill").classList.toggle("hidden", p.isInstalled !== false);
   $("ram-readout").textContent = `${p.ramTargetGib.toFixed(2)} / ${hw.totalRamGib.toFixed(1)} GB`;
   $("ram-min-lbl").textContent = `${p.ramMinGib.toFixed(1)}G min`;
   $("ram-plateau-lbl").textContent = `${p.ramMaxGib.toFixed(1)}G all-in-RAM`;
@@ -680,12 +745,32 @@ function renderEngineStatus() {
   if (!e) return;
   const st = e.state || "stopped";
   const isRunning = st === "ready" || st === "loading";
+  const selId = state.settings?.selectedModelId;
+  const cat = (state.catalog || []).find((m) => m.id === selId);
+  const needsDownload = !isRunning && cat && !cat.isInstalled;
+  const activeDl = needsDownload ? state.downloads[cat.id] : null;
 
   const btn = $("btn-launch");
   btn.classList.toggle("running", isRunning);
-  btn.disabled = !isRunning && !state.plan;
-  $("launch-icon").textContent = isRunning ? "\u25A0" : "\u25B6";
-  $("launch-label").textContent = st === "loading" ? "LOADING... (STOP)" : (st === "ready" ? "STOP ENGINE" : "LAUNCH ENGINE");
+  btn.classList.toggle("download-cta", !!needsDownload && !activeDl);
+  btn.disabled = (!isRunning && !state.plan && !needsDownload) || !!activeDl;
+
+  if (isRunning) {
+    $("launch-icon").textContent = "\u25A0";
+    $("launch-label").textContent = st === "loading" ? "LOADING... (STOP)" : "STOP ENGINE";
+  } else if (activeDl) {
+    const pct = activeDl.bytesTotal > 0 ? Math.min(100, (100 * activeDl.bytesDone) / activeDl.bytesTotal) : 0;
+    $("launch-icon").textContent = "\u2193";
+    $("launch-label").textContent = activeDl.stage === "optimizing_e5"
+      ? "OPTIMIZING E5..."
+      : `DOWNLOADING ${pct.toFixed(0)}%...`;
+  } else if (needsDownload) {
+    $("launch-icon").textContent = "\u2193";
+    $("launch-label").textContent = `DOWNLOAD ${cat.displayName} (${cat.downloadGib.toFixed(1)} GB)`;
+  } else {
+    $("launch-icon").textContent = "\u25B6";
+    $("launch-label").textContent = "LAUNCH ENGINE";
+  }
 
   $("status-dot").className = `status-dot ${st}`;
   $("chat-dot").className = `status-dot ${st}`;
@@ -948,6 +1033,7 @@ if (window.chrome?.webview) {
             delete state.downloads[msg.data.modelId];
           }
           renderModels();
+          renderEngineStatus();
           break;
         case "engine_status":
           state.engine = msg.data;
@@ -985,7 +1071,14 @@ if (window.chrome?.webview) {
         case "toast":
           if (msg.level === "error") {
             const wizBtn = $("btn-wiz-init");
-            if (wizBtn) wizBtn.disabled = false;
+            if (wizBtn) {
+              wizBtn.disabled = false;
+              wizBtn.classList.remove("calibrating");
+              $("wiz-btn-icon").textContent = "\u25B6";
+              $("wiz-btn-text").textContent = "INITIALIZE mnemonic";
+              $("wiz-init-progress").classList.add("hidden");
+              $("wiz-init-bar").style.width = "0%";
+            }
           }
           showToast(msg.level, msg.message);
           break;

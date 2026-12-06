@@ -11,14 +11,18 @@ public sealed record InstallOptions(
     string InstallDir,
     bool CreateDesktopShortcut,
     bool CreateStartMenuShortcut,
-    bool LaunchAfterInstall
+    bool LaunchAfterInstall,
+    string? DesktopDirOverride = null,
+    string? StartMenuDirOverride = null,
+    bool RegisterInRegistry = true
 );
 
 public static class InstallerEngine
 {
-    public const string AppVersion = "5.6.0";
-    public const string DisplayVersion = "v5.6.0";
+    public const string AppVersion = "5.7.0";
+    public const string DisplayVersion = "v5.7.0";
     public const string UninstallRegKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\mnemonic";
+    public const string AppPathsRegKey = @"Software\Microsoft\Windows\CurrentVersion\App Paths\mnemonic.exe";
     public const string PayloadResourceName = "mnemonic.payload.zip";
 
     public static string SuggestedInstallDir()
@@ -94,7 +98,7 @@ public static class InstallerEngine
             throw new InvalidOperationException("Embedded payload missing in installer binary.");
         }
 
-        progress?.Report((10, "Extracting mnemonic v5.6.0 & Direct I/O engine..."));
+        progress?.Report((10, $"Extracting mnemonic {DisplayVersion} & Direct I/O engine..."));
         using (var archive = new ZipArchive(resStream, ZipArchiveMode.Read, leaveOpen: false))
         {
             var fileEntries = archive.Entries.Where(e => !string.IsNullOrEmpty(e.Name)).ToList();
@@ -153,50 +157,72 @@ public static class InstallerEngine
             throw new FileNotFoundException("mnemonic.exe not found after extraction.", exePath);
         }
 
-        progress?.Report((88, "Creating uninstaller & Windows app registration..."));
-        string uninstallScript = WriteUninstallerScript(targetDir);
-        RegisterUninstaller(targetDir, exePath, uninstallScript);
+        string desktopDir = !string.IsNullOrWhiteSpace(opts.DesktopDirOverride)
+            ? opts.DesktopDirOverride
+            : Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
+        string startRoot = !string.IsNullOrWhiteSpace(opts.StartMenuDirOverride)
+            ? opts.StartMenuDirOverride
+            : Environment.GetFolderPath(Environment.SpecialFolder.Programs);
 
-        progress?.Report((94, "Creating shortcuts..."));
-        if (opts.CreateDesktopShortcut)
+        string desktopLnk = !string.IsNullOrWhiteSpace(desktopDir)
+            ? Path.Combine(desktopDir, "mnemonic.lnk") : "";
+        string startMenuLnk = !string.IsNullOrWhiteSpace(startRoot)
+            ? Path.Combine(startRoot, "mnemonic.lnk") : "";
+        string legacyStartDir = !string.IsNullOrWhiteSpace(startRoot)
+            ? Path.Combine(startRoot, "mnemonic") : "";
+
+        progress?.Report((88, "Creating uninstaller & Windows app registration..."));
+        string uninstallScript = WriteUninstallerScript(targetDir, desktopLnk, startMenuLnk, legacyStartDir, opts.RegisterInRegistry);
+        if (opts.RegisterInRegistry)
         {
-            string desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
-            if (!string.IsNullOrWhiteSpace(desktop))
+            RegisterUninstaller(targetDir, exePath, uninstallScript);
+            RegisterAppPaths(targetDir, exePath);
+        }
+
+        progress?.Report((94, "Creating Desktop & Start Menu shortcuts..."));
+        if (opts.CreateDesktopShortcut && !string.IsNullOrWhiteSpace(desktopDir))
+        {
+            Directory.CreateDirectory(desktopDir);
+            CreateWindowsShortcut(
+                desktopLnk,
+                exePath, "--show", targetDir,
+                "mnemonic — Pure-CPU + NVMe MoE Inference");
+        }
+
+        if (opts.CreateStartMenuShortcut && !string.IsNullOrWhiteSpace(startRoot))
+        {
+            Directory.CreateDirectory(startRoot);
+            // Direct Programs\mnemonic.lnk is indexed immediately by Windows 10/11 Start Search!
+            CreateWindowsShortcut(
+                startMenuLnk,
+                exePath, "--show", targetDir,
+                "mnemonic — Pure-CPU + NVMe MoE Inference");
+            // Remove any stale nested subfolder from older builds so Start Menu has zero duplicates
+            if (Directory.Exists(legacyStartDir))
             {
-                CreateWindowsShortcut(
-                    Path.Combine(desktop, "mnemonic.lnk"),
-                    exePath, "--show", targetDir,
-                    "mnemonic — Pure-CPU + NVMe MoE Inference");
+                try { Directory.Delete(legacyStartDir, recursive: true); } catch { }
             }
         }
 
-        if (opts.CreateStartMenuShortcut)
+        if (opts.RegisterInRegistry)
         {
-            string startDir = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.Programs),
-                "mnemonic");
-            Directory.CreateDirectory(startDir);
-            CreateWindowsShortcut(
-                Path.Combine(startDir, "mnemonic.lnk"),
-                exePath, "--show", targetDir,
-                "mnemonic — Pure-CPU + NVMe MoE Inference");
-            CreateWindowsShortcut(
-                Path.Combine(startDir, "Uninstall mnemonic.lnk"),
-                "cmd.exe", $"/c \"{uninstallScript}\"", targetDir,
-                "Uninstall mnemonic");
+            try { SHChangeNotify(0x08000000, 0x0000, IntPtr.Zero, IntPtr.Zero); } catch { }
         }
 
         progress?.Report((100, "Installation complete!"));
     }
 
-    public static string WriteUninstallerScript(string installDir)
+    public static string WriteUninstallerScript(
+        string installDir,
+        string desktopLnk,
+        string startMenuLnk,
+        string legacyStartDir,
+        bool cleanRegistry = true)
     {
         string path = Path.Combine(installDir, "uninstall.cmd");
-        string desktopLnk = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "mnemonic.lnk");
-        string startDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "mnemonic");
         string cleanDir = installDir.TrimEnd('\\');
 
-        var lines = new[]
+        var lines = new List<string>
         {
             "@echo off",
             "setlocal",
@@ -205,17 +231,32 @@ public static class InstallerEngine
             "taskkill /F /IM llama-server-noomp.exe >nul 2>&1",
             "taskkill /F /IM llama-server-clang.exe >nul 2>&1",
             "ping -n 2 127.0.0.1 >nul",
-            $"if exist \"{desktopLnk}\" del /f /q \"{desktopLnk}\" >nul 2>&1",
-            $"if exist \"{startDir}\" rmdir /s /q \"{startDir}\" >nul 2>&1",
-            $"reg delete \"HKCU\\{UninstallRegKey}\" /f >nul 2>&1",
-            "echo mnemonic has been removed. Models folder was preserved.",
-            $"start \"\" /b cmd /c \"ping -n 3 127.0.0.1 >nul & rmdir /s /q \"{cleanDir}\"\"",
         };
+        if (!string.IsNullOrWhiteSpace(desktopLnk))
+            lines.Add($"if exist \"{desktopLnk}\" del /f /q \"{desktopLnk}\" >nul 2>&1");
+        if (!string.IsNullOrWhiteSpace(startMenuLnk))
+            lines.Add($"if exist \"{startMenuLnk}\" del /f /q \"{startMenuLnk}\" >nul 2>&1");
+        if (!string.IsNullOrWhiteSpace(legacyStartDir))
+            lines.Add($"if exist \"{legacyStartDir}\" rmdir /s /q \"{legacyStartDir}\" >nul 2>&1");
+        if (cleanRegistry)
+        {
+            lines.Add($"reg delete \"HKCU\\{UninstallRegKey}\" /f >nul 2>&1");
+            lines.Add($"reg delete \"HKCU\\{AppPathsRegKey}\" /f >nul 2>&1");
+        }
+        lines.Add("echo mnemonic has been removed. Models folder was preserved.");
+        lines.Add($"start \"\" /b cmd /c \"ping -n 3 127.0.0.1 >nul & rmdir /s /q \"{cleanDir}\"\"");
 
         // Windows cmd.exe requires CRLF line endings for reliable batch parsing!
         string script = string.Join("\r\n", lines) + "\r\n";
         File.WriteAllText(path, script, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
         return path;
+    }
+
+    public static void RegisterAppPaths(string installDir, string exePath)
+    {
+        using var key = Registry.CurrentUser.CreateSubKey(AppPathsRegKey);
+        key.SetValue("", exePath);
+        key.SetValue("Path", installDir);
     }
 
     public static void RegisterUninstaller(string installDir, string exePath, string uninstallScript)
@@ -245,7 +286,35 @@ public static class InstallerEngine
 
     public static void CreateWindowsShortcut(string lnkPath, string targetPath, string arguments, string workingDir, string description)
     {
-        // Standard COM IShellLinkW — zero external WScript / PowerShell dependencies!
+        // Always execute COM IShellLinkW on an STA thread (never rely on ThreadPool MTA after async I/O!)
+        if (Thread.CurrentThread.GetApartmentState() == ApartmentState.STA)
+        {
+            CreateWindowsShortcutSta(lnkPath, targetPath, arguments, workingDir, description);
+            return;
+        }
+        Exception? captured = null;
+        var sta = new Thread(() =>
+        {
+            try
+            {
+                CreateWindowsShortcutSta(lnkPath, targetPath, arguments, workingDir, description);
+            }
+            catch (Exception ex)
+            {
+                captured = ex;
+            }
+        });
+        sta.SetApartmentState(ApartmentState.STA);
+        sta.Start();
+        sta.Join();
+        if (captured != null)
+        {
+            throw new IOException($"Failed to create shortcut {lnkPath}: {captured.Message}", captured);
+        }
+    }
+
+    private static void CreateWindowsShortcutSta(string lnkPath, string targetPath, string arguments, string workingDir, string description)
+    {
         var link = (IShellLinkW)new ShellLinkCoClass();
         try
         {
@@ -265,6 +334,9 @@ public static class InstallerEngine
             Marshal.FinalReleaseComObject(link);
         }
     }
+
+    [DllImport("shell32.dll")]
+    private static extern void SHChangeNotify(uint wEventId, uint uFlags, IntPtr dwItem1, IntPtr dwItem2);
 
     [ComImport]
     [Guid("00021401-0000-0000-C000-000000000046")]

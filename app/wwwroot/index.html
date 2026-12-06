@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>mnemonic v5.6.0</title>
+  <title>mnemonic v5.7.0</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
@@ -13,7 +13,7 @@
       <div class="brand" id="drag-zone" title="Drag panel">
         <div class="brand-text">
           <span class="brand-name">mnemonic</span>
-          <span class="brand-ver" id="app-ver">v5.6.0</span>
+          <span class="brand-ver" id="app-ver">v5.7.0</span>
         </div>
       </div>
 
@@ -25,8 +25,8 @@
       </nav>
 
       <div class="win-controls">
-        <button class="win-btn" id="btn-min" title="Minimize to tray" aria-label="Minimize to tray">&#8211;</button>
-        <button class="win-btn win-close" id="btn-close" title="Hide to tray (Esc)" aria-label="Hide to tray">&times;</button>
+        <button class="win-btn" id="btn-min" title="Minimize to taskbar" aria-label="Minimize to taskbar">&#8211;</button>
+        <button class="win-btn win-close" id="btn-close" title="Hide to system tray" aria-label="Hide to system tray">&times;</button>
       </div>
     </header>
 
@@ -38,21 +38,13 @@
     <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
 
     <!-- ==================== FIRST-RUN SYSTEM ANALYSIS & QUICK SETUP OVERLAY ==================== -->
-    <section class="setup-overlay scroller hidden" id="setup-overlay" aria-label="First-run system setup">
-      <div class="wiz-header">
+    <section class="setup-overlay scroller" id="setup-overlay" hidden aria-label="First-run system setup">
+      <!-- Top: Live Hardware Scan -->
+      <section class="card wiz-scan-card" id="wiz-scan-card">
+        <div class="wiz-scan-beam" aria-hidden="true"></div>
         <div class="card-head">
-          <span class="section-label">FIRST-RUN SYSTEM ANALYSIS</span>
-          <span class="pill pill-green" id="wiz-hw-badge">ZERO-LAG READY</span>
-        </div>
-        <h1 class="wiz-title">WELCOME TO mnemonic</h1>
-        <p class="wiz-sub">Pure-CPU + NVMe Direct I/O MoE engine — zero GPU, zero UI lag.</p>
-      </div>
-
-      <!-- Live Hardware Scan -->
-      <section class="card">
-        <div class="card-head">
-          <span class="section-label">DETECTED HARDWARE</span>
-          <span class="mono cfg-free" id="wiz-threads-pill">4T ZERO-LAG</span>
+          <span class="section-label">HARDWARE DIAGNOSTICS</span>
+          <span class="pill pill-green" id="wiz-hw-badge">SCAN COMPLETE</span>
         </div>
         <div class="telemetry-grid">
           <div class="t-item">
@@ -60,7 +52,7 @@
             <span class="t-val" id="wiz-cpu">Scanning CPU...</span>
           </div>
           <div class="t-item">
-            <span class="t-key">CORES / RECOMMENDED</span>
+            <span class="t-key">CORES / ZERO-LAG</span>
             <span class="t-val" id="wiz-cores">Detecting cores...</span>
           </div>
           <div class="t-item">
@@ -72,32 +64,50 @@
             <span class="t-val" id="wiz-ddr">Detecting DDR...</span>
           </div>
         </div>
+        <div class="wiz-scan-meta mono">
+          <span id="wiz-threads-pill">4T ZERO-LAG</span>
+          <span>&middot;</span>
+          <span>PURE CPU &middot; 0% GPU</span>
+        </div>
       </section>
 
-      <!-- Models & NVMe Cache Folder -->
-      <section class="card">
+      <!-- Center Hero: Animated Initialize CTA -->
+      <div class="wiz-hero" id="wiz-hero">
+        <div class="wiz-orb-wrap" aria-hidden="true">
+          <div class="wiz-orb-ring"></div>
+          <div class="wiz-orb-ring wiz-orb-ring-2"></div>
+        </div>
+        <div class="wiz-hero-kicker mono" id="wiz-hero-status">SYSTEM VERIFIED &middot; READY TO CALIBRATE</div>
+        <button class="btn-launch wiz-init-btn" id="btn-wiz-init">
+          <span class="wiz-btn-sweep" aria-hidden="true"></span>
+          <span class="wiz-btn-icon" id="wiz-btn-icon">&#9654;</span>
+          <span id="wiz-btn-text">INITIALIZE mnemonic</span>
+        </button>
+        <div class="wiz-init-progress hidden" id="wiz-init-progress">
+          <div class="wiz-init-bar" id="wiz-init-bar"></div>
+        </div>
+        <div class="wiz-note mono">Creates workspace &amp; calibrates NVMe Direct I/O</div>
+      </div>
+
+      <!-- Bottom: Compact Workspace & Engine Defaults -->
+      <section class="card wiz-bottom-card">
         <div class="card-head">
-          <span class="section-label">MODELS &amp; NVMe CACHE FOLDER</span>
+          <span class="section-label">NVMe MODELS FOLDER</span>
           <span class="mono cfg-free" id="wiz-drive-free">D:\ free</span>
         </div>
-        <div class="cfg-path mono" id="wiz-models-dir">D:\mnemonic-models</div>
-        <div class="cfg-btn-row">
-          <button class="btn-micro" id="btn-wiz-pick-dir">CHANGE FOLDER</button>
-          <button class="btn-micro" id="btn-wiz-default-dir">USE DEFAULT (D:\)</button>
+        <div class="wiz-dir-row">
+          <div class="cfg-path mono wiz-dir-path" id="wiz-models-dir">D:\mnemonic-models</div>
+          <button class="btn-micro" id="btn-wiz-pick-dir">CHANGE</button>
+          <button class="btn-micro" id="btn-wiz-default-dir">D:\</button>
         </div>
         <div class="warn-strip hidden" id="wiz-c-warn">
           C: drive low on space — choose D: or another NVMe drive before downloading 8–35 GB models.
         </div>
-      </section>
 
-      <!-- Engine Defaults -->
-      <section class="card">
-        <div class="card-head">
-          <span class="section-label">ENGINE DEFAULTS</span>
-          <span class="pill pill-cyan">AUTO &ge;16K</span>
-        </div>
+        <div class="wiz-defaults-divider"></div>
+
         <div class="cfg-inline-row">
-          <label class="t-key" for="wiz-sel-kv-tier">KV CACHE TIER (AUTO &ge; 16K)</label>
+          <label class="t-key" for="wiz-sel-kv-tier">256K KV TIER (AUTO &ge;16K)</label>
           <select id="wiz-sel-kv-tier" class="cfg-select mono" aria-label="Initial KV cache tier">
             <option value="0.20" selected>20% RAM / 80% NVMe (Recommended)</option>
             <option value="0.35">35% RAM / 65% NVMe (Warm)</option>
@@ -105,24 +115,12 @@
             <option value="0.00">Off (Stock llama.cpp KV)</option>
           </select>
         </div>
-        <div class="cfg-kv-savings mono" id="wiz-kv-hint">4K uses compact RAM KV · mneme-kv 20/80 auto-activates at &gt;=16K</div>
-        <label class="cfg-toggle-row">
+        <label class="wiz-e5-inline">
           <input type="checkbox" id="wiz-chk-e5" checked />
-          <div class="cfg-toggle-text">
-            <span class="cfg-toggle-title">Auto E5 Compression after Download</span>
-            <span class="cfg-toggle-sub">Compresses cold down-projections &amp; draft sidecars (-0.5 to -0.6 GiB RAM, +12–18% speed)</span>
-          </div>
+          <span class="mono">Auto E5 Compression (-0.5 GiB RAM, +12–18% speed)</span>
         </label>
+        <div class="wiz-kv-micro mono" id="wiz-kv-hint">4K uses compact RAM KV · mneme-kv 20/80 auto-activates at &gt;=16K</div>
       </section>
-
-      <!-- Primary Setup Action -->
-      <footer class="wiz-footer">
-        <button class="btn-launch wiz-init-btn" id="btn-wiz-init">
-          <span>&#9654;</span>
-          <span>INITIALIZE mnemonic</span>
-        </button>
-        <div class="wiz-note mono">Creates folder &amp; saves settings · editable anytime in CFG</div>
-      </footer>
     </section>
 
     <!-- ==================== TAB 1: CONTROL PANEL (ZERO-SCROLL) ==================== -->
@@ -165,6 +163,7 @@
         <div class="card-head">
           <span class="section-label">RAM ALLOCATION</span>
           <div class="head-actions">
+            <span class="pill pill-yellow hidden" id="plan-preview-pill">PREVIEW</span>
             <span class="pill pill-cyan hidden" id="kv-active-pill">mneme-kv 20/80</span>
             <span class="ram-readout mono" id="ram-readout">5.50 / 16.0 GB</span>
           </div>
@@ -195,11 +194,11 @@
         <div class="mode-row">
           <button class="mode-pill active" data-mode="lossless" id="mode-lossless">
             <span class="mode-title">LOSSLESS</span>
-            <span class="mode-sub">0% quality loss</span>
+            <span class="mode-sub" id="mode-lossless-sub">0% quality loss</span>
           </button>
           <button class="mode-pill" data-mode="balanced" id="mode-balanced">
             <span class="mode-title">BALANCED</span>
-            <span class="mode-sub" id="mode-balanced-sub">top-12/16 · ~1% quality loss · +18%</span>
+            <span class="mode-sub" id="mode-balanced-sub">~1% quality loss · +18%</span>
           </button>
         </div>
 
@@ -408,7 +407,7 @@
       <section class="card">
         <div class="card-head">
           <span class="section-label">APP UPDATES (GITHUB RELEASES)</span>
-          <span class="mono cfg-free" id="cfg-cur-ver">v5.6.0</span>
+          <span class="mono cfg-free" id="cfg-cur-ver">v5.7.0</span>
         </div>
         <div class="cfg-update-status mono" id="cfg-update-status">
           Click CHECK UPDATES to query github.com/TheRofli/mnemonic/releases.

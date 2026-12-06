@@ -13,6 +13,7 @@ public sealed class TrayHost : ApplicationContext
     private readonly NotifyIcon _notifyIcon;
     private readonly Icon _arcIcon;
     private readonly ToolStripMenuItem _startStopItem;
+    private bool _trayHintShown;
 
     public TrayHost(
         AppSettings settings,
@@ -76,13 +77,26 @@ public sealed class TrayHost : ApplicationContext
         _notifyIcon = new NotifyIcon
         {
             Icon = _arcIcon,
-            Text = $"mnemonic {AppSettings.AppVersion} — Idle (double-click to open)",
+            Text = $"mnemonic {AppSettings.AppVersion} — Idle (click to open)",
             ContextMenuStrip = menu,
             Visible = true,
         };
+        _notifyIcon.MouseClick += (_, e) =>
+        {
+            if (e.Button != MouseButtons.Left) return;
+            if (_overlay.Visible && _overlay.WindowState != FormWindowState.Minimized)
+            {
+                _overlay.BringToFront();
+                _overlay.Activate();
+            }
+            else
+            {
+                ShowTab("ctrl");
+            }
+        };
         _notifyIcon.DoubleClick += (_, _) =>
         {
-            if (_overlay.Visible) _overlay.HideToTray();
+            if (_overlay.Visible && _overlay.WindowState != FormWindowState.Minimized) _overlay.HideToTray();
             else ShowTab("ctrl");
         };
 
@@ -123,9 +137,20 @@ public sealed class TrayHost : ApplicationContext
         }
         switch (action)
         {
-            case "hide":
             case "minimize":
+                _overlay.MinimizeToTaskbar();
+                break;
+            case "hide":
                 _overlay.HideToTray();
+                if (!_trayHintShown)
+                {
+                    _trayHintShown = true;
+                    _notifyIcon.ShowBalloonTip(
+                        2500,
+                        $"mnemonic {AppSettings.AppVersion}",
+                        "Minimized to system tray — click the 'm' tray icon anytime to reopen.",
+                        ToolTipIcon.None);
+                }
                 break;
             case "resize_chat":
                 _overlay.ApplySizeMode(compact: false);

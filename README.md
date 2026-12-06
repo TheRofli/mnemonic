@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/TheRofli/mnemonic/releases/latest"><img src="https://img.shields.io/badge/RELEASE-v5.6.0-2EE6C5?style=for-the-badge&labelColor=111015" alt="Release v5.6.0" /></a>
+  <a href="https://github.com/TheRofli/mnemonic/releases/latest"><img src="https://img.shields.io/badge/RELEASE-v5.7.0-2EE6C5?style=for-the-badge&labelColor=111015" alt="Release v5.7.0" /></a>
   <img src="https://img.shields.io/badge/BIT--EXACT-80%2F80%20SHA--256-18D860?style=for-the-badge&labelColor=111015" alt="80/80 SHA-256 Bit-Exact" />
   <img src="https://img.shields.io/badge/UI%20JITTER-0%20DROPS-FFB800?style=for-the-badge&labelColor=111015" alt="0 UI Drops" />
   <img src="https://img.shields.io/badge/GPU%20REQUIRED-NONE%20(CPU%20ONLY)-FF5722?style=for-the-badge&labelColor=111015" alt="No GPU Required" />
@@ -26,7 +26,7 @@ Standard `llama.cpp` falls back to OS `mmap` when a model doesn't fit in RAM —
 
 ---
 
-### Stock `llama.cpp` vs. `mnemonic v5.6.0`
+### Stock `llama.cpp` vs. `mnemonic v5.7.0`
 
 Even when a model fits in RAM, `mnemonic` outperforms stock `llama.cpp` via **zero-lag thread locking, surgical `E5` compression, `k2 = k_train` router normalization, and quantized draft sidecars (`FR-Spec 65k` / `DSpark-Q4`)**. When weights spill to SSD on a 16 GB PC, stock `llama.cpp` hits the **Windows `mmap` hard-fault wall** (`0.4–0.9 GB/s`, even on DDR5 systems) while `mnemonic` streams cold experts via **Direct I/O IOCP** at full NVMe speed with **`0` UI drops**.
 
@@ -47,9 +47,9 @@ Even when a model fits in RAM, `mnemonic` outperforms stock `llama.cpp` via **ze
 
 ### Getting Started
 
-#### Option 1 — Windows Desktop App `v5.6.0` (Recommended)
+#### Option 1 — Windows Desktop App `v5.7.0` (Recommended)
 
-Download **`mnemonic-setup-v5.6.0.exe`** (1-click Windows Installer — no admin UAC required, custom install path, Desktop & Start Menu shortcuts, clean Windows uninstaller) or the portable **`mnemonic-win64-v5.6.0.zip`** archive from [**GitHub Releases**](https://github.com/TheRofli/mnemonic/releases/latest) — **zero Python, zero terminal, zero Electron RAM bloat**:
+Download **`mnemonic-setup-v5.7.0.exe`** (1-click Windows Installer — no admin UAC required, custom install path, Desktop & Start Menu shortcuts, clean Windows uninstaller) or the portable **`mnemonic-win64-v5.7.0.zip`** archive from [**GitHub Releases**](https://github.com/TheRofli/mnemonic/releases/latest) — **zero Python, zero terminal, zero Electron RAM bloat**:
 
 - **1-Screen First-Run System Scan & Setup:** Launches cleanly into a guided hardware scan detecting your **CPU, physical cores, available RAM, DDR4/DDR5 MHz, and NVMe free space** — confirm your models folder and initialize in one click.
 - **256K `mneme-kv` Auto-Enabled (`>= 16K`):** Uses compact stock RAM KV at `4K` and automatically engages **`20% RAM / 80% NVMe`** sparse KV at `16K–256K` (`1` clean KV Tier selector in `CFG`).
@@ -57,7 +57,7 @@ Download **`mnemonic-setup-v5.6.0.exe`** (1-click Windows Installer — no admin
 - **Ultra-Light Tray Host, Chat, & 1-Click `BENCH`:** Interactive **RAM ↔ Speed slider**, plain-language **Lossless / Balanced (`~1% quality loss`)** toggle, **Zero-Lag 50% CPU lock**, built-in streaming **Chat** (`http://127.0.0.1:11435` OpenAI API), **1-click Hardware Benchmark** export, and **GitHub Auto-Updater**.
 
 ```powershell
-# Or build both dist\mnemonic-setup-v5.6.0.exe and portable dist\mnemonic-win64\ locally
+# Or build both dist\mnemonic-setup-v5.7.0.exe and portable dist\mnemonic-win64\ locally
 powershell -ExecutionPolicy Bypass -File app\Scripts\package_portable.ps1
 ```
 

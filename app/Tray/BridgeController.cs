@@ -324,17 +324,33 @@ public sealed class BridgeController : IDisposable
         _catalog = ModelCatalog.Scan(curDir, useExtras ? _extraModelRoots : null);
     }
 
-    private EngineRunPlan? BuildPlanFor(string modelId, double ramTargetGib, string mode, int ctxSize)
+    private EngineRunPlan? BuildPlanFor(string modelId, double ramTargetGib, string mode, int ctxSize, bool allowPreview = false)
     {
         string? mainPath = null;
         string? draftPath = null;
+        bool isInstalled = true;
+        GgufModelInfo? info = null;
 
         var cat = _catalog.FirstOrDefault(c => c.Spec.Id.Equals(modelId, StringComparison.OrdinalIgnoreCase));
         if (cat != null)
         {
-            if (!cat.IsInstalled || cat.InstalledPath == null) return null;
-            mainPath = cat.InstalledPath;
-            draftPath = cat.DraftPath;
+            if (cat.IsInstalled && cat.InstalledPath != null)
+            {
+                mainPath = cat.InstalledPath;
+                draftPath = cat.DraftPath;
+                info = cat.InspectedInfo;
+            }
+            else if (allowPreview)
+            {
+                isInstalled = false;
+                var (previewInfo, previewDraft) = ModelCatalog.BuildPreviewGgufInfo(cat.Spec, _settings.AutoE5);
+                info = previewInfo;
+                draftPath = previewDraft;
+            }
+            else
+            {
+                return null;
+            }
         }
         else if (File.Exists(modelId))
         {
@@ -347,10 +363,10 @@ public sealed class BridgeController : IDisposable
 
         try
         {
-            var info = cat?.InspectedInfo ?? GgufInspector.Inspect(mainPath);
+            info ??= GgufInspector.Inspect(mainPath!);
             return RunPlanCalculator.Compute(
                 info, _hardware, ramTargetGib, mode, ctxSize, draftPath, _engineDir, _settings.ThreadsOverride,
-                _settings.MnemeKvEnabled, _settings.MnemeKvRamFraction, _settings.ModelsDir);
+                _settings.MnemeKvEnabled, _settings.MnemeKvRamFraction, _settings.ModelsDir, isInstalled);
         }
         catch
         {
@@ -372,7 +388,7 @@ public sealed class BridgeController : IDisposable
         _settings.ContextSize = ctx;
         _settings.Save(_settingsPath);
 
-        var plan = BuildPlanFor(modelId, ramTarget, mode, ctx);
+        var plan = BuildPlanFor(modelId, ramTarget, mode, ctx, allowPreview: true);
         PostObject(new { @event = "plan", modelId, plan = SerializePlan(plan) });
     }
 
@@ -700,7 +716,7 @@ public sealed class BridgeController : IDisposable
 
     private void PushFullState()
     {
-        var activePlan = BuildPlanFor(_settings.SelectedModelId, _settings.RamTargetGib, _settings.Mode, _settings.ContextSize);
+        var activePlan = BuildPlanFor(_settings.SelectedModelId, _settings.RamTargetGib, _settings.Mode, _settings.ContextSize, allowPreview: true);
         var customModels = _settings.CustomGgufPaths
             .Where(File.Exists)
             .Select(p => new { id = p, displayName = Path.GetFileNameWithoutExtension(p), path = p })
@@ -795,7 +811,10 @@ public sealed class BridgeController : IDisposable
             mnemeKvSupported = p.MnemeKvSupported,
             mnemeKvRamFraction = p.MnemeKvRamFraction,
             estimatedTokPerSec = p.EstimatedTokPerSec,
+            estimatedLosslessTokPerSec = p.EstimatedLosslessTokPerSec,
+            estimatedBalancedTokPerSec = p.EstimatedBalancedTokPerSec,
             estimatedDdr5TokPerSec = p.EstimatedDdr5TokPerSec,
+            isInstalled = p.IsInstalled,
             binaryFound = File.Exists(p.BinaryServerPath),
         };
     }

@@ -207,7 +207,7 @@ public sealed class SetupForm : Form
             AutoSize = true,
         };
         _chkDesktop = new CheckBox { Text = "Create Desktop shortcut", Checked = true, ForeColor = InkCream, Location = new Point(14, 32), AutoSize = true };
-        _chkStart = new CheckBox { Text = "Create Start Menu shortcut", Checked = true, ForeColor = InkCream, Location = new Point(230, 32), AutoSize = true };
+        _chkStart = new CheckBox { Text = "Add to Start Menu & Search", Checked = true, ForeColor = InkCream, Location = new Point(222, 32), AutoSize = true };
         _chkLaunch = new CheckBox { Text = "Launch mnemonic right after installation", Checked = true, ForeColor = InkCream, Location = new Point(14, 56), AutoSize = true };
         cardOpts.Controls.AddRange(new Control[] { lblOptsHead, _chkDesktop, _chkStart, _chkLaunch });
 
@@ -249,7 +249,7 @@ public sealed class SetupForm : Form
 
         _lblStatus = new Label
         {
-            Text = "Ready to install mnemonic v5.6.0.",
+            Text = $"Ready to install mnemonic {InstallerEngine.DisplayVersion}.",
             Font = new Font("Cascadia Mono", 8.5f),
             ForeColor = InkMuted,
             Location = new Point(0, 340),

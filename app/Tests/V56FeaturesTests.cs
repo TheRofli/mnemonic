@@ -23,7 +23,7 @@ public sealed class V56FeaturesTests
     [Fact]
     public void AppSettings_V56Defaults_VersionMnemeKvOnAndSetupIncomplete()
     {
-        Assert.Equal("v5.6.0", AppSettings.AppVersion);
+        Assert.Equal("v5.7.0", AppSettings.AppVersion);
 
         var cfg = new AppSettings();
         Assert.True(cfg.MnemeKvEnabled);
@@ -146,11 +146,11 @@ public sealed class V56FeaturesTests
                 saveJsonDialog: (_, _) => { },
                 copyClipboard: _ => { });
 
-            // Before setup: get_state reports setupCompleted=false and v5.6.0
+            // Before setup: get_state reports setupCompleted=false and v5.7.0
             await bridge.HandleMessageAsync("{\"cmd\":\"get_state\"}");
             using (var before = JsonDocument.Parse(sent[^1]))
             {
-                Assert.Equal("v5.6.0", before.RootElement.GetProperty("version").GetString());
+                Assert.Equal("v5.7.0", before.RootElement.GetProperty("version").GetString());
                 var sEl = before.RootElement.GetProperty("settings");
                 Assert.False(sEl.GetProperty("setupCompleted").GetBoolean());
                 Assert.True(sEl.GetProperty("mnemeKvEnabled").GetBoolean());
@@ -240,15 +240,17 @@ public sealed class V56FeaturesTests
         string css = File.ReadAllText(Path.Combine(wwwroot, "styles.css"));
 
         // 1. Version bump
-        Assert.Contains("v5.6.0", html);
-        Assert.Contains("v5.6.0", js);
+        Assert.Contains("v5.7.0", html);
+        Assert.Contains("v5.7.0", js);
 
-        // 2. Plain-language BALANCED hints (no ΔPPL jargon!)
+        // 2. Plain-language BALANCED hints + live speed preview (no ΔPPL jargon!)
         Assert.DoesNotContain("ΔPPL", js);
         Assert.DoesNotContain("ΔPPL", html);
-        Assert.Contains("~1% quality loss · +18%", js);
-        Assert.Contains("<1% quality loss · +16%", js);
+        Assert.Contains("~1% quality loss", js);
+        Assert.Contains("<1% quality loss", js);
         Assert.Contains("LOCKED · LOSSLESS ONLY", js);
+        Assert.Contains("estimatedLosslessTokPerSec", js);
+        Assert.Contains("estimatedBalancedTokPerSec", js);
 
         // 3. Future-proof scrollable model list
         Assert.Contains("class=\"model-list scroller\"", html);
@@ -264,10 +266,15 @@ public sealed class V56FeaturesTests
         Assert.Contains("Off (Stock llama.cpp KV)", html);
         Assert.Contains("NATIVE QSA", js);
 
-        // 5. First-Run Setup Wizard + complete_setup
+        // 5. Centered First-Run Hardware Scan + Animated Initialize + modern-web-guidance entry/exit
         Assert.Contains("id=\"setup-overlay\"", html);
+        Assert.Contains("id=\"wiz-hero\"", html);
         Assert.Contains("INITIALIZE mnemonic", html);
         Assert.Contains("complete_setup", js);
+        Assert.Contains("@starting-style", css);
+        Assert.Contains("transition-behavior: allow-discrete;", css);
+        Assert.Contains("prefers-reduced-motion: no-preference", css);
+        Assert.Contains("canTransitionDisplay", js);
 
         // 6. Modern-web-guidance: zero innerHTML, forced dark color-scheme, scrollbar-color, prefers-reduced-motion
         Assert.DoesNotContain("innerHTML", js);
@@ -282,6 +289,61 @@ public sealed class V56FeaturesTests
         {
             string id = m.Groups[1].Value;
             Assert.Contains($"id=\"{id}\"", html);
+        }
+    }
+
+    [Fact]
+    public async Task BridgeController_PreDownloadPreview_ComputesLosslessAndBalancedSpeedsForAllCuratedModels()
+    {
+        var tmpDir = Path.Combine(Path.GetTempPath(), $"mnemo_prev_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tmpDir);
+        try
+        {
+            var settingsPath = Path.Combine(tmpDir, "settings.json");
+            var settings = AppSettings.Load(settingsPath);
+            settings.ModelsDir = Path.Combine(tmpDir, "empty-models");
+
+            using var engine = new EngineManager();
+            using var chat = new ChatSessionService();
+            var dl = new ModelDownloader();
+            var sent = new List<string>();
+
+            using var bridge = new BridgeController(
+                settings, settingsPath, tmpDir, Array.Empty<string>(),
+                engine, chat, dl,
+                postToUi: json => sent.Add(json),
+                requestWindowAction: (_, _) => { },
+                pickFolderDialog: () => null,
+                pickGgufDialog: () => null,
+                saveJsonDialog: (_, _) => { },
+                copyClipboard: _ => { });
+
+            foreach (string modelId in new[] { "minicpm5", "lfm25", "qwen4" })
+            {
+                await bridge.HandleMessageAsync($"{{\"cmd\":\"select_model\",\"modelId\":\"{modelId}\"}}");
+                using var doc = JsonDocument.Parse(sent[^1]);
+                var planEl = doc.RootElement.GetProperty("plan");
+                Assert.Equal(JsonValueKind.Object, planEl.ValueKind);
+                Assert.False(planEl.GetProperty("isInstalled").GetBoolean());
+
+                double ll = planEl.GetProperty("estimatedLosslessTokPerSec").GetDouble();
+                double bal = planEl.GetProperty("estimatedBalancedTokPerSec").GetDouble();
+                Assert.True(ll > 5.0, $"Expected positive lossless speed preview for {modelId}, got {ll}");
+                if (modelId == "lfm25")
+                {
+                    Assert.False(planEl.GetProperty("balancedSupported").GetBoolean());
+                    Assert.Equal(ll, bal);
+                }
+                else
+                {
+                    Assert.True(planEl.GetProperty("balancedSupported").GetBoolean());
+                    Assert.True(bal > ll, $"Expected balanced ({bal}) > lossless ({ll}) for {modelId}");
+                }
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, recursive: true);
         }
     }
 

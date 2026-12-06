@@ -14,6 +14,7 @@ public sealed class OverlayWindow : Form
     private readonly string _wwwrootDir;
     private readonly string _userDataDir;
     private readonly System.Windows.Forms.Timer _disposeTimer;
+    private readonly Icon _windowIcon;
     private WebView2? _webView;
     private bool _webViewReady;
     private Func<string, Task>? _messageHandler;
@@ -31,7 +32,9 @@ public sealed class OverlayWindow : Form
 
         Text = "mnemonic";
         FormBorderStyle = FormBorderStyle.None;
-        ShowInTaskbar = false;
+        ShowInTaskbar = true;
+        _windowIcon = TrayIconFactory.CreateArcIcon();
+        Icon = _windowIcon;
         StartPosition = FormStartPosition.Manual;
         BackColor = Color.FromArgb(0x11, 0x10, 0x15);
         Size = new Size(CompactWidth, CompactHeight);
@@ -70,7 +73,11 @@ public sealed class OverlayWindow : Form
         }
 
         if (!Visible) Show();
-        WindowState = FormWindowState.Normal;
+        if (WindowState == FormWindowState.Minimized)
+        {
+            WindowState = FormWindowState.Normal;
+        }
+        BringToFront();
         Activate();
 
         await EnsureWebViewAsync().ConfigureAwait(true);
@@ -78,6 +85,11 @@ public sealed class OverlayWindow : Form
         {
             PostJson($"{{\"event\":\"switch_tab\",\"tab\":\"{tab}\"}}");
         }
+    }
+
+    public void MinimizeToTaskbar()
+    {
+        WindowState = FormWindowState.Minimized;
     }
 
     public void HideToTray()
@@ -253,6 +265,7 @@ public sealed class OverlayWindow : Form
             _disposeTimer.Stop();
             _disposeTimer.Dispose();
             DisposeWebView();
+            _windowIcon.Dispose();
         }
         base.Dispose(disposing);
     }

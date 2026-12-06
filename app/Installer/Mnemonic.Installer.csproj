@@ -8,12 +8,12 @@
     <AssemblyName>mnemonic-setup</AssemblyName>
     <RootNamespace>Mnemonic.Installer</RootNamespace>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
-    <Version>5.6.0</Version>
+    <Version>5.7.0</Version>
     <Product>mnemonic Setup</Product>
     <Company>TheRofli</Company>
-    <Description>mnemonic v5.6.0 Installer — Pure-CPU + NVMe MoE Inference Engine</Description>
+    <Description>mnemonic v5.7.0 Installer — Pure-CPU + NVMe MoE Inference Engine</Description>
     <ApplicationIcon>..\Assets\mnemonic.ico</ApplicationIcon>
-    <PayloadZipPath Condition="'$(PayloadZipPath)' == ''">..\..\dist\mnemonic-win64-v5.6.0.zip</PayloadZipPath>
+    <PayloadZipPath Condition="'$(PayloadZipPath)' == ''">..\..\dist\mnemonic-win64-v5.7.0.zip</PayloadZipPath>
   </PropertyGroup>
 
   <ItemGroup Condition="Exists('$(PayloadZipPath)')">
