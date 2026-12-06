@@ -41,6 +41,17 @@ public:
         int32_t        dense_layer_idx
     );
 
+    ggml_tensor * build_attn_op_qsa(
+        ggml_context * ctx,
+        ggml_tensor  * q_cur,
+        ggml_tensor  * k_cur,
+        ggml_tensor  * v_cur,
+        ggml_tensor  * pos_meta,
+        ggml_tensor  * sel_idx,
+        float          kq_scale,
+        int32_t        dense_layer_idx
+    );
+
 private:
     std::unique_ptr<llama_mneme_kv_state> state_;
 };

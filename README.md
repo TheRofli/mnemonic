@@ -3,10 +3,10 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/TheRofli/mnemonic/releases/latest"><img src="https://img.shields.io/badge/RELEASE-v5.7.0-2EE6C5?style=for-the-badge&labelColor=111015" alt="Release v5.7.0" /></a>
-  <img src="https://img.shields.io/badge/BIT--EXACT-80%2F80%20SHA--256-18D860?style=for-the-badge&labelColor=111015" alt="80/80 SHA-256 Bit-Exact" />
+  <a href="https://github.com/TheRofli/mnemonic/releases/latest"><img src="https://img.shields.io/badge/ENGINE-v6.0.0-2EE6C5?style=for-the-badge&labelColor=111015" alt="Engine v6.0.0" /></a>
+  <img src="https://img.shields.io/badge/BIT--EXACT-100%2B%20SHA--256-18D860?style=for-the-badge&labelColor=111015" alt="100+ SHA-256 Bit-Exact" />
+  <img src="https://img.shields.io/badge/16K--32K%20RULER-100%25%20PASS-2EE6C5?style=for-the-badge&labelColor=111015" alt="100% 16K-32K RULER" />
   <img src="https://img.shields.io/badge/UI%20JITTER-0%20DROPS-FFB800?style=for-the-badge&labelColor=111015" alt="0 UI Drops" />
-  <img src="https://img.shields.io/badge/GPU%20REQUIRED-NONE%20(CPU%20ONLY)-FF5722?style=for-the-badge&labelColor=111015" alt="No GPU Required" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/LICENSE-MIT-18D860?style=for-the-badge&labelColor=111015" alt="License: MIT" /></a>
 </p>
 
@@ -16,9 +16,13 @@
 
 ---
 
-### How It Works
+### How It Works (`v6.0`)
 
-Standard `llama.cpp` falls back to OS `mmap` when a model doesn't fit in RAM — causing 25–48 s prompt stalls, 200+ ms Windows freezes, and swap storms. **`mnemonic`** streams cold routed experts directly from NVMe via **Win32 Direct I/O (`FILE_FLAG_NO_BUFFERING`) + 4-thread IOCP** into a fixed `4–8 GiB` per-layer LFU cache, locking CPU usage to ~50% (`0` frame drops `> 16.6 ms`). For long contexts (`16K–256K`), built-in **[`mneme-kv`](https://github.com/TheRofli/mneme-kv)** automatically tiers KV pages (`20% RAM / 80% NVMe`) with zero training and `100%` needle retrieval.
+Standard `llama.cpp` and `mmap`-based stream wrappers (`Swap-MoE`) hit the Windows page-fault wall (`110K–215K` hard faults/s, `8–9 GiB` Standby bloat, `200–338 ms` UI freezes) whenever weights spill to SSD. **`mnemonic v6.0`** bypasses the OS page cache completely:
+
+- **Win32 IOCP Direct I/O (`FILE_FLAG_NO_BUFFERING`):** Streams cold routed experts at up to `2.36 GB/s` into a fixed `4–8 GiB` per-layer LFU cache with **`QD=6` ring prefill** (`18.9×` less prefill stall, `2.8×–3.8×` less SSD read at `ub=2048`), locking CPU usage to ~50% (`0` UI drops `> 16.6 ms`).
+- **Per-Token Dynamic Tail-Skip + `k2 = k_train` Renormalization:** Cuts KLD by **`-45.4%`** vs static top-k pruning (and **`75×` lower KLD** than `Swap-MoE --expert-fixation`, which collapses to `+1,566%` PPL).
+- **Integrated [`mneme-kv v2.0`](https://github.com/TheRofli/mneme-kv) (`Q8_0 Sparse-V` + `Quest alpha=0.25` + `(b+1)` Co-Fetch + Native QSA):** Tiers `16K–256K` KV pages (`20% RAM / 80% NVMe`) with **`100.0%` real `16K–32K` RULER accuracy** across `MiniCPM5` & `Qwen4-35B` and up to **`2.94×` faster 32K decode**.
 
 <p align="center">
   <img src="assets/pipeline.svg" alt="NVMe SSD -> Direct I/O IOCP -> Fixed RAM Pool -> Pure-CPU Compute" width="100%" />
@@ -26,96 +30,97 @@ Standard `llama.cpp` falls back to OS `mmap` when a model doesn't fit in RAM —
 
 ---
 
-### Stock `llama.cpp` vs. `mnemonic` (Matched RAM Budgets)
+### Head-to-Head on 16 GB Windows PC (`mnemonic v6.0` vs. Stock `llama.cpp` vs. `Swap-MoE`)
 
-> **Transparency Note:** Every row below compares `mnemonic` against `llama.cpp` under the **same RAM constraint** on `AMD Ryzen 7 5800XT` (Dual-Channel **DDR4-3200**, `4–5` CPU threads, no GPU, `Samsung 970 EVO Plus PCIe 3.0 NVMe`, Windows 11). `16 GB PC` tight-memory rows use a `ZeroCommitRAMLimiter` hard working-set constraint (physical 16 GB Intel i5 & live DDR5-5600+ multi-rig benchmarks are scheduled next; DDR5 figures below are bandwidth-scaled *estimates* marked `Est.`). Full KLD matrices, exact commands, and raw JSON logs live in **[REPORT.md](REPORT.md)** and **[experiments/](experiments/)**.
+> **Transparency Note:** Measured on `AMD Ryzen 7 5800XT` (Dual-Channel **DDR4-3200**, `4–5` threads, no GPU, `Samsung 970 EVO Plus PCIe 3.0 NVMe`, Windows 11, identical `LLVM 23.1.7 clang-cl` toolchain). `16 GB PC` rows enforce strict RAM pressure via `ZeroCommitRAMLimiter` (live runs on **DDR5-5600/6000** and a physical **16 GB Intel i5** PC are next; DDR5 numbers are bandwidth-scaled `Est.`). Every digit is backed by raw JSON logs in **[docs/BENCHMARKS_V6.md](docs/BENCHMARKS_V6.md)** and **[experiments/](experiments/)**.
 
-| Model & Scenario | RAM Budget / Peak WS | Stock `llama.cpp`<br>*(DDR4, matched)* | **`mnemonic`**<br>*(DDR4, measured)* | DDR5-5600+<br>*(Est.)* | Verified Gain & Raw Proof |
-|---|---|---:|---:|---:|---|
-| **MiniCPM5-15B-A2.5B** *(Busy 16 GB PC, `4.53 GiB` lim.)* | `4.0 GiB` WS / `4.1 GiB` SSD | `12.9 tok/s` *(`7.15 GiB` spill, `210.6 ms` freeze!)* | **`13.7–16.1 tok/s`** | `~24–28 tok/s` | **`-3.17 GiB` RAM, `28×` lower UI spike (`6.2 ms`, `0` freezes)** · [`step15`](experiments/step15_minicpm5_opt/) |
-| **MiniCPM5-15B-A2.5B** *(Mid-RAM SSD tier)* | `5.4 GiB` WS / `2.7 GiB` SSD | — *(spills via OS `mmap`)* | **`17.3–20.1 tok/s`** | `~29–36 tok/s` | **Matches full-RAM speed inside `5.4 GiB`, `0` UI drops** · [`step15`](experiments/step15_minicpm5_opt/) |
-| **MiniCPM5-15B-A2.5B** *(Full-RAM, `E5 C2`)* | `8.1 GiB` WS / `0 GiB` SSD | `20.1 tok/s` *(`8.63 GiB`, `Q4_K_M`)* | **`22.2–25.7 tok/s`** | `~39–46 tok/s` | **`+10%` lossless (`E5 C2`) / `+28%` Balanced (`~1%` loss), `0` drops** · [`step15`](experiments/step15_minicpm5_opt/) |
-| **MiniCPM5-15B-A2.5B** *(`256K` Context + `mneme-kv`)* | `7.1 GiB` WS / `8.2 GiB` NVMe | `7.0` *(FP16 `12.45 GiB`)* / `6.3` *(Q8 `9.17 GiB`)* | **`11.9 tok/s`** | `~20–22 tok/s` | **`-5.4 GiB` RAM vs FP16, `+70–89%` decode, `100%` NIAH** *(sync Quest)* |
-| **Qwen4-35B-A3B** *(57B, Busy 16 GB PC, `4.68 GiB` lim.)* | `4.1 GiB` WS / `29.7 GiB` SSD | `3.3 tok/s` *(`7.69 GiB` spill, `27.7 s` TTFT)* | **`4.2 tok/s`** | `~7–8 tok/s` | **`1.27×` decode, `2.80×` TTFT (`9.9 s`), `6.1×` less Standby** · [`step11`](experiments/step11_mnemo_v5/) |
-| **Qwen4-35B-A3B** *(57B + `FR-Spec 65k` MTP, `8 GiB` tier)* | `7.9 GiB` WS / `25.9 GiB` SSD | — *(spills heavily in `8 GiB`)* | **`9.5–10.9 tok/s`** | `~17–21 tok/s` | **`E5 V2a/V4` + `k2=8` norm inside `7.9 GiB`, `0` UI drops** · [`step14`](experiments/step14_qwen4_e5/) |
-| **Qwen4-35B-A3B** *(57B, Full-RAM `-t 5 KMP_BLOCKTIME=1`)* | `22.3 GiB` WS / `10.7 GiB` lazy | `9.4` *(no-spec)* / `11.0` *(MTP `65k`)* | **`13.0 tok/s`** | `~22–25 tok/s` | **`+18.2%` over same-thread MTP via `E5 V2a` (`-617 MiB`), `0` drops** · [`step14`](experiments/step14_qwen4_e5/) |
-| **LFM2.5-24B-A2B** *(Busy 16 GB PC, `4.68 GiB` lim.)* | `3.7 GiB` WS / `10.0 GiB` SSD | `3.8 tok/s` *(`7.58 GiB` spill, `25.3 s` TTFT)* | **`5.4 tok/s`** | `~9–10 tok/s` | **`1.42×` decode, `3.16×` TTFT (`8.0 s`), `2.0×` less RAM, 100% lossless** · [`step11`](experiments/step11_mnemo_v5/) |
-| **LFM2.5-24B-A2B** *(Mid-RAM SSD tier + `DSpark-Q4`)* | `6.9` / `8.9 GiB` WS | — *(100% lossless Direct I/O)* | **`11.9` / `14.7 tok/s`** | `~21` / `~26 tok/s` | **`batch_decode Naive1L` (`90.2%` hit+pf), `0` UI drops** · [`step16`](experiments/step16_v54_lossless/) |
-| **Qwen3-Next-80B-A3B** *(45 GiB, `6.48 GiB` lim.)* | `5.8 GiB` WS / `39.3 GiB` SSD | `3.1 tok/s` *(`9.29 GiB` spill, `37.3 s` TTFT)* | **`5.9 tok/s`** | `~10–11 tok/s` | **`1.90×` decode, `3.78×` TTFT (`9.9 s`), `16×` less Standby, bit-exact** · [`step09`](experiments/step09_qwen3_80b/) |
+| Benchmark (16 GB PC Limiter) | Stock `llama.cpp`<br>*(mmap `-nr`)* | `Swap-MoE`<br>*(same `clang-cl` build)* | **`mnemonic v6.0`**<br>*(Lossless / Full-Stack)* | Verified Gain (Raw JSON) |
+|---|---:|---:|---:|---|
+| **Qwen4-35B** (`6.5 GiB` busy lim.) | `5.1 tg` · `3.3 pp` · `57.3 s` | `2.4 tg` · `3.0 pp` · `84.5 s` *(`3200M`)* | **`5.9` / `7.0 tg`** · **`17.1 pp`** · **`29.4 s`** | **`2.46×–2.92×` vs `Swap-MoE`, `5.7×` TTFT, `144×` fewer faults/s** · [`step20`](experiments/step20_v6_phase_c_h2h/) |
+| **Qwen4-35B** (`8.5 GiB` clean lim.) | `4.6 tg` · `3.7 pp` · `56.7 s` | `2.7–4.4 tg` · `3.5–3.7 pp` · `57–75 s` | **`6.1` / `7.7` / `10.2 tg`** · **`22.9 s`** | **`2.26×–3.78×` vs `Swap-MoE`, `8×` less Standby, `3×` less SSD read** · [`step20`](experiments/step20_v6_phase_c_h2h/) |
+| **Qwen4-35B Quality** (`4K` KLD) | `PPL 5.75` *(base)* | `PPL 95.74` *(**`+1,566%`**, `fix 4`)* | **`PPL 5.78` (`+1.14%`, `KLD 0.042`)** | **`75×` lower KLD** than `Swap-MoE --expert-fixation` · [`step17`](experiments/step17_v6_phase_b1/) [`step20`](experiments/step20_v6_phase_c_h2h/) |
+| **MiniCPM5-15B** (`4.5 GiB` lim.) | `8.4 tg` · `6.6 pp` · `338 ms` freeze! | *N/A (no `minicpm5_moe`)* | **`11.0` / `15.1 tg`** · **`30.2 pp`** · **`6.5 ms`** | **`1.80×` decode, `4.58×` TTFT, `52×` lower UI spike (`0` drops)** · [`step20`](experiments/step20_v6_phase_c_h2h/) |
+| **MiniCPM5 32K Context** (`RULER`) | `3.1 tg` · `8.73 GiB` *(Dense FP16)* | *N/A* | **`9.1 tg`** *(`7.98 GiB`)* · **`6.1 tg` (`5.65 GiB`)** | **`2.94×` decode, `100.0%` 32K RULER (`MK-NIAH/VT/CWE`)** · [`step18`](experiments/step18_v6_phase_b2_kv/) [`step19`](experiments/step19_v6_phase_c_ruler/) |
+| **Qwen4-35B 16K Native QSA** (`RULER`) | `5.0 tg` · `7.10 GiB` *(Stock QSA)* | *N/A* | **`5.5 tg`** *(`6.84 GiB`, `95%` hit)* | **`+10%` decode, `100.0%` 4-family 16K RULER (`25/75` NVMe)** · [`step18`](experiments/step18_v6_phase_b2_kv/) [`step19`](experiments/step19_v6_phase_c_ruler/) |
 
-> *Ranges (e.g. `17.3–20.1 tok/s`, `9.5–10.9 tok/s`) denote **Lossless → Balanced** (`~1%` quality loss via `k2 = k_train` router normalization; `LFM2.5` and `Qwen3-Next-80B` are 100% SHA-256 bit-exact).*
+> **Why `llama.cpp PR #25294` wasn't benchmarked head-to-head on Windows:** Source audit of commit `1248fd8` (`src/llama-moe-stream.cpp:60-72`) confirms `_WIN32` ignores `O_DIRECT` (`GGML_UNUSED(direct)`) and serializes buffered `QD=1` `fseek+fread` under a global `static std::mutex io_mtx`, and predates `qwen4exp` / `minicpm5_moe`.
+
+---
+
+### Full Model Matrix: DDR4-3200 (Measured) & DDR5-5600+ (`Est.`)
+
+| Model & Tier | Peak RAM / On NVMe | DDR4-3200<br>*(Measured)* | DDR5-5600+<br>*(Est.)* | Key Highlights (`0` UI Drops `> 16.6 ms`) |
+|---|---|---:|---:|---|
+| **MiniCPM5-15B-A2.5B** *(4 GiB SSD tier)* | `4.0 GiB` / `4.1 GiB` | **`12.5–15.4 tok/s`** | `~22–28 tok/s` | `Dynamic Tail top_p=0.85` (`KLD 0.072`), `48.5 t/s` 4K prefill (`0.0 ms` wait) · [`step17`](experiments/step17_v6_phase_b1/) |
+| **MiniCPM5-15B-A2.5B** *(5.4 GiB SSD tier)* | `5.4 GiB` / `2.7 GiB` | **`14.7–20.1 tok/s`** | `~26–36 tok/s` | `17.5` (`Tail p=0.85`) / `20.1 tok/s` (`E5 C2 top-12`), `32K` `mneme-kv` in `5.65 GiB` · [`step15`](experiments/step15_minicpm5_opt/) [`step17`](experiments/step17_v6_phase_b1/) |
+| **MiniCPM5-15B-A2.5B** *(Full-RAM, `E5 C2`)* | `7.3–8.1 GiB` / `0 GiB` | **`17.9–25.7 tok/s`** | `~32–46 tok/s` | `22.2` lossless / `25.7 tok/s` balanced (`-t 4`, 50% CPU free) · [`step15`](experiments/step15_minicpm5_opt/) |
+| **Qwen4-35B-A3B** *(57B, `8 GiB` `V2a` + `65k` MTP)* | `7.8 GiB` / `25.9 GiB` | **`8.7–9.6 tok/s`** | `~16–18 tok/s` | `Dynamic Tail top_p=0.88` (`KLD 0.042`), `40.3 t/s` 4K prefill (`18.9×`↓ stall) · [`step17`](experiments/step17_v6_phase_b1/) |
+| **Qwen4-35B-A3B** *(57B, `8 GiB` `E6 Q3_K` Turbo)* | `7.8 GiB` / `19.0 GiB` | **`9.8–11.0 tok/s`** | `~19–21 tok/s` | **88–92% of DDR4 Full-RAM ceiling (`12.0 tok/s`)** inside `7.81 GiB` WS · [`step17`](experiments/step17_v6_phase_b1/) |
+| **Qwen4-35B-A3B** *(57B, Full-RAM `V2a` + `65k`)* | `24.5 GiB` / `10.7 GiB` | **`12.5–13.3 tok/s`** | `~22–25 tok/s` | Physical DDR4-3200 ceiling (`~3.04 GiB/tok` active weights) · [`step17`](experiments/step17_v6_phase_b1/) |
+| **LFM2.5-24B-A2B** *(`6.9–8.9 GiB` + `DSpark-Q4`)* | `6.9–8.9 GiB` / `5–7 GiB` | **`11.9–14.7 tok/s`** | `~21–26 tok/s` | 100% SHA-256 lossless, `batch_decode Naive1L` (`90.2%` hit+pf) · [`step16`](experiments/step16_v54_lossless/) |
+| **Qwen3-Next-80B-A3B** *(`45 GiB`, `6.5 GiB` lim.)* | `5.8 GiB` / `39.3 GiB` | **`5.9 tok/s`** | `~10–11 tok/s` | `1.90×` decode & `3.78×` TTFT vs Stock `mmap`, `16×` less Standby · [`step09`](experiments/step09_qwen3_80b/) |
 
 ---
 
 ### Getting Started
 
-#### Option 1 — Windows Desktop App `v5.7.0` (Recommended)
+#### Option 1 — Windows Desktop App (1-Click Installer)
 
-Download **`mnemonic-setup-v5.7.0.exe`** (1-click Windows Installer — no admin UAC required, custom install path, Desktop & Start Menu shortcuts, clean Windows uninstaller) or the portable **`mnemonic-win64-v5.7.0.zip`** archive from [**GitHub Releases**](https://github.com/TheRofli/mnemonic/releases/latest) — **zero Python, zero terminal, zero Electron RAM bloat**:
+Download **`mnemonic-setup-v5.7.0.exe`** (no admin UAC required, custom install path, clean uninstaller) or portable **`mnemonic-win64-v5.7.0.zip`** from [**GitHub Releases**](https://github.com/TheRofli/mnemonic/releases/latest) — **zero Python, zero terminal, zero Electron RAM bloat** *(v6.0 C++ engine updates are live on `main` below and will roll into the next packaged installer build)*:
 
-- **1-Screen First-Run System Scan & Setup:** Launches cleanly into a guided hardware scan detecting your **CPU, physical cores, available RAM, DDR4/DDR5 MHz, and NVMe free space** — confirm your models folder and initialize in one click.
-- **256K `mneme-kv` Auto-Enabled (`>= 16K`):** Uses compact stock RAM KV at `4K` and automatically engages **`20% RAM / 80% NVMe`** sparse KV at `16K–256K` (`1` clean KV Tier selector in `CFG`).
-- **One-Click Curated Models & Unlimited Local GGUFs:** Download + resume + Auto `E5` optimization for `MiniCPM5-15B`, `LFM2.5-24B`, and `Qwen4-35B (57B)`, plus custom `.gguf` import in a compact scrollable model list.
-- **Ultra-Light Tray Host, Chat, & 1-Click `BENCH`:** Interactive **RAM ↔ Speed slider**, plain-language **Lossless / Balanced (`~1% quality loss`)** toggle, **Zero-Lag 50% CPU lock**, built-in streaming **Chat** (`http://127.0.0.1:11435` OpenAI API), **1-click Hardware Benchmark** export, and **GitHub Auto-Updater**.
+- **1-Screen First-Run Hardware Scan:** Detects CPU, physical cores, available RAM, DDR4/DDR5 MHz, and NVMe free space.
+- **256K `mneme-kv` Auto-Enabled (`>= 16K`):** Compact stock RAM KV at `4K`, automatic **`20% RAM / 80% NVMe`** sparse KV at `16K–256K`.
+- **RAM ↔ Speed Slider + Zero-Lag 50% CPU Lock + Local OpenAI API (`http://127.0.0.1:11435`):** Built-in Chat, 1-click `BENCH` hardware telemetry, and custom `.gguf` import.
 
 ```powershell
-# Or build both dist\mnemonic-setup-v5.7.0.exe and portable dist\mnemonic-win64\ locally
+# Build both installer (.exe) and portable zip locally
 powershell -ExecutionPolicy Bypass -File app\Scripts\package_portable.ps1
 ```
 
-#### Option 2 — Standalone CLI & Source Build (`mnemo.cmd`)
+#### Option 2 — Standalone CLI (`mnemo.cmd`) & Source Build (`v6.0`)
 
-Prefer scripts, terminal workflows, or custom integrations? `mnemo.py` / `mnemo.cmd` uses only Python's standard library (`0` pip installs), parses any GGUF header in `< 5 ms`, and drives the same `ggml-moe-ssd` Direct I/O engine:
+`mnemo.py` / `mnemo.cmd` uses only Python's standard library (`0` pip installs), parses any GGUF header in `< 5 ms`, and drives the `ggml-moe-ssd v6.0` Direct I/O engine:
 
 ```powershell
-# Inspect GGUF architecture, routed %, and RAM slider bounds
 .\mnemo.cmd inspect path\to\MiniCPM5-15B-A2.5B-Q4_K_exps.gguf --ram 5.5G
-
-# Interactive chat (supports --ram auto|50%|6G|8G and --mode lossless|balanced)
 .\mnemo.cmd run path\to\MiniCPM5-15B-A2.5B-Q4_K_exps.gguf --ram 5.5G --mode balanced
-
-# Local OpenAI-compatible API server (works with Continue, Cursor, Open WebUI)
 .\mnemo.cmd serve path\to\qwen4_e5-00001-of-00002.gguf --ram 8G --port 11435
-
-# Standardized hardware benchmark (tok/s, Peak RAM WS, Windows UI Jitter -> JSON + Markdown)
 .\mnemo.cmd bench path\to\MiniCPM5-15B-A2.5B-Q4_K_exps.gguf --ram 5.5G
 ```
 
 <details>
-<summary><b>Build the C++ Engine (<code>ggml-moe-ssd</code> + <code>mneme-kv</code>) from Source</b></summary>
+<summary><b>Build the C++ Engine (<code>ggml-moe-ssd v6.0</code> + <code>mneme-kv v2.0</code>) from Source</b></summary>
 
 1. Clone `llama.cpp` at commit `b12499` into `third_party/llama.cpp`.
-2. Apply [`experiments/step08_stage4_cpp/moe_ssd_llama_b12499.patch`](experiments/step08_stage4_cpp/moe_ssd_llama_b12499.patch) and copy [`ggml-moe-ssd.h`](experiments/step08_stage4_cpp/ggml-moe-ssd.h) + [`ggml-moe-ssd.cpp`](experiments/step08_stage4_cpp/ggml-moe-ssd.cpp) into `ggml/src/ggml-cpu/`, [`minicpm5-moe.cpp`](experiments/step08_stage4_cpp/minicpm5-moe.cpp) into `src/models/`, and [`llama-mneme-kv.h`](experiments/step08_stage4_cpp/llama-mneme-kv.h) + [`llama-mneme-kv.cpp`](experiments/step08_stage4_cpp/llama-mneme-kv.cpp) + [`mneme_kv/`](experiments/step08_stage4_cpp/mneme_kv/) into `src/`.
-3. Compile with **LLVM `clang-cl` + Ninja** in two profiles:
+2. Apply [`experiments/step08_stage4_cpp/moe_ssd_llama_b12499.patch`](experiments/step08_stage4_cpp/moe_ssd_llama_b12499.patch) and copy [`ggml-moe-ssd.{h,cpp}`](experiments/step08_stage4_cpp/) into `ggml/src/ggml-cpu/`, [`minicpm5-moe.cpp`](experiments/step08_stage4_cpp/minicpm5-moe.cpp) into `src/models/`, and [`llama-mneme-kv.{h,cpp}`](experiments/step08_stage4_cpp/) + [`mneme_kv/`](experiments/step08_stage4_cpp/mneme_kv/) into `src/`.
+3. Compile with **LLVM `clang-cl` + Ninja**:
    - `build-mnemo-noomp` (`-DGGML_OPENMP=OFF`) — fastest on narrow-expert models (`MiniCPM5`)
-   - `build-mnemo-clang` (`-DGGML_OPENMP=ON`, run with `KMP_BLOCKTIME=1`) — fastest on speculative / wide-dense models (`LFM2.5`, `Qwen4`)
-4. Run `app\Scripts\package_portable.ps1` to verify DLL closure and assemble `dist\mnemonic-win64\`. See **[CONTRIBUTING.md](CONTRIBUTING.md)** for full build & test instructions.
+   - `build-mnemo-clang` (`-DGGML_OPENMP=ON`, run with `KMP_BLOCKTIME=1`) — fastest on speculative / wide-dense models (`Qwen4`, `LFM2.5`)
+4. See **[CONTRIBUTING.md](CONTRIBUTING.md)** for full build & test instructions.
 
 </details>
 
 ---
 
-### Ecosystem & Documentation
+### Ecosystem, Documentation & Roadmap
 
 | Resource | Description |
 |---|---|
-| **[REPORT.md](REPORT.md)** | Full English engineering & benchmark report: 5 MoE architectures, `mneme-kv` 256K results, KLD audits, falsified hypotheses, & architectural laws |
-| **[`TheRofli/mneme-kv`](https://github.com/TheRofli/mneme-kv)** | Companion zero-training sparse NVMe KV-cache engine (`20% RAM / 80% NVMe` for `16K–256K+` contexts) |
-| **[CONTRIBUTING.md](CONTRIBUTING.md)** | C++ / `.NET 9` build steps, simulator tests, & hardware benchmark submission guide |
-| **[experiments/README.md](experiments/README.md)** | Index of reproducible experiment scripts, traces, KLD matrices, & `ggml-moe-ssd` C++ engine source |
-| **[app/](app/)** | `.NET 9` + `WebView2` portable Windows tray app source code, First-Run Setup Wizard, & xUnit test suite |
+| **[docs/BENCHMARKS_V6.md](docs/BENCHMARKS_V6.md)** | Complete `v6.0` + `mneme-kv v2.0` benchmark archive: `Swap-MoE` H2H, `4K` KLD & prefill, `E6 Q3_K`, & `16K–32K` RULER |
+| **[REPORT.md](REPORT.md)** | Historical `v1–v5.4` engineering report: 5 MoE architectures, falsified neural predictors, & DDR4 architectural laws |
+| **[`TheRofli/mneme-kv`](https://github.com/TheRofli/mneme-kv)** | Companion `v2.0` zero-training sparse NVMe KV-cache engine (`Q8_0 Sparse-V`, `Quest alpha=0.25 + b+1`, Native QSA, `100%` RULER) |
+| **[experiments/README.md](experiments/README.md)** | Full index of `step0`–`step20` scripts, raw JSONs, KLD corpora, & C++ engine source |
+| **[app/](app/)** | `.NET 9` + `WebView2` Windows desktop tray app source, Setup Wizard, & xUnit tests |
+
+#### Roadmap
+- **Multi-Rig Hardware Validation:** Live non-emulated benchmarks on **DDR5-5600/6000** (verifying `Qwen4-35B` `~19–21 tok/s` & `MiniCPM5` `~30–40 tok/s`) and a **physical 16 GB RAM Intel i5** PC to replace all `Est.` / limiter rows with direct multi-machine measurements.
+- **Enterprise Hybrid Local + Cloud MCP Task Routing:** Policy-aware OpenAI-compatible router keeping sensitive private codebases, internal docs, and `32K–256K` local context strictly on-device (`mnemonic` + `mneme-kv`), while selectively delegating non-sensitive frontier reasoning or tool-heavy queries to cloud LLMs/MCP endpoints.
+- **Cross-Platform I/O Backends:** Linux `io_uring` (`O_DIRECT`) and macOS Apple Silicon unified-memory / NVMe tiers, plus packaging `v6.0` engine flags (`QD=6`, Dynamic Tail-Skip, `mneme-kv v2.0 Q8_0`) into the Windows `.exe` installer.
 
 ---
 
-### Prior Art & Related Work
+### Prior Art & License
 
-`mnemonic` builds on `llama.cpp` / `ggml` and sits alongside active 2024–2026 MoE & KV offloading systems:
-- **MoE Expert Streaming:** `llama.cpp PR #25294` (`--moe-stream`, POSIX `O_DIRECT` + wave prefill), `Swap-MoE` (CPU 16 GB `mmap`/`madvise`), `Janas` (GPL-3.0 32 GB DDR5/Vulkan experiment), `Colibrì` (3-tier GPU/RAM/NVMe for 284B–744B), `Strata` (GPU+64 GB DDR5 dynamic tail-skip), `HOBBIT` (`arXiv:2411.01433`), `MoE-Infinity` (`arXiv:2401.14361`), `SSD-LLaMA` (`arXiv:2609.18110`), and top-`k2` renormalization (`arXiv:2609.04575`).
-- **Sparse NVMe KV-Cache (`mneme-kv`):** `Quest` (ICML'24), `InfiniGen` (OSDI'24), `BasinKV / OasisKV` (`arXiv:2608.08097`, CUDA GPU), `SolidAttention` (USENIX FAST '26), `KVSwap` (ACM MobiSys '26), and `DUAL-BLADE` (ICDCS '26).
-- **What `mnemonic` focuses on:** Pure-CPU Windows (`4–8 GiB` fixed RAM), native Win32 IOCP `FILE_FLAG_NO_BUFFERING` Direct I/O, `80/80` SHA-256 bit-exactness, `0` UI frame drops (`> 16.6 ms`), integrated CPU+NVMe sparse KV (`mneme-kv`), and a 1-click Windows desktop app.
+`mnemonic` builds on `llama.cpp` / `ggml` alongside 2024–2026 MoE & KV offloading work (`llama.cpp PR #25294`, `Swap-MoE`, `Janas`, `Colibrì`, `Strata`, `HOBBIT`, `MoE-Infinity`, `SSD-LLaMA`, `top-k2` `arXiv:2609.04575`, `Quest`, `SolidAttention`, `KVSwap`, `DUAL-BLADE`).
 
----
-
-### License
-
-**`mnemonic`** is open-source software licensed under the **[MIT License](LICENSE)** (`Copyright (c) 2026 TheRofli`). Third-party notices — including `llama.cpp` / `ggml` (`Copyright (c) 2023-2026 The ggml authors`, MIT License) — are documented in **[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)**.
+Licensed under the **[MIT License](LICENSE)** (`Copyright (c) 2026 TheRofli`). Third-party notices (`llama.cpp` / `ggml`, MIT) live in **[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)**.

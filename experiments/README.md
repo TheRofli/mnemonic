@@ -19,6 +19,12 @@ This directory contains the reproducible C++ engine implementation, discrete-eve
 | [`step14_qwen4_e5/`](step14_qwen4_e5/) | Surgical `E5` dense requantization KLD matrix (`V2a` / `V4`) & live `<= 7.88 GiB` WS runs | `bench_e5_kld.py`, `bench_e5_live.py`, `e5_kld_matrix.json`, `e5_live_results.json` |
 | [`step15_minicpm5_opt/`](step15_minicpm5_opt/) | `MiniCPM5` `E5 C2`/`C3` (`20.1–21.4 tok/s` from NVMe SSD), external 1B drafter falsification | `bench_step15_minicpm5.py`, `bench_step15_winners.py`, `step15_*.json` |
 | [`step16_v54_lossless/`](step16_v54_lossless/) | `batch_decode Naive1L` (`LFM2.5` `+15.5%` lossless), auto-profiler, & `80/80` SHA-256 verification | `bench_v54_lossless.py`, `v54_lossless_results.json` |
+| [`step17_v6_phase_b1/`](step17_v6_phase_b1/) | **`v6.0` Engine Upgrades:** `QD=6 + ub=2048` 4K prefill, Dynamic Tail-Skip KLD/speed, `Qwen4 E6 Q3_K`, Adaptive MTP | `run_phase_b1_complete.py`, `run_phase_b1_part2_and_prefill.py`, `phase_b1_complete_results.json` |
+| [`step18_v6_phase_b2_kv/`](step18_v6_phase_b2_kv/) | **`mneme-kv v2.0` Live `16K–32K` Benchmarks:** `Q8_0 Sparse-V`, cross-step prefetch, `Qwen4` Native QSA | `run_phase_b2_live_kv.py`, `run_phase_b2_qwen4.py`, `phase_b2_live_kv_results.json` |
+| [`step19_v6_phase_c_ruler/`](step19_v6_phase_c_ruler/) | **Real `16K–32K` RULER Evaluation:** `v1.x` vs `v2.0` (`100%` across `S-NIAH`/`MK-NIAH`/`VT-4hop`/`CWE-top5`) | `run_ruler_eval.py`, `ruler_eval_results.json` |
+| [`step20_v6_phase_c_h2h/`](step20_v6_phase_c_h2h/) | **Competitor Head-to-Head:** `mnemonic v6.0` vs Stock `llama.cpp` vs `Swap-MoE` (`6.5G`/`8.5G`/`4.5G`) & `PR #25294` audit | `run_h2h_competitors.py`, `phase_c_h2h_results.json` |
+
+For the full `v6.0` + `mneme-kv v2.0` benchmark tables, see [`docs/BENCHMARKS_V6.md`](../docs/BENCHMARKS_V6.md).
 
 ## Running Simulator Unit Tests
 

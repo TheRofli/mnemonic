@@ -112,6 +112,10 @@ GGML_API void ggml_moe_ssd_maybe_dispatch_exact_topk(const struct ggml_tensor * 
 // Print summary telemetry if LLAMA_MOE_SSD_STATS=1 and shutdown cleanly.
 GGML_API void ggml_moe_ssd_print_stats(void);
 
+// Sliding-window cache hit+prefetch rate in [0.0, 1.0] (returns 1.0 when inactive or before warmup).
+// Used by Hit-Rate-Gated Adaptive MTP to suppress speculative fan-out on cold SSD working sets.
+GGML_API float ggml_moe_ssd_get_recent_hit_rate(void);
+
 #ifdef __cplusplus
 }
 #endif
