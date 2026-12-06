@@ -87,19 +87,28 @@ public sealed class OverlayWindow : Form
         _disposeTimer.Start(); // 5s grace window -> completely disposes WebView2 (~15-25 MB idle RAM!)
     }
 
+    public static Size ComputeScaledSize(bool compact, int dpi, Rectangle workingArea)
+    {
+        double scale = Math.Max(1.0, dpi / 96.0);
+        int targetW = (int)Math.Round((compact ? CompactWidth : ChatWidth) * scale);
+        int targetH = (int)Math.Round((compact ? CompactHeight : ChatHeight) * scale);
+        return new Size(
+            Math.Min(targetW, Math.Max(360, workingArea.Width - 24)),
+            Math.Min(targetH, Math.Max(420, workingArea.Height - 24)));
+    }
+
     public void ApplySizeMode(bool compact)
     {
-        if (_isCompact == compact && Size.Width == (compact ? CompactWidth : ChatWidth)) return;
-        _isCompact = compact;
         var wa = Screen.FromPoint(Location.IsEmpty ? Cursor.Position : Location).WorkingArea;
-        int newW = Math.Min(compact ? CompactWidth : ChatWidth, wa.Width - 24);
-        int newH = Math.Min(compact ? CompactHeight : ChatHeight, wa.Height - 24);
+        var scaled = ComputeScaledSize(compact, DeviceDpi, wa);
+        if (_isCompact == compact && Size == scaled) return;
+        _isCompact = compact;
         int rightEdge = _positionedOnce ? Right : wa.Right - 14;
         int bottomEdge = _positionedOnce ? Bottom : wa.Bottom - 14;
-        Size = new Size(newW, newH);
+        Size = scaled;
         Location = new Point(
-            Math.Clamp(rightEdge - newW, wa.Left + 8, wa.Right - newW - 8),
-            Math.Clamp(bottomEdge - newH, wa.Top + 8, wa.Bottom - newH - 8));
+            Math.Clamp(rightEdge - scaled.Width, wa.Left + 8, wa.Right - scaled.Width - 8),
+            Math.Clamp(bottomEdge - scaled.Height, wa.Top + 8, wa.Bottom - scaled.Height - 8));
     }
 
     public void BeginWindowDrag()
@@ -171,6 +180,8 @@ public sealed class OverlayWindow : Form
         }
         catch (Exception ex)
         {
+            // Clean up broken WebView2 control so subsequent ShowPanel calls can retry cleanly!
+            DisposeWebView();
             MessageBox.Show(
                 $"WebView2 initialization failed: {ex.Message}\nEnsure Microsoft Edge WebView2 Runtime is installed.",
                 "mnemonic", MessageBoxButtons.OK, MessageBoxIcon.Error);

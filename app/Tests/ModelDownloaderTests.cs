@@ -198,4 +198,81 @@ public sealed class ModelDownloaderTests
             if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
         }
     }
+
+    [Fact]
+    public async Task Download_CancelledMidE5Quantize_CleansTempFileAndPreservesOriginal()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), $"mnemo_dl_{Guid.NewGuid():N}");
+        try
+        {
+            string tmpGguf = Path.Combine(dir, "seed.gguf");
+            ModelPlanningTests.WriteSyntheticGguf(tmpGguf);
+            var payload = await File.ReadAllBytesAsync(tmpGguf);
+            File.Delete(tmpGguf);
+
+            using var http = new HttpClient(new RangeMockHandler(payload));
+            var spec = MakeSingleFileSpec("minicpm5", payload, supportsE5: true);
+            using var cts = new CancellationTokenSource();
+
+            var dl = new ModelDownloader(
+                http,
+                freeSpaceProvider: _ => 50L * 1024 * 1024 * 1024,
+                quantizeRunner: (_, args, _, _) =>
+                {
+                    string dst = args.First(a => a.EndsWith(".e5tmp.gguf", StringComparison.OrdinalIgnoreCase));
+                    File.WriteAllBytes(dst, new byte[] { 1, 2, 3, 4 }); // partial corrupt output
+                    throw new OperationCanceledException();
+                });
+
+            await Assert.ThrowsAsync<OperationCanceledException>(() =>
+                dl.DownloadAndOptimizeAsync(spec, dir, "quantize.exe", optimizeE5: true, threads: 4,
+                    new Progress<DownloadProgress>(), cts.Token));
+
+            string origPath = Path.Combine(dir, "minicpm5", "MiniCPM5-15B-A2.5B-Q4_K_M.gguf");
+            string tmpOut = Path.Combine(dir, "minicpm5", "MiniCPM5-15B-A2.5B-Q4_K_exps.e5tmp.gguf");
+            Assert.True(File.Exists(origPath));
+            Assert.False(File.Exists(tmpOut), "Cancelled E5 temp file must be deleted.");
+        }
+        finally
+        {
+            if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    private sealed class TruncatedEofHandler : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            // Server advertises 10000 bytes Content-Length, but stream ends cleanly after 100 bytes
+            var stream = new MemoryStream(new byte[100]);
+            var content = new StreamContent(stream);
+            content.Headers.ContentLength = 10000;
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = content });
+        }
+    }
+
+    [Fact]
+    public async Task Download_TruncatedCleanEof_LeavesPartFileAndThrowsIOException()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), $"mnemo_dl_{Guid.NewGuid():N}");
+        try
+        {
+            using var http = new HttpClient(new TruncatedEofHandler());
+            var spec = MakeSingleFileSpec("minicpm5", new byte[10000], supportsE5: false);
+            var dl = new ModelDownloader(http, freeSpaceProvider: _ => 50L * 1024 * 1024 * 1024);
+
+            await Assert.ThrowsAsync<IOException>(() =>
+                dl.DownloadAndOptimizeAsync(spec, dir, "quantize.exe", optimizeE5: false, threads: 4,
+                    new Progress<DownloadProgress>(), CancellationToken.None));
+
+            string finalPath = Path.Combine(dir, "minicpm5", "MiniCPM5-15B-A2.5B-Q4_K_M.gguf");
+            string partPath = finalPath + ".part";
+            Assert.False(File.Exists(finalPath), "Truncated stream must NOT be moved to final .gguf");
+            Assert.True(File.Exists(partPath), "Partial bytes must remain in .part for resume");
+        }
+        finally
+        {
+            if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
+        }
+    }
 }

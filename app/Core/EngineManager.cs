@@ -50,10 +50,12 @@ public sealed class EngineManager : IDisposable
         RegexOptions.Compiled);
 
     private readonly object _lock = new();
+    private readonly SemaphoreSlim _lifecycleGate = new(1, 1);
     private readonly HttpClient _healthHttp = new() { Timeout = TimeSpan.FromSeconds(2) };
     private Win32JobObject? _serverJob;
     private Process? _serverProc;
     private CancellationTokenSource? _monitorCts;
+    private string _lastStderrLine = "";
     private EngineTelemetry _current = new("stopped", AppSettings.DefaultApiPort, "", "", 0, 0, 0, 0, 0, "Engine idle");
 
     public EngineTelemetry Current
@@ -102,86 +104,111 @@ public sealed class EngineManager : IDisposable
 
     public async Task StartServerAsync(EngineRunPlan plan, string modelId, int port, CancellationToken ct)
     {
-        await StopServerAsync().ConfigureAwait(false);
-
-        if (!File.Exists(plan.BinaryServerPath))
+        await _lifecycleGate.WaitAsync(ct).ConfigureAwait(false);
+        try
         {
-            UpdateTelemetry(_current with { State = "error", LastLogLine = $"Engine binary not found: {plan.BinaryServerPath}" });
-            throw new FileNotFoundException($"Engine binary not found: {plan.BinaryServerPath}", plan.BinaryServerPath);
-        }
-        if (!IsPortAvailable(port))
-        {
-            UpdateTelemetry(_current with { State = "error", Port = port, LastLogLine = $"Port 127.0.0.1:{port} is already in use." });
-            throw new IOException($"Port 127.0.0.1:{port} is already in use. Pick another port in settings.");
-        }
+            StopServerUnlocked();
 
-        UpdateTelemetry(new EngineTelemetry("loading", port, modelId, plan.Info.Name, 0, 0, 0, 0, 0, $"Launching {Path.GetFileName(plan.BinaryServerPath)}..."));
-
-        var job = new Win32JobObject();
-        var psi = CreateCleanProcessStartInfo(plan.BinaryServerPath, plan.BuildServerArgs("127.0.0.1", port), plan.EnvVars);
-        var proc = Process.Start(psi) ?? throw new InvalidOperationException("Failed to start llama-server process.");
-        job.AssignProcess(proc);
-
-        var monCts = new CancellationTokenSource();
-        lock (_lock)
-        {
-            _serverJob = job;
-            _serverProc = proc;
-            _monitorCts = monCts;
-        }
-
-        proc.OutputDataReceived += (_, e) =>
-        {
-            if (!string.IsNullOrWhiteSpace(e.Data)) HandleServerLogLine(e.Data);
-        };
-        proc.ErrorDataReceived += (_, e) =>
-        {
-            if (!string.IsNullOrWhiteSpace(e.Data)) HandleServerLogLine(e.Data);
-        };
-        proc.BeginOutputReadLine();
-        proc.BeginErrorReadLine();
-
-        // Poll /health until ready (up to 180s for large cold models)
-        var deadline = DateTime.UtcNow.AddSeconds(180);
-        bool ready = false;
-        while (DateTime.UtcNow < deadline && !ct.IsCancellationRequested)
-        {
-            if (proc.HasExited)
+            if (!File.Exists(plan.BinaryServerPath))
             {
-                string errMsg = $"Engine exited prematurely (code {proc.ExitCode}): {Current.LastLogLine}";
-                await StopServerAsync().ConfigureAwait(false);
-                UpdateTelemetry(Current with { State = "error", LastLogLine = errMsg });
-                throw new InvalidOperationException(errMsg);
+                UpdateTelemetry(_current with { State = "error", LastLogLine = $"Engine binary not found: {plan.BinaryServerPath}" });
+                throw new FileNotFoundException($"Engine binary not found: {plan.BinaryServerPath}", plan.BinaryServerPath);
             }
-            SampleMemory(proc);
-            try
+            if (!IsPortAvailable(port))
             {
-                using var resp = await _healthHttp.GetAsync($"http://127.0.0.1:{port}/health", ct).ConfigureAwait(false);
-                if (resp.StatusCode == HttpStatusCode.OK)
+                UpdateTelemetry(_current with { State = "error", Port = port, LastLogLine = $"Port 127.0.0.1:{port} is already in use." });
+                throw new IOException($"Port 127.0.0.1:{port} is already in use. Pick another port in settings.");
+            }
+
+            lock (_lock) _lastStderrLine = "";
+            UpdateTelemetry(new EngineTelemetry("loading", port, modelId, plan.Info.Name, 0, 0, 0, 0, 0, $"Launching {Path.GetFileName(plan.BinaryServerPath)}..."));
+
+            var job = new Win32JobObject();
+            var psi = CreateCleanProcessStartInfo(plan.BinaryServerPath, plan.BuildServerArgs("127.0.0.1", port), plan.EnvVars);
+            var proc = Process.Start(psi) ?? throw new InvalidOperationException("Failed to start llama-server process.");
+            job.AssignProcess(proc);
+
+            var monCts = new CancellationTokenSource();
+            lock (_lock)
+            {
+                _serverJob = job;
+                _serverProc = proc;
+                _monitorCts = monCts;
+            }
+
+            proc.OutputDataReceived += (_, e) =>
+            {
+                if (!string.IsNullOrWhiteSpace(e.Data)) HandleServerLogLine(e.Data, isStderr: false);
+            };
+            proc.ErrorDataReceived += (_, e) =>
+            {
+                if (!string.IsNullOrWhiteSpace(e.Data)) HandleServerLogLine(e.Data, isStderr: true);
+            };
+            proc.BeginOutputReadLine();
+            proc.BeginErrorReadLine();
+
+            var deadline = DateTime.UtcNow.AddSeconds(180);
+            bool ready = false;
+            while (DateTime.UtcNow < deadline && !ct.IsCancellationRequested)
+            {
+                if (proc.HasExited)
                 {
-                    ready = true;
-                    break;
+                    // Flush async stderr callbacks so we report the real failure line
+                    try { proc.WaitForExit(1000); } catch { }
+                    string detail;
+                    lock (_lock) detail = string.IsNullOrWhiteSpace(_lastStderrLine) ? _current.LastLogLine : _lastStderrLine;
+                    string errMsg = $"Engine exited prematurely (code {proc.ExitCode}): {detail}";
+                    StopServerUnlocked();
+                    UpdateTelemetry(Current with { State = "error", LastLogLine = errMsg });
+                    throw new InvalidOperationException(errMsg);
                 }
+                SampleMemory(proc);
+                try
+                {
+                    using var resp = await _healthHttp.GetAsync($"http://127.0.0.1:{port}/health", ct).ConfigureAwait(false);
+                    if (resp.StatusCode == HttpStatusCode.OK)
+                    {
+                        ready = true;
+                        break;
+                    }
+                }
+                catch { }
+                await Task.Delay(250, ct).ConfigureAwait(false);
             }
-            catch { }
-            await Task.Delay(250, ct).ConfigureAwait(false);
-        }
 
-        if (!ready)
+            if (!ready)
+            {
+                StopServerUnlocked();
+                string msg = ct.IsCancellationRequested ? "Engine startup cancelled." : "Engine timed out waiting for /health.";
+                UpdateTelemetry(Current with { State = "error", LastLogLine = msg });
+                throw new TimeoutException(msg);
+            }
+
+            SampleMemory(proc);
+            UpdateTelemetry(Current with { State = "ready", LastLogLine = $"READY on http://127.0.0.1:{port}" });
+
+            _ = Task.Run(() => MonitorLoopAsync(proc, monCts.Token));
+        }
+        finally
         {
-            await StopServerAsync().ConfigureAwait(false);
-            string msg = ct.IsCancellationRequested ? "Engine startup cancelled." : "Engine timed out waiting for /health.";
-            UpdateTelemetry(Current with { State = "error", LastLogLine = msg });
-            throw new TimeoutException(msg);
+            _lifecycleGate.Release();
         }
-
-        SampleMemory(proc);
-        UpdateTelemetry(Current with { State = "ready", LastLogLine = $"READY on http://127.0.0.1:{port}" });
-
-        _ = Task.Run(() => MonitorLoopAsync(proc, monCts.Token));
     }
 
-    public Task StopServerAsync()
+    public async Task StopServerAsync()
+    {
+        await _lifecycleGate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            StopServerUnlocked();
+        }
+        finally
+        {
+            _lifecycleGate.Release();
+        }
+    }
+
+    private void StopServerUnlocked()
     {
         Process? proc;
         Win32JobObject? job;
@@ -211,7 +238,6 @@ public sealed class EngineManager : IDisposable
         try { job?.Dispose(); } catch { }
 
         UpdateTelemetry(new EngineTelemetry("stopped", Current.Port, Current.ModelId, Current.ModelName, 0, 0, 0, 0, 0, "Engine stopped"));
-        return Task.CompletedTask;
     }
 
     public async Task<BenchmarkResult> RunBenchmarkAsync(
@@ -264,6 +290,10 @@ public sealed class EngineManager : IDisposable
                 lock (moeLines) moeLines.Add(e.Data.Trim());
                 onProgress?.Invoke(e.Data.Trim());
             }
+            else if (e.Data.Contains("error", StringComparison.OrdinalIgnoreCase) || e.Data.Contains("fatal", StringComparison.OrdinalIgnoreCase))
+            {
+                onProgress?.Invoke(e.Data.Trim());
+            }
         };
         proc.BeginOutputReadLine();
         proc.BeginErrorReadLine();
@@ -279,6 +309,8 @@ public sealed class EngineManager : IDisposable
                 await Task.Delay(100, ct).ConfigureAwait(false);
             }
             await proc.WaitForExitAsync(ct).ConfigureAwait(false);
+            // Parameterless WaitForExit guarantees async stdout/stderr callbacks have drained!
+            proc.WaitForExit();
         }
         catch (OperationCanceledException)
         {
@@ -289,7 +321,15 @@ public sealed class EngineManager : IDisposable
         sw.Stop();
         var uiStats = jitter.Stop();
         string combined = outSb.ToString() + "\n" + errSb.ToString();
-        TryParseTimings(combined, out double promptTps, out double genTps);
+        bool hasTimings = TryParseTimings(combined, out double promptTps, out double genTps);
+        if (proc.ExitCode != 0 || !hasTimings)
+        {
+            string tail = string.Join(" | ", errSb.ToString()
+                .Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)
+                .TakeLast(4));
+            throw new InvalidOperationException(
+                $"Benchmark exited with code {proc.ExitCode} (timingsParsed={hasTimings}): {(string.IsNullOrWhiteSpace(tail) ? "no stderr output" : tail)}");
+        }
 
         double peakWsGib = Math.Round(peakWsBytes / (1024.0 * 1024.0 * 1024.0), 2);
         double wallSec = Math.Round(sw.Elapsed.TotalSeconds, 2);
@@ -343,8 +383,12 @@ public sealed class EngineManager : IDisposable
         );
     }
 
-    private void HandleServerLogLine(string line)
+    private void HandleServerLogLine(string line, bool isStderr)
     {
+        if (isStderr)
+        {
+            lock (_lock) _lastStderrLine = line.Trim();
+        }
         if (TryParseLiveLine(line, out double hitPf, out double waitMs, out double ssdMib))
         {
             UpdateTelemetry(Current with
@@ -439,5 +483,6 @@ public sealed class EngineManager : IDisposable
     {
         StopServerAsync().GetAwaiter().GetResult();
         _healthHttp.Dispose();
+        _lifecycleGate.Dispose();
     }
 }

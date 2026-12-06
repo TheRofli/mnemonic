@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text.Json;
 using Mnemonic.App.Core;
@@ -31,10 +32,14 @@ public sealed class BridgeController : IDisposable
 
     private HardwareInfo _hardware;
     private List<CatalogModelStatus> _catalog = new();
-    private readonly Dictionary<string, CancellationTokenSource> _activeDownloads = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, CancellationTokenSource> _activeDownloads = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, DownloadProgress> _activeDownloadProgress = new(StringComparer.OrdinalIgnoreCase);
+    private readonly object _benchLock = new();
     private CancellationTokenSource? _benchCts;
+    private bool _isBenchmarking;
+    private readonly List<string> _benchLog = new();
     private BenchmarkResult? _lastBench;
-    private string _pendingTab = "ctrl";
+    private string? _pendingTab;
 
     public BridgeController(
         AppSettings settings,
@@ -252,7 +257,6 @@ public sealed class BridgeController : IDisposable
     public async Task RunQuickBenchmarkFromTrayAsync()
     {
         _requestWindowAction("show_tab", "bench");
-        await Task.Delay(350).ConfigureAwait(false);
         await HandleRunBenchmarkAsync(null).ConfigureAwait(false);
     }
 
@@ -331,19 +335,29 @@ public sealed class BridgeController : IDisposable
             PushToast("error", $"Unknown model id: {id}");
             return;
         }
-        if (_activeDownloads.ContainsKey(id)) return;
-
         var cts = new CancellationTokenSource();
-        _activeDownloads[id] = cts;
+        if (!_activeDownloads.TryAdd(id, cts))
+        {
+            cts.Dispose();
+            return;
+        }
         string quantExe = ResolveQuantizeExe();
         int qThreads = Math.Clamp(_hardware.PhysicalCores, 2, 12);
 
+        var initProg = new DownloadProgress(id, 1, spec.Files.Count, spec.DisplayName, 0, 1, 0, "downloading", "Starting download...");
+        _activeDownloadProgress[id] = initProg;
+        PostObject(new { @event = "download_progress", data = initProg });
+
         var progress = new Progress<DownloadProgress>(p =>
-            PostObject(new { @event = "download_progress", data = p }));
+        {
+            _activeDownloadProgress[id] = p;
+            PostObject(new { @event = "download_progress", data = p });
+        });
 
         try
         {
             await _downloader.DownloadAndOptimizeAsync(spec, _settings.ModelsDir, quantExe, optE5, qThreads, progress, cts.Token).ConfigureAwait(false);
+            _activeDownloadProgress.TryRemove(id, out _);
             _hardware = HardwareProbe.Probe(_settings.ModelsDir);
             RefreshCatalog();
             _settings.SelectedModelId = spec.Id;
@@ -354,18 +368,21 @@ public sealed class BridgeController : IDisposable
         }
         catch (OperationCanceledException)
         {
+            _activeDownloadProgress.TryRemove(id, out _);
             PostObject(new { @event = "download_progress", data = new DownloadProgress(id, 0, spec.Files.Count, "", 0, 1, 0, "cancelled", "Paused (resumable)") });
             RefreshCatalog();
             PushFullState();
         }
         catch (Exception ex)
         {
+            _activeDownloadProgress.TryRemove(id, out _);
             PostObject(new { @event = "download_progress", data = new DownloadProgress(id, 0, spec.Files.Count, "", 0, 1, 0, "error", ex.Message) });
             PushToast("error", ex.Message);
         }
         finally
         {
-            _activeDownloads.Remove(id);
+            _activeDownloads.TryRemove(id, out _);
+            _activeDownloadProgress.TryRemove(id, out _);
             cts.Dispose();
         }
     }
@@ -389,6 +406,10 @@ public sealed class BridgeController : IDisposable
             RefreshCatalog();
             PushFullState();
             PushToast("ok", $"Deleted {id} from {_settings.ModelsDir}");
+        }
+        else
+        {
+            PushToast("warn", $"Model is loaded from an external folder outside {_settings.ModelsDir} — delete manually if desired.");
         }
     }
 
@@ -443,7 +464,17 @@ public sealed class BridgeController : IDisposable
 
     private async Task HandleRunBenchmarkAsync(JsonElement? root)
     {
-        if (_benchCts != null) return;
+        CancellationTokenSource cts;
+        lock (_benchLock)
+        {
+            if (_isBenchmarking) return;
+            _isBenchmarking = true;
+            _benchLog.Clear();
+            _benchLog.Add("Starting standardized benchmark...");
+            cts = new CancellationTokenSource();
+            _benchCts = cts;
+        }
+
         string modelId = (root.HasValue && root.Value.TryGetProperty("modelId", out var m) && !string.IsNullOrWhiteSpace(m.GetString()))
             ? m.GetString()! : _settings.SelectedModelId;
         double ramTarget = (root.HasValue && root.Value.TryGetProperty("ramTargetGib", out var r)) ? r.GetDouble() : _settings.RamTargetGib;
@@ -453,34 +484,46 @@ public sealed class BridgeController : IDisposable
         var plan = BuildPlanFor(modelId, ramTarget, mode, _settings.ContextSize);
         if (plan == null)
         {
+            lock (_benchLock) { _isBenchmarking = false; _benchCts = null; }
+            cts.Dispose();
             PushToast("error", "Install or select a local model before running benchmark.");
             return;
         }
 
-        _benchCts = new CancellationTokenSource();
         PostObject(new { @event = "bench_progress", running = true, line = "Starting standardized benchmark..." });
         try
         {
             var res = await _engine.RunBenchmarkAsync(
                 plan, tokens, DefaultBenchPrompt,
-                line => PostObject(new { @event = "bench_progress", running = true, line }),
-                _benchCts.Token).ConfigureAwait(false);
+                line =>
+                {
+                    lock (_benchLock) _benchLog.Add(line);
+                    PostObject(new { @event = "bench_progress", running = true, line });
+                },
+                cts.Token).ConfigureAwait(false);
             _lastBench = res;
             PostObject(new { @event = "bench_result", data = res });
         }
         catch (OperationCanceledException)
         {
+            lock (_benchLock) _benchLog.Add("Benchmark cancelled.");
             PostObject(new { @event = "bench_progress", running = false, line = "Benchmark cancelled." });
         }
         catch (Exception ex)
         {
-            PostObject(new { @event = "bench_progress", running = false, line = $"Benchmark failed: {ex.Message}" });
+            string msg = $"Benchmark failed: {ex.Message}";
+            lock (_benchLock) _benchLog.Add(msg);
+            PostObject(new { @event = "bench_progress", running = false, line = msg });
             PushToast("error", ex.Message);
         }
         finally
         {
-            _benchCts.Dispose();
-            _benchCts = null;
+            lock (_benchLock)
+            {
+                _isBenchmarking = false;
+                if (_benchCts == cts) _benchCts = null;
+            }
+            cts.Dispose();
         }
     }
 
@@ -519,11 +562,21 @@ public sealed class BridgeController : IDisposable
             routedPct = c.InspectedInfo != null ? Math.Round(c.InspectedInfo.RoutedPct, 1) : 90.0,
         }).ToList();
 
+        bool isBench;
+        string[] benchLogSnap;
+        lock (_benchLock)
+        {
+            isBench = _isBenchmarking;
+            benchLogSnap = _benchLog.ToArray();
+        }
+        string? tabToSend = _pendingTab;
+        _pendingTab = null;
+
         PostObject(new
         {
             @event = "state",
             version = "v5.4.1",
-            initialTab = _pendingTab,
+            initialTab = tabToSend,
             hardware = _hardware,
             settings = _settings,
             catalog = catDto,
@@ -532,9 +585,11 @@ public sealed class BridgeController : IDisposable
             engine = _engine.Current,
             messages = _chat.Messages,
             isGenerating = _chat.IsGenerating,
+            activeDownloads = _activeDownloadProgress.ToDictionary(kv => kv.Key, kv => kv.Value),
+            isBenchmarking = isBench,
+            benchLog = benchLogSnap,
             lastBench = _lastBench,
         });
-        _pendingTab = "ctrl";
     }
 
     private static object? SerializePlan(EngineRunPlan? p)
@@ -594,11 +649,14 @@ public sealed class BridgeController : IDisposable
     {
         _engine.TelemetryChanged -= OnEngineTelemetry;
         _chat.DeltaReceived -= OnChatDelta;
-        foreach (var cts in _activeDownloads.Values)
+        foreach (var kv in _activeDownloads)
         {
-            try { cts.Cancel(); cts.Dispose(); } catch { }
+            // Only Cancel here; HandleDownloadModelAsync's finally block owns cts.Dispose()
+            try { kv.Value.Cancel(); } catch { }
         }
-        _activeDownloads.Clear();
-        try { _benchCts?.Cancel(); _benchCts?.Dispose(); } catch { }
+        lock (_benchLock)
+        {
+            try { _benchCts?.Cancel(); } catch { }
+        }
     }
 }

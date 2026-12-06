@@ -19,6 +19,8 @@ const state = {
   isGenerating: false,
   lastBench: null,
   downloads: {}, // id -> DownloadProgress
+  confirmDeleteId: null,
+  confirmDeleteTimer: null,
   activeTab: "ctrl",
   sliderDebounce: null,
   toastTimer: null,
@@ -246,9 +248,24 @@ function renderModels() {
 
       const btnDel = document.createElement("button");
       btnDel.className = "btn-del";
-      btnDel.title = "Delete model files from models folder";
-      btnDel.textContent = "DEL";
-      btnDel.addEventListener("click", () => post({ cmd: "delete_model", id: m.id }));
+      const armed = state.confirmDeleteId === m.id;
+      btnDel.title = armed ? "Click again to confirm deletion" : "Delete model files from models folder";
+      btnDel.textContent = armed ? "SURE?" : "DEL";
+      btnDel.addEventListener("click", () => {
+        if (state.confirmDeleteId === m.id) {
+          clearTimeout(state.confirmDeleteTimer);
+          state.confirmDeleteId = null;
+          post({ cmd: "delete_model", id: m.id });
+        } else {
+          state.confirmDeleteId = m.id;
+          clearTimeout(state.confirmDeleteTimer);
+          state.confirmDeleteTimer = setTimeout(() => {
+            state.confirmDeleteId = null;
+            renderModels();
+          }, 3000);
+          renderModels();
+        }
+      });
       actions.appendChild(btnDel);
     } else {
       const btnDl = document.createElement("button");
@@ -583,8 +600,14 @@ if (window.chrome?.webview) {
           state.engine = msg.engine;
           state.messages = msg.messages || [];
           state.isGenerating = !!msg.isGenerating;
+          state.downloads = msg.activeDownloads || {};
           state.lastBench = msg.lastBench || null;
           if (msg.version) $("app-ver").textContent = msg.version;
+          $("btn-run-bench").disabled = !!msg.isBenchmarking;
+          $("btn-cancel-bench").classList.toggle("hidden", !msg.isBenchmarking);
+          if (Array.isArray(msg.benchLog) && msg.benchLog.length > 0) {
+            $("bench-log").textContent = msg.benchLog.join("\n") + "\n";
+          }
           renderAll();
           if (msg.initialTab && msg.initialTab !== state.activeTab) {
             switchTab(msg.initialTab);

@@ -119,8 +119,9 @@ public sealed class ModelDownloader
 
         bool resuming = resp.StatusCode == HttpStatusCode.PartialContent && existing > 0;
         long bytesDone = resuming ? existing : 0L;
-        long totalBytes = resp.Content.Headers.ContentRange?.Length
-            ?? (resp.Content.Headers.ContentLength.HasValue ? bytesDone + resp.Content.Headers.ContentLength.Value : file.ExpectedBytes);
+        long? serverExpectedTotal = resp.Content.Headers.ContentRange?.Length
+            ?? (resp.Content.Headers.ContentLength.HasValue ? bytesDone + resp.Content.Headers.ContentLength.Value : null);
+        long totalBytes = serverExpectedTotal ?? file.ExpectedBytes;
 
         var fileMode = resuming ? FileMode.Append : FileMode.Create;
         await using (var src = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false))
@@ -152,6 +153,11 @@ public sealed class ModelDownloader
                 }
             }
             await dst.FlushAsync(ct).ConfigureAwait(false);
+        }
+
+        if (serverExpectedTotal.HasValue && bytesDone < serverExpectedTotal.Value)
+        {
+            throw new IOException($"Download truncated for {file.FileName} ({bytesDone}/{serverExpectedTotal.Value} bytes) — .part preserved for resume.");
         }
 
         File.Move(partPath, destPath, overwrite: true);
@@ -211,14 +217,16 @@ public sealed class ModelDownloader
                 await RunValidatedQuantizeSwapAsync(quantizeExePath, mArgs, env, mtpSrc, mtpTmp, mtpDst, ct).ConfigureAwait(false);
             }
 
-            // 2. Optimize split-1 via E5 V2a (skipping untouched split-2 20B Engram!)
+            // 2. Optimize split-1 via E5 V2a into a staging prefix so cancellation/abort never leaves corrupt final filename!
             string s1Src = Path.Combine(modelDir, "Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf");
             string s2Src = Path.Combine(modelDir, "Qwen4-35B-A3B-UD-Q4_K_M-00002-of-00002.gguf");
-            string prefix = Path.Combine(modelDir, "qwen4_e5");
+            string tmpPrefix = Path.Combine(modelDir, "qwen4_e5_tmp");
+            string s1Tmp = Path.Combine(modelDir, "qwen4_e5_tmp-00001-of-00002.gguf");
             string s1Out = Path.Combine(modelDir, "qwen4_e5-00001-of-00002.gguf");
             string s2Out = Path.Combine(modelDir, "qwen4_e5-00002-of-00002.gguf");
             if (File.Exists(s1Src) && File.Exists(s2Src) && !File.Exists(s1Out))
             {
+                TryDelete(s1Tmp);
                 progress.Report(new DownloadProgress(spec.Id, 1, 3, "Qwen4 E5 V2a", 0, 1, 0, "optimizing_e5", "Optimizing Qwen4 dense weights (E5 V2a: -617 MiB)..."));
                 env["LLAMA_QUANT_SKIP_UNCHANGED_SPLITS"] = "1";
                 var qArgs = new[]
@@ -227,25 +235,27 @@ public sealed class ModelDownloader
                     "--keep-split",
                     "--output-tensor-type", "q6_k",
                     "--tensor-type", @"^blk\.([0-9]|[1-3][0-9])\.(attn_qkv_gate|attn_q|ffn_(gate|up|down)_shexp)\.weight$=q4_k",
-                    s1Src, prefix, "COPY", qThreads.ToString(),
+                    s1Src, tmpPrefix, "COPY", qThreads.ToString(),
                 };
-                int rc = await _quantizeRunner(quantizeExePath, qArgs, env, ct).ConfigureAwait(false);
-                if (rc == 0 && File.Exists(s1Out))
+                try
                 {
-                    try
+                    int rc = await _quantizeRunner(quantizeExePath, qArgs, env, ct).ConfigureAwait(false);
+                    if (rc == 0 && File.Exists(s1Tmp))
                     {
-                        _ = GgufInspector.Inspect(s1Out);
+                        _ = GgufInspector.Inspect(s1Tmp);
+                        File.Move(s1Tmp, s1Out, overwrite: true);
                         File.Move(s2Src, s2Out, overwrite: true);
                         File.Delete(s1Src);
                     }
-                    catch
+                    else
                     {
-                        TryDelete(s1Out);
+                        TryDelete(s1Tmp);
                     }
                 }
-                else
+                catch
                 {
-                    TryDelete(s1Out);
+                    TryDelete(s1Tmp);
+                    throw;
                 }
             }
         }
@@ -261,7 +271,16 @@ public sealed class ModelDownloader
         CancellationToken ct)
     {
         TryDelete(tmpPath);
-        int rc = await _quantizeRunner(quantizeExePath, args, env, ct).ConfigureAwait(false);
+        int rc;
+        try
+        {
+            rc = await _quantizeRunner(quantizeExePath, args, env, ct).ConfigureAwait(false);
+        }
+        catch
+        {
+            TryDelete(tmpPath);
+            throw;
+        }
         if (rc != 0 || !File.Exists(tmpPath))
         {
             TryDelete(tmpPath);

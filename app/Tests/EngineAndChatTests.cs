@@ -118,4 +118,31 @@ public sealed class EngineAndChatTests
         Assert.False(svc.Messages[1].IsStreaming);
         Assert.Contains(deltas, d => d.Done);
     }
+
+    [Fact]
+    public async Task EngineManager_RunBenchmarkAsync_ThrowsOnNonZeroExitInsteadOfReportingZeroTps()
+    {
+        var tmpDir = Path.Combine(Path.GetTempPath(), $"mnemo_bnc_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tmpDir);
+        try
+        {
+            // cmd.exe /c exit 1 via a real failing binary (cmd.exe with bad args fails fast)
+            string fakeCli = Path.Combine(Environment.SystemDirectory, "where.exe"); // exits non-zero on bogus llama flags!
+            var host = new HardwareInfo("Test CPU", 6, 12, 16, 10, 30, "DDR4", 3200, @"D:\", 100, false);
+            var info = new GgufModelInfo(
+                Path: Path.Combine(tmpDir, "m.gguf"), SplitFiles: new[] { Path.Combine(tmpDir, "m.gguf") },
+                Arch: "minicpm5_moe", Name: "Fake", NLayer: 1, NEmbd: 64, NExperts: 2, KTrain: 1, FfnExpDim: 64,
+                NKvHeads: 1, HeadDim: 64, TotalBytes: 1000, RoutedBytes: 500, DenseBytes: 500, LazyBytes: 0,
+                BlkNextnBytes: 0, ActiveBytesPerTok: 500, HasRouterBias: false, HasAttnNorm: true, KvQ84kBytes: 1000);
+            var plan = RunPlanCalculator.Compute(info, host, 4.0, "lossless", 4096, null, tmpDir) with { BinaryCliPath = fakeCli };
+
+            using var mgr = new EngineManager();
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                mgr.RunBenchmarkAsync(plan, 32, "hello", null, CancellationToken.None));
+        }
+        finally
+        {
+            if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, recursive: true);
+        }
+    }
 }
