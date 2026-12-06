@@ -1,0 +1,337 @@
+using System.Text;
+using System.Text.RegularExpressions;
+
+namespace Mnemonic.App.Core;
+
+public sealed record GgufModelInfo(
+    string Path,
+    IReadOnlyList<string> SplitFiles,
+    string Arch,
+    string Name,
+    int NLayer,
+    int NEmbd,
+    int NExperts,
+    int KTrain,
+    int FfnExpDim,
+    int NKvHeads,
+    int HeadDim,
+    long TotalBytes,
+    long RoutedBytes,
+    long DenseBytes,
+    long LazyBytes,
+    long BlkNextnBytes,
+    long ActiveBytesPerTok,
+    bool HasRouterBias,
+    bool HasAttnNorm,
+    long KvQ84kBytes
+)
+{
+    public double RoutedPct => 100.0 * RoutedBytes / Math.Max(1L, RoutedBytes + DenseBytes);
+    public bool IsMoe => NExperts > 0 && RoutedBytes > 0;
+    public bool IsNarrowExperts => FfnExpDim > 0 && FfnExpDim <= 512;
+}
+
+public static class GgufInspector
+{
+    private static readonly Regex ReSplit = new(@"^(.*)-(\d{5})-of-(\d{5})\.gguf$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex ReBlk = new(@"^blk\.(\d+)\.", RegexOptions.Compiled);
+
+    private static readonly Dictionary<uint, int> GgufScalarSizes = new()
+    {
+        [0] = 1, [1] = 1, [2] = 2, [3] = 2, [4] = 4, [5] = 4, [6] = 4, [7] = 1,
+        [10] = 8, [11] = 8, [12] = 8,
+    };
+
+    // ggml_type -> (block_size, type_size_bytes)
+    private static readonly Dictionary<uint, (int BlockSize, int TypeBytes)> GgmlTypeInfo = new()
+    {
+        [0] = (1, 4),      // F32
+        [1] = (1, 2),      // F16
+        [2] = (32, 18),    // Q4_0
+        [3] = (32, 20),    // Q4_1
+        [6] = (32, 22),    // Q5_0
+        [7] = (32, 24),    // Q5_1
+        [8] = (32, 34),    // Q8_0
+        [9] = (32, 36),    // Q8_1
+        [10] = (256, 84),  // Q2_K
+        [11] = (256, 110), // Q3_K
+        [12] = (256, 144), // Q4_K
+        [13] = (256, 176), // Q5_K
+        [14] = (256, 210), // Q6_K
+        [15] = (256, 292), // Q8_K
+        [16] = (256, 66),  // IQ2_XXS
+        [17] = (256, 74),  // IQ2_XS
+        [18] = (256, 98),  // IQ3_XXS
+        [19] = (256, 56),  // IQ1_S
+        [20] = (32, 18),   // IQ4_NL
+        [21] = (256, 110), // IQ3_S
+        [22] = (256, 82),  // IQ2_S
+        [23] = (256, 136), // IQ4_XS
+        [24] = (1, 1),     // I8
+        [25] = (1, 2),     // I16
+        [26] = (1, 4),     // I32
+        [27] = (1, 8),     // I64
+        [28] = (1, 8),     // F64
+        [29] = (256, 56),  // IQ1_M
+        [30] = (1, 2),     // BF16
+        [34] = (256, 54),  // TQ1_0
+        [35] = (256, 66),  // TQ2_0
+        [39] = (32, 17),   // MXFP4
+    };
+
+    public static GgufModelInfo Inspect(string modelPath)
+    {
+        string fullPath = System.IO.Path.GetFullPath(modelPath);
+        if (!File.Exists(fullPath))
+        {
+            throw new FileNotFoundException($"Model file not found: {fullPath}", fullPath);
+        }
+
+        // Discover split parts if named *-00001-of-0000N.gguf
+        var splitFiles = new List<string> { fullPath };
+        string fileName = System.IO.Path.GetFileName(fullPath);
+        string parentDir = System.IO.Path.GetDirectoryName(fullPath) ?? "";
+        var mSplit = ReSplit.Match(fileName);
+        if (mSplit.Success)
+        {
+            string prefix = mSplit.Groups[1].Value;
+            int totalSplits = int.Parse(mSplit.Groups[3].Value);
+            var discovered = new List<string>();
+            for (int idx = 1; idx <= totalSplits; idx++)
+            {
+                string cand = System.IO.Path.Combine(parentDir, $"{prefix}-{idx:D5}-of-{totalSplits:D5}.gguf");
+                if (File.Exists(cand)) discovered.Add(cand);
+            }
+            if (discovered.Count > 0) splitFiles = discovered;
+        }
+
+        var kv = new Dictionary<string, object>(StringComparer.Ordinal);
+        var tensors = new List<(string Name, ulong[] Dims, uint GType)>();
+
+        for (int si = 0; si < splitFiles.Count; si++)
+        {
+            using var fs = new FileStream(splitFiles[si], FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 65536);
+            using var br = new BinaryReader(fs, Encoding.UTF8, leaveOpen: false);
+
+            var magic = br.ReadBytes(4);
+            if (magic.Length != 4 || magic[0] != 'G' || magic[1] != 'G' || magic[2] != 'U' || magic[3] != 'F')
+            {
+                throw new InvalidDataException($"Not a valid GGUF file: {splitFiles[si]}");
+            }
+            uint version = br.ReadUInt32();
+            if (version < 2 || version > 10)
+            {
+                throw new InvalidDataException($"Unsupported GGUF version {version}: {splitFiles[si]}");
+            }
+            ulong nTensors = br.ReadUInt64();
+            ulong nKv = br.ReadUInt64();
+            if (nTensors > 500_000 || nKv > 500_000)
+            {
+                throw new InvalidDataException($"Corrupt GGUF header counts in {splitFiles[si]}");
+            }
+
+            for (ulong k = 0; k < nKv; k++)
+            {
+                string key = ReadGgufString(br);
+                uint vtype = br.ReadUInt32();
+                bool keep = si == 0
+                    && !key.StartsWith("tokenizer.ggml.tokens", StringComparison.Ordinal)
+                    && !key.StartsWith("tokenizer.ggml.merges", StringComparison.Ordinal)
+                    && !key.StartsWith("tokenizer.ggml.scores", StringComparison.Ordinal)
+                    && !key.StartsWith("tokenizer.ggml.token_type", StringComparison.Ordinal);
+                object? val = ReadOrSkipValue(br, fs, vtype, keep);
+                if (keep && val != null) kv[key] = val;
+            }
+
+            for (ulong t = 0; t < nTensors; t++)
+            {
+                string tname = ReadGgufString(br);
+                uint nd = br.ReadUInt32();
+                if (nd > 8) throw new InvalidDataException($"Invalid tensor ndims {nd} in {splitFiles[si]}");
+                var dims = new ulong[nd];
+                for (uint d = 0; d < nd; d++) dims[d] = br.ReadUInt64();
+                uint gtype = br.ReadUInt32();
+                _ = br.ReadUInt64(); // offset
+                tensors.Add((tname, dims, gtype));
+            }
+        }
+
+        string arch = GetString(kv, "general.architecture", "unknown");
+        string name = GetString(kv, "general.name", System.IO.Path.GetFileNameWithoutExtension(fullPath));
+        int nLayer = GetInt(kv, $"{arch}.block_count", 0);
+        int nEmbd = GetInt(kv, $"{arch}.embedding_length", 0);
+        int nExperts = GetInt(kv, $"{arch}.expert_count", 0);
+        int kTrain = GetInt(kv, $"{arch}.expert_used_count", 0);
+        int ffnExpDim = GetInt(kv, $"{arch}.expert_feed_forward_length", 0);
+        int nKvHeads = GetKvHeads(kv, $"{arch}.attention.head_count_kv", 4);
+        int headDim = GetInt(kv, $"{arch}.attention.key_length", 128);
+
+        long totalB = 0, routedB = 0, denseB = 0, lazyB = 0, nextnB = 0, tokEmbdB = 0;
+        bool hasRouterBias = false;
+        bool hasAttnNorm = false;
+
+        foreach (var (tname, dims, gtype) in tensors)
+        {
+            long sz = TensorNBytes(dims, gtype);
+            totalB += sz;
+            if (tname == "token_embd.weight") tokEmbdB += sz;
+
+            if (tname.Contains("per_layer_token_embd", StringComparison.Ordinal))
+            {
+                lazyB += sz;
+                continue;
+            }
+            var mBlk = ReBlk.Match(tname);
+            if (mBlk.Success && nLayer > 0 && int.Parse(mBlk.Groups[1].Value) >= nLayer)
+            {
+                nextnB += sz;
+                continue;
+            }
+            if (tname.Contains("exp_probs_b", StringComparison.Ordinal)) hasRouterBias = true;
+            if (tname.EndsWith(".attn_norm.weight", StringComparison.Ordinal)) hasAttnNorm = true;
+
+            if (tname.Contains("_exps.", StringComparison.Ordinal))
+            {
+                routedB += sz;
+                if (ffnExpDim == 0 && dims.Length >= 2)
+                {
+                    ffnExpDim = (int)Math.Min(dims[0], dims[1]);
+                }
+            }
+            else
+            {
+                denseB += sz;
+            }
+        }
+
+        long activeDenseB = Math.Max(0L, denseB - tokEmbdB);
+        long activeRoutedB = (nExperts > 0 && kTrain > 0) ? (long)(routedB * ((double)kTrain / nExperts)) : 0L;
+        long activeB = activeDenseB + activeRoutedB;
+
+        long kvQ84k = (long)(2.0 * Math.Max(1, nLayer) * Math.Max(1, nKvHeads) * Math.Max(64, headDim) * 4096.0 * 1.1);
+        kvQ84k = Math.Clamp(kvQ84k, 96L * 1024 * 1024, 768L * 1024 * 1024);
+
+        return new GgufModelInfo(
+            Path: fullPath,
+            SplitFiles: splitFiles,
+            Arch: arch,
+            Name: name,
+            NLayer: nLayer,
+            NEmbd: nEmbd,
+            NExperts: nExperts,
+            KTrain: kTrain,
+            FfnExpDim: ffnExpDim,
+            NKvHeads: nKvHeads,
+            HeadDim: headDim,
+            TotalBytes: totalB,
+            RoutedBytes: routedB,
+            DenseBytes: denseB,
+            LazyBytes: lazyB,
+            BlkNextnBytes: nextnB,
+            ActiveBytesPerTok: activeB,
+            HasRouterBias: hasRouterBias,
+            HasAttnNorm: hasAttnNorm,
+            KvQ84kBytes: kvQ84k
+        );
+    }
+
+    private static string ReadGgufString(BinaryReader br)
+    {
+        ulong len = br.ReadUInt64();
+        if (len > 16 * 1024 * 1024) throw new InvalidDataException($"Corrupt GGUF string length {len}");
+        if (len == 0) return "";
+        return Encoding.UTF8.GetString(br.ReadBytes((int)len));
+    }
+
+    private static object? ReadOrSkipValue(BinaryReader br, Stream fs, uint vtype, bool keep)
+    {
+        if (vtype == 8) // STRING
+        {
+            ulong len = br.ReadUInt64();
+            if (keep && len <= 4096)
+            {
+                return len == 0 ? "" : Encoding.UTF8.GetString(br.ReadBytes((int)len));
+            }
+            fs.Seek((long)len, SeekOrigin.Current);
+            return null;
+        }
+        if (vtype == 9) // ARRAY
+        {
+            uint atype = br.ReadUInt32();
+            ulong count = br.ReadUInt64();
+            if (GgufScalarSizes.TryGetValue(atype, out int elemSz))
+            {
+                long totalBytes = (long)count * elemSz;
+                if (keep && count <= 64)
+                {
+                    var list = new List<double>((int)count);
+                    for (ulong i = 0; i < count; i++)
+                    {
+                        var v = ReadScalar(br, atype);
+                        list.Add(Convert.ToDouble(v));
+                    }
+                    return list;
+                }
+                fs.Seek(totalBytes, SeekOrigin.Current);
+                return null;
+            }
+            for (ulong i = 0; i < count; i++) ReadOrSkipValue(br, fs, atype, keep: false);
+            return null;
+        }
+        if (!GgufScalarSizes.TryGetValue(vtype, out int sz))
+        {
+            throw new InvalidDataException($"Unknown GGUF metadata type {vtype}");
+        }
+        if (!keep)
+        {
+            fs.Seek(sz, SeekOrigin.Current);
+            return null;
+        }
+        return ReadScalar(br, vtype);
+    }
+
+    private static object ReadScalar(BinaryReader br, uint vtype) => vtype switch
+    {
+        0 => br.ReadByte(),
+        1 => br.ReadSByte(),
+        2 => br.ReadUInt16(),
+        3 => br.ReadInt16(),
+        4 => br.ReadUInt32(),
+        5 => br.ReadInt32(),
+        6 => br.ReadSingle(),
+        7 => br.ReadByte() != 0,
+        10 => br.ReadUInt64(),
+        11 => br.ReadInt64(),
+        12 => br.ReadDouble(),
+        _ => throw new InvalidDataException($"Unknown scalar GGUF type {vtype}"),
+    };
+
+    private static long TensorNBytes(ulong[] dims, uint gtype)
+    {
+        if (dims.Length == 0) return 0;
+        var (blk, bsz) = GgmlTypeInfo.TryGetValue(gtype, out var ti) ? ti : (1, 2);
+        long elems = 1;
+        foreach (ulong d in dims) elems *= (long)d;
+        return blk > 1 ? (elems / blk) * bsz : elems * bsz;
+    }
+
+    private static string GetString(Dictionary<string, object> kv, string key, string fallback) =>
+        kv.TryGetValue(key, out var v) ? (v.ToString() ?? fallback) : fallback;
+
+    private static int GetInt(Dictionary<string, object> kv, string key, int fallback)
+    {
+        if (!kv.TryGetValue(key, out var v)) return fallback;
+        try { return Convert.ToInt32(v); } catch { return fallback; }
+    }
+
+    private static int GetKvHeads(Dictionary<string, object> kv, string key, int fallback)
+    {
+        if (!kv.TryGetValue(key, out var v)) return fallback;
+        if (v is List<double> arr)
+        {
+            var nz = arr.Where(x => x > 0).ToList();
+            return nz.Count > 0 ? (int)Math.Round(nz.Average()) : fallback;
+        }
+        try { return Convert.ToInt32(v); } catch { return fallback; }
+    }
+}

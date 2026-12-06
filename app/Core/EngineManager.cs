@@ -1,0 +1,488 @@
+using System.Diagnostics;
+using System.Globalization;
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+
+namespace Mnemonic.App.Core;
+
+public sealed record EngineTelemetry(
+    string State, // "stopped" | "loading" | "ready" | "error"
+    int Port,
+    string ModelId,
+    string ModelName,
+    double PeakWsGib,
+    double CurrentWsGib,
+    double LiveHitPfPct,
+    double LiveWaitMs,
+    double LiveSsdMibPerTok,
+    string LastLogLine
+);
+
+public sealed record BenchmarkResult(
+    string ModelName,
+    string CpuName,
+    string DdrLabel,
+    int Threads,
+    string Mode,
+    double RamTargetGib,
+    double PromptTps,
+    double GenTps,
+    double MsPerTok,
+    double WallSec,
+    double PeakWsGib,
+    UiJitterStats Ui,
+    IReadOnlyList<string> MoeLines,
+    string MarkdownRow,
+    string RawJson
+);
+
+public sealed class EngineManager : IDisposable
+{
+    private static readonly Regex ReLive = new(
+        @"\[moe-ssd LIVE\]\s+toks=[\d.]+\s+hit_pf=([\d.]+)%\s+main_hit=[\d.]+%\s+wait=([\d.]+)ms\s+ssd=([\d.]+)MiB/t",
+        RegexOptions.Compiled);
+
+    private static readonly Regex ReTimings = new(
+        @"\[\s*Prompt:\s*([\d.]+)\s*t/s\s*\|\s*Generation:\s*([\d.]+)\s*t/s\s*\]",
+        RegexOptions.Compiled);
+
+    private readonly object _lock = new();
+    private readonly SemaphoreSlim _lifecycleGate = new(1, 1);
+    private readonly HttpClient _healthHttp = new() { Timeout = TimeSpan.FromSeconds(2) };
+    private Win32JobObject? _serverJob;
+    private Process? _serverProc;
+    private CancellationTokenSource? _monitorCts;
+    private string _lastStderrLine = "";
+    private EngineTelemetry _current = new("stopped", AppSettings.DefaultApiPort, "", "", 0, 0, 0, 0, 0, "Engine idle");
+
+    public EngineTelemetry Current
+    {
+        get { lock (_lock) return _current; }
+    }
+
+    public event Action<EngineTelemetry>? TelemetryChanged;
+
+    public static bool IsPortAvailable(int port)
+    {
+        try
+        {
+            using var l = new TcpListener(IPAddress.Loopback, port);
+            l.Start();
+            l.Stop();
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public static bool TryParseLiveLine(string line, out double hitPf, out double waitMs, out double ssdMib)
+    {
+        hitPf = waitMs = ssdMib = 0;
+        if (string.IsNullOrEmpty(line)) return false;
+        var m = ReLive.Match(line);
+        if (!m.Success) return false;
+        return double.TryParse(m.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out hitPf)
+            && double.TryParse(m.Groups[2].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out waitMs)
+            && double.TryParse(m.Groups[3].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out ssdMib);
+    }
+
+    public static bool TryParseTimings(string text, out double promptTps, out double genTps)
+    {
+        promptTps = genTps = 0;
+        if (string.IsNullOrEmpty(text)) return false;
+        var matches = ReTimings.Matches(text);
+        if (matches.Count == 0) return false;
+        var m = matches[^1];
+        return double.TryParse(m.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out promptTps)
+            && double.TryParse(m.Groups[2].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out genTps);
+    }
+
+    public async Task StartServerAsync(EngineRunPlan plan, string modelId, int port, CancellationToken ct)
+    {
+        await _lifecycleGate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            StopServerUnlocked();
+
+            if (!File.Exists(plan.BinaryServerPath))
+            {
+                UpdateTelemetry(_current with { State = "error", LastLogLine = $"Engine binary not found: {plan.BinaryServerPath}" });
+                throw new FileNotFoundException($"Engine binary not found: {plan.BinaryServerPath}", plan.BinaryServerPath);
+            }
+            if (!IsPortAvailable(port))
+            {
+                UpdateTelemetry(_current with { State = "error", Port = port, LastLogLine = $"Port 127.0.0.1:{port} is already in use." });
+                throw new IOException($"Port 127.0.0.1:{port} is already in use. Pick another port in settings.");
+            }
+
+            lock (_lock) _lastStderrLine = "";
+            UpdateTelemetry(new EngineTelemetry("loading", port, modelId, plan.Info.Name, 0, 0, 0, 0, 0, $"Launching {Path.GetFileName(plan.BinaryServerPath)}..."));
+
+            var job = new Win32JobObject();
+            var psi = CreateCleanProcessStartInfo(plan.BinaryServerPath, plan.BuildServerArgs("127.0.0.1", port), plan.EnvVars);
+            var proc = Process.Start(psi) ?? throw new InvalidOperationException("Failed to start llama-server process.");
+            job.AssignProcess(proc);
+
+            var monCts = new CancellationTokenSource();
+            lock (_lock)
+            {
+                _serverJob = job;
+                _serverProc = proc;
+                _monitorCts = monCts;
+            }
+
+            proc.OutputDataReceived += (_, e) =>
+            {
+                if (!string.IsNullOrWhiteSpace(e.Data)) HandleServerLogLine(e.Data, isStderr: false);
+            };
+            proc.ErrorDataReceived += (_, e) =>
+            {
+                if (!string.IsNullOrWhiteSpace(e.Data)) HandleServerLogLine(e.Data, isStderr: true);
+            };
+            proc.BeginOutputReadLine();
+            proc.BeginErrorReadLine();
+
+            var deadline = DateTime.UtcNow.AddSeconds(180);
+            bool ready = false;
+            while (DateTime.UtcNow < deadline && !ct.IsCancellationRequested)
+            {
+                if (proc.HasExited)
+                {
+                    // Flush async stderr callbacks so we report the real failure line
+                    try { proc.WaitForExit(1000); } catch { }
+                    string detail;
+                    lock (_lock) detail = string.IsNullOrWhiteSpace(_lastStderrLine) ? _current.LastLogLine : _lastStderrLine;
+                    string errMsg = $"Engine exited prematurely (code {proc.ExitCode}): {detail}";
+                    StopServerUnlocked();
+                    UpdateTelemetry(Current with { State = "error", LastLogLine = errMsg });
+                    throw new InvalidOperationException(errMsg);
+                }
+                SampleMemory(proc);
+                try
+                {
+                    using var resp = await _healthHttp.GetAsync($"http://127.0.0.1:{port}/health", ct).ConfigureAwait(false);
+                    if (resp.StatusCode == HttpStatusCode.OK)
+                    {
+                        ready = true;
+                        break;
+                    }
+                }
+                catch { }
+                await Task.Delay(250, ct).ConfigureAwait(false);
+            }
+
+            if (!ready)
+            {
+                StopServerUnlocked();
+                string msg = ct.IsCancellationRequested ? "Engine startup cancelled." : "Engine timed out waiting for /health.";
+                UpdateTelemetry(Current with { State = "error", LastLogLine = msg });
+                throw new TimeoutException(msg);
+            }
+
+            SampleMemory(proc);
+            UpdateTelemetry(Current with { State = "ready", LastLogLine = $"READY on http://127.0.0.1:{port}" });
+
+            _ = Task.Run(() => MonitorLoopAsync(proc, monCts.Token));
+        }
+        finally
+        {
+            _lifecycleGate.Release();
+        }
+    }
+
+    public async Task StopServerAsync()
+    {
+        await _lifecycleGate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            StopServerUnlocked();
+        }
+        finally
+        {
+            _lifecycleGate.Release();
+        }
+    }
+
+    private void StopServerUnlocked()
+    {
+        Process? proc;
+        Win32JobObject? job;
+        CancellationTokenSource? cts;
+        lock (_lock)
+        {
+            proc = _serverProc;
+            job = _serverJob;
+            cts = _monitorCts;
+            _serverProc = null;
+            _serverJob = null;
+            _monitorCts = null;
+        }
+
+        try { cts?.Cancel(); } catch { }
+        try { cts?.Dispose(); } catch { }
+        try
+        {
+            if (proc != null && !proc.HasExited)
+            {
+                proc.Kill(entireProcessTree: true);
+                proc.WaitForExit(3000);
+            }
+        }
+        catch { }
+        try { proc?.Dispose(); } catch { }
+        try { job?.Dispose(); } catch { }
+
+        UpdateTelemetry(new EngineTelemetry("stopped", Current.Port, Current.ModelId, Current.ModelName, 0, 0, 0, 0, 0, "Engine stopped"));
+    }
+
+    public async Task<BenchmarkResult> RunBenchmarkAsync(
+        EngineRunPlan plan,
+        int nGen,
+        string prompt,
+        Action<string>? onProgress,
+        CancellationToken ct)
+    {
+        if (!File.Exists(plan.BinaryCliPath))
+        {
+            throw new FileNotFoundException($"Benchmark binary not found: {plan.BinaryCliPath}", plan.BinaryCliPath);
+        }
+
+        // Stop live server first so benchmark measures pure RAM & CPU without sharing memory!
+        if (Current.State is "ready" or "loading")
+        {
+            onProgress?.Invoke("Stopping active server for clean RAM benchmark...");
+            await StopServerAsync().ConfigureAwait(false);
+        }
+
+        onProgress?.Invoke($"Running {Path.GetFileName(plan.BinaryCliPath)} ({plan.Info.Name}, n={nGen}, -t {plan.Threads}, {plan.Mode})...");
+
+        using var job = new Win32JobObject();
+        using var jitter = new UiJitterMonitor();
+        var psi = CreateCleanProcessStartInfo(plan.BinaryCliPath, plan.BuildBenchArgs(prompt, nGen), plan.EnvVars);
+
+        var outSb = new StringBuilder();
+        var errSb = new StringBuilder();
+        var moeLines = new List<string>();
+
+        jitter.Start();
+        await Task.Delay(120, ct).ConfigureAwait(false);
+        var sw = Stopwatch.StartNew();
+
+        using var proc = Process.Start(psi) ?? throw new InvalidOperationException("Failed to start llama-cli benchmark.");
+        job.AssignProcess(proc);
+
+        proc.OutputDataReceived += (_, e) =>
+        {
+            if (e.Data == null) return;
+            lock (outSb) outSb.AppendLine(e.Data);
+        };
+        proc.ErrorDataReceived += (_, e) =>
+        {
+            if (e.Data == null) return;
+            lock (errSb) errSb.AppendLine(e.Data);
+            if (e.Data.Contains("[moe-ssd", StringComparison.Ordinal))
+            {
+                lock (moeLines) moeLines.Add(e.Data.Trim());
+                onProgress?.Invoke(e.Data.Trim());
+            }
+            else if (e.Data.Contains("error", StringComparison.OrdinalIgnoreCase) || e.Data.Contains("fatal", StringComparison.OrdinalIgnoreCase))
+            {
+                onProgress?.Invoke(e.Data.Trim());
+            }
+        };
+        proc.BeginOutputReadLine();
+        proc.BeginErrorReadLine();
+
+        long peakWsBytes = 0;
+        try
+        {
+            while (!proc.HasExited)
+            {
+                ct.ThrowIfCancellationRequested();
+                var (_, peakWs, _) = Win32JobObject.GetProcessMemoryBytes(proc.Id);
+                if (peakWs > peakWsBytes) peakWsBytes = peakWs;
+                await Task.Delay(100, ct).ConfigureAwait(false);
+            }
+            await proc.WaitForExitAsync(ct).ConfigureAwait(false);
+            // Parameterless WaitForExit guarantees async stdout/stderr callbacks have drained!
+            proc.WaitForExit();
+        }
+        catch (OperationCanceledException)
+        {
+            try { if (!proc.HasExited) proc.Kill(entireProcessTree: true); } catch { }
+            throw;
+        }
+
+        sw.Stop();
+        var uiStats = jitter.Stop();
+        string combined = outSb.ToString() + "\n" + errSb.ToString();
+        bool hasTimings = TryParseTimings(combined, out double promptTps, out double genTps);
+        if (proc.ExitCode != 0 || !hasTimings)
+        {
+            string tail = string.Join(" | ", errSb.ToString()
+                .Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)
+                .TakeLast(4));
+            throw new InvalidOperationException(
+                $"Benchmark exited with code {proc.ExitCode} (timingsParsed={hasTimings}): {(string.IsNullOrWhiteSpace(tail) ? "no stderr output" : tail)}");
+        }
+
+        double peakWsGib = Math.Round(peakWsBytes / (1024.0 * 1024.0 * 1024.0), 2);
+        double wallSec = Math.Round(sw.Elapsed.TotalSeconds, 2);
+        double msPerTok = genTps > 0 ? Math.Round(1000.0 / genTps, 2) : 0.0;
+        string ddrLabel = plan.Host.DdrSpeedMhz > 0 ? $"{plan.Host.DdrGeneration}-{plan.Host.DdrSpeedMhz}" : plan.Host.DdrGeneration;
+
+        string mdRow = string.Create(
+            CultureInfo.InvariantCulture,
+            $"| `{plan.Info.Name}` | `{plan.Host.CpuName}` ({ddrLabel}, `-t {plan.Threads}`) | `{plan.Mode}` | `{peakWsGib:F2} GiB` | **`{genTps:F2} tok/s`** | `max {uiStats.MaxMs:F1} ms ({uiStats.Over16Ms} drops)` |");
+
+        var payload = new
+        {
+            timestamp_utc = DateTime.UtcNow.ToString("O"),
+            host = plan.Host,
+            model = plan.Info.Name,
+            arch = plan.Info.Arch,
+            mode = plan.Mode,
+            threads = plan.Threads,
+            ram_target_gib = plan.RamTargetGib,
+            pool_mb = plan.PoolMb,
+            cache_pct = plan.CachePct,
+            n_gen = nGen,
+            rc = proc.ExitCode,
+            wall_s = wallSec,
+            prompt_tok_s = promptTps,
+            gen_tok_s = genTps,
+            ms_per_tok = msPerTok,
+            peak_ws_gib = peakWsGib,
+            ui_jitter = uiStats,
+            moe_lines = moeLines,
+            markdown_row = mdRow,
+        };
+        string rawJson = JsonSerializer.Serialize(payload, new JsonSerializerOptions { WriteIndented = true });
+
+        return new BenchmarkResult(
+            ModelName: plan.Info.Name,
+            CpuName: plan.Host.CpuName,
+            DdrLabel: ddrLabel,
+            Threads: plan.Threads,
+            Mode: plan.Mode,
+            RamTargetGib: plan.RamTargetGib,
+            PromptTps: promptTps,
+            GenTps: genTps,
+            MsPerTok: msPerTok,
+            WallSec: wallSec,
+            PeakWsGib: peakWsGib,
+            Ui: uiStats,
+            MoeLines: moeLines,
+            MarkdownRow: mdRow,
+            RawJson: rawJson
+        );
+    }
+
+    private void HandleServerLogLine(string line, bool isStderr)
+    {
+        if (isStderr)
+        {
+            lock (_lock) _lastStderrLine = line.Trim();
+        }
+        if (TryParseLiveLine(line, out double hitPf, out double waitMs, out double ssdMib))
+        {
+            UpdateTelemetry(Current with
+            {
+                LiveHitPfPct = hitPf,
+                LiveWaitMs = waitMs,
+                LiveSsdMibPerTok = ssdMib,
+                LastLogLine = line.Trim(),
+            });
+            return;
+        }
+        if (line.Contains("[moe-ssd", StringComparison.Ordinal) || line.Contains("error", StringComparison.OrdinalIgnoreCase))
+        {
+            UpdateTelemetry(Current with { LastLogLine = line.Trim() });
+        }
+    }
+
+    private async Task MonitorLoopAsync(Process proc, CancellationToken ct)
+    {
+        try
+        {
+            while (!ct.IsCancellationRequested)
+            {
+                if (proc.HasExited)
+                {
+                    UpdateTelemetry(Current with { State = "stopped", LastLogLine = $"Engine exited (code {proc.ExitCode})" });
+                    return;
+                }
+                SampleMemory(proc);
+                await Task.Delay(1000, ct).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch { }
+    }
+
+    private void SampleMemory(Process proc)
+    {
+        try
+        {
+            if (proc.HasExited) return;
+            var (ws, peakWs, _) = Win32JobObject.GetProcessMemoryBytes(proc.Id);
+            if (ws <= 0 && peakWs <= 0) return;
+            double curGib = Math.Round(ws / (1024.0 * 1024.0 * 1024.0), 2);
+            double pkGib = Math.Round(Math.Max(ws, peakWs) / (1024.0 * 1024.0 * 1024.0), 2);
+            var snap = Current;
+            if (Math.Abs(curGib - snap.CurrentWsGib) >= 0.02 || Math.Abs(pkGib - snap.PeakWsGib) >= 0.02)
+            {
+                UpdateTelemetry(snap with { CurrentWsGib = curGib, PeakWsGib = pkGib });
+            }
+        }
+        catch { }
+    }
+
+    private void UpdateTelemetry(EngineTelemetry next)
+    {
+        lock (_lock) _current = next;
+        TelemetryChanged?.Invoke(next);
+    }
+
+    private static ProcessStartInfo CreateCleanProcessStartInfo(
+        string fileName,
+        IReadOnlyList<string> args,
+        IReadOnlyDictionary<string, string> envOverrides)
+    {
+        var psi = new ProcessStartInfo
+        {
+            FileName = fileName,
+            WorkingDirectory = Path.GetDirectoryName(fileName) ?? AppContext.BaseDirectory,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8,
+        };
+        foreach (var a in args) psi.ArgumentList.Add(a);
+
+        // Remove stale LLAMA_MOE_*, OMP_*, KMP_* vars before applying plan overrides
+        var toRemove = psi.Environment.Keys
+            .Where(k => k.StartsWith("LLAMA_MOE_", StringComparison.OrdinalIgnoreCase)
+                     || k.StartsWith("OMP_", StringComparison.OrdinalIgnoreCase)
+                     || k.StartsWith("KMP_", StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        foreach (var k in toRemove) psi.Environment.Remove(k);
+
+        foreach (var kv in envOverrides) psi.Environment[kv.Key] = kv.Value;
+        return psi;
+    }
+
+    public void Dispose()
+    {
+        StopServerAsync().GetAwaiter().GetResult();
+        _healthHttp.Dispose();
+        _lifecycleGate.Dispose();
+    }
+}

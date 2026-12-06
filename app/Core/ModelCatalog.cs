@@ -1,0 +1,272 @@
+namespace Mnemonic.App.Core;
+
+public sealed record CatalogModelFile(
+    string Role,        // "main" | "split2" | "draft"
+    string FileName,
+    string Url,
+    long ExpectedBytes
+);
+
+public sealed record CatalogModelSpec(
+    string Id,
+    string DisplayName,
+    string Badge,
+    string Subtitle,
+    string Arch,
+    double DownloadGib,
+    double FinalDiskGib,
+    double PeakDiskGib,
+    bool SupportsE5,
+    string E5Description,
+    IReadOnlyList<CatalogModelFile> Files
+);
+
+public sealed record CatalogModelStatus(
+    CatalogModelSpec Spec,
+    bool IsInstalled,
+    bool IsOptimizedE5,
+    string? InstalledPath,
+    string? DraftPath,
+    long PartialBytes,
+    GgufModelInfo? InspectedInfo
+);
+
+public static class ModelCatalog
+{
+    public static IReadOnlyList<CatalogModelSpec> CuratedModels { get; } = new[]
+    {
+        new CatalogModelSpec(
+            Id: "minicpm5",
+            DisplayName: "MiniCPM5-15B-A2.5B",
+            Badge: "20+ TOK/S ON SSD · 4–6 GB RAM",
+            Subtitle: "Best all-rounder for 16 GB PCs · 160 experts · 4-core zero-lag",
+            Arch: "minicpm5_moe",
+            DownloadGib: 8.49,
+            FinalDiskGib: 7.97,
+            PeakDiskGib: 16.5,
+            SupportsE5: true,
+            E5Description: "E5 C2: 13 ffn_down_exps -> Q4_K (-536 MiB, ΔPPL +0.40%, +12% speed)",
+            Files: new[]
+            {
+                new CatalogModelFile(
+                    Role: "main",
+                    FileName: "MiniCPM5-15B-A2.5B-Q4_K_M.gguf",
+                    Url: "https://huggingface.co/openbmb/MiniCPM5-15B-A2.5B-GGUF/resolve/main/MiniCPM5-15B-A2.5B-Q4_K_M.gguf",
+                    ExpectedBytes: 9_116_000_000L
+                ),
+            }
+        ),
+        new CatalogModelSpec(
+            Id: "lfm25",
+            DisplayName: "LFM2.5-24B-A2B",
+            Badge: "100% LOSSLESS · 24B / 2.3B ACTIVE",
+            Subtitle: "Zero-loss Q4_K_M + DSpark speculative draft · 11.9–14.7 tok/s",
+            Arch: "lfm2moe",
+            DownloadGib: 14.15,
+            FinalDiskGib: 13.72,
+            PeakDiskGib: 14.8,
+            SupportsE5: true,
+            E5Description: "Auto-quantize DSpark F16 -> Q4_K_M (618 MiB -> 190 MiB, 0% target loss)",
+            Files: new[]
+            {
+                new CatalogModelFile(
+                    Role: "main",
+                    FileName: "LFM2.5-24B-A2B-Q4_K_M.gguf",
+                    Url: "https://huggingface.co/LiquidAI/LFM2.5-24B-A2B-GGUF/resolve/main/LFM2.5-24B-A2B-Q4_K_M.gguf",
+                    ExpectedBytes: 14_527_000_000L
+                ),
+                new CatalogModelFile(
+                    Role: "draft",
+                    FileName: "LFM2.5-24B-A2B-DSpark-F16.gguf",
+                    Url: "https://huggingface.co/LiquidAI/LFM2.5-24B-A2B-DSpark-GGUF/resolve/main/LFM2.5-24B-A2B-DSpark-F16.gguf",
+                    ExpectedBytes: 663_500_000L
+                ),
+            }
+        ),
+        new CatalogModelSpec(
+            Id: "qwen4",
+            DisplayName: "Qwen4-35B-A3B (57B)",
+            Badge: "FLAGSHIP 57B · FITS IN 8 GB RAM",
+            Subtitle: "35B MoE + 20B Engram + native MTP · ~9.5–11 tok/s DDR4 (~20+ DDR5)",
+            Arch: "qwen4exp",
+            DownloadGib: 34.64,
+            FinalDiskGib: 33.1,
+            PeakDiskGib: 56.5,
+            SupportsE5: true,
+            E5Description: "E5 V2a (-617 MiB, PPL -0.89%) + MTP Q4_0 (1.00 GiB)",
+            Files: new[]
+            {
+                new CatalogModelFile(
+                    Role: "main",
+                    FileName: "Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf",
+                    Url: "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/main/UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf",
+                    ExpectedBytes: 23_664_000_000L
+                ),
+                new CatalogModelFile(
+                    Role: "split2",
+                    FileName: "Qwen4-35B-A3B-UD-Q4_K_M-00002-of-00002.gguf",
+                    Url: "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/main/UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00002-of-00002.gguf",
+                    ExpectedBytes: 11_520_000_000L
+                ),
+                new CatalogModelFile(
+                    Role: "draft",
+                    FileName: "mtp-Qwen4-35B-A3B-Q8_0.gguf",
+                    Url: "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/main/MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf",
+                    ExpectedBytes: 2_007_000_000L
+                ),
+            }
+        ),
+    };
+
+    public static CatalogModelSpec? FindSpec(string id) =>
+        CuratedModels.FirstOrDefault(m => string.Equals(m.Id, id, StringComparison.OrdinalIgnoreCase));
+
+    public static List<CatalogModelStatus> Scan(string modelsDir, IEnumerable<string>? extraSearchRoots = null)
+    {
+        var roots = new List<string>();
+        if (!string.IsNullOrWhiteSpace(modelsDir)) roots.Add(modelsDir);
+        if (extraSearchRoots != null)
+        {
+            foreach (var r in extraSearchRoots)
+            {
+                if (!string.IsNullOrWhiteSpace(r) && !roots.Contains(r, StringComparer.OrdinalIgnoreCase))
+                {
+                    roots.Add(r);
+                }
+            }
+        }
+
+        var results = new List<CatalogModelStatus>();
+        foreach (var spec in CuratedModels)
+        {
+            results.Add(ProbeSpec(spec, roots));
+        }
+        return results;
+    }
+
+    private static CatalogModelStatus ProbeSpec(CatalogModelSpec spec, IReadOnlyList<string> roots)
+    {
+        string? installedMain = null;
+        string? installedDraft = null;
+        bool isE5 = false;
+        long partialBytes = 0;
+
+        foreach (var root in roots)
+        {
+            string sub = Path.Combine(root, spec.Id);
+            if (!Directory.Exists(sub)) continue;
+
+            if (spec.Id == "minicpm5")
+            {
+                var c2 = FirstExisting(
+                    Path.Combine(sub, "MiniCPM5-15B-A2.5B-Q4_K_exps.gguf"),
+                    Path.Combine(sub, "E5_work", "MiniCPM5-15B-A2.5B-Q4_K_exps.gguf"));
+                if (c2 != null)
+                {
+                    installedMain = c2;
+                    isE5 = true;
+                    break;
+                }
+                var orig = FirstExisting(Path.Combine(sub, "MiniCPM5-15B-A2.5B-Q4_K_M.gguf"));
+                if (orig != null)
+                {
+                    installedMain = orig;
+                    break;
+                }
+            }
+            else if (spec.Id == "lfm25")
+            {
+                var main = FirstExisting(Path.Combine(sub, "LFM2.5-24B-A2B-Q4_K_M.gguf"));
+                if (main != null)
+                {
+                    installedMain = main;
+                    installedDraft = FirstExisting(
+                        Path.Combine(sub, "LFM2.5-24B-A2B-DSpark-Q4_K_M.gguf"),
+                        Path.Combine(sub, "LFM2.5-24B-A2B-DSpark-F16.gguf"));
+                    isE5 = installedDraft != null && installedDraft.Contains("Q4_K_M", StringComparison.OrdinalIgnoreCase);
+                    break;
+                }
+            }
+            else if (spec.Id == "qwen4")
+            {
+                var e5s1 = FirstExisting(
+                    Path.Combine(sub, "qwen4_e5-00001-of-00002.gguf"),
+                    Path.Combine(sub, "E5_work", "qwen4_e5-00001-of-00002.gguf"));
+                var e5s2 = e5s1 != null
+                    ? Path.Combine(Path.GetDirectoryName(e5s1)!, "qwen4_e5-00002-of-00002.gguf")
+                    : null;
+                if (e5s1 != null && e5s2 != null && File.Exists(e5s2))
+                {
+                    installedMain = e5s1;
+                    isE5 = true;
+                }
+                else
+                {
+                    var s1 = FirstExisting(
+                        Path.Combine(sub, "Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf"),
+                        Path.Combine(sub, "UD-Q4_K_M", "Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf"));
+                    var s2 = s1 != null
+                        ? Path.Combine(Path.GetDirectoryName(s1)!, "Qwen4-35B-A3B-UD-Q4_K_M-00002-of-00002.gguf")
+                        : null;
+                    if (s1 != null && s2 != null && File.Exists(s2))
+                    {
+                        installedMain = s1;
+                    }
+                }
+                if (installedMain != null)
+                {
+                    // Prefer FR-Spec 65k MTP if present locally, then Q4_0, then Q8_0
+                    installedDraft = FirstExisting(
+                        Path.Combine(sub, "MTP", "mtp-Qwen4-35B-A3B-Q4_0-65k.gguf"),
+                        Path.Combine(sub, "mtp-Qwen4-35B-A3B-Q4_0-65k.gguf"),
+                        Path.Combine(sub, "MTP", "mtp-Qwen4-35B-A3B-Q4_0.gguf"),
+                        Path.Combine(sub, "mtp-Qwen4-35B-A3B-Q4_0.gguf"),
+                        Path.Combine(sub, "MTP", "mtp-Qwen4-35B-A3B-Q8_0.gguf"),
+                        Path.Combine(sub, "mtp-Qwen4-35B-A3B-Q8_0.gguf"));
+                    break;
+                }
+            }
+        }
+
+        // Check partial download progress in primary modelsDir
+        if (installedMain == null && roots.Count > 0)
+        {
+            string primarySub = Path.Combine(roots[0], spec.Id);
+            if (Directory.Exists(primarySub))
+            {
+                foreach (var f in spec.Files)
+                {
+                    string part = Path.Combine(primarySub, f.FileName + ".part");
+                    string full = Path.Combine(primarySub, f.FileName);
+                    if (File.Exists(full)) partialBytes += new FileInfo(full).Length;
+                    else if (File.Exists(part)) partialBytes += new FileInfo(part).Length;
+                }
+            }
+        }
+
+        GgufModelInfo? info = null;
+        if (installedMain != null)
+        {
+            try { info = GgufInspector.Inspect(installedMain); } catch { installedMain = null; }
+        }
+
+        return new CatalogModelStatus(
+            Spec: spec,
+            IsInstalled: installedMain != null && info != null,
+            IsOptimizedE5: isE5,
+            InstalledPath: installedMain,
+            DraftPath: installedDraft,
+            PartialBytes: partialBytes,
+            InspectedInfo: info
+        );
+    }
+
+    private static string? FirstExisting(params string[] paths)
+    {
+        foreach (var p in paths)
+        {
+            if (File.Exists(p)) return Path.GetFullPath(p);
+        }
+        return null;
+    }
+}

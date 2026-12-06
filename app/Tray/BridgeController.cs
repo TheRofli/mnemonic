@@ -1,0 +1,662 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Text.Json;
+using Mnemonic.App.Core;
+
+namespace Mnemonic.App.Tray;
+
+public sealed class BridgeController : IDisposable
+{
+    private static readonly JsonSerializerOptions CamelJson = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        WriteIndented = false,
+    };
+
+    private const string DefaultBenchPrompt =
+        "Explain in detail how modern NVMe SSDs implement wear leveling, garbage collection, over-provisioning, and FTL mapping tables, and how random 4KB read latency differs from 256KB sequential queue depth 8 throughput under heavy host memory pressure on Windows NTFS.";
+
+    private readonly AppSettings _settings;
+    private readonly string _settingsPath;
+    private readonly string _engineDir;
+    private readonly IReadOnlyList<string> _extraModelRoots;
+    private readonly EngineManager _engine;
+    private readonly ChatSessionService _chat;
+    private readonly ModelDownloader _downloader;
+    private readonly Action<string> _postToUi;
+    private readonly Action<string, string?> _requestWindowAction;
+    private readonly Func<string?> _pickFolderDialog;
+    private readonly Func<string?> _pickGgufDialog;
+    private readonly Action<string, string> _saveJsonDialog;
+    private readonly Action<string> _copyClipboard;
+
+    private HardwareInfo _hardware;
+    private List<CatalogModelStatus> _catalog = new();
+    private readonly ConcurrentDictionary<string, CancellationTokenSource> _activeDownloads = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, DownloadProgress> _activeDownloadProgress = new(StringComparer.OrdinalIgnoreCase);
+    private readonly object _benchLock = new();
+    private CancellationTokenSource? _benchCts;
+    private bool _isBenchmarking;
+    private readonly List<string> _benchLog = new();
+    private BenchmarkResult? _lastBench;
+    private string? _pendingTab;
+
+    public BridgeController(
+        AppSettings settings,
+        string settingsPath,
+        string engineDir,
+        IReadOnlyList<string> extraModelRoots,
+        EngineManager engine,
+        ChatSessionService chat,
+        ModelDownloader downloader,
+        Action<string> postToUi,
+        Action<string, string?> requestWindowAction,
+        Func<string?> pickFolderDialog,
+        Func<string?> pickGgufDialog,
+        Action<string, string> saveJsonDialog,
+        Action<string> copyClipboard)
+    {
+        _settings = settings;
+        _settingsPath = settingsPath;
+        _engineDir = engineDir;
+        _extraModelRoots = extraModelRoots;
+        _engine = engine;
+        _chat = chat;
+        _downloader = downloader;
+        _postToUi = postToUi;
+        _requestWindowAction = requestWindowAction;
+        _pickFolderDialog = pickFolderDialog;
+        _pickGgufDialog = pickGgufDialog;
+        _saveJsonDialog = saveJsonDialog;
+        _copyClipboard = copyClipboard;
+
+        _hardware = HardwareProbe.Probe(_settings.ModelsDir);
+        RefreshCatalog();
+
+        _engine.TelemetryChanged += OnEngineTelemetry;
+        _chat.DeltaReceived += OnChatDelta;
+    }
+
+    public string SelectedModelDisplayName
+    {
+        get
+        {
+            var found = _catalog.FirstOrDefault(c => c.Spec.Id.Equals(_settings.SelectedModelId, StringComparison.OrdinalIgnoreCase));
+            return found?.Spec.DisplayName ?? Path.GetFileNameWithoutExtension(_settings.SelectedModelId);
+        }
+    }
+
+    public void SetPendingTab(string tab) => _pendingTab = tab;
+
+    public async Task HandleMessageAsync(string rawJson)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(rawJson);
+            var root = doc.RootElement;
+            string cmd = root.TryGetProperty("cmd", out var cEl) ? (cEl.GetString() ?? "") : "";
+
+            switch (cmd)
+            {
+                case "get_state":
+                    _hardware = HardwareProbe.Probe(_settings.ModelsDir);
+                    RefreshCatalog();
+                    PushFullState();
+                    break;
+
+                case "select_model":
+                    if (root.TryGetProperty("modelId", out var midEl) && !string.IsNullOrWhiteSpace(midEl.GetString()))
+                    {
+                        _settings.SelectedModelId = midEl.GetString()!;
+                        _settings.RamTargetGib = 0; // re-auto-fit for newly chosen model
+                        _settings.Save(_settingsPath);
+                        PushFullState();
+                    }
+                    break;
+
+                case "compute_plan":
+                    HandleComputePlan(root);
+                    break;
+
+                case "save_settings":
+                    HandleSaveSettings(root);
+                    break;
+
+                case "pick_models_dir":
+                    var chosenDir = _pickFolderDialog();
+                    if (!string.IsNullOrWhiteSpace(chosenDir))
+                    {
+                        _settings.ModelsDir = chosenDir;
+                        _settings.Save(_settingsPath);
+                        _hardware = HardwareProbe.Probe(_settings.ModelsDir);
+                        RefreshCatalog();
+                        PushFullState();
+                    }
+                    break;
+
+                case "open_models_folder":
+                    Directory.CreateDirectory(_settings.ModelsDir);
+                    Process.Start(new ProcessStartInfo("explorer.exe", _settings.ModelsDir) { UseShellExecute = true });
+                    break;
+
+                case "add_custom_gguf":
+                    var gguf = _pickGgufDialog();
+                    if (!string.IsNullOrWhiteSpace(gguf) && File.Exists(gguf))
+                    {
+                        try
+                        {
+                            _ = GgufInspector.Inspect(gguf);
+                            if (!_settings.CustomGgufPaths.Contains(gguf, StringComparer.OrdinalIgnoreCase))
+                            {
+                                _settings.CustomGgufPaths.Add(gguf);
+                            }
+                            _settings.SelectedModelId = gguf;
+                            _settings.RamTargetGib = 0;
+                            _settings.Save(_settingsPath);
+                            PushFullState();
+                        }
+                        catch (Exception ex)
+                        {
+                            PushToast("error", $"Invalid GGUF: {ex.Message}");
+                        }
+                    }
+                    break;
+
+                case "download_model":
+                    _ = HandleDownloadModelAsync(root);
+                    break;
+
+                case "cancel_download":
+                    if (root.TryGetProperty("id", out var cidEl) && cidEl.GetString() is string cid)
+                    {
+                        if (_activeDownloads.TryGetValue(cid, out var cts)) cts.Cancel();
+                    }
+                    break;
+
+                case "delete_model":
+                    HandleDeleteModel(root);
+                    break;
+
+                case "start_engine":
+                    _ = StartSelectedEngineAsync(root);
+                    break;
+
+                case "stop_engine":
+                    _chat.Stop();
+                    await _engine.StopServerAsync().ConfigureAwait(false);
+                    break;
+
+                case "chat_send":
+                    _ = HandleChatSendAsync(root);
+                    break;
+
+                case "chat_stop":
+                    _chat.Stop();
+                    break;
+
+                case "chat_clear":
+                    _chat.Clear();
+                    PushFullState();
+                    break;
+
+                case "run_benchmark":
+                    _ = HandleRunBenchmarkAsync(root);
+                    break;
+
+                case "cancel_benchmark":
+                    _benchCts?.Cancel();
+                    break;
+
+                case "copy_text":
+                    if (root.TryGetProperty("text", out var txtEl) && txtEl.GetString() is string txt)
+                    {
+                        _copyClipboard(txt);
+                        PushToast("ok", "Copied to clipboard");
+                    }
+                    break;
+
+                case "save_bench_json":
+                    if (_lastBench != null)
+                    {
+                        _saveJsonDialog($"mnemonic_bench_{DateTime.Now:yyyyMMdd_HHmmss}.json", _lastBench.RawJson);
+                    }
+                    break;
+
+                case "window_action":
+                    string act = root.TryGetProperty("action", out var aEl) ? (aEl.GetString() ?? "") : "";
+                    string? payload = root.TryGetProperty("tab", out var tEl) ? tEl.GetString() : null;
+                    _requestWindowAction(act, payload);
+                    break;
+            }
+        }
+        catch (Exception ex)
+        {
+            PushToast("error", ex.Message);
+        }
+    }
+
+    public async Task StartQuickFromTrayAsync()
+    {
+        var plan = BuildPlanFor(_settings.SelectedModelId, _settings.RamTargetGib, _settings.Mode, _settings.ContextSize);
+        if (plan == null)
+        {
+            _requestWindowAction("show_tab", "ctrl");
+            PushToast("warn", "Model not downloaded yet — download or pick a GGUF first.");
+            return;
+        }
+        try
+        {
+            await _engine.StartServerAsync(plan, _settings.SelectedModelId, _settings.ApiPort, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            PushToast("error", ex.Message);
+        }
+    }
+
+    public async Task RunQuickBenchmarkFromTrayAsync()
+    {
+        _requestWindowAction("show_tab", "bench");
+        await HandleRunBenchmarkAsync(null).ConfigureAwait(false);
+    }
+
+    private void RefreshCatalog()
+    {
+        _catalog = ModelCatalog.Scan(_settings.ModelsDir, _extraModelRoots);
+    }
+
+    private EngineRunPlan? BuildPlanFor(string modelId, double ramTargetGib, string mode, int ctxSize)
+    {
+        string? mainPath = null;
+        string? draftPath = null;
+
+        var cat = _catalog.FirstOrDefault(c => c.Spec.Id.Equals(modelId, StringComparison.OrdinalIgnoreCase));
+        if (cat != null)
+        {
+            if (!cat.IsInstalled || cat.InstalledPath == null) return null;
+            mainPath = cat.InstalledPath;
+            draftPath = cat.DraftPath;
+        }
+        else if (File.Exists(modelId))
+        {
+            mainPath = modelId;
+        }
+        else
+        {
+            return null;
+        }
+
+        try
+        {
+            var info = cat?.InspectedInfo ?? GgufInspector.Inspect(mainPath);
+            return RunPlanCalculator.Compute(info, _hardware, ramTargetGib, mode, ctxSize, draftPath, _engineDir, _settings.ThreadsOverride);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private void HandleComputePlan(JsonElement root)
+    {
+        string modelId = root.TryGetProperty("modelId", out var m) && !string.IsNullOrWhiteSpace(m.GetString())
+            ? m.GetString()! : _settings.SelectedModelId;
+        double ramTarget = root.TryGetProperty("ramTargetGib", out var r) ? r.GetDouble() : _settings.RamTargetGib;
+        string mode = root.TryGetProperty("mode", out var md) ? AppSettings.ValidateMode(md.GetString()) : _settings.Mode;
+        int ctx = root.TryGetProperty("ctxSize", out var cx) ? AppSettings.ValidateContextSize(cx.GetInt32()) : _settings.ContextSize;
+
+        _settings.SelectedModelId = modelId;
+        _settings.RamTargetGib = ramTarget;
+        _settings.Mode = mode;
+        _settings.ContextSize = ctx;
+        _settings.Save(_settingsPath);
+
+        var plan = BuildPlanFor(modelId, ramTarget, mode, ctx);
+        PostObject(new { @event = "plan", modelId, plan = SerializePlan(plan) });
+    }
+
+    private void HandleSaveSettings(JsonElement root)
+    {
+        if (root.TryGetProperty("apiPort", out var p)) _settings.ApiPort = AppSettings.ValidatePort(p.GetInt32());
+        if (root.TryGetProperty("ctxSize", out var cx)) _settings.ContextSize = AppSettings.ValidateContextSize(cx.GetInt32());
+        if (root.TryGetProperty("mode", out var md)) _settings.Mode = AppSettings.ValidateMode(md.GetString());
+        if (root.TryGetProperty("ramTargetGib", out var rt)) _settings.RamTargetGib = rt.GetDouble();
+        _settings.Save(_settingsPath);
+        PushFullState();
+    }
+
+    private async Task HandleDownloadModelAsync(JsonElement root)
+    {
+        string id = root.TryGetProperty("id", out var idEl) ? (idEl.GetString() ?? "") : "";
+        bool optE5 = !root.TryGetProperty("optimizeE5", out var e5El) || e5El.GetBoolean();
+        var spec = ModelCatalog.FindSpec(id);
+        if (spec == null)
+        {
+            PushToast("error", $"Unknown model id: {id}");
+            return;
+        }
+        var cts = new CancellationTokenSource();
+        if (!_activeDownloads.TryAdd(id, cts))
+        {
+            cts.Dispose();
+            return;
+        }
+        string quantExe = ResolveQuantizeExe();
+        int qThreads = Math.Clamp(_hardware.PhysicalCores, 2, 12);
+
+        var initProg = new DownloadProgress(id, 1, spec.Files.Count, spec.DisplayName, 0, 1, 0, "downloading", "Starting download...");
+        _activeDownloadProgress[id] = initProg;
+        PostObject(new { @event = "download_progress", data = initProg });
+
+        var progress = new Progress<DownloadProgress>(p =>
+        {
+            _activeDownloadProgress[id] = p;
+            PostObject(new { @event = "download_progress", data = p });
+        });
+
+        try
+        {
+            await _downloader.DownloadAndOptimizeAsync(spec, _settings.ModelsDir, quantExe, optE5, qThreads, progress, cts.Token).ConfigureAwait(false);
+            _activeDownloadProgress.TryRemove(id, out _);
+            _hardware = HardwareProbe.Probe(_settings.ModelsDir);
+            RefreshCatalog();
+            _settings.SelectedModelId = spec.Id;
+            _settings.RamTargetGib = 0;
+            _settings.Save(_settingsPath);
+            PushFullState();
+            PushToast("ok", $"{spec.DisplayName} is ready!");
+        }
+        catch (OperationCanceledException)
+        {
+            _activeDownloadProgress.TryRemove(id, out _);
+            PostObject(new { @event = "download_progress", data = new DownloadProgress(id, 0, spec.Files.Count, "", 0, 1, 0, "cancelled", "Paused (resumable)") });
+            RefreshCatalog();
+            PushFullState();
+        }
+        catch (Exception ex)
+        {
+            _activeDownloadProgress.TryRemove(id, out _);
+            PostObject(new { @event = "download_progress", data = new DownloadProgress(id, 0, spec.Files.Count, "", 0, 1, 0, "error", ex.Message) });
+            PushToast("error", ex.Message);
+        }
+        finally
+        {
+            _activeDownloads.TryRemove(id, out _);
+            _activeDownloadProgress.TryRemove(id, out _);
+            cts.Dispose();
+        }
+    }
+
+    private void HandleDeleteModel(JsonElement root)
+    {
+        string id = root.TryGetProperty("id", out var idEl) ? (idEl.GetString() ?? "") : "";
+        if (string.IsNullOrWhiteSpace(id)) return;
+
+        if (_engine.Current.State is "ready" or "loading" && _engine.Current.ModelId.Equals(id, StringComparison.OrdinalIgnoreCase))
+        {
+            PushToast("warn", "Stop the running engine before deleting this model.");
+            return;
+        }
+
+        string targetDir = Path.Combine(_settings.ModelsDir, id);
+        if (Directory.Exists(targetDir))
+        {
+            Directory.Delete(targetDir, recursive: true);
+            _hardware = HardwareProbe.Probe(_settings.ModelsDir);
+            RefreshCatalog();
+            PushFullState();
+            PushToast("ok", $"Deleted {id} from {_settings.ModelsDir}");
+        }
+        else
+        {
+            PushToast("warn", $"Model is loaded from an external folder outside {_settings.ModelsDir} — delete manually if desired.");
+        }
+    }
+
+    private async Task StartSelectedEngineAsync(JsonElement root)
+    {
+        string modelId = root.TryGetProperty("modelId", out var m) && !string.IsNullOrWhiteSpace(m.GetString())
+            ? m.GetString()! : _settings.SelectedModelId;
+        double ramTarget = root.TryGetProperty("ramTargetGib", out var r) ? r.GetDouble() : _settings.RamTargetGib;
+        string mode = root.TryGetProperty("mode", out var md) ? AppSettings.ValidateMode(md.GetString()) : _settings.Mode;
+        int ctx = root.TryGetProperty("ctxSize", out var cx) ? AppSettings.ValidateContextSize(cx.GetInt32()) : _settings.ContextSize;
+
+        _settings.SelectedModelId = modelId;
+        _settings.RamTargetGib = ramTarget;
+        _settings.Mode = mode;
+        _settings.ContextSize = ctx;
+        _settings.Save(_settingsPath);
+
+        var plan = BuildPlanFor(modelId, ramTarget, mode, ctx);
+        if (plan == null)
+        {
+            PushToast("error", "Selected model is not installed yet.");
+            return;
+        }
+
+        try
+        {
+            await _engine.StartServerAsync(plan, modelId, _settings.ApiPort, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            PushToast("error", ex.Message);
+        }
+    }
+
+    private async Task HandleChatSendAsync(JsonElement root)
+    {
+        string text = root.TryGetProperty("text", out var t) ? (t.GetString() ?? "") : "";
+        string sys = root.TryGetProperty("systemPrompt", out var s) ? (s.GetString() ?? "") : "";
+        if (string.IsNullOrWhiteSpace(text)) return;
+
+        if (_engine.Current.State != "ready")
+        {
+            PushToast("warn", "Launch a model on the CTRL tab first.");
+            return;
+        }
+
+        // Immediately sync user message to UI then stream in C#
+        var task = _chat.SendAsync(text, sys, _engine.Current.Port, _engine.Current.ModelName);
+        PushFullState();
+        await task.ConfigureAwait(false);
+    }
+
+    private async Task HandleRunBenchmarkAsync(JsonElement? root)
+    {
+        CancellationTokenSource cts;
+        lock (_benchLock)
+        {
+            if (_isBenchmarking) return;
+            _isBenchmarking = true;
+            _benchLog.Clear();
+            _benchLog.Add("Starting standardized benchmark...");
+            cts = new CancellationTokenSource();
+            _benchCts = cts;
+        }
+
+        string modelId = (root.HasValue && root.Value.TryGetProperty("modelId", out var m) && !string.IsNullOrWhiteSpace(m.GetString()))
+            ? m.GetString()! : _settings.SelectedModelId;
+        double ramTarget = (root.HasValue && root.Value.TryGetProperty("ramTargetGib", out var r)) ? r.GetDouble() : _settings.RamTargetGib;
+        string mode = (root.HasValue && root.Value.TryGetProperty("mode", out var md)) ? AppSettings.ValidateMode(md.GetString()) : _settings.Mode;
+        int tokens = (root.HasValue && root.Value.TryGetProperty("tokens", out var tk)) ? Math.Clamp(tk.GetInt32(), 32, 1024) : 256;
+
+        var plan = BuildPlanFor(modelId, ramTarget, mode, _settings.ContextSize);
+        if (plan == null)
+        {
+            lock (_benchLock) { _isBenchmarking = false; _benchCts = null; }
+            cts.Dispose();
+            PushToast("error", "Install or select a local model before running benchmark.");
+            return;
+        }
+
+        PostObject(new { @event = "bench_progress", running = true, line = "Starting standardized benchmark..." });
+        try
+        {
+            var res = await _engine.RunBenchmarkAsync(
+                plan, tokens, DefaultBenchPrompt,
+                line =>
+                {
+                    lock (_benchLock) _benchLog.Add(line);
+                    PostObject(new { @event = "bench_progress", running = true, line });
+                },
+                cts.Token).ConfigureAwait(false);
+            _lastBench = res;
+            PostObject(new { @event = "bench_result", data = res });
+        }
+        catch (OperationCanceledException)
+        {
+            lock (_benchLock) _benchLog.Add("Benchmark cancelled.");
+            PostObject(new { @event = "bench_progress", running = false, line = "Benchmark cancelled." });
+        }
+        catch (Exception ex)
+        {
+            string msg = $"Benchmark failed: {ex.Message}";
+            lock (_benchLock) _benchLog.Add(msg);
+            PostObject(new { @event = "bench_progress", running = false, line = msg });
+            PushToast("error", ex.Message);
+        }
+        finally
+        {
+            lock (_benchLock)
+            {
+                _isBenchmarking = false;
+                if (_benchCts == cts) _benchCts = null;
+            }
+            cts.Dispose();
+        }
+    }
+
+    private void OnEngineTelemetry(EngineTelemetry t) =>
+        PostObject(new { @event = "engine_status", data = t });
+
+    private void OnChatDelta(ChatDeltaEvent d) =>
+        PostObject(new { @event = "chat_delta", data = d });
+
+    private void PushFullState()
+    {
+        var activePlan = BuildPlanFor(_settings.SelectedModelId, _settings.RamTargetGib, _settings.Mode, _settings.ContextSize);
+        var customModels = _settings.CustomGgufPaths
+            .Where(File.Exists)
+            .Select(p => new { id = p, displayName = Path.GetFileNameWithoutExtension(p), path = p })
+            .ToList();
+
+        var catDto = _catalog.Select(c => new
+        {
+            id = c.Spec.Id,
+            displayName = c.Spec.DisplayName,
+            badge = c.Spec.Badge,
+            subtitle = c.Spec.Subtitle,
+            downloadGib = c.Spec.DownloadGib,
+            finalDiskGib = c.Spec.FinalDiskGib,
+            peakDiskGib = c.Spec.PeakDiskGib,
+            supportsE5 = c.Spec.SupportsE5,
+            e5Description = c.Spec.E5Description,
+            isInstalled = c.IsInstalled,
+            isOptimizedE5 = c.IsOptimizedE5,
+            installedPath = c.InstalledPath,
+            draftPath = c.DraftPath,
+            partialBytes = c.PartialBytes,
+            isDownloading = _activeDownloads.ContainsKey(c.Spec.Id),
+            sizeGib = c.InspectedInfo != null ? Math.Round(c.InspectedInfo.TotalBytes / (1024.0 * 1024.0 * 1024.0), 2) : c.Spec.FinalDiskGib,
+            routedPct = c.InspectedInfo != null ? Math.Round(c.InspectedInfo.RoutedPct, 1) : 90.0,
+        }).ToList();
+
+        bool isBench;
+        string[] benchLogSnap;
+        lock (_benchLock)
+        {
+            isBench = _isBenchmarking;
+            benchLogSnap = _benchLog.ToArray();
+        }
+        string? tabToSend = _pendingTab;
+        _pendingTab = null;
+
+        PostObject(new
+        {
+            @event = "state",
+            version = "v5.4.1",
+            initialTab = tabToSend,
+            hardware = _hardware,
+            settings = _settings,
+            catalog = catDto,
+            customModels,
+            plan = SerializePlan(activePlan),
+            engine = _engine.Current,
+            messages = _chat.Messages,
+            isGenerating = _chat.IsGenerating,
+            activeDownloads = _activeDownloadProgress.ToDictionary(kv => kv.Key, kv => kv.Value),
+            isBenchmarking = isBench,
+            benchLog = benchLogSnap,
+            lastBench = _lastBench,
+        });
+    }
+
+    private static object? SerializePlan(EngineRunPlan? p)
+    {
+        if (p == null) return null;
+        return new
+        {
+            modelName = p.Info.Name,
+            arch = p.Info.Arch,
+            nLayer = p.Info.NLayer,
+            nExperts = p.Info.NExperts,
+            kTrain = p.Info.KTrain,
+            kActive = p.KActive,
+            k2Norm = p.K2Norm,
+            routedPct = Math.Round(p.Info.RoutedPct, 1),
+            activeMibPerTok = Math.Round(p.Info.ActiveBytesPerTok / (1024.0 * 1024.0), 0),
+            ramMinGib = p.RamMinGib,
+            ramMaxGib = p.RamMaxGib,
+            ramTargetGib = p.RamTargetGib,
+            fixedBytesGib = p.FixedBytesGib,
+            poolMb = p.PoolMb,
+            cachePct = p.CachePct,
+            threads = p.Threads,
+            useNoomp = p.UseNoomp,
+            useNr = p.UseNr,
+            mode = p.Mode,
+            prefetchMode = p.PrefetchMode,
+            hasDraft = p.DraftPath != null,
+            draftName = p.DraftPath != null ? Path.GetFileName(p.DraftPath) : null,
+            estimatedTokPerSec = p.EstimatedTokPerSec,
+            estimatedDdr5TokPerSec = p.EstimatedDdr5TokPerSec,
+            binaryFound = File.Exists(p.BinaryServerPath),
+        };
+    }
+
+    private void PushToast(string level, string message) =>
+        PostObject(new { @event = "toast", level, message });
+
+    private void PostObject(object obj)
+    {
+        try
+        {
+            _postToUi(JsonSerializer.Serialize(obj, CamelJson));
+        }
+        catch { }
+    }
+
+    private string ResolveQuantizeExe()
+    {
+        string direct = Path.Combine(_engineDir, "llama-quantize.exe");
+        if (File.Exists(direct)) return direct;
+        string dev = Path.Combine(_engineDir, "build-mnemo-noomp", "bin", "llama-quantize.exe");
+        return File.Exists(dev) ? dev : direct;
+    }
+
+    public void Dispose()
+    {
+        _engine.TelemetryChanged -= OnEngineTelemetry;
+        _chat.DeltaReceived -= OnChatDelta;
+        foreach (var kv in _activeDownloads)
+        {
+            // Only Cancel here; HandleDownloadModelAsync's finally block owns cts.Dispose()
+            try { kv.Value.Cancel(); } catch { }
+        }
+        lock (_benchLock)
+        {
+            try { _benchCts?.Cancel(); } catch { }
+        }
+    }
+}

@@ -1,0 +1,264 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>mnemonic v5.4.1</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Custom ARC Raiders Industrial Header (Draggable) -->
+    <header class="titlebar" id="titlebar">
+      <div class="brand" id="drag-zone" title="Drag panel">
+        <svg class="arc-stripes" viewBox="0 0 46 24" width="42" height="22" aria-hidden="true">
+          <polygon points="1,2 7,2 15,22 9,22" fill="#2FE6FF" />
+          <polygon points="10,2 16,2 24,22 18,22" fill="#18D860" />
+          <polygon points="19,2 25,2 33,22 27,22" fill="#FFD600" />
+          <polygon points="28,2 34,2 42,22 36,22" fill="#FF2A2A" />
+        </svg>
+        <div class="brand-text">
+          <span class="brand-name">MNEMONIC</span>
+          <span class="brand-ver" id="app-ver">v5.4.1</span>
+        </div>
+      </div>
+
+      <nav class="tabs" role="tablist" aria-label="Workspace tabs">
+        <button class="tab-btn active" role="tab" aria-selected="true" data-tab="ctrl" id="tab-ctrl">CTRL</button>
+        <button class="tab-btn" role="tab" aria-selected="false" data-tab="chat" id="tab-chat">CHAT</button>
+        <button class="tab-btn" role="tab" aria-selected="false" data-tab="bench" id="tab-bench">BENCH</button>
+      </nav>
+
+      <div class="win-controls">
+        <button class="win-btn" id="btn-min" title="Minimize to tray" aria-label="Minimize to tray">&#8211;</button>
+        <button class="win-btn win-close" id="btn-close" title="Hide to tray (Esc)" aria-label="Hide to tray">&times;</button>
+      </div>
+    </header>
+
+    <div class="stripe-divider" aria-hidden="true">
+      <span class="s-cyan"></span><span class="s-green"></span><span class="s-yellow"></span><span class="s-red"></span>
+    </div>
+
+    <!-- Toast Banner -->
+    <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
+
+    <!-- ==================== TAB 1: CONTROL PANEL ==================== -->
+    <main class="tab-panel active scroller" id="panel-ctrl" role="tabpanel" aria-labelledby="tab-ctrl">
+      <!-- Hardware Telemetry -->
+      <section class="card telemetry-card">
+        <div class="card-head">
+          <span class="section-label">SYSTEM TELEMETRY</span>
+          <span class="pill pill-green" id="cpu-lock-pill">ZERO-LAG 50% CPU</span>
+        </div>
+        <div class="telemetry-grid">
+          <div class="t-item">
+            <span class="t-key">PROCESSOR</span>
+            <span class="t-val" id="hw-cpu">Detecting CPU...</span>
+          </div>
+          <div class="t-item">
+            <span class="t-key">MEMORY</span>
+            <span class="t-val" id="hw-ram">Detecting RAM...</span>
+          </div>
+          <div class="t-item t-wide">
+            <span class="t-key">NVMe STORAGE</span>
+            <div class="storage-row">
+              <span class="t-val mono" id="hw-disk">Checking drive...</span>
+              <button class="btn-micro" id="btn-pick-dir" title="Choose models folder">CHANGE</button>
+            </div>
+          </div>
+        </div>
+        <div class="warn-strip hidden" id="c-drive-warn">
+          C: drive has &lt;35 GiB free — switch folder to your NVMe D: drive before downloading large models.
+        </div>
+      </section>
+
+      <!-- Curated 3-Model Selector -->
+      <section class="card">
+        <div class="card-head">
+          <span class="section-label">CURATED MoE MODELS (3)</span>
+          <div class="head-actions">
+            <label class="e5-check" title="Auto-apply lossless/near-lossless E5 optimization after download">
+              <input type="checkbox" id="chk-e5" checked />
+              <span>Auto E5</span>
+            </label>
+            <button class="btn-micro" id="btn-add-gguf">+ LOCAL GGUF</button>
+          </div>
+        </div>
+
+        <div class="model-list" id="model-list"></div>
+      </section>
+
+      <!-- RAM Allocation Slider & Mode -->
+      <section class="card" id="ram-card">
+        <div class="card-head">
+          <span class="section-label">RAM ALLOCATION</span>
+          <span class="ram-readout mono" id="ram-readout">5.50 / 16.0 GB</span>
+        </div>
+
+        <div class="slider-wrap">
+          <label class="sr-only" for="ram-slider">RAM allocation in GiB</label>
+          <input type="range" id="ram-slider" min="2.0" max="8.5" step="0.1" value="5.5" />
+          <div class="slider-bounds mono">
+            <span id="ram-min-lbl">2.0G min</span>
+            <span id="ram-plateau-lbl">8.5G Full-RAM</span>
+          </div>
+        </div>
+
+        <!-- Segmented LED Allocation Bar -->
+        <div class="led-bar" aria-label="Memory breakdown">
+          <div class="led-seg seg-dense" id="seg-dense" style="width:12%"></div>
+          <div class="led-seg seg-cache" id="seg-cache" style="width:28%"></div>
+          <div class="led-seg seg-free" id="seg-free" style="width:60%"></div>
+        </div>
+        <div class="led-legend mono">
+          <span><i class="dot dot-cyan"></i>Dense+KV <b id="leg-dense">1.1G</b></span>
+          <span><i class="dot dot-green"></i>Hot MoE <b id="leg-cache">4.4G (60%)</b></span>
+          <span><i class="dot dot-dim"></i>Win Free <b id="leg-free">10.5G</b></span>
+        </div>
+
+        <!-- Quality Mode Toggle -->
+        <div class="mode-row">
+          <button class="mode-pill active" data-mode="lossless" id="mode-lossless">
+            <span class="mode-title">LOSSLESS</span>
+            <span class="mode-sub">0% quality loss</span>
+          </button>
+          <button class="mode-pill" data-mode="balanced" id="mode-balanced">
+            <span class="mode-title">BALANCED</span>
+            <span class="mode-sub">top-75% k2 norm · +18%</span>
+          </button>
+        </div>
+
+        <!-- Live Speed & DDR Forecast -->
+        <div class="forecast-grid mono">
+          <div class="f-box">
+            <span class="f-key" id="est-ddr-key">EST. SPEED</span>
+            <span class="f-val accent-cyan" id="est-tps">~17.5 tok/s</span>
+          </div>
+          <div class="f-box">
+            <span class="f-key">DDR5-5600 EST.</span>
+            <span class="f-val" id="est-ddr5">~31.0 tok/s</span>
+          </div>
+          <div class="f-box">
+            <span class="f-key">UI LAG</span>
+            <span class="f-val accent-green">0 drops</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- Engine Live Stats Strip (Visible when running) -->
+      <section class="live-strip hidden mono" id="live-strip">
+        <span id="live-ws">WS: 0.00 GiB</span>
+        <span id="live-hit">hit+pf: --%</span>
+        <span id="live-wait">wait: -- ms</span>
+      </section>
+
+      <!-- Launch / Stop Bar -->
+      <footer class="launch-bar">
+        <button class="btn-launch" id="btn-launch">
+          <span class="launch-icon" id="launch-icon">&#9654;</span>
+          <span id="launch-label">LAUNCH ENGINE</span>
+        </button>
+        <div class="status-meta mono">
+          <span class="status-dot" id="status-dot"></span>
+          <span id="status-text">IDLE</span>
+          <span class="api-badge" id="api-badge">:11435</span>
+        </div>
+      </footer>
+    </main>
+
+    <!-- ==================== TAB 2: BUILT-IN CHAT ==================== -->
+    <section class="tab-panel chat-panel" id="panel-chat" role="tabpanel" aria-labelledby="tab-chat">
+      <div class="chat-toolbar">
+        <div class="chat-model-tag mono">
+          <span class="status-dot" id="chat-dot"></span>
+          <span id="chat-model-name">Engine stopped</span>
+        </div>
+        <div class="chat-controls">
+          <label class="ctx-wrap mono">
+            CTX
+            <select id="sel-ctx" aria-label="Context length">
+              <option value="2048">2K</option>
+              <option value="4096" selected>4K</option>
+              <option value="8192">8K</option>
+            </select>
+          </label>
+          <button class="btn-micro" id="btn-sys-toggle">SYS</button>
+          <button class="btn-micro" id="btn-chat-clear">CLEAR</button>
+        </div>
+      </div>
+
+      <div class="sys-drawer hidden" id="sys-drawer">
+        <label class="t-key" for="sys-prompt">SYSTEM PROMPT</label>
+        <textarea id="sys-prompt" rows="2" placeholder="Optional system instruction...">You are a concise, technically accurate assistant.</textarea>
+      </div>
+
+      <div class="chat-messages scroller" id="chat-messages">
+        <div class="chat-empty" id="chat-empty">
+          <div class="empty-title">MNEMONIC LOCAL TERMINAL</div>
+          <p>Launch any model on <b>CTRL</b>, then chat here directly. Streams run in C# — hiding the window to tray never interrupts generation.</p>
+        </div>
+      </div>
+
+      <div class="chat-composer">
+        <textarea id="chat-input" rows="2" placeholder="Message local MoE engine (Enter to send, Shift+Enter newline)..."></textarea>
+        <div class="composer-footer">
+          <div class="composer-metrics mono" id="chat-metrics">Ready · 0 tok/s</div>
+          <div class="composer-btns">
+            <button class="btn-stop hidden" id="btn-chat-stop">STOP</button>
+            <button class="btn-send" id="btn-chat-send">SEND</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 3: 1-CLICK BENCHMARK ==================== -->
+    <section class="tab-panel scroller" id="panel-bench" role="tabpanel" aria-labelledby="tab-bench">
+      <section class="card">
+        <div class="card-head">
+          <span class="section-label">STANDARDIZED HARDWARE BENCHMARK</span>
+          <span class="pill pill-yellow">n=256 · ZERO-LAG AUDIT</span>
+        </div>
+        <p class="bench-desc">
+          Measures deterministic greedy decode speed, Prompt tok/s, real Peak RAM Working Set, Windows UI frame jitter (5 ms timer, &gt;16.6 ms drops), and Direct I/O cache hit rate.
+        </p>
+        <div class="bench-actions">
+          <button class="btn-launch" id="btn-run-bench">&#9654; RUN BENCHMARK</button>
+          <button class="btn-stop hidden" id="btn-cancel-bench">CANCEL</button>
+        </div>
+        <div class="bench-log mono" id="bench-log">Idle — press RUN BENCHMARK to test the currently selected model &amp; RAM slider setting.</div>
+      </section>
+
+      <section class="card hidden" id="bench-results-card">
+        <div class="card-head">
+          <span class="section-label">BENCHMARK TELEMETRY</span>
+          <div class="head-actions">
+            <button class="btn-micro" id="btn-copy-md">COPY MD</button>
+            <button class="btn-micro" id="btn-save-json">SAVE JSON</button>
+          </div>
+        </div>
+        <div class="bench-grid mono">
+          <div class="b-stat">
+            <span class="t-key">DECODE SPEED</span>
+            <span class="b-big accent-cyan" id="b-gen">-- tok/s</span>
+          </div>
+          <div class="b-stat">
+            <span class="t-key">PROMPT SPEED</span>
+            <span class="b-big" id="b-prompt">-- tok/s</span>
+          </div>
+          <div class="b-stat">
+            <span class="t-key">PEAK RAM WS</span>
+            <span class="b-big accent-green" id="b-ws">-- GiB</span>
+          </div>
+          <div class="b-stat">
+            <span class="t-key">UI JITTER MAX / DROPS</span>
+            <span class="b-big" id="b-ui">-- ms (0)</span>
+          </div>
+        </div>
+        <pre class="bench-raw mono" id="b-moe-raw"></pre>
+      </section>
+    </section>
+  </div>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>
