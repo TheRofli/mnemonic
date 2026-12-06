@@ -15,7 +15,7 @@ if (Test-Path $OutDir) {
 }
 New-Item -ItemType Directory -Force -Path $EngineDir | Out-Null
 
-Write-Host "=== 2. Publishing self-contained .NET 9 Mnemonic.exe (win-x64) ==="
+Write-Host "=== 2. Publishing self-contained .NET 9 mnemonic.exe (win-x64) ==="
 dotnet publish $AppCsproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=false -p:DebugType=none -p:DebugSymbols=false -o $OutDir
 if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed with exit code $LASTEXITCODE" }
 
@@ -68,8 +68,8 @@ mnemonic v5.4.1 — Portable Pure-CPU + NVMe Direct I/O MoE Launcher (Windows x6
 ================================================================================
 
 1. Extract this folder onto your NVMe SSD (recommended: D:\mnemonic\ — avoid full C: drives).
-2. Double-click Mnemonic.exe (starts cleanly in the system tray at ~15-25 MB RAM).
-3. Double-click the 4-stripe ARC tray icon (or right-click it) to open the Control Panel:
+2. Double-click mnemonic.exe (starts cleanly in the system tray at low idle RAM, 0 background WebView2 processes).
+3. Double-click the mnemonic tape-cartridge tray icon (or right-click it) to open the Control Panel:
    - Your CPU, RAM, and DDR4/DDR5 clock speed are detected automatically.
    - Pick one of the 3 optimized models (MiniCPM5-15B is recommended for 16 GB PCs -> 20+ tok/s!).
    - Adjust the RAM slider, keep Zero-Lag 50% CPU ON, and click LAUNCH ENGINE.

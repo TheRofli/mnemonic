@@ -1,74 +1,106 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 320" width="1200" height="320" role="img" aria-label="mnemonic — Pure-CPU MoE on NVMe SSD">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 300" width="1200" height="300" role="img" aria-label="mnemonic — Pure-CPU MoE Inference from NVMe SSD">
   <defs>
     <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#111015" />
-      <stop offset="55%" stop-color="#15141C" />
-      <stop offset="100%" stop-color="#0E0D12" />
+      <stop offset="0%" stop-color="#101014" />
+      <stop offset="60%" stop-color="#15141B" />
+      <stop offset="100%" stop-color="#0D0D11" />
     </linearGradient>
-    <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
-      <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#23212D" stroke-width="0.8" />
+    <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse">
+      <path d="M 32 0 L 0 0 0 32" fill="none" stroke="#22202B" stroke-width="0.75" />
     </pattern>
-    <clipPath id="cardClip">
-      <rect x="0" y="0" width="1200" height="320" rx="14" />
+    <clipPath id="clip">
+      <rect x="0" y="0" width="1200" height="300" rx="14" />
     </clipPath>
   </defs>
 
-  <g clip-path="url(#cardClip)">
-    <!-- Obsidian industrial surface + subtle Swiss grid -->
-    <rect x="0" y="0" width="1200" height="320" fill="url(#bg)" />
-    <rect x="0" y="0" width="1200" height="320" fill="url(#grid)" opacity="0.55" />
+  <g clip-path="url(#clip)">
+    <rect x="0" y="0" width="1200" height="300" fill="url(#bg)" />
+    <rect x="0" y="0" width="1200" height="300" fill="url(#grid)" opacity="0.55" />
 
-    <!-- Top telemetry micro-bar -->
+    <!-- Top retro instrument header strip -->
     <rect x="0" y="0" width="1200" height="34" fill="#18171F" />
-    <line x1="0" y1="34" x2="1200" y2="34" stroke="#2B2936" stroke-width="1" />
-    <circle cx="24" cy="17" r="4" fill="#18D860" />
-    <text x="38" y="21" fill="#9D988C" font-family="'Cascadia Mono', Consolas, ui-monospace, monospace" font-size="11" letter-spacing="2">SYSTEM // GGML-MOE-SSD v5.4.1</text>
-    <text x="1176" y="21" text-anchor="end" fill="#6E6A7C" font-family="'Cascadia Mono', Consolas, ui-monospace, monospace" font-size="11" letter-spacing="1.6">WINDOWS 10/11 x64 · DIRECT I/O IOCP · 80/80 SHA-256</text>
+    <line x1="0" y1="34" x2="1200" y2="34" stroke="#2C2A38" stroke-width="1" />
+    <rect x="20" y="13" width="8" height="8" rx="1.5" fill="#2EE6C5" />
+    <text x="36" y="21" fill="#A29D92" font-family="'Cascadia Mono', Consolas, ui-monospace, monospace" font-size="11" letter-spacing="2">UNIT 01 // GGML-MOE-SSD v5.4.1</text>
+    <text x="1178" y="21" text-anchor="end" fill="#706C7E" font-family="'Cascadia Mono', Consolas, ui-monospace, monospace" font-size="11" letter-spacing="1.5">WIN32 DIRECT I/O IOCP · 80/80 SHA-256 BIT-EXACT</text>
 
-    <!-- Iconic 4-Color Sweeping ARC Raiders Stripes -->
-    <g transform="translate(52, 62)">
-      <!-- Cyan -->
-      <path d="M 0,0 L 24,0 Q 62,102 74,218 L 50,218 Q 38,104 0,0 Z" fill="#2FE6FF" />
-      <!-- Emerald -->
-      <path d="M 34,0 L 58,0 Q 100,102 128,218 L 104,218 Q 76,104 34,0 Z" fill="#18D860" />
-      <!-- Signal Yellow -->
-      <path d="M 68,0 L 92,0 Q 138,102 182,218 L 158,218 Q 114,104 68,0 Z" fill="#FFD600" />
-      <!-- Crimson Red -->
-      <path d="M 102,0 L 126,0 Q 176,102 236,218 L 212,218 Q 152,104 102,0 Z" fill="#FF2A2A" />
+    <!-- Original Retro Tape-Deck / Memory-Cartridge Emblem (1980s Cassette-Futurism) -->
+    <g transform="translate(40, 62)">
+      <!-- Chamfered cartridge chassis -->
+      <polygon points="14,0 184,0 198,14 198,176 184,190 14,190 0,176 0,14" fill="#18171E" stroke="#363445" stroke-width="1.5" />
+      <!-- Inner window recess -->
+      <rect x="16" y="20" width="166" height="88" rx="4" fill="#100F14" stroke="#2B2936" stroke-width="1.2" />
+      <!-- Tape bridge between reels -->
+      <rect x="52" y="56" width="94" height="16" fill="#1C1B24" />
+      <line x1="52" y1="60" x2="146" y2="60" stroke="#2EE6C5" stroke-width="2" />
+      <line x1="52" y1="64" x2="146" y2="64" stroke="#FFB800" stroke-width="2" />
+      <line x1="52" y1="68" x2="146" y2="68" stroke="#FF5722" stroke-width="2" />
+
+      <!-- Left reel (NVMe SSD) -->
+      <circle cx="56" cy="64" r="26" fill="#16151D" stroke="#EAE5D9" stroke-width="2" />
+      <circle cx="56" cy="64" r="10" fill="#100F14" stroke="#2EE6C5" stroke-width="2" />
+      <line x1="56" y1="42" x2="56" y2="51" stroke="#EAE5D9" stroke-width="2" />
+      <line x1="56" y1="77" x2="56" y2="86" stroke="#EAE5D9" stroke-width="2" />
+      <line x1="34" y1="64" x2="43" y2="64" stroke="#EAE5D9" stroke-width="2" />
+      <line x1="69" y1="64" x2="78" y2="64" stroke="#EAE5D9" stroke-width="2" />
+
+      <!-- Right reel (Hot RAM) -->
+      <circle cx="142" cy="64" r="26" fill="#16151D" stroke="#EAE5D9" stroke-width="2" />
+      <circle cx="142" cy="64" r="10" fill="#100F14" stroke="#FFB800" stroke-width="2" />
+      <line x1="142" y1="42" x2="142" y2="51" stroke="#EAE5D9" stroke-width="2" />
+      <line x1="142" y1="77" x2="142" y2="86" stroke="#EAE5D9" stroke-width="2" />
+      <line x1="120" y1="64" x2="129" y2="64" stroke="#EAE5D9" stroke-width="2" />
+      <line x1="155" y1="64" x2="164" y2="64" stroke="#EAE5D9" stroke-width="2" />
+
+      <!-- Cartridge label plate with stepped horizontal retro tracks -->
+      <rect x="16" y="120" width="166" height="52" rx="3" fill="#131218" stroke="#2B2936" stroke-width="1" />
+      <text x="26" y="138" fill="#EAE5D9" font-family="'Cascadia Mono', Consolas, ui-monospace, monospace" font-size="10" font-weight="700" letter-spacing="1.4">MOE-90 // NVMe&lt;&gt;RAM</text>
+      <!-- Stepped retro signal bars -->
+      <rect x="26" y="148" width="146" height="4" fill="#2EE6C5" />
+      <rect x="26" y="155" width="114" height="4" fill="#FFB800" />
+      <rect x="26" y="162" width="80" height="4" fill="#FF5722" />
+      <!-- Precision corner screws -->
+      <circle cx="10" cy="10" r="2" fill="#464357" />
+      <circle cx="188" cy="10" r="2" fill="#464357" />
+      <circle cx="10" cy="180" r="2" fill="#464357" />
+      <circle cx="188" cy="180" r="2" fill="#464357" />
     </g>
 
-    <!-- Bold Warm Cream Wordmark -->
-    <g transform="translate(278, 152)">
-      <text x="0" y="0" fill="#EAE5D9" font-family="'Bahnschrift', 'Segoe UI', 'Arial Black', system-ui, sans-serif" font-size="86" font-weight="900" letter-spacing="6">MNEMONIC</text>
-      <text x="4" y="42" fill="#EAE5D9" opacity="0.92" font-family="'Segoe UI', system-ui, sans-serif" font-size="22" font-weight="600" letter-spacing="0.4">Run 15B–80B+ MoE LLMs straight from NVMe SSD on Pure CPU</text>
-      <text x="4" y="74" fill="#9D988C" font-family="'Cascadia Mono', Consolas, ui-monospace, monospace" font-size="14" letter-spacing="0.8">4–8 GB RAM · 0% GPU · 0 WINDOWS UI DROPS · 100% BIT-EXACT OUTPUT</text>
+    <!-- Center-left Lowercase Wordmark & Crisp Copy (strictly ends before x=865 -> >65px gap to cards!) -->
+    <g transform="translate(274, 140)">
+      <text x="0" y="0" fill="#EAE5D9" font-family="'Bahnschrift', 'Segoe UI', system-ui, -apple-system, sans-serif" font-size="84" font-weight="800" letter-spacing="3">mnemonic</text>
+      <!-- Clean stepped retro accent underline -->
+      <rect x="2" y="16" width="136" height="4" fill="#2EE6C5" />
+      <rect x="142" y="16" width="96" height="4" fill="#FFB800" />
+      <rect x="242" y="16" width="58" height="4" fill="#FF5722" />
+
+      <text x="2" y="54" fill="#EAE5D9" opacity="0.93" font-family="'Segoe UI', system-ui, sans-serif" font-size="19" font-weight="600">Run 15B–80B+ MoE LLMs straight from NVMe SSD</text>
+      <text x="2" y="84" fill="#9D988C" font-family="'Cascadia Mono', Consolas, ui-monospace, monospace" font-size="13" letter-spacing="0.6">PURE CPU · 4–8 GB RAM · NO GPU NEEDED · 0 UI DROPS</text>
     </g>
 
-    <!-- Right-side compact telemetry readout pills -->
-    <g transform="translate(918, 86)" font-family="'Cascadia Mono', Consolas, ui-monospace, monospace">
-      <rect x="0" y="0" width="240" height="44" rx="4" fill="#18171E" stroke="#2E2C3A" stroke-width="1" />
-      <rect x="0" y="0" width="4" height="44" fill="#2FE6FF" />
-      <text x="16" y="17" fill="#7D788A" font-size="10" letter-spacing="1.2">PURE-CPU SSD SPEED</text>
-      <text x="16" y="35" fill="#2FE6FF" font-size="16" font-weight="700">20.1+ tok/s (DDR4)</text>
+    <!-- Right-side Telemetry Readout Cards (x=930..1170) -->
+    <g transform="translate(930, 68)" font-family="'Cascadia Mono', Consolas, ui-monospace, monospace">
+      <rect x="0" y="0" width="236" height="48" rx="4" fill="#18171E" stroke="#2F2D3C" stroke-width="1" />
+      <rect x="0" y="0" width="4" height="48" fill="#2EE6C5" />
+      <text x="16" y="18" fill="#827E91" font-size="9.5" letter-spacing="1.2">PURE-CPU SPEED (DDR4)</text>
+      <text x="16" y="38" fill="#2EE6C5" font-size="16" font-weight="700">20.1 – 25.7 tok/s</text>
 
-      <rect x="0" y="56" width="240" height="44" rx="4" fill="#18171E" stroke="#2E2C3A" stroke-width="1" />
-      <rect x="0" y="56" width="4" height="44" fill="#18D860" />
-      <text x="16" y="73" fill="#7D788A" font-size="10" letter-spacing="1.2">TOTAL RAM WORKING SET</text>
-      <text x="16" y="91" fill="#18D860" font-size="16" font-weight="700">4.0 – 7.9 GiB FIXED</text>
+      <rect x="0" y="62" width="236" height="48" rx="4" fill="#18171E" stroke="#2F2D3C" stroke-width="1" />
+      <rect x="0" y="62" width="4" height="48" fill="#FFB800" />
+      <text x="16" y="80" fill="#827E91" font-size="9.5" letter-spacing="1.2">FIXED RAM FOOTPRINT</text>
+      <text x="16" y="100" fill="#FFB800" font-size="16" font-weight="700">4.0 – 8.1 GiB WS</text>
 
-      <rect x="0" y="112" width="240" height="44" rx="4" fill="#18171E" stroke="#2E2C3A" stroke-width="1" />
-      <rect x="0" y="112" width="4" height="44" fill="#FFD600" />
-      <text x="16" y="129" fill="#7D788A" font-size="10" letter-spacing="1.2">WINDOWS UI JITTER</text>
-      <text x="16" y="147" fill="#FFD600" font-size="16" font-weight="700">0 DROPS (&lt; 8 ms)</text>
+      <rect x="0" y="124" width="236" height="48" rx="4" fill="#18171E" stroke="#2F2D3C" stroke-width="1" />
+      <rect x="0" y="124" width="4" height="48" fill="#FF5722" />
+      <text x="16" y="142" fill="#827E91" font-size="9.5" letter-spacing="1.2">WINDOWS UI JITTER</text>
+      <text x="16" y="162" fill="#EAE5D9" font-size="16" font-weight="700">0 DROPS (&lt; 8 ms)</text>
     </g>
 
-    <!-- Bottom 4-color hairline accent bar -->
-    <rect x="0" y="314" width="300" height="6" fill="#2FE6FF" />
-    <rect x="300" y="314" width="300" height="6" fill="#18D860" />
-    <rect x="600" y="314" width="300" height="6" fill="#FFD600" />
-    <rect x="900" y="314" width="300" height="6" fill="#FF2A2A" />
+    <!-- Bottom retro segmented rule -->
+    <rect x="0" y="295" width="480" height="5" fill="#2EE6C5" />
+    <rect x="480" y="295" width="420" height="5" fill="#FFB800" />
+    <rect x="900" y="295" width="300" height="5" fill="#FF5722" />
 
-    <!-- Crisp frame border -->
-    <rect x="0.5" y="0.5" width="1199" height="319" rx="14" fill="none" stroke="#2E2C3A" stroke-width="1" />
+    <rect x="0.5" y="0.5" width="1199" height="299" rx="14" fill="none" stroke="#2E2C3A" stroke-width="1" />
   </g>
 </svg>

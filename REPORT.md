@@ -1,654 +1,128 @@
-# Полный отчёт: Шаг 0, локальный NVMe-бенчмарк и Шаг 0.5 (`OLMoE-1B-7B`, `Samsung 970 EVO Plus`, `Ryzen 7 5800XT`)
+# `mnemonic` (`mnemo`) — Engineering & Benchmark Report (`v5.4.1`)
 
-Дата: **4 декабря 2026**  
-Модель тестовых трасс и качества: `allenai/OLMoE-1B-7B-0924` (16 слоёв, 64 эксперта/слой, `top-8`, Apache-2.0, `trust_remote_code=False`, ~`3.50 MiB` на эксперта в Q4, ~`1.75 MiB` в Q2).  
-Общий расход Colab на все прогоны (Шаг 0 + Шаг 0.5 + качество): **~3.5 ед. Colab** (баланс `976.49 → 972.99`).
+**Scope:** Pure-CPU (`-ngl 0`) + NVMe Direct I/O MoE inference on Windows 10/11 (`4–8 GiB` total RAM Working Set, `0` UI frame drops `> 16.6 ms`, `80/80` SHA-256 bit-exact across 5 MoE architectures), plus optional small-GPU (`1.8–2.5 GiB` VRAM) hybrid benchmarks.
 
 ---
 
-## 1. Предыстория и эволюция вопроса
+## 1. System Architecture (`ggml-moe-ssd v5.4.1`)
 
-1. **Исходная идея:** сделать аналог **AMD MEXT Predictive Memory** для разреженных MoE-моделей — маленькую обученную нейросеть, которая предсказывает нужных экспертов наперёд и подтягивает их с NVMe SSD в RAM (при бюджете 20–25% экспертов в RAM, 75–80% на SSD), в первую очередь для **CPU-only Windows-ПК с малым объёмом RAM**.
-2. **Шаг 0 (`experiments/step0/`):** проверили обученные предсказатели `P1` (1.81M пар., после L0), `P2` (3.94M пар., до L0), `MTP` (`t+1, t+2`) и `P3_evict` на реальных авторегрессивных трассах `OLMoE-1B-7B` (2 сида `42`/`1337`, строгий SHA256 split: 120 train / 12 dev / 32 test, включая 8 документов полностью невидимого OOD-домена `gbharti/finance-alpaca`).
-   - **Ключевой итог Шага 0:** обученные MLP получили recall `68.7%/67.8%` ID (`62.7%/61.3%` OOD) и **проиграли бесплатному роутеру следующего слоя (`Naive1L`, 0 обучения): `76.5%` ID / `77.4%` OOD**. MTP на `t+1`/`t+2` просел до `51.2%`/`39.7%` ID (`40.8%`/`28.5%` OOD) и ухудшил скорость.
-   - Аудит `eval-engineer` и `Claude Science` (`literature/CLAUDE-SCIENCE-LIT-REVIEW-2026-12-04.md`) подтвердил совпадение с литературой 2024–2026 гг. (FlashMoE, HOBBIT, KEEP, MatMoE, MoE-CORE, arXiv 2611.15842, arXiv 2608.12103) и указал на 3 бага симулятора Шага 0 (заниженный индекс `Naive1L`, сломанная калибровка `pos_weight=7.0`, невалидный флаг `use_staging_buffer=False`) и на 4 рычага, которые действительно уменьшают байты с диска.
-3. **Трек B (локальный ПК) + Шаг 0.5 (Colab + локальный симулятор):** исправили все баги симулятора, измерили реальный `Direct I/O` NVMe и CPU DRAM BW на железе автора, проверили DP-распределение слоёв, глобальный пул, 106 КБ нейровытеснитель FlashMoE (2 сида), батч-амортизацию и реальный ΔPPL `OLMoE-1B-7B` для `KEEP`, `AdapSkip` и `HOBBIT Q4/Q3/Q2`.
+`mnemonic` patches `llama.cpp` (`b12499` + upstream `qwen4` pre-tokenizer `74e7f44650` + upstream `minicpm5_moe` PR `#32644`) with an in-process Win32 Direct I/O engine (`experiments/step08_stage4_cpp/ggml-moe-ssd.{h,cpp}`) requiring **zero GGUF repacking** and **zero model training**:
 
----
-
-## 2. Реальные замеры железа (Трек B — `experiments/step05/local_hw_bench.json`)
-
-### Стенд и методика (по протоколу `ssd-inference-benchmark`)
-- **Диск:** `D:` `Samsung SSD 970 EVO Plus 1TB` (PhysicalDisk 1).
-- **Режим кэша:** `direct` (`Win32 CreateFileW` с `FILE_FLAG_NO_BUFFERING | FILE_FLAG_RANDOM_ACCESS`, буфер выровнен на 4096 байт).
-- **Тестовый файл:** существующий `D:\Research\mneme\models\LFM3-1.7B\model.safetensors` (`3297.5 MiB`), **read-only, 0 байт записи**.
-- **Подтверждение обхода кэша ОС:** счётчик Windows `PhysicalDisk D: Disk Read Bytes` зафиксировал `6.917 GiB` физического чтения с NVMe за прогон.
-- **Протокол:** 3 перемешанных повтора × 96 случайных чтений на каждую пару `(block_size, QD)`.
-- **CPU:** `Ryzen 7 5800XT` (`AMD64 Family 25 Model 33 Stepping 2`), 8 потоков, GPU отключён (`torch 2.6.0`). *Оговорка: это домашний ПК автора (80 ГБ RAM), а не целевой бюджетный ПК `Ryzen 5 5600 + 16 ГБ RAM`.*
-
-### Измеренные скорости NVMe `Samsung 970 EVO Plus (D:)`
-
-| Блок (модель / квант) | QD1: эфф. мс / GB/s / p99 | **QD2: эфф. мс / GB/s / p50 op** | QD4: эфф. мс / GB/s / p50 op | QD8: эфф. мс / GB/s / p50 op |
-|---|---:|---:|---:|---:|
-| `3.50 MiB` (OLMoE Q4) | `1.399 мс` / `2.62` / `1.60` | **`1.097 мс` / `3.35` / `2.17 мс`** | `1.099 мс` / `3.34` / `4.34 мс` | `1.101 мс` / `3.33` / `8.69 мс` |
-| `1.75 MiB` (OLMoE Q2 / Qwen3.6 Q4) | `0.783 мс` / `2.34` / `0.96` | **`0.557 мс` / `3.30` / `1.09 мс`** | `0.551 мс` / `3.33` / `2.17 мс` | `0.554 мс` / `3.31` / `4.33 мс` |
-| `0.90 MiB` (Qwen3.6 Q2) | `0.511 мс` / `1.84` / `0.67` | `0.301 мс` / `3.13` / `0.57 мс` | **`0.286 мс` / `3.29` / `1.11 мс`** | `0.288 мс` / `3.27` / `2.21 мс` |
-
-**Вывод по NVMe:**
-- Очередь `QD2–QD4` даёт **+27.5% на `3.50 MiB`**, **+42.1% на `1.75 MiB`** и **+78.7% на `0.90 MiB`** относительно `QD1`, упираясь в линейный потолок `~3.35 GB/s` (PCIe 3.0 x4).
-- **Оптимум для движка — `QD2` (для 1.75–3.50 MiB):** та же полоса `3.30–3.35 GB/s`, что у QD4/QD8, но время завершения одной операции (`single_op_p50`) в 2–4 раза ниже (`2.17 мс` против `4.34 / 8.69 мс`), т.е. невытесняемый фоновый префетч вдвое слабее задерживает срочный промах.
-
-### Измеренный CPU floor (`Ryzen 7 5800XT`, 8 потоков)
-- Синтетический `torch.mv` DRAM BW: **`25.35 GB/s`** (однопоточный NumPy read: `4.39 GB/s`).
-- Нижняя оценка RAM-BW без деквантизации: `OLMoE-1B-7B` Q4 — `29.75 мс/ток` (`1.86 мс/слой`); `Qwen3.6-35B-A3B` Q4 — `68.64 мс/ток` (`1.72 мс/слой`).
-- Оценка с учётом AVX2-деквантизации (использована в симуляторе): `OLMoE` **`2.25 мс/слой` (`36.0 мс/ток`)**, `Qwen3.6` **`~2.10 мс/слой` (`~84 мс/ток`)**.
+1. **Direct I/O 4-Thread IOCP Pool (`FILE_FLAG_NO_BUFFERING | FILE_FLAG_OVERLAPPED`):** Reads routed expert slices (`GATE -> UP -> DOWN`) directly from stock GGUF files via UTF-16 `CreateFileW`, bypassing the Windows Standby List. On `Samsung 970 EVO Plus`, 3-slice async reads at `QD=6` reach **`3.32 GB/s` (`0.573 ms/expert`)** — identical to contiguous 1-blob `QD=2` (`3.33 GB/s`).
+2. **Fixed Pre-Touched `VirtualAlloc` Per-Layer LFU-Decay Pool:** Eliminates OS page-fault storms (`16×–60×` less Windows Standby than stock `mmap`), warms the hottest prompt experts during prefill, and promotes prefetched experts from `N_STAGING_SLOTS = 12` via `O(1)` zero-copy pointer swaps.
+3. **Training-Free Prefetch & Intra-Layer Overlap:**
+   - **`Naive0.5L`** (pre-attention router probe, `95.9–97.7%` precision on 80B, `RA = 1.006–1.015×`) and **`Naive1L`** (layer `l -> l+1`, including `batch_decode` `1..8` tokens for `DSpark` and auto-profiled `k=8, m=2` for `MiniCPM5`).
+   - Early `GGML_OP_ARGSORT` miss dispatch overlapped with resident `ffn_shexp`, plus automatic `Naive1L` suppression under MTP on 256-expert Hyper-Connections (`qwen4exp`, `+12.5%`).
+4. **Zero-Lag CPU Threading & `k2 = k_train` Normalization:** Dual static LLVM 23.1.7 `clang-cl` builds (`build-mnemo-noomp --prio -1 --poll 50` and `build-mnemo-clang` with `KMP_BLOCKTIME=1`), plus `LLAMA_MOE_NORM_K2` (`arXiv 2609.04575`) cutting top-K error by `5.3×–7.2×`.
 
 ---
 
-## 3. Результаты исправленного симулятора Шага 0.5 (`OLMoE-1B-7B`)
+## 2. Testbed & Measurement Protocol
 
-Исправления в `experiments/step05/step05_sim.py` (4/4 юнит-теста `test_step05_sim.py` PASS; 108/108 проверок учёта `hit + miss + ontime + late == 1.0`, `0 ≤ pf_precision ≤ 1.0` PASS):
-- Исправлен индекс `Naive1L` (выпуск в `(t, l-2)`, для `l=1` в `(t, -1)`).
-- Очередь префетча переведена с FIFO на priority min-heap `(target_step, -priority)`.
-- Точные бюджеты слотов `208` (20.3%) и `256` (25.0%) вместо округления `//16`.
-- Калибровка NVMe по реальной прямой `local_hw_bench.json`: `QD1` (`2.8409 MiB/ms + 0.167 ms seek`), `QD4` (`3.1934 MiB/ms + 0.003 ms seek`), CPU `2.25 ms/layer` (`36.0 ms/tok`).
+- **Hardware:** `AMD Ryzen 7 5800XT` (8C/16T Zen 3, Dual-Channel **DDR4-3200**, `~27–30 GB/s` effective single-process bandwidth) + `Samsung SSD 970 EVO Plus 1TB PCIe 3.0` (`D:`, `3.32 GB/s` Direct I/O, `0%` thermal throttle over 60 s / `188.5 GiB` read) + Windows 11. GPU disabled (`-ngl 0`, `CUDA_VISIBLE_DEVICES=""`) except Section 3.5.
+- **16 GB PC Emulation:** Thread-capped `-t 4` / `-t 5` (simulating a 6-core `Ryzen 5 5600` leaving 1–2 cores free for OS/browser) + `ZeroCommitRAMLimiter` (read-only `MapViewOfFile` + `QUOTA_LIMITS_HARDWS_MIN_ENABLE`, zero commit overhead, zero SSD writes). *Caveat: absolute numbers on a physical `Ryzen 5 5600 + 16 GB` PC may differ by ~5–10% due to boost clocks and memory timings.*
+- **Verification Gates:**
+  - **Bit-Exactness:** **80/80 greedy SHA-256 matches** against stock Full-RAM across all 5 MoE models (`Qwen3.6-35B`, `Qwen3-Next-80B`, `LFM2.5-24B`, `Qwen4-35B`, `MiniCPM5-15B`).
+  - **Windows UI Smoothness:** `5 ms` `timeBeginPeriod(1)` scheduler jitter monitor (`p99 < 16 ms`, **`0` frame drops `> 16.6 ms`**).
+  - **Quality Audits:** Uncontaminated mixed RU/EN/C++ corpus (`4,096` tokens) evaluated via `llama-perplexity --kl-divergence`.
+- **Critical Windows NTFS Findings:**
+  1. Never open `CreateFileMapping` (`mmap` / `lazy-mmap`) on the same GGUF file opened with `FILE_FLAG_NO_BUFFERING` — a live `DataSectionObject` serializes `QD=6` down to `QD=1` (`-2.4×`). Split-GGUF loaders (`Qwen4`) must skip `llama_mmap` on splits without lazy tensors.
+  2. Under high memory pressure (`mem_load ≥ 93%`), single `ReadFile()` calls incur `~0.28 ms` kernel latency; dispatching from `4` IOCP workers outside `cache_mu`/`io_mu` recovers `+20%` throughput.
 
-### 3.1. Главная таблица (32 test-документа, 64 warm-up токена вне зачёта, 8 OOD Finance)
+---
 
-| Конфигурация | 20% RAM (208): stall / OOD / p95 / tok/s | 25% RAM (256): stall / OOD / p95 / tok/s | SSD MiB/ток (20% / 25%) | Примечание |
+## 3. Live Hardware Benchmarks
+
+### 3.1. `MiniCPM5-15B-A2.5B` (`8.49 -> 7.97 GiB` E5 `C2`) vs. Dense `Ternary-Bonsai-2.5-27B`
+
+`MiniCPM5-15B-A2.5B` (`90.1%` routed across 27 layers × 160 experts, `top-16 + 1 sh`, `0.84 GiB` dense, `1,502 MiB/tok` active) breaks **`20+ tok/s` straight from NVMe SSD** on 4 Zen 3 cores (`-t 4`, 50% CPU free, `-nr --prio -1 --poll 50`, `0` UI drops in every row):
+
+| Configuration (`n=256`, `-t 4`, `build-mnemo-noomp`) | Prose / Code / RU `tok/s` | Peak RAM WS | UI `max` (`>16.6 ms`) | Quality (`4,096`-tok KLD) |
 |---|---:|---:|---:|---|
-| `lfu_uniform_QD1` | `79.44` / `88.54` / `119.89 мс` (`8.84`) | `69.10` / `78.51` / `109.02 мс` (`9.76`) | `198.8` / `172.9` | База QD1 |
-| `lru_uniform_QD4` | `67.21` / `73.17` / `103.78 мс` (`9.85`) | `58.84` / `65.60` / `96.09 мс` (`10.76`) | `214.0` / `187.4` | Хуже LFU |
-| `lru_global_QD4` | `73.42` / `80.27` / `112.47 мс` (`9.34`) | `63.36` / `70.31` / `103.31 мс` (`10.28`) | `233.8` / `201.8` | Global хуже! |
-| `lfu_global_QD4` | `70.88` / `80.93` / `102.58 мс` (`9.59`) | `62.06` / `71.78` / `95.41 мс` (`10.48`) | `225.7` / `197.7` | Global хуже! |
-| `lfu_uniform_QD4` | `62.41` / `69.55` / `94.18 мс` (`10.34`) | `54.28` / `61.67` / `85.64 мс` (`11.30`) | `198.8` / `172.9` | -21.4% от QD4 |
-| `lfu_dp_nonuniform_QD4` | `62.22` / `69.23` / `93.99 мс` (`10.36`) | `54.17` / `61.55` / `85.52 мс` (`11.32`) | `198.2` / `172.5` | DP = -0.2% |
-| `flashmoe_evict_106KB` (s=42 / 1337) | `62.10` / `61.96 мс` (OOD `69.52`/`69.34`) | `53.92` / `53.82 мс` (OOD `61.55`/`61.45`) | `197.6` / `171.6` | MLP ≈ LFU |
-| **`fixed_naive1l_uni_QD4` (lossless)** | **`45.43` / `49.75` / `69.14 мс` (`12.39`)** | **`38.85` / `43.44` / `62.01 мс` (`13.51`)** | `245.0` / `220.5` | **-42.8% к QD1, 0 обуч.** |
-| `fixed_naive1l_dp_QD4` | `45.43*` / `49.75` (`12.39`) | `38.78` / `43.28` / `62.08 мс` (`13.52`) | `245.0` / `220.0` | *см. оговорку 2 |
-| `fixed_naive2l_uni_QD4` | `48.96` / `53.25` / `72.91 мс` (`11.88`) | `42.08` / `46.79` / `65.50 мс` (`12.95`) | `259.3` / `234.5` | Хуже `Naive1L` |
-| `flashmoe + naive1l_dp` (s=42 / 1337) | `45.34` / `45.27 мс` (OOD `49.79`/`49.72`) | `38.80` / `38.67 мс` (OOD `43.48`/`43.29`) | `244.5` / `219.4` | MLP = ~0 мс |
-| `stack_n1l_dp_q3_75_QD4` (2.625 MiB) | `41.29` / `45.47` / `58.76 мс` (`13.03`) | `36.05` / `40.10` / `53.98 мс` (`13.98`) | `232.0` / `211.0` | Опция Q3 |
-| `stack_n1l_dp_q2_50_QD4` (1.75 MiB) | `34.73` / `38.41` / `51.17 мс` (`14.23`) | `30.29` / `33.89` / `46.64 мс` (`15.19`) | `210.8` / `192.6` | См. оговорку 1 |
-| `stack_n1l_dp_q2_75_QD4` (1.75 MiB) | `33.10` / `36.27` / `46.18 мс` (`14.55`) | `29.07` / `32.17` / `42.83 мс` (`15.45`) | `205.8` / `188.7` | См. оговорку 1 |
-| *`oracle_belady_uni_QD4`* | *`48.76` / `54.29 мс` (`11.97`)* | *`38.67` / `43.93 мс` (`13.59`)* | *`155.3` / `123.2`* | *Потолок вытесн.* |
-| *`oracle_belady_global_QD4`* | *`39.64` / `44.85 мс` (`13.41`)* | *`32.42` / `36.99 мс` (`14.80`)* | *`126.2` / `103.2`* | *Потолок global* |
-| *`oracle_pf1_uni_QD4`* | *`33.66` / `39.55 мс` (`14.62`)* | *`26.32` / `32.03 мс` (`16.36`)* | *`208.6` / `181.0`* | *Идеал 1-tok PF* |
-| *`oracle_belady_pf3_dp_QD4`* | *`18.40` / `22.66 мс` (`18.69`)* | *`8.08` / `11.30 мс` (`23.00`)* | *`169.1` / `132.4`* | *Абс. потолок* |
+| `Q4_K_M` orig Full-RAM (`top-16`) | `20.10` (`-t 5`: `20.5/20.6/19.6`) | `8.63 GiB` | `6.0 ms` (`0`) | Reference (`PPL 8.0838`) |
+| **`E5 C2` (`13 ffn_down_exps -> Q4_K`) Full-RAM** | **`22.20`** / `top-12`: **`25.70`** | `8.10 GiB` | `6.0–6.9 ms` (`0`) | `ΔPPL +0.40%` (`KLD 0.026`, `Top-1 90.3%`) |
+| **`E5 C2` `mnemo 4600 MiB` (`top-16` lossless)** | **`17.30 / 16.80 / 16.90`** | **`5.44 GiB`** | `6.0–6.3 ms` (`0`) | `ΔPPL +0.40%` (`hit+pf 94.7%`) |
+| **`E5 C2` `mnemo 4600 MiB` (`top-12 k2=16`)** ⭐ | **`20.10 / 20.10 / 19.90`** | **`5.44 GiB`** | **`6.0–6.2 ms` (`0`)** | **`ΔPPL +1.28%` (`KLD 0.078`, `Top-1 87.1%`)** |
+| **`E5 C2` `mnemo 3100 MiB` (`top-16` / `top-12`)** | **`14.30` / `16.70`** (Code `13.6/16.5`) | **`4.00 GiB`** | `6.0–6.2 ms` (`0`) | Ultra-low `4.0 GiB` total RAM + KV |
+| `E5 C3` (`_exps -> Q3_K`, `6.29 GiB`) `3100 / 4600 MiB` | `18.4–21.4` / `20.9–21.4` | `3.98 / 5.46 GiB` | `6.0–8.6 ms` (`0`) | `ΔPPL +4.25%` (`KLD 0.085`, opt-in speed max) |
+| **Busy 16 GB Limiter (`4.53 GiB`, `mem_load=94%`):** | | | | |
+| Stock `llama.cpp -lm mmap -nr` | `12.90` (`wall 26.5 s`) | `7.15 GiB` *(+2.6G spill)* | **`210.6 ms` (`2` freezes!)** | Evicts browser/IDE into swap |
+| **`mnemo C2` `3100 MiB` (`top-16` / `top-12`)** | `13.70` / **`16.10`** (`wall 20.5 s`) | **`3.98–4.01 GiB`** | **`6.2–6.5 ms` (`0`!)** | `3.17 GiB` less RAM, `28×` lower UI spike |
+| **Dense Comparison (`100%` RAM, `-t 4` / `-t 5`):** | | | | |
+| `Ternary-Bonsai-2.5-27B-Q2_0-mtp` (`1.76 bpw`) | `3.30` / **`3.90`** *(MTP)* | `7.84–8.31 GiB` | `6.5–10.7 ms` (`0`) | `7.17 GiB/tok` DDR4 wall (`3.5×–5.5×` slower) |
 
-### 3.2. Вспомогательные метрики трасс `OLMoE-1B-7B`
-- **Raw Top-8 Recall без обучения:** `Naive1L = 76.5% ID / 77.4% OOD`; `Naive2L = 71.5% ID / 73.0% OOD`.
-- **Precision префетча (`fixed_naive1l_uni_QD4`):** `74.3%` на 20% RAM (`79.4%` на OOD), `70.5%` на 25% RAM.
-- **Свип по размеру RAM (miss rate `LFU` / `LRU` / `Belady`):**
-  - `12.5%` (128 слотов): `0.591 / 0.591 / 0.591`
-  - `25.0%` (256 слотов): `0.386 / 0.418 / 0.275`
-  - `34.4%` (352 слота): `0.292 / 0.320 / 0.181`
-  - `50.0%` (512 слотов): `0.170 / 0.195 / 0.090`
-  - `59.4%` (608 слотов): `0.115 / 0.135 / 0.056`
-- **Батч-амортизация (уникальные эксперты на активный слот за `k` подряд идущих токенов):** `k=1: 1.000`, `k=2: 0.796 (-20.4%)`, `k=4: 0.618 (-38.2%)`, `k=8: 0.454 (-54.6%)`.
+*Note on `k2 = 16` normalization:* Cutting `MiniCPM5` from `top-16` to `top-12` naively (`k2=0`) raises PPL by `+6.04%`; enabling `LLAMA_MOE_NORM_K2=16` drops error **`5.3×`** to **`+1.14%`** (`KLD 0.071`).
 
----
+### 3.2. `LFM2.5-24B-A2B` (`13.53 GiB`) + `DSpark-Q4_K_M` (`190 MiB`) — 100% Lossless
 
-## 4. Реальные замеры качества `OLMoE-1B-7B` (Colab T4, 14 held-out документов)
+Quantizing official `DSpark-F16` (`633 MiB`) to `DSpark-Q4_K_M` (`190 MiB`) and enabling **`batch_decode Naive1L`** (`1..8` tokens, `v5.4`, `KMP_BLOCKTIME=1 -t 5`, `0` UI drops) preserves **100% SHA-256 exactness** (`fc886336593667b6`):
 
-Файлы: `experiments/step05/step05_hobbit_quality.json` и `experiments/step05/step05_quality_keep_adapskip_summary.json`.  
-База `FP16`: **`PPL_all = 5.130`**, `PPL_ID = 4.120`, `PPL_OOD (Finance) = 19.129`.  
-Квантизация HOBBIT: асимметричный uniform fake-quant (`group_size=64` и `32`, консервативная верхняя граница потерь относительно GGUF `Q3_K`/`IQ2` с imatrix), рейтинг горячести экспертов собран строго по префиксу (токены `0..127`), оценка PPL — строго по продолжению (`128..255`).
+| Configuration (`-t 5`, `n=256`, `100%` lossless) | Prose / Code `tok/s` | Peak RAM WS | `hit+pf` / `decode_wait` | Notes |
+|---|---:|---:|---:|---|
+| Full-RAM + `DSpark-Q4` (`-t 5` / `-t 7`) | **`20.4 / 21.0`** (`21.6 / 21.9`) | `14.0 GiB` | `100%` / `0 ms` | `20+ tok/s` lossless on 5 Zen 3 cores |
+| **`mnemo v5.4 8000 MiB` + `DSpark-Q4`** | **`14.70 / 12.90`** | `8.95 GiB` | `90.2%` / `18.2 ms` | `-18.3%` SSD wait vs v5.0, `UI max 6.4 ms` |
+| **`mnemo v5.4 6000 MiB` + `DSpark-Q4`** | **`11.90 / 10.20`** | **`6.93 GiB`** | `81.6%` / `32.9 ms` | **`+15.5%`** vs v5.0 (`10.30`), `UI max 6.7 ms` |
+| `mnemo v5.4 4000 MiB` + `DSpark-Q4` | **`8.70`** / — | **`4.91 GiB`** | `63.9%` / `59.2 ms` | `UI max 6.2 ms` (`0` drops) |
+| **Busy 16 GB Limiter (`4.68 GiB`, `-t 5`):** Stock vs **`mnemo auto`** | `3.80` (`TTFT 25.3 s`) vs **`5.40` (`8.0 s`)** | `7.58` vs **`3.72 GiB`** | `0.61` vs **`2.47 GB/s`** | **`1.42×` decode, `3.16×` TTFT, `2.0×` less RAM** |
 
-| Метод | PPL общий | Δ к FP16 | Δ к Q4 | OOD Finance PPL | Δ OOD к Q4 | Вердикт |
-|---|---:|---:|---:|---:|---:|---|
-| `all_100pct_q4` (g64) | `5.218` | `+1.72%` | `0.00%` | `19.608` | `0.00%` | Эталон Q4 |
-| **`hot25_q4_cold75_q3` (g64)** | **`5.370`** | **`+4.69%`** | **`+2.92%`** | **`19.805`** | **`+1.01%`** | **Приемлемая опция** |
-| `AdapSkip top6_of_8` | `5.255` | `+2.43%` | — | `20.185` | `+5.52%` (к FP16) | Умеренная потеря |
-| `AdapSkip top5_of_8` | `5.379` | `+4.86%` | — | `20.447` | `+6.89%` (к FP16) | Заметная потеря |
-| `AdapSkip top4_of_8` | `5.703` | `+11.18%` | — | `21.926` | `+14.62%` (к FP16) | Дорого |
-| `hot50_q4_cold50_q2` (g64) | `5.751` | `+12.09%` | `+10.20%` | `21.672` | `+10.53%` | Дорого |
-| `hot25_q4_cold75_q2_g32` | `5.895` | `+14.91%` | `+12.97%` | `22.064` | `+12.53%` | **NO-GO (RTN Q2)** |
-| `hot25_q4_cold75_q2` (g64) | `6.324` | `+23.28%` | `+21.20%` | `23.227` | `+18.46%` | **NO-GO (RTN Q2)** |
-| `all_100pct_q2` (g64) | `9.605` | `+87.23%` | `+84.07%` | `29.975` | `+52.87%` | Распад |
-| `KEEP keep_50pct` | `8.052` | `+56.95%` | — | `29.786` | `+55.71%` (к FP16) | **NO-GO на OLMoE** |
-| `KEEP keep_37.5pct` | `12.781` | `+149.14%` | — | `45.676` | `+138.78%` (к FP16) | **NO-GO на OLMoE** |
-| `KEEP keep_25pct` | `52.951` | `+932.17%` | — | `236.853` | `+1138.18%` (к FP16) | **NO-GO на OLMoE** |
+### 3.3. `Qwen4-35B-A3B` (`32.77 GiB` = 35B MoE + 20B Engram) in Strict `≤ 8.0 GiB` RAM
 
----
+Audit revealed `80.3%` (`2,442 MiB/tok`) of active bytes were dense `Q8_0` tensors. Four orthogonal optimizations — (1) `omp -t 5 KMP_BLOCKTIME=1` (`+22.1%` & `0` UI drops), (2) `FR-Spec 65k d2t` MTP head (`273 -> 72 MiB`, `8.3 ms/draft`, `72.2%` acceptance, `+13.4%` lossless), (3) surgical `E5` dense `Q4_K` (`V2a` keeping Hyper-Connections `hc_*` at `Q8_0` and `output` at `Q6_K`), and (4) `LLAMA_MOE_NORM_K2=8` (`7.2×` smaller PPL error than naive `top-6`) — compound cleanly inside **`≤ 7.88 GiB` WS**:
 
-## 5. Оговорки независимого аудита (`eval-engineer`)
+| Configuration (`ompBT1 -t 5`, `FR-Spec 65k MTP n=1 p=0`, `0` UI drops) | Prose / Code / RU `tok/s` | Peak WS | `ΔPPL` / `Mean KLD` | Notes |
+|---|---:|---:|---:|---|
+| Full-RAM `orig` (`NO-SPEC` / `FR-Spec 65k`) | `9.40` / `11.00` | `22.95 GiB` | `0.00%` / `0.000` | Baseline (`PPL 5.7788`) |
+| **Full-RAM `E5 V2a` (`-617 MiB` dense `Q4_K`)** ⭐ | `10.60` / **`13.00`** | `22.34 GiB` | **`-0.89%`** / **`0.041`** | **`+18.2%` Full-RAM**, better p99 KLD than `Q4_0` |
+| `orig` `mnemo 3650 MiB` (`top-8`, lossless) | `7.80 / 8.10–8.30 / 7.70` | `7.95 GiB` | `0.00%` / `0.000` | `100%` lossless in `7.95 GiB` |
+| **`E5 V2a` `mnemo 4250 MiB` (`top-8`)** ⭐ | **`9.30 / 9.00 / 9.50`** | **`7.87 GiB`** | **`-0.89%`** / **`0.041`** | **`+19–23%` vs `orig`**, RU faster than Full-RAM |
+| **`E5 V4` `mnemo 4550 MiB` + `top-6 (k2=8)`** ⭐ | **`10.90 / 10.30 / 10.40`** | **`7.88 GiB`** | `+2.12%` / `0.106` | **`~11 tok/s`** 57B flagship in `7.88 GiB` RAM |
+| **Busy 16 GB Limiter (`4.68 GiB`):** Stock vs **`mnemo auto`** | `3.30` vs **`4.20`** (`TTFT 9.9 s`) | `7.69` vs **`4.06 GiB`** | `0.00%` | **`1.27×` decode, `2.80×` TTFT, `6.1×` less Standby** |
 
-1. **Баг в `step05_sim.py` (`if not use_q2: cache_insert`):** контрольная строка `dp_q2_all_nopf_QD4` в `step05_local_sim_results.json` невалидна (`hit=0.0`, кэш пуст), а в `stack_n1l_dp_q2_*` Layer 0 недозаполняется. Все выводы опираются на незатронутые lossless-строки (`lfu_*`, `fixed_naive1l_*`, `flashmoe_evict_*`) и на оценку Q3.
-2. **Обрезка DP при 208 слотах:** вычет `staging_slots=16` выровнял `dp_caps_208_lfu` в `[12]*16`, поэтому на 208 слотах `fixed_naive1l_dp_QD4 == fixed_naive1l_uni_QD4`. Там, где DP работает (256 слотов и `lfu_dp_nonuniform`), его вклад составляет `0.2–0.3%`.
-3. **Усиление чтения (`RA`) у `Naive1L`:** при `k_pf=8` усиление равно `1.233×` (20% RAM) и `1.275×` (25% RAM), что выше порога `1.10×`. Требуется подбор усечённого `k_pf` (например `4–6`) или порога вероятности.
-4. **Оптимизм симулятора по QD4:** симулятор применяет эффективное QD4-время даже к одиночному промаху (в реале QD1 на 27–42% медленнее) и не моделирует невытесняемость in-flight чтений (`single_op_p50 = 4.34 мс` при QD4 против `2.17 мс` при QD2).
-5. **Оценка качества HOBBIT:** мерилась статическая подмена всех 75% холодных экспертов (консервативнее динамического HOBBIT, где топ-весовые промахи читаются в Q4), но только по PPL на 14 документах и без task-бенчмарков (GSM8K/код).
-6. **Аналитическая проекция на `Qwen3.6-35B-A3B` (проверена в Разделах 7–9 ниже!):**
-   - `Qwen3.6-35B-A3B` (40 MoE-слоёв, 256 экспертов + 1 shared, `~1.82 MiB` Q4 в реальном GGUF).
-   - На реальных трассах и живом C++-движке в Разделах 7–9 проекция подтвердилась и превзошла ожидания (`Naive0.5L` точность `92.8%–97.0%`, `RA=1.010–1.025×`, `100%` бит-в-бит совпадение со стоковым `llama.cpp`).
+### 3.4. `Qwen3-Next-80B-A3B` (`45.09 GiB`, `96.7%` Routed) & `Qwen3.6-35B-A3B` (`20.61 GiB`)
 
----
-
-# Часть II. Полный цикл до живого C++ движка поверх `llama.cpp` (`Qwen3.6-35B-A3B`, 5 декабря 2026)
-
-## 6. Шаг 1 — симулятор v2 на `OLMoE-1B-7B` (`experiments/step05/step05_v2_results.json`)
-
-Исправили все баги Шага 0.5 и добавили две критически важные физические модели (`experiments/step05/step05_sim_v2.py`):
-- **Точная кривая `QD1` vs `QD2` + невытесняемость in-flight чтений** (`QD1`: `2.841 MiB/ms + 0.167 ms`, `QD2`: `3.240 MiB/ms + 0.017 ms`).
-- **Внутрислойный конвейер (intra-layer pipelining):** сначала считаются эксперты, уже лежащие в RAM (пока NVMe качает промахи этого же слоя).
-- **Хирургический `Naive1L` префетч** с калибровкой по dev-split под строгий лимит усиления чтения `RA ≤ 1.05×` / `1.10×`.
-
-| Конфигурация (`OLMoE-1B-7B`, 32 test-документа) | 20% RAM (208): stall / OOD | 25% RAM (256): stall / OOD | SSD MiB/ток (20% / 25%) | Precision PF |
+| Model & Mode (`n=256`, `v4.1` Pure CPU / `v4.2` Small-GPU Hybrid, `100%` bit-exact) | Cohesive / Multidomain `tok/s` | TTFT | Peak RAM WS | VRAM / Standby |
 |---|---:|---:|---:|---:|
-| `A1_lfu_QD1_legacy_mono` | `79.45` / `88.55 мс` | `69.10` / `78.51 мс` | `198.8` / `172.9` | — |
-| `A2_lfu_QD2_real_mono` | `64.68` / `71.86 мс` | `56.55` / `63.99 мс` | `198.8` / `172.9` | — |
-| `B1_lfu_QD2_pipelined` (0 PF, конвейер) | **`43.85`** / `50.42 мс` | **`36.37`** / `42.87 мс` | `198.8` / `172.9` (`RA=1.000×`) | — |
-| **`C1_surgical_n1l_ra105`** (конвейер + PF) | **`35.84`** / **`40.92 мс`** | **`29.32`** / **`34.49 мс`** | `206.9` / `180.3` (`RA=1.041×`) | **`90.5%` / `88.7%`** |
-| *`E1_oracle_belady_QD2_pipe`* | *`31.35` / `36.10 мс`* | *`22.80` / `27.05 мс`* | *`155.3` / `123.2`* | *оракул* |
-
-**Итог Шага 1:**
-- Внутрислойный конвейер сам по себе режет простой на **-32% к `QD2 mono`** (`64.68 → 43.85 мс`) при `RA = 1.000×`.
-- Хирургический `Naive1L` дожимает до **`35.84 мс` (-54.9% к `QD1`)** при `RA = 1.041×` (строго ниже порога `1.10×`) и точности `90.5%`.
+| **`Qwen3-Next-80B` Busy 16 GB (`6.48 GiB` lim.):** Stock `mmap` | `3.10 / 3.02` | `25.3–37.3 s` | `8.33–9.29 GiB` | `0` / `7.7–7.9 GiB` |
+| **`Qwen3-Next-80B` Busy 16 GB (`6.48 GiB` lim.):** **`mnemo auto`** ⭐ | **`5.64 / 5.85`** (`1.9×`) | **`8.0–9.9 s`** (`3.8×`) | **`5.77–6.14 GiB`** | `0` / **`0.44–0.49 GiB`** (`16×` less) |
+| `Qwen3-Next-80B` Ultra-Low RAM (`1100 MiB`, `2.3%` cache) | **`4.61 / 4.79`** | `6.3–9.5 s` | **`2.80 GiB`** | `Naive0.5L` **`97.3–97.7%` prec** |
+| `Qwen3.6-35B` (`5.05 GiB` lim.): Stock vs **`mnemo 1400 MiB`** | `5.14/3.89` vs **`5.52/5.27`** | `24.6` vs **`7.2 s`** | `9.08` vs **`3.94 GiB`** | `Naive0.5L` `94.6–96.0%` prec |
+| **Hybrid (`v4.2`, 0 experts in VRAM):** `Qwen3-Next-80B` (`8500 MiB`) | **`9.07–10.01 / 9.64–10.89`** | `6.5–10.3 s` | `9.24 GiB` | **`1.80 GiB` VRAM** |
+| **Hybrid (`v4.2`, 0 experts in VRAM):** `Qwen3.6-35B` (`8500 MiB`) | **`16.47 / 14.22`** | `4.9–6.8 s` | `9.47 GiB` | **`2.50 GiB` VRAM** |
 
 ---
 
-## 7. Этап 3 — живые трассы `Qwen3.6-35B-A3B-FP8` (Colab A100-40GB, `experiments/step06_qwen36/`)
+## 4. Falsified Hypotheses & Negative Results
 
-Модель: `Qwen/Qwen3.6-35B-A3B-FP8` (40 слоёв: 30 `Gated DeltaNet` + 10 `Full Attention`, 256 экспертов/слой, `top-8` + 1 shared expert, `d=2048`, `d_ff_exp=512`). Собраны авторегрессивные трассы на 12 dev + 32 test документах (включая 8 OOD `finance-alpaca`), файлы: `qwen36_summary.json`, `qwen36_sim_results.json`.
+Recording closed branches prevents wasted engineering:
 
-### 7.1. Открытие `Naive0.5L` и фальсификация `KEEP` на 256 экспертах
-- **Raw Top-8 Recall (0 обучения):**
-  - `Naive1L` (до attention предыдущего слоя): `67.1% ID` / `75.8% OOD`.
-  - **`Naive0.5L` (на входе слоя `l` после `attn_norm` — до Gated DeltaNet / Full Attention текущего слоя, т.е. ровно `0.5` слоя упреждения):** **`77.3% ID` / `83.5% OOD`** (`76.7%/82.6%` на linear-attention, `79.2%/86.0%` на full-attention)!
-- **Качество `KEEP` и `AdapSkip` (12 held-out документов, база FP8 `PPL_all = 3.954`, `PPL_OOD = 14.071`):**
-  - `KEEP keep_50%`: `+21.95%` PPL (`+8.64%` OOD); `keep_37.5%`: `+37.95%` PPL; `keep_25%`: **`+65.37%` PPL** → **NO-GO и на 256-экспертной архитектуре с shared-экспертом**!
-  - `AdapSkip top6_of_8`: `+4.17%` PPL; `top5_of_8`: `+6.78%` PPL; `top4_of_8`: `+19.79%` PPL.
-
-### 7.2. Симуляция `Qwen3.6-35B-A3B` (`qwen36_sim_results.json`, калибровка 970 EVO Plus)
-
-| Конфигурация (32 test-документа) | 15% RAM (`2.7 GiB`): stall / OOD | 20% RAM (`3.6 GiB`): stall / OOD | 25% RAM (`4.5 GiB`): stall / OOD | Hit rate (15/20/25%) |
-|---|---:|---:|---:|---:|
-| `A1_lru_QD1_mono` | `87.88` / `71.84 мс` | `70.86` / `54.99 мс` | `57.50` / `42.46 мс` | `65.7% / 72.3% / 77.6%` |
-| `A2_lfu_QD1_mono` | `82.11` / `63.96 мс` | `65.57` / `48.04 мс` | `53.00` / `36.97 мс` | `68.0% / 74.4% / 79.3%` |
-| `B1_lfu_QD2_pipelined` (0 PF) | `27.94` / `19.06 мс` | `19.91` / `12.77 мс` | `14.43` / `8.93 мс` | `68.0% / 74.4% / 79.3%` |
-| **`C1_pipe_n05l_simple_k3_stg2`** | **`19.44`** / `12.90 мс` | **`13.64`** / `8.72 мс` | **`9.76`** / `6.14 мс` | `PF prec 87.0–90.7%` |
-| **`C3_pipe_n05l_best_ra110`** | **`16.43`** / `10.58 мс` | **`11.49`** / `7.35 мс` | **`8.24`** / `5.35 мс` | `PF prec 81.6–85.7%` |
-| *`E1_oracle_belady_QD2_pipe`* | *`12.92` / `9.14 мс`* | *`8.00` / `5.52 мс`* | *`5.22` / `3.54 мс`* | *`80.4% / 85.5% / 88.9%`* |
+1. **Trained Neural Prefetchers (`P1`/`P2` MLP, 2 seeds, `step0`) & FlashMoE 106 KB MLP Evictor (`step05`) — NO-GO:** Trained prefetchers scored `68.7%/67.8%` ID (`62.7%/61.3%` OOD), losing to zero-training `Naive1L` (`76.5%` ID / `77.4%` OOD); the 106 KB MLP evictor saved `~0.0 ms` over `LFU-decay + Naive1L`.
+2. **Global Cache Pool & DP Layer Sizing (`step05`) — NO-GO:** Global pool degraded stall by `+6–8 ms` vs per-layer LFU; DP non-uniform allocation yielded `< 0.3%` (`-0.1…-0.2 ms`).
+3. **Aggressive Expert Dropping (`KEEP`, `step05`/`step06`) & Naive RTN `Q2` (`HOBBIT Q2`) — NO-GO:** `KEEP 50%` exploded PPL by `+21.9%` (`Qwen3.6`) to `+57%…+932%` (`OLMoE`); RTN `Q2` added `+13%…+21%` PPL.
+4. **Online `Q4_K_8x8` Repacking on Cold Misses (`step11`) — OFF by default:** Under LLVM 23.1.7 `clang-cl`, raw `Q4_K` is already `98.4%` of `8x8` speed (`+0.83 ms/tok`), while IOCP-thread repacking added `+24.6 ms/tok` stall (`-nr` also beats `8x8` by `+10.9%` on narrow `512`-row `MiniCPM5` experts).
+5. **External Dense 1B Drafter (`MiniCPM5-1B`) on Ultra-Sparse `top-16` MoE (`step15`) — NO-GO:** Even after optimizing `MiniCPM5-1B` to `12.8 ms/tok`, batch verification exploded unique active experts (`16 -> 27–38`), slowing `MiniCPM5-15B` from `20.3 -> 14.5 tok/s` (Full-RAM) and `15.8 -> 11.3 tok/s` (SSD). Speculation wins on CPU MoE only when dense share is high or the draft head is ultra-cheap (`FR-Spec 65k MTP` `8.3 ms`, `DSpark-Q4` `190 MiB`, ratio `≥ 1 : 12`).
+6. **Blind Tensor Requantization (`step14`/`step15`):** `Q4_K` beats `Q4_0` at identical `4.50 bpw` (`-21.3%` KLD, `1.55×` prefill); `hc_*` Hyper-Connections (`+2.57%` PPL on `Qwen4`) and `output.weight` on `MiniCPM5` (`+3.64%` PPL, `89%` of total error for `65 MiB`) MUST remain high precision (`Q8_0` / `Q6_K`).
 
 ---
 
-## 8. Этап 2 — локальный аудит `Qwen3.6-35B-A3B` GGUF и доказательство стены Windows `mmap` (`experiments/step07_stage2_local/`)
+## 5. Six Architectural Laws for `20+ tok/s` Pure-CPU MoE
 
-Модель: `D:\Research\moe-ssd-cpu\models\Qwen3.6-35B-A3B-UD-Q4_K_M.gguf` (`20.614 GiB`, 733 тензора).  
-Железо: `Ryzen 7 5800XT` (8c/16t), `80 ГБ RAM` (с физическим ограничителем), `PhysicalDisk 1 (D:) Samsung SSD 970 EVO Plus 1TB`, GPU отключён (`CUDA_VISIBLE_DEVICES=""`, `-ngl 0`). *Оговорка: результаты не переносятся 1-в-1 на целевой бюджетный `Ryzen 5 5600 + 16 ГБ RAM`.*
-
-### 8.1. Аудит GGUF, `3slice_QD3/QD6 == 1blob_QD2`, термостабильность и contention (`stage2_part1_results.json`)
-- **Структура GGUF:** маршрутизируемые эксперты = **`18.225 GiB` (`88.45%`)** (`1.8225 MiB`/эксперт: `Q4_K: 80, Q5_K: 37, Q6_K: 3`, выравнено на 4K `0/120`); немаршрутизируемые веса = **`2.38 GiB`** (`deltanet_ssm 1038.8`, `token_embd 515.3`, `output 482.9`, `full_attn 191.6`, `shared_exps 127.8`, `routers 80.0 MiB`).
-- **Потолок Full-RAM (`llama-bench` Clang, `tg128`):** `-t 8 --repack 0 = 11.54 tok/s (86.66 мс/ток)`, `-t 8 --repack 1 = 11.29 tok/s`, `-t 7 = 11.24 tok/s`, `-t 6 = 11.02 tok/s`, `-t 16 = 9.39 tok/s`.
-- **Ключевое открытие Direct I/O (`FILE_FLAG_NO_BUFFERING | FILE_FLAG_OVERLAPPED` прямо по стоковому GGUF):**
-  - `3slice_QD1 = 1.209 мс/эксп (1.58 GB/s)`, `3slice_QD3 = 0.584 мс (3.26 GB/s, p50=0.569 мс)`, **`3slice_QD6 = 0.573 мс (3.32 GB/s)`** — **идентично `1blob_QD2 = 0.573 мс (3.33 GB/s)`**! Перепаковка 20 ГБ GGUF в отдельный sidecar-файл **не требуется**.
-- **60-с непрерывная нагрузка (`188.5 GiB` чтения, 0 записи):** `[3.371..3.375] GB/s` (дрейф `+0.06%`, троттлинг 0%).
-- **100%-blast CPU+NVMe contention:** при `-t 7` CPU просел на `-21.3%` (`8.85 tok/s`), зато полоса NVMe составила `2.27 GB/s` (на `+20%` выше, чем `1.89 GB/s` при `-t 8`).
-
-### 8.2. Живое доказательство стены Windows `mmap` (`stage2_part2_mmap16gb.json`, `stage2_part2b_steadystate256.json`, `stage2_part2c_cliff_proof.json`)
-- Дефолтный `llama.cpp` (`--repack 1`) требует **`12.53 GiB` private commit (`26.35 GiB` peak WS)** → OOM/своп на 16 ГБ ПК. Единственный честный стоковый baseline: `-lm mmap -nr -c 4096` (`1.26 GiB` private commit).
-- Для честного ограничения доступной RAM на 80 ГБ хосте без единого байта commit-нагрузки и без записи на SSD реализован `ZeroCommitRAMLimiter` (read-only `MapViewOfFile` до `78.9 GiB` + `SetProcessWorkingSetSizeEx(QUOTA_LIMITS_HARDWS_MIN_ENABLE)`).
-- Измерена линейная «стена Windows `mmap`» (`1.09–1.90 мс/MiB`, т.е. эффективные `0.55–0.96 GB/s` — в **`3.5×–6.0×` медленнее Direct I/O!**):
-
-| Доступная RAM (лимитер) | Сценарий (`n=256`, Clang `-lm mmap -nr`) | Decode `tok/s` (`мс/ток`) | `TTFT` (load + prompt) | Decode `MiB/ток` с `D:` | Прочитано с `D:` |
-|---|---|---:|---:|---:|---:|
-| Full-RAM (80 GiB) | Cohesive | `11.54 tok/s` (`86.7 мс`) | `~2.5 с` | `0.0 MiB` | `~0 GiB` |
-| `8.37 GiB` (чистый 16 ГБ ПК) | Cohesive | `7.50 tok/s` (`133.3 мс`) | `14.9 с` | `24.5 MiB` | `~27 GiB` |
-| `6.58 GiB` (занятый 16 ГБ ПК) | Cohesive | `6.30 tok/s` (`158.8 мс`) | `15.9 с` | `45.3 MiB` | `~31 GiB` |
-| `5.28 GiB` (~9% кэш ≈ 48 ГБ MoE) | Cohesive / Multidomain | **`4.38` / `3.13 tok/s`** | **`16.1` / `23.0 с`** | `99.9` / `175.1 MiB` | `39.2` / `63.7 GiB` |
-| `4.22 GiB` (~3.5% кэш ≈ 80 ГБ MoE) | Cohesive / Multidomain | **`3.50` / `2.82 tok/s`** | **`15.7` / `21.5 с`** | `144.8` / `245.4 MiB` | `49.9` / `68.3 GiB` |
+1. **Active Bytes Law (`≤ 1.5 GiB/tok` for `20+ tok/s` on DDR4):** Token latency obeys $T_{\text{tok}} \approx T_{\text{compute}}(\text{Active\_Bytes}) + T_{\text{SSD}}(\text{Active\_Routed} \times \text{MissRate})$. On DDR4-3200 (`~27–30 GB/s` effective), only sparse MoEs with `≤ 1.5 GiB/tok` break `20+ tok/s`; on **DDR5-5600/6000 (`~54–75 GB/s`) + PCIe 4.0/5.0 NVMe**, the same `v5.4.1` engine scales ~`1.8×` (`~30–46 tok/s` on `MiniCPM5`, `~17–22 tok/s` on `Qwen4`).
+2. **High Routed Share (`≥ 85–90%`, Dense `≤ 1.0 GiB`):** Maximizes cache slots inside `4–8 GiB` RAM (`MiniCPM5`: `90.1%` routed → `89–95%` hit+pf in `4.0–5.4 GiB`).
+3. **50% Zero-Lag CPU Lock (`-t 4` / `-t 5`):** Saturates dual-channel memory bandwidth while leaving 30–50% of cores free → `0` Windows UI frame drops `> 16.6 ms`.
+4. **Adaptive Low-RA Prefetch + `k2 = k_train` Norm:** `Naive0.5L` on heavy-attention layers, `Naive1L` on fast-conv/sigmoid-bias layers (`RA ≈ 1.01–1.12×`), `pf=0` under MTP on HC models; `LLAMA_MOE_NORM_K2 = k_train` cuts 25% of tail experts for `+0.72%…+1.28%` PPL.
+5. **KLD-Gated Surgical `E5` Requantization:** Compress safe dense/down-proj tensors to `Q4_K` and reinvest the saved RAM directly into `--moe-ssd-mb` expert slots.
+6. **Strict Direct I/O Isolation:** Never mix `mmap` and `FILE_FLAG_NO_BUFFERING` on the same GGUF; pair with companion [`TheRofli/mneme-kv`](https://github.com/TheRofli/mneme-kv) for `32K–128K+` sparse NVMe KV-caches.
 
 ---
 
-## 9. Этап 4 — живой C++ движок `ggml-moe-ssd` v4.1 поверх `llama.cpp b12499` (`experiments/step08_stage4_cpp/`)
-
-Реализован самостоятельный Win32 IOCP Direct I/O движок (`ggml-moe-ssd.h`, `ggml-moe-ssd.cpp`) и минимальный патч (`moe_ssd_llama_b12499.patch`, 10 файлов, +291/-30 строк) поверх `llama.cpp b12499` (`401563f10`), собранный MSVC 2022 Release AVX2/FMA/F16C/BMI2.
-
-### Архитектура v4.1
-1. **Нулевая перепаковка:** читает 3 слайса (`GATE → UP → DOWN`, выровнено под порядок `ggml_swiglu_split`) напрямую из стокового GGUF через `FILE_FLAG_NO_BUFFERING | FILE_FLAG_OVERLAPPED` (обходит Windows Standby List).
-2. **4-поточный Win32 IOCP-пул (`N_IO_WORKERS=4`)** с раздельными очередями `demand_q` / `bg_q` и выносом всех системных вызовов `ReadFile()` за пределы мьютексов `cache_mu`/`io_mu` и вычислительного потока `ith == 0`.
-3. **Фиксированный pre-touched `VirtualAlloc` послойный `LFU-decay` кэш** + бесплатный прогрев топ-`cap` экспертов при prefill + zero-copy `O(1)` своп staging-слотов.
-4. **Бесплатный `Naive0.5L` префетч** через перехват слияния `RMS_NORM+MUL` (`ggml-cpu.c:3140`, `PF_MAX=2`) + ранний запуск точных промахов сразу после `GGML_OP_ARGSORT` с перекрытием вычислением резидентного `ffn_shexp` в `qwen35moe.cpp` и `qwen3next.cpp`.
-5. **Нативные CLI-флаги (`common/arg.cpp`):** `--moe-ssd-mb <MB|auto>`, `--moe-ssd-prefetch <0|1>`, `--moe-ssd-stats`.
-6. **100% Bit-Exactness:** добавлен `src0_cur_override` в `ggml_compute_forward_mul_mat_id_tiled` → **все 30/30 прогонов v3 и v4.1 дали 100.000% побайтовое совпадение SHA-256** со стоковым Full-RAM того же бинаря.
-
-### Главные результаты на `Qwen3.6-35B-A3B` (`n=256`, один и тот же MSVC бинарь, `stage4_live_results.json` & `stage4_v4_verify.json`)
-
-| Конфигурация (один MSVC AVX2 бинарь, `n=256`) | Cohesive `tok/s` (`TTFT`) | Multidomain `tok/s` (`TTFT`) | Peak WS / Priv | `Naive0.5L` prec / `RA` | Bit-exact |
-|---|---:|---:|---:|---:|---:|
-| Stock Full-RAM (`--moe-ssd-mb 0`, `-t 8`) | `10.48–10.72` (`9.9–11.0 с`) | `10.85–10.93` (`4.5–4.7 с`) | `13.9–16.6` / `1.26 GiB` | — | Эталон |
-| `MOE-SSD 4800 MiB` (`25.4%` кэш, `-t 7`, v3 / v4.1) | `8.31` / `7.83` (`5.3–8.2 с`) | `7.60` / `7.41` (`7.1–7.2 с`) | `7.31` / `8.29 GiB` | `92.8–93.5%` / `1.016–1.019×` | **100%** |
-| `MOE-SSD 2800 MiB` (`14.5%` кэш, `-t 7`, v3 / v4.1) | `7.37` / `7.22` (`5.1 с`) | `6.73` / `6.65` (`7.1 с`) | `5.30` / `6.28 GiB` | `93.0–94.1%` / `1.021–1.025×` | **100%** |
-| `MOE-SSD 1400 MiB` (`7.0%` кэш, `-t 7`, v3 / v4.1) | `6.29` / `6.19` (`5.0 с`) | `5.97` / `5.91` (`7.0 с`) | `3.94` / `4.92 GiB` | `94.5–96.0%` / `1.014–1.019×` | **100%** |
-| `MOE-SSD 750 MiB` (`3.9%` кэш, `-t 7`, v3 / v4.1) | `5.56` / `5.55` (`5.0 с`) | `5.42` / `5.44` (`7.0 с`) | **`3.37`** / `4.34 GiB` | **`95.2–96.9%` / `1.010–1.015×`** | **100%** |
-| **Head-to-head в жёстком лимитере `5.05–5.09 GiB` RAM:** | | | | | |
-| Stock `-lm mmap -nr` (`-t 8`, `standby 8.17 GiB`) | `5.14 tok/s` (`16.19 с`) | `3.89 tok/s` (`24.58 с`) | `8.40–9.08` / `1.26 GiB` | — | **100%** |
-| **`MOE-SSD v4.1 --moe-ssd-mb auto` (`750 MiB`)** | **`5.27 tok/s` (`5.81 с`)** | **`4.69 tok/s` (`7.93 с`)** | **`3.37`** / `4.34 GiB` | **`95.3–97.0%` / `1.010–1.015×`** | **100%** |
-| **`MOE-SSD v4.1 --moe-ssd-mb 1400`** | **`5.52 tok/s` (`5.33 с`)** | **`5.27 tok/s` (`7.24 с`)** | **`3.94`** / `4.92 GiB` | **`94.6–96.0%` / `1.014–1.019×`** | **100%** |
-
-### Два важных системных открытия Windows NTFS в ходе разработки v4
-1. **Запрет смешивания `CreateFileMappingA` (`lazy-mmap`) и `FILE_FLAG_NO_BUFFERING` на одном файле GGUF:** включение `lazy-mmap` для `token_embd.weight` (`-500 MiB` RAM) на том же файле GGUF заставило `ntfs.sys` сериализовать асинхронную очередь `QD=6` до `QD=1` (`prefill_SSD wait`: `2.27 → 5.59 с`, `750 MiB`: `5.42 → 3.55 tok/s`).
-2. **Необходимость пула из `N_IO_WORKERS=4` IOCP-потоков под высоким давлением памяти (`mem_load ≥ 93%`):** при нехватке свободной RAM один системный вызов `ReadFile()` задерживается в ядре Windows на `~0.28 мс`, из-за чего 1 IOCP-поток проваливался до `4.39 tok/s`; переход на 4 IOCP-потока с разблокированными вызовами `ReadFile()` сразу поднял скорость внутри лимитера `5.05 GiB` на **+20.0% (`4.39 → 5.27 tok/s`, `1400 MiB → 5.52 tok/s`)**.
-
----
-
-## 10. Фаза C — Живое доказательство на 80B MoE (`Qwen3-Next-80B-A3B-Instruct-Q4_K_M`, `45.09 GiB`, `experiments/step09_qwen3_80b/qwen3_80b_live_results.json`)
-
-Модель: официальная `Qwen/Qwen3-Next-80B-A3B-Instruct-GGUF` (`Qwen3-Next-80B-A3B-Instruct-Q4_K_M.gguf`, `45.086 GiB`, `qwen3next`: 48 слоёв, 512 экспертов/слой, `top-10` + 1 shared expert, `d_ff_exp=512`, `3B` активных параметров).  
-Бинарь: один и тот же MSVC 2022 Release AVX2 (`llama-completion.exe` поверх `llama.cpp b12499 + ggml-moe-ssd v4.1`), GPU отключён (`-ngl 0`), диск `PhysicalDisk 1 (D:) Samsung SSD 970 EVO Plus 1TB`. *Оговорка: хост `Ryzen 7 5800XT + 80 ГБ RAM` (с физическим Zero-Commit `HARDWS_MIN` лимитером), не идентичен напрямую `Ryzen 5 5600 + 16 ГБ RAM`.*
-
-### 10.1. Аудит GGUF — почему 80B-A3B идеально подходит под SSD-кэширование
-- **Маршрутизируемые эксперты:** **`43.594 GiB` (`96.70%` всего файла!)**, средний размер эксперта `1.8164 MiB` (`Q4_K: 120, Q6_K: 24`, выравнено на 4K `0/144`).
-- **Немаршрутизируемые веса (всегда в RAM):** всего **`1.487 GiB`** (`3.30%` файла) — меньше, чем у 35B `Qwen3.6` (`2.38 GiB`)!
-- **100% Bit-Exactness (10/10 прогонов):** все 5 прогонов `MOE-SSD v4.1` (`-t 7`) на `cohesive` совпали по SHA-256 со стоковым Full-RAM (`9599a8a7e23affbe`, `len=1030`), а все 5 прогонов `MOE-SSD v4.1` (`-t 7`) на `multidomain` совпали по SHA-256 со стоковым Full-RAM при том же `-t 7` (`05bdceaeb3f0e960`, `len=918`; сток `-t 8` даёт `f69f6f8b3f916f20` из-за порядка FP32-редукции по потокам). **Суммарно по 35B + 80B: 40/40 прогонов 100% бит-в-бит.**
-
-### 10.2. Живые результаты: Full-RAM, Direct I/O Sweep и Head-to-Head в лимитах 16 ГБ ПК (`n=256`)
-
-| Конфигурация (один MSVC AVX2 бинарь, `n=256`) | Cohesive `tok/s` (`TTFT`) | Multidomain `tok/s` (`TTFT`) | Peak WS / Priv | Standby (`dec`) | `Naive0.5L` prec / `RA` | Bit-exact |
-|---|---:|---:|---:|---:|---:|---:|
-| Stock Full-RAM (`80 ГБ` хост, `--moe-ssd-mb 0`, `-t 8`) | `10.99` (`17.97 с`) | `11.27` (`7.28 с`) | `21.9–28.5` / `1.18 GiB` | `55–59 GiB` | — | Эталон |
-| **Direct I/O sweep (100% физические чтения с NVMe `D:`):** | | | | | | |
-| `MOE-SSD v4.1 4000 MiB` (`8.8%` кэш, `45/512`, `-t 7`) | **`5.70`** (`9.82 с`) | **`6.38`** (`9.69 с`) | **`5.63`** / `6.46 GiB` | `12.9 GiB*` | `96.0–96.7%` / `1.010–1.012×` | **100%** |
-| `MOE-SSD v4.1 2000 MiB` (`4.3%` кэш, `22/512`, `-t 7`) | **`5.26`** (`6.14 с`) | **`5.46`** (`9.40 с`) | **`3.66`** / `4.49 GiB` | `12.9 GiB*` | `96.8–97.3%` / `1.008–1.009×` | **100%** |
-| `MOE-SSD v4.1 1100 MiB` (`2.3%` кэш, `12/512`, `-t 7`) | **`4.61`** (`6.27 с`) | **`4.79`** (`9.52 с`) | **`2.80`** / `3.63 GiB` | `13.0 GiB*` | **`97.3–97.7%` / `1.006–1.007×`** | **100%** |
-| **Head-to-Head в лимитере `8.55 GiB` (чистый 16 ГБ ПК):** | | | | | | |
-| Stock `-lm mmap -nr` (`-t 8`) | `4.48` (`24.61 с`) | `4.05` (`38.12 с`) | `12.37–13.22` / `1.18 GiB` | `7.49–11.12 GiB` | — | **100%** |
-| `MOE-SSD v4.1 --moe-ssd-mb auto` (`-t 7`, см. прим.†) | **`6.65`** (`8.86 с`) | **`7.02`** (`10.34 с`) | `10.19–10.43` / `11.27 GiB` | `1.04–1.05 GiB` | `94.8–95.8%` / `1.012–1.015×` | **100%** |
-| **Head-to-Head в лимитере `6.48 GiB` (занятый 16 ГБ ПК):** | | | | | | |
-| Stock `-lm mmap -nr` (`-t 8`) | `3.10` (`25.31 с`) | `3.02` (`37.25 с`) | `8.33–9.29` / `1.18 GiB` | `7.68–7.87 GiB` | — | **100%** |
-| **`MOE-SSD v4.1 --moe-ssd-mb auto` (`-t 7`, `9.2–10.0%` кэш)** | **`5.64`** (`7.97 с`) | **`5.85`** (`9.86 с`) | **`5.77–6.14`** / `6.97 GiB` | **`0.44–0.49 GiB`** | **`95.9–96.5%` / `1.010–1.012×`** | **100%** |
-
-*\* В прогонах без лимитера `Standby = 12.9 GiB` — остаточный системный кэш хоста до запуска; `FILE_FLAG_NO_BUFFERING` его полностью обходит (подтверждено `PhysD = 75.5–124.8 GiB` физического чтения за прогон).*  
-*† В режиме `8.55 GiB` стоковый прогон шёл первым и вытеснил ~4 GiB фоновых приложений 80 ГБ хоста, поэтому оба участника увидели ~11–13 GiB (`Stock ws=13.22 GiB`, `AUTO ws=10.43 GiB`). Даже при фиксированном `4000 MiB` (`ws=5.63 GiB`, в `2.3×` меньше RAM, чем у стока!) v4.1 держит `5.70 / 6.38 tok/s` против `4.48 / 4.05 tok/s` у стока.*
-
-### 10.3. Главные выводы Фазы C (`80B-A3B`)
-1. **В честном жёстком лимитере `6.48 GiB` RAM (занятый 16 ГБ ПК):** `MOE-SSD v4.1 --moe-ssd-mb auto` даёт **`1.82×–1.94×` быстрее decode** (`5.64 / 5.85` против `3.10 / 3.02 tok/s`), **`3.18×–3.78×` быстрее TTFT** (`7.97–9.86 с` против `25.31–37.25 с`), **`2.28×` быстрее полное время ответа (prompt + 256 токенов)**, потребляет на **`2.56–3.15 GiB` меньше RAM** (`5.77–6.14 GiB` против `8.33–9.29 GiB`) и в **`16×–18×` меньше Windows Standby** (`0.44–0.49 GiB` против `7.68–7.87 GiB`).
-2. **Феноменальная точность бесплатного `Naive0.5L` на 512 экспертах:** **`95.9%–97.7%`** (при `RA = 1.006×–1.015×` — меньше 1.5% лишних байт с SSD!) при **нулевом обучении** и **нулевом ухудшении качества (100% bit-exact)**.
-3. **Ультра-малая память:** 80-миллиардная модель `45.09 GiB` стабильно работает на **`4.61–4.79 tok/s` в `2.80 GiB` RAM** (`97.7%` экспертов на NVMe SSD, `2.3%` в RAM) — быстрее, чем стоковый `llama.cpp` в `9.29–13.22 GiB` RAM (`3.02–4.48 tok/s`).
-
----
-
-## 11. Гибридный режим GPU (`1.8–2.5 GiB` VRAM) + RAM + NVMe SSD (`ggml-moe-ssd v4.2`, `experiments/step10_gpu_hybrid/gpu_hybrid_live_results.json`)
-
-**Постановка задачи:** проверить сценарий «ноутбук/ПК с небольшой видеокартой (`~2–3 GiB` VRAM) + `~10 GiB` RAM + обычный NVMe SSD». В VRAM выгружаются **только плотные (немаршрутизируемые) слои + KV/SSM-кэш + compute-буфер (`0` маршрутизируемых экспертов в VRAM!)**, горячие эксперты лежат в фиксированном `VirtualAlloc` RAM-пуле и считаются на CPU, холодные эксперты подгружаются с NVMe SSD через Win32 IOCP Direct I/O.
-
-### 11.1. Архитектура v4.2 (`build-hybrid`, `GGML_BACKEND_DL=ON` + `ggml-cuda.dll` `b12499`)
-1. `ggml-moe-ssd.cpp` перенесён в `ggml-base` с `GGML_API`-экспортами (единый код собирается и в статический `build-cpu`, и в динамический `build-hybrid` с `ggml-cuda.dll`).
-2. **Защита `op_offload` (`ggml/src/ggml-backend.cpp:1387`):** добавлена проверка `!ggml_moe_ssd_has_tensor(src)`, чтобы планировщик при prefill `n_tokens ≥ 32` не пытался копировать 64-байтовый dummy-буфер `moe_ssd` в VRAM (устраняет краш `0xC0000005` и экономит **`558 MiB` VRAM** compute-буфера на `80B`!).
-3. **Компактные INT8 host-зеркала роутеров + `Naive1L` (`PF_MAX=2`):** при загрузке `ffn_gate_inp` с GPU зеркалируются в хост-RAM с по-экспертной симметричной INT8-квантизацией (`48 MiB` вместо `192 MiB` F32 на `80B`, в `4×` меньше DDR4-трафика во время `mul_mat_id`); префетч слоя `l+1` запускается в фоне при входе в слой `l` (`demand_q` имеет строгий приоритет над `bg_q`).
-4. **100% Bit-Exactness (`5/5` в финальной проверке v4.2, суммарно `45/45` по всему проекту):** ветка ранней перестройки `selected_experts` + `ffn_shexp` в `qwen35moe.cpp` и `qwen3next.cpp` ограничена строго CPU-резидентным `ffn_up_shexp` (`ggml_backend_buffer_is_host`), что восстанавливает нативное CUDA-слияние `top_k_moe` и даёт **100% совпадение SHA-256** со стоковым `Hybrid Full-RAM --no-op-offload` (`-t 7`) на обеих моделях (`80B` и `35B`).
-
-*Методологическая оговорка: замеры проведены на стенде `Ryzen 7 5800XT + RTX 4070 SUPER (выгружены только плотные слои + KV, 0 экспертов в VRAM = 1.80–2.50 GiB VRAM) + 80 ГБ RAM (физический Zero-Commit HARDWS_MIN лимитер) + Samsung 970 EVO Plus 1TB PCIe 3.0 (D:)`. На слабой ноутбучной dGPU/iGPU плотная часть (`~6–8 мс/токен` на 4070S) будет чуть медленнее (`~12–18 мс/токен`), зато на ноутбучном PCIe 4.0 NVMe (`6.5 GB/s`) чтение с SSD будет быстрее в ~1.5–1.8×.*
-
-### 11.2. Живые результаты на `Qwen3-Next-80B-A3B-Instruct-Q4_K_M` (`45.09 GiB`, VRAM = **`1839 MiB = 1.80 GiB`**)
-
-Разбивка VRAM (`common_memory_breakdown_print`): **`1839 MiB`** = `1355 MiB` плотные веса (`DeltaNet` + `full_attn` + `shexp` + `routers` + `embd/head`) + `171 MiB` KV/RS-контекст (`-c 4096`) + `312 MiB` compute-буфер (**`0 MiB` экспертов в VRAM**).
-
-| Конфигурация (`build-hybrid`, `n=256`) | Cohesive `tok/s` (`TTFT`) | Multidomain `tok/s` (`TTFT`) | Peak RAM WS | VRAM (`CUDA0`) | Standby (`dec`) | `Naive1L` prec / `RA` | Bit-exact |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| Hybrid Full-RAM (`-ot exps=CPU`, `-t 7`, `op_offload=ON`) | `18.12` (`23.26 с`) | `18.89` (`11.03 с`) | `22.3–28.5 GiB` | `2397 MiB` | `59.5 GiB` | — | Эталон (CUDA prefill) |
-| Hybrid Full-RAM (`--no-op-offload`, `-t 7`) | `14.07` (`23.11 с`) | `16.95` (`8.08 с`) | `22.3–28.1 GiB` | **`1839 MiB`** | `58.6–61.3 GiB` | — | Эталон (CPU prefill) |
-| **Direct I/O Hybrid sweep (100% физические чтения с NVMe `D:`):** | | | | | | | |
-| **`MOE-SSD v4.2 8500 MiB`** (`18.8%` кэш, `fused top_k_moe`) | **`9.07`** (`6.46 с`) | **`10.89`** (`10.32 с`) | **`9.24 GiB`** | **`1839 MiB`** | `1.5 GiB` | `86.4%` / `1.031×` | **100%** |
-| `MOE-SSD v4.2 8500 MiB PF1` (sweep до фикса `top_k_moe`) | `10.01` (`6.73 с`) | `9.64` (`9.47 с`) | `9.25 GiB` | `1839 MiB` | `6.6 GiB` | `83.7–86.6%` / `1.029–1.035×` | 1-ULP (`top_k_moe`) |
-| `MOE-SSD v4.2 8500 MiB PF0` (без префетча, см. прим.*) | `8.27*` (`11.40 с`) | `9.53` (`9.78 с`) | `9.25 GiB` | `1839 MiB` | `6.5 GiB` | `OFF` / `1.000×` | — |
-| `MOE-SSD v4.2 4000 MiB PF1` (`8.8%` кэш, `45/512`) | **`7.43`** (`6.41 с`) | **`8.02`** (`9.39 с`) | **`4.88 GiB`** | **`1839 MiB`** | `6.7 GiB` | `85.8–88.9%` / `1.023–1.027×` | — |
-| `MOE-SSD v4.2 2000 MiB PF1` (`4.3%` кэш, `22/512`) | **`6.01`** (`6.43 с`) | **`6.12`** (`9.04 с`) | **`2.91 GiB`** | **`1839 MiB`** | `6.8 GiB` | **`87.8–90.1%` / `1.019–1.025×`** | — |
-| **Head-to-Head в RAM-лимитере (старт `avail_phys=9.87 GiB` → после трима фона ~`15.5 GiB`):** | | | | | | | |
-| Stock `GPU+CPU mmap` (`-ot exps=CPU -lm mmap -nr`, `-t 8`) | `7.77` (`40.41 с`) | `6.53` (`48.59 с`) | `16.9–17.1 GiB` | `2397 MiB` | `16.3–16.9 GiB` | — | — |
-| `MOE-SSD v4.2 8000 MiB` (`17.6%` кэш, `-t 7`, см. прим.*) | `7.56*` (`10.02 с`) | **`9.85`** (`9.72 с`) | **`8.73 GiB`** | **`1839 MiB`** | **`0.11–0.28 GiB`** | `83.3–87.6%` / `1.030–1.034×` | — |
-| **`MOE-SSD v4.2 --moe-ssd-mb auto`** (`27.9–29.3%` кэш) | **`10.29`** (`6.77 с`) | **`11.20`** (`10.20 с`) | `13.3–13.9 GiB` | **`1839 MiB`** | **`0.27–0.52 GiB`** | `86.4–87.9%` / `1.022×` | — |
-
-*\* **Системное открытие Windows NTFS #3 (остаточная `DataSectionObject` после предыдущего `mmap`-процесса):** оба прогона, шедшие сразу после `mmap`-процесса по тому же 45 GiB файлу (`8500MB_PF0 cohesive` и `10G 8000MB cohesive`), получили временную задержку `ReadFile=162–225 мс/токен` из-за сброса остаточных Standby-страниц NTFS; на следующем запуске (`multidomain` / чистый повтор) `ReadFile` мгновенно возвращается к `30–44 мс/токен` (`9.07–11.20 tok/s`).*
-
-### 11.3. Живые результаты на `Qwen3.6-35B-A3B-UD-Q4_K_M` (`20.61 GiB`, VRAM = **`2565 MiB = 2.50 GiB`**)
-
-Разбивка VRAM: **`2565 MiB`** = `1921 MiB` плотные веса + `142 MiB` KV/RS-контекст + `501 MiB` compute-буфер (`0 MiB` экспертов в VRAM).
-
-| Конфигурация (`build-hybrid`, `n=256`, `-t 7`) | Cohesive `tok/s` (`TTFT`) | Multidomain `tok/s` (`TTFT`) | Peak RAM WS | VRAM (`CUDA0`) | `Naive1L` prec / `RA` | Bit-exact |
-|---|---:|---:|---:|---:|---:|---:|
-| Hybrid Full-RAM (`--no-op-offload`) | `22.14` (`12.19 с`) | `26.13` (`4.94 с`) | `14.4–17.0 GiB` | `2565 MiB` | — | Эталон |
-| **`MOE-SSD v4.2 8500 MiB`** (`44.9%` кэш, `fused top_k_moe`) | **`16.47`** (`4.93 с`) | **`14.22`** (`6.77 с`) | **`9.47 GiB`** | **`2565 MiB`** | `78.9–80.1%` / `1.041–1.045×` | **100%** |
-| `MOE-SSD v4.2 4000 MiB` (`21.1%` кэш, `54/256`) | **`11.64`** (`4.53 с`) | **`9.66`** (`6.17 с`) | **`5.11 GiB`** | **`2565 MiB`** | `85.0–85.8%` / `1.029–1.033×` | — |
-
-### 11.4. Сводка ускорения от добавления небольшой GPU (`1.8–2.5 GiB` VRAM)
-
-1. **`Qwen3-Next-80B-A3B` (`45.09 GiB`):** добавление всего **`1.80 GiB` VRAM** (плотные слои + KV) + **`~9.2 GiB` RAM** (81% экспертов на SSD) поднимает скорость до **`9.07–10.89 tok/s`** (`TTFT 6.46–10.32 с`, **100% bit-exact**) — это в **`1.6×–1.9×` быстрее чистого CPU+SSD** (`5.64–6.38 tok/s`) и вплотную догоняет **чистый CPU Full-RAM в 28.5 GiB RAM (`10.99–11.27 tok/s`)**! Даже при `4000 MiB` (`RAM_ws = 4.88 GiB`) гибрид выдаёт **`7.43–8.02 tok/s`** (`+26–30%` к чистому CPU).
-2. **`Qwen3.6-35B-A3B` (`20.61 GiB`):** при **`2.50 GiB` VRAM** + **`9.47 GiB` RAM** (55% экспертов на SSD) скорость достигает **`14.22–16.47 tok/s`** (`TTFT 4.93–6.77 с`, **100% bit-exact**) — быстрее, чем чистый CPU Full-RAM (`10.5–10.9 tok/s`)! При `5.11 GiB` RAM — **`9.66–11.64 tok/s`**.
-3. **Против стокового `GPU+CPU mmap`:** внутри RAM-лимитера `MOE-SSD v4.2` ускоряет **TTFT в `4.0×–6.0×`** (`6.77–10.20 с` против `40.41–48.59 с`), decode до **`1.51×–1.72×`** (`9.85–11.20` против `6.53–7.77 tok/s`) и держит Windows Standby в **`30×–60×` ниже** (`0.11–0.52 GiB` против `16.3–16.9 GiB`).
-
-### 11.5. Практическое правило выбора MoE-модели (для пользователей проекта)
-
-Время генерации токена в `ggml-moe-ssd` описывается формулой:
-$$T_{\text{токен}} \approx T_{\text{compute}}(\text{Active}) + T_{\text{SSD\_wait}}\big(\text{Active\_Routed\_Bytes} \times \text{MissRate}(\text{RAM} / \text{Total})\big)$$
-
-- **На чистом CPU без дефицита RAM** побеждает модель с меньшим числом **активных** параметров (плотные + routed целиком ложатся на шину DDR).
-- **На SSD с жёсткой RAM и особенно в GPU-гибриде** (где даже `2–3 GiB` VRAM «съедают» плотные слои) побеждает модель с меньшим произведением **активных routed-байт × `MissRate`** (то есть одновременно мало активных routed-экспертов и высокий процент покрытия `RAM / Total_Routed`).
-
----
-
-## 12. Шаг 11 (`mnemo v5`): Чистый CPU (`Clang 23.1.7`) + Speculative Decoding (`DSpark` / `MTP`) на флагманах 2026 (`LFM2.5-24B-A2B` и `Qwen4-35B-A3B`)
-
-После фиксации стратегического фокуса проекта **`mnemonic` (`mnemo`)** строго на **чистом CPU + 16 ГБ RAM (без нагрузки на GPU, с запасом памяти под браузер и VS Code) + обычный NVMe SSD + Windows** были удалены старые модели `Qwen3.6-35B` и `Qwen3-Next-80B` (освобождено `162.4 GiB` на `D:`), установлен портативный **LLVM 23.1.7 (`clang-cl` + `lld-link`, `D:\Research\moe-ssd-cpu\tools\llvm\`, `0` байт на `C:`)** и скачаны два флагмана 2026 года:
-1. **`LiquidAI/LFM2.5-24B-A2B-Q4_K_M`** (`13.53 GiB`, `24B` total / `2.3B` active, `38` MoE-слоёв × `64` эксперта `top-4`) + официальный блочный диффузионный драфтер **`LFM2.5-24B-A2B-DSpark`** (`F16 = 632.9 MiB` → локально переквантован `llama-quantize` в **`DSpark-Q4_K_M = 190.4 MiB`, `3.32×` компактнее и быстрее на DDR4**).
-2. **`unsloth/Qwen4-35B-A3B-UD-Q4_K_M`** (`32.77 GiB` в 2 файлах: `00001-of-00002.gguf = 22.04 GiB` [`40` MoE-слоёв × `256` экспертов `top-8` = `19.28 GiB` `IQ4_XS`/`Q5_K` + `2.76 GiB` плотных `Q8_0` + встроенный `blk.40` MTP] и `00002-of-00002.gguf = 10.73 GiB` [20B PLE N-gram Engram, `TENSOR_READ_LAZY`]) + внешний **`mtp-Qwen4-35B-A3B-Q8_0.gguf`** (`1.87 GiB`, локально переквантован в **`mtp-Qwen4-35B-A3B-Q4_0.gguf = 1.00 GiB`** с `output.weight` `515 → 273 MiB Q4_0_8x8`).
-
-Все результаты сохранены в `experiments/step11_mnemo_v5/mnemo_v5_live_results.json`.
-
-### 12.1. Инженерные апгрейды движка `ggml-moe-ssd v5` и системные открытия
-
-1. **Режим `batch_decode` (`1 ≤ n_tokens ≤ 8`) поверх LFU + 4-поточного IOCP `QD=6`:** верификация батчей спекулятивного декодинга (`DSpark` / `MTP`) больше не падает в медленное `prefill_ring` (пока `n_unique_active ≤ L.cap - 2`), а амортизирует чтения с SSD (`decode_SSD` падает на `25–42%`, `decode_wait` до **`10.7–15.6 мс/токен`** на `Qwen4` и `22.8 мс/токен` на `LFM2.5`).
-2. **Критическое системное открытие Windows NTFS #4 (`init_mappings` для split-GGUF с `TENSOR_READ_LAZY`):** в стоковом `llama-model-loader.cpp` при `lazy.any() == true` цикл `init_mappings()` создавал `CreateFileMappingA` **на всех файлах сплита**, включая `00001-of-00002.gguf` с MoE-экспертами, что провоцировало бы `-2.4×` деградацию Direct I/O в `ntfs.sys`. Патч v5 пропускает `llama_mmap` для файлов без lazy-тензоров (`!use_mmap && lazy.for_file(idx).empty()`): `00001` идёт строго через `FILE_FLAG_NO_BUFFERING`, а `00002` (20B Engram) — через `lazy mmap` (`~1.2 КБ/токен`), без малейшего конфликта!
-3. **Защита sidecar/MTP-моделей + поддержка `Qwen4` (`qwen4exp`):** `ggml_moe_ssd_is_active()` и `moe_ssd_max_layer = n_blk - n_nextn` держат `blk.40` (MTP) и внешние draft/MTP-модели (`DSpark`, `mtp-Q4_0`) 100% в RAM; добавлен upstream-патч претокенизатора `qwen4` (`74e7f44650`, `ignore_merges = true`), `Naive1L` без `post_norm` (для Hyper-Connections `qwen4exp`) и `early_dispatch` (`ffn_shexp` overlap) для батчей `1..8`.
-4. **Неожиданная фальсификация онлайн-репака `Q4_K_8x8` под `Clang 23.1.7`:** под `clang-cl 23.1.7` сырое ядро `Q4_K` на `LFM2.5-24B-A2B` уже выдаёт `51.27 мс/токен` — всего на **`0.83 мс/токен` (`1.6%`)** медленнее нативного `CPU_REPACK 8x8` (`50.44 мс/токен`)! При этом репак холодных `1.88 MiB` слайсов на IOCP-потоках добавлял `+24.6 мс/токен` к `decode_wait` (`9.35 → 7.08 tok/s`) и менял порядок суммирования FP32. Вывод: `--moe-ssd-repack` оставлен опциональным (`OFF` по умолчанию).
-5. **Квантование драфтеров под CPU DDR4 — главный рычаг спекулятивного декодинга:**
-   - На `LFM2.5-24B-A2B` официальный `DSpark-F16` (`632.9 MiB`) тормозил на DDR4 (`12.0 tok/s` на SSD), а переквантованный **`DSpark-Q4_K_M` (`190.4 MiB`)** ускорил Full-RAM до **`21.6–21.9 tok/s`** (и **`20.4–21.0 tok/s` на `-t 5`**) и `mnemo 8000MB` до **`13.3–14.2 tok/s`**!
-   - На `Qwen4-35B-A3B` словарь `248,320` токенов делает `output.weight` в `Q8_0` размером `515.3 MiB`; сжатие `mtp-Qwen4-35B-A3B` в **`Q4_0` (`1.00 GiB`, `output.weight = 272.8 MiB` `Q4_0_8x8`)** ускорило `mnemo 6000MB` с `6.5 / 6.6` (`NO-SPEC`) и `7.2 / 7.5` (`MTP-Q8_0`) до **`7.8 / 8.0 tok/s`** (`+20%`, экономия `0.87 GiB` RAM, **`98.7%` от `Full-RAM NO-SPEC`** при `30.9%` кэша!).
-6. **100% SHA-256 Bit-Exactness (`47/47` по всему проекту):** `LFM2.5-24B-A2B` (`10326a735be0440f`) и `Qwen4-35B-A3B` (`d134f92b9868d82e`) в режиме `mnemo 6000MB -nr` совпали **бит-в-бит по SHA-256** со стоковым `Full-RAM -lm dio -nr` (`n=128`, `llama-completion.exe`).
-
-*Методологическая оговорка: замеры проведены на `AMD Ryzen 7 5800XT (8c/16t) + 80 ГБ DDR4 (Zero-Commit HARDWS_MIN лимитер) + Samsung 970 EVO Plus 1TB PCIe 3.0 (D:)`, GPU отключён (`-ngl 0`, `CUDA_VISIBLE_DEVICES=""`). Режим `-t 5` честно моделирует 6-ядерный `Ryzen 5 5600` (5 вычислительных потоков + 1 ядро под IOCP/ОС), но на физическом `Ryzen 5 5600 + 16 ГБ RAM` с другим контроллером памяти/NVMe замеры ещё не проводились.*
-
-### 12.2. Живые результаты: `LFM2.5-24B-A2B-Q4_K_M` (`13.53 GiB`) + `DSpark-Q4_K_M` (`190 MiB`)
-
-| Конфигурация (`Clang 23.1.7`, `n=256`, Pure CPU) | Потоки | Prose `tok/s` (`wall`) | Code `tok/s` (`wall`) | Peak WS | `decode_SSD` / `wait` | Примечание |
-|---|---:|---:|---:|---:|---:|---|
-| Full-RAM `-lm auto` (`NO-SPEC` / `DSpark-Q4`) | `-t 7` | `19.3` / **`21.6`** | `17.4` / **`21.9`** | `14.0 GiB` | `0` | **Пробили `20+ tok/s` lossless!** |
-| Full-RAM `-lm dio` (`NO-SPEC` / `DSpark-Q4`) | **`-t 5`** | `19.80` / **`20.40`** (`25.5 с`) | — / **`21.00`** (`25.1 с`) | `14.03 GiB` | `0` | **R5 5600 sim: быстрее `-t 7` (`16.5–19.1`) из-за OpenMP!** |
-| `mnemo v5 8000 MiB` (`59.4%` кэш, `NO-SPEC`) | `-t 7` | `11.60–12.40` (`28.2 с`) | `11.70` | `8.53 GiB` | `135.6 MiB/t` / `31.5 мс` | `Naive1L` `66.2%` |
-| **`mnemo v5 8000 MiB` + `DSpark-Q4 (n=4, p=0.5)`** | `-t 7` | **`13.30–14.20`** (`26.1 с`) | **`12.20`** *(выброс `7.60`*)* | `8.98 GiB` | **`97.8 MiB/t` / `22.8 мс`** | **`+15–19%` к `NO-SPEC`, `RA=1.020×`** |
-| `mnemo v5 6000 MiB` (`43.8%` кэш, `NO-SPEC`) | `-t 7` | `8.50` (`36.6 с`) | — | `6.51 GiB` | `211.0 MiB/t` / `45.7 мс` | 100% bit-exact (`-nr`) |
-| **`mnemo v5 6000 MiB` + `DSpark-Q4 (n=4, p=0.5)`** | `-t 7` / **`-t 5`** | **`10.30` / `10.30`** (`31.3 / 36.8 с`) | — | **`6.96 GiB`** | **`156.6 MiB/t` / `33.7–36.7 мс`** | **`+21.2%`; `0%` потерь на `-t 5` (R5 5600)!** |
-| `mnemo v5 4000 MiB` (`29.7%` кэш) + `DSpark-Q4` | `-t 7` | **`8.50`** (`36.8 с`) | — | **`5.14 GiB`** | `232.1 MiB/t` / `59.4 мс` | Комфортно при `<6 GiB` RAM |
-
-*\* В прогоне `bench_mnemo_v5_16gb_live.py` на `code` при `8000 MiB` зафиксирован один фоновый выброс ОС (`7.60 tok/s` при `decode_wait=21.2 мс`), в чистом прогоне `task-1423` эта же точка дала `12.20 tok/s`.*
-
-### 12.3. Живые результаты: `Qwen4-35B-A3B-UD-Q4_K_M` (`32.77 GiB`, 20B Engram) + `MTP-Q4_0` (`1.00 GiB`)
-
-| Конфигурация (`Clang 23.1.7`, `n=256`, Pure CPU) | Потоки | Prose `tok/s` (`wall`) | Code `tok/s` (`wall`) | Peak WS | `decode_SSD` / `wait` | Примечание |
-|---|---:|---:|---:|---:|---:|---|
-| Full-RAM `-lm dio` (`NO-SPEC`) | `-t 7` | `8.60` (`48.0 с`) | `8.10` (`41.8 с`*) | `21.92 GiB` | `0` | Эталон (`100%` bit-exact с `-nr`) |
-| **Full-RAM `-lm dio` + `MTP-Q4_0 (n=3, p=0.5)`** | `-t 7` / **`-t 5`** | **`9.70` / `8.80`** (`46.2 / 48.6 с`) | **`9.50` / `9.50`** (`50.1 / 47.0 с`) | `23.85 GiB` | `0` | **R5 5600 sim = `9.50 tok/s` на коде!** |
-| **`mnemo v5 8000 MiB` (`41.0%`) + `MTP-Q4_0`** | `-t 7` | **`8.00`** (`46.8 с`) | **`8.70`** (`41.4 с`) | `13.29 GiB` | **`53.0 MiB/t` / `10.7–12.2 мс`** | **Быстрее Full-RAM по общему wall-clock!** |
-| `mnemo v5 6000 MiB` (`30.9%`, `NO-SPEC`) | `-t 7` | `6.80` (`47.0 с`) | `6.60` (`38.5 с`*) | **`9.00 GiB`** | `82.9 MiB/t` / `17.1 мс` | 100% bit-exact (`-nr`) |
-| **`mnemo v5 6000 MiB` (`30.9%`) + `MTP-Q4_0`** | `-t 7` / **`-t 5`** | **`7.40–7.80` / `7.60`** | **`7.30–8.00` / `7.10`** | `11.37 GiB` | **`67.7–74.2 MiB/t` / `13.4–15.6 мс`** | **Быстрее `MTP-Q8_0` (`7.2/7.5`), `-0.87 GiB` RAM** |
-| `mnemo v5 4000 MiB` (`20.3%`) + `MTP-Q4_0` | `-t 7` | **`6.60`** (`50.6 с`) | — | **`9.38 GiB`** | `107.0 MiB/t` / `21.7 мс` | `RA = 1.038×` |
-
-*\* Прогоны с `*` сняты на `n=192` (`task-1537`), остальные на `n=256` (`mnemo_v5_live_results.json`).*
-
-### 12.4. Живой Head-to-Head в лимитерах `16 ГБ` ПК (Zero-Commit `HARDWS_MIN`) против стокового `mmap`
-
-Мы честно проверили **два** уровня давления RAM (и выявили важный артефакт лимитера на 80 ГБ хосте):
-1. **Умеренный лимитер (`avail = 7.36 GiB`, `self_ws = 49.0 GiB`, оставалось `31 GiB` общих):** при запуске стокового `mmap` Windows агрессивно вытеснил ~`14 GiB` фоновых приложений хоста и отдал `Stock mmap` `12.7–13.6 GiB` WS + `11.3–12.6 GiB` Standby (что на реальном 16 ГБ ПК физически невозможно без краха/свопа Chrome и VS Code). Даже в этих льготных для стока условиях:
-   - На **`Qwen4-35B-A3B` (`32.77 GiB`)**: **`mnemo auto + MTP-Q4_0` всё равно обогнал сток** — **`7.10 tok/s` (`-t 7` код и `-t 5` проза, `wall = 48.2–48.4 с`, `TTFT ~ 12.2–12.4 с`, `Standby = 1.01–1.03 GiB`)** против стокового `mmap` **`6.10 / 6.00 tok/s` (`wall = 65.1–67.1 с`, `TTFT ~ 23.1–24.4 с`, `ws = 13.58 GiB`, `Standby = 12.1–12.6 GiB`)** (**`2×` быстрее TTFT**, **`12×` меньше Standby**).
-   - На **`LFM2.5-24B-A2B` (`13.53 GiB`)**: `mnemo auto + DSpark-Q4` держал **`9.10 / 9.20 tok/s` (`-t 7` / `-t 5`, `ws = 5.75–5.95 GiB`, `TTFT ~ 6.4–6.5 с`, `Standby = 1.60–1.76 GiB`)**, не вытесняя браузер и IDE.
-2. **Строгий лимитер занятого `16 ГБ` ПК (`avail = 4.68 GiB`, `self_ws = 57.73 GiB`, `mem_load = 94%`, `n=192`):**
-
-| Модель / Конфигурация (строгий `4.68 GiB` лимитер) | Decode `tok/s` | Wall (`192 tok`) | TTFT | Peak RAM WS | Windows Standby | PhysD Decode BW |
-|---|---:|---:|---:|---:|---:|---:|
-| `LFM2.5-24B` — Stock `-lm mmap -nr` (`-t 5`) | `3.80` | `75.9 с` | `~25.3 с` | `7.58 GiB` | `3.10 GiB` | `0.61 GB/s` (hard-fault стена) |
-| **`LFM2.5-24B` — `mnemo v5 auto + DSpark-Q4` (`-t 5`)** | **`5.40` (`1.42×`)** | **`43.6 с` (`1.74×`)** | **`~8.0 с` (`3.16×`)** | **`3.72 GiB` (`2.0×` меньше)** | **`0.95 GiB` (`3.3×` меньше)** | **`2.47 GB/s` (`4.0×` NVMe)** |
-| `Qwen4-35B` — Stock `-lm mmap -nr` (`-t 7`) | `3.30` | `85.9 с` | `~27.7 с` | `7.69 GiB` | `6.62 GiB` | `0.39 GB/s` (hard-fault стена) |
-| **`Qwen4-35B` — `mnemo v5 auto NO-SPEC` (`-t 7`)** | **`4.20` (`1.27×`)** | **`55.6 с` (`1.54×`)** | **`~9.9 с` (`2.80×`)** | **`4.06 GiB` (`1.9×` меньше)** | **`1.09 GiB` (`6.1×` меньше)** | **`1.44 GB/s` (`3.7×` NVMe)** |
-| **`Qwen4-35B` — `mnemo v5 auto + MTP-Q4_0` (`-t 5`)** | **`4.00` (`1.21×`)** | **`62.4 с` (`1.38×`)** | **`~14.4 с` (`1.92×`)** | `6.41 GiB` | **`0.87 GiB` (`7.6×` меньше)** | `1.47 GB/s` |
-
-*Инженерное правило для ультра-малых кэшей: при `slots/layer < 20` (`< 2 GiB` кэша, как в `4.68 GiB` лимитере для `Qwen4` где `slots/layer = 12`) спекулятивная верификация батча 4 токенов (`12–25` уникальных экспертов > `L.cap - 2`) уходит в `prefill_ring`; в этом режиме **`NO-SPEC` (`4.20 tok/s`, `ws = 4.06 GiB`, `Naive1L = 59.7%` / `99.6%` on-time!) одновременно быстрее и экономит `2.35 GiB` RAM**.*
-
-### 12.5. Парето-кривая «Скорость ↔ Качество» (контролируемый срез `top-K` через `--override-kv`)
-
-| Модель и режим (`mnemo 6000 MiB`, `-t 7`, `n=256`) | `tok/s` (`Δ`) | `decode_SSD` / `wait` | Проверка качества ответа (`n=80`, `llama-completion`) |
-|---|---:|---:|---|
-| `Qwen4-35B` `top-8` (lossless + `MTP-Q4_0`) | `7.40` (база) | `70.7 MiB/t` / `15.0 мс` | Эталон, 100% lossless |
-| **`Qwen4-35B` `top-6` (`-25%` активных экспертов)** | **`8.80` (`+18.9%`)** | **`49.5 MiB/t` / `11.9 мс`** | **Практически идентичная структура и связность ответа!** |
-| `Qwen4-35B` `top-4` (`-50%` активных экспертов) | **`9.80` (`+32.4%`)** | `36.3 MiB/t` / `9.4 мс` | Связный ответ, мелкий артефакт форматирования (`collection.### 1`) |
-| `LFM2.5-24B` `top-4` (lossless + `DSpark-Q4`) | `10.30` (база) | `156.6 MiB/t` / `36.7 мс` | Эталон, 100% lossless |
-| `LFM2.5-24B` `top-3` (`-25%` из 4 экспертов) | **`12.80` (`+24.3%`)** | `120.5 MiB/t` / `29.5 мс` | Заметный сдвиг формулировки (эхо промпта) — для `top-4` моделей лучше не резать `K`, а брать более компактный квант (`QAD-Q2_K_L` `8.88 GiB`) |
-
----
-
-## 13. `mnemo v5.1` (Шаг 12) — Глубокий аудит и оптимизация `Qwen4-35B-A3B` в строгих `≤ 8.0 GiB` RAM без лагов Windows (`E1–E4, E7` + `F1/F2/F4/F5`)
-
-Фокус Шага 12 — довести **`Qwen4-35B-A3B-UD-Q4_K_M` (`32.77 GiB`)** на чистом CPU (`Zen 3 DDR4-3200`, AVX2, `-ngl 0`) до максимальной скорости в строгом бюджете **`Peak Working Set ≤ 8.0 GiB`** при **полном отсутствии лагов Windows/браузера** (живой монитор планировщика `UIJitterMonitor`: поток с приоритетом `NORMAL` тикает `Sleep(5 мс)` с `timeBeginPeriod(1)`, критерий плавности 60 Гц — `p99 < 16 мс` и **`0` задержек `> 16.6 мс`**).
-
-### 13.1. Побайтовый аудит `Qwen4-35B-A3B-UD-Q4_K_M` и системные исправления движка (`v5.1`)
-
-Побайтовый разбор `00001-of-00002.gguf` показал фундаментальную причину потолка скорости на DDR4-3200 (`~38–42 GB/s`):
-- На каждый токен модель читает **`3,042.3 MiB`** активных весов, из которых **`2,441.8 MiB` (`80.3%`) — плотные тензоры** (`2,290.0 MiB` в `Q8_0`, `86.7 MiB` `F32`, `65.0 MiB` `BF16` с `0.00 MiB` репака `CPU_REPACK`), и лишь **`600.5 MiB` (`19.7%`) — 8 активных MoE-экспертов (`Q4_K`)**.
-- Следовательно, **20 tok/s на DDR4-3200 физически недостижимы** для этой модели в `Q8_0`-плотном кванте (потолок канала памяти без единой накладной составляет `~13–14 tok/s`, а с `MTP n=1` — `~11–13.5 tok/s`).
-
-В **`ggml-moe-ssd v5.1`** (`experiments/step08_stage4_cpp/ggml-moe-ssd.cpp`, `moe_ssd_llama_b12499.patch`, собраны оба статических бинаря LLVM 23.1.7: `build-mnemo-clang` с OpenMP и `build-mnemo-noomp` с `-DGGML_OPENMP=OFF`) внесены следующие подтверждённые исправления и фичи:
-1. **`F1` (Mutex-spin в `finish_op` и `prefill` drain):** ожидание `stg->inflight_slices == 0` и `prefill_ring` вынесено **за пределы `cache_mu` и `io_mu`** на `ready_cv.wait_for(1ms)` (0 холостых блокировок мьютексов).
-2. **`F2` (Lost-wakeup + spin):** добавлен барьер `std::atomic_thread_fence(seq_cst)` между записью `slice_ready`/`rs->ready` и чтением `waiters`, спин снижен `500 → 64` итераций (`wait_for(1ms)`).
-3. **`F4` (Подавление `Naive1L` под MTP на `qwen4exp`):** на 256-экспертных Hyper-Connections моделях (`attn_norm_to_layer.empty()`) низкоточный `Naive1L` (`~32%` prec) автоматически отключается при активном `batch_decode` (`+12.5%` скорости!).
-4. **`F5` (Безопасный выход `drain_all_io`):** таймаут `500 мс` + `CancelIoEx()` исключают вечное зависание в `DLL_PROCESS_DETACH`.
-5. **Барьер `GGML_OP_ARGSORT` (`ggml-cpu.c:2077`):** добавлен `ggml_barrier(params->threadpool)` при `2 ≤ ne[1] ≤ 8` перед `ggml_moe_ssd_maybe_dispatch_exact_topk`, исключающий чтение недосортированных строк `t ≥ 1` при многопоточном `batch_decode`.
-6. **Экономия `-566 MiB` RAM (`common.cpp` + `speculative.cpp`):** при подключении внешнего `-md` MTP-сайдкара встроенный дублирующий слой `blk.40` основной модели больше не загружается в память.
-7. **`E3` — `FR-Spec d2t` в `qwen4exp.cpp`:** добавлена поддержка опционального тензора `d2t` (`I64`) и `ggml_set_rows` scatter из сжатой головы `65,536` в полные `248,320` логитов (`build_frspec_65k_mtp.py`: **`output.weight` сжат с `272.8 → 72.0 MiB` (`3.79×`)**, общий размер сайдкара `1020.3 → 820.0 MiB`, включены 276 спецтокенов + **8,000 самых частых кириллических BPE-токенов** + 57,260 базовых BPE-токенов; 0% потери качества, 0 переквантизации!).
-8. **`E7` — `arXiv 2609.04575` `top-k2` нормировка знаменателя в `llama-graph.cpp` (`LLAMA_MOE_NORM_K2`):** при срезе `top-K` (`6` или `4`) знаменатель весов роутера вычисляется по первым `k2` экспертам (`0` лишних `argsort`, `0` накладных; по умолчанию `0` = полностью отключено).
-
-### 13.2. Этап 1 (`stage1_e1_e2_e4_results.json`): `E1` (барьеры OpenMP и лаги Windows), `E2` (глубина MTP), `F4` и `E4`
-
-| Эксперимент / Конфигурация (`Qwen4-35B-A3B`, `-ngl 0`, `n=192` в `E1/E2`) | Потоки | `tok/s` (`мс/ток`) | Peak WS | UI `p99` / `max` (`>16.6мс`) | Вывод |
-|---|---:|---:|---:|---:|---|
-| **`E1` (Full-RAM `-lm dio`, `NO-SPEC` — изоляция барьеров):** | | | | | |
-| Старый дефолт: `omp -t 7 ACTIVE` | `7` | `7.70` (`129.9 мс`) | `21.92 GiB` | `7.0 / 19.2 мс` (**`2` дропа!**) | **Причина лагов Windows и +23 мс/ток барьеров!** |
-| **`omp -t 5 KMP_BLOCKTIME=1`** | **`5`** | **`9.40` (`+22.1%`, `106.4 мс`)** | `21.92 GiB` | **`5.8 / 8.4 мс` (`0` дропов!)** | **Бесплатные `+22.1%` и идеальный UI!** |
-| `omp -t 4 PASSIVE` | `4` | `9.20` (`+19.5%`, `108.7 мс`) | `21.92 GiB` | `5.8 / 13.0 мс` (`0` дропов) | Стабильно и без лагов |
-| `noomp -t 5 --poll 0 --prio -1 --cpu-mask 0x554` | `5` | `9.20` (`+19.5%`, `108.7 мс`) | `21.92 GiB` | `5.8 / 10.9 мс` (`0` дропов) | Полный паритет с OpenMP без `libomp` |
-| `noomp -t 5 --poll 0 --prio -1` (без маски) | `5` | `9.00` (`111.1 мс`) | `21.92 GiB` | `5.8 / 9.8 мс` (`0` дропов) | `0` просадок во всех 23 прогонах Этапа 1 |
-| **`E2 + F4` (`mnemo 4500 MiB`, `noomp -t 5 --prio -1 --poll 0`, `-ub 128 -ctk/v q8_0`):** | | | | | |
-| `NO-SPEC` (`pf=1` / `pf=0`) | `5` | `7.00` / `6.70` | `7.47 GiB` | `5.8 / 6.4 мс` (`0` дропов) | База без спекуляции |
-| `extQ40 MTP n=3, p=0.50, pf=0` | `5` | `6.10` (`163.9 мс`) | `9.28 GiB` | `5.8 / 8.3 мс` (`0` дропов) | `n=3` вредит на DDR4 (переплата за draft и промахи) |
-| `extQ40 MTP n=2, p=0.75, pf=0` | `5` | `7.60` (`131.6 мс`) | `9.21 GiB` | `5.8 / 11.9 мс` (`0` дропов) | Лучше `n=3`, но слабее `n=1` |
-| `extQ40 MTP n=1, p=0.75, pf=1` (с `Naive1L`) | `5` | `7.20` (`138.9 мс`) | `9.15 GiB` | `5.9 / 15.6 мс` (`0` дропов) | `Naive1L` (`32.4%` prec) съедает пропускную SSD |
-| **`extQ40 MTP n=1, p=0.75, pf=0` (`F4` фиксация)** | **`5`** | **`8.10` (`+12.5%` от `pf=1`!)** | `9.15 GiB` | `5.8 / 10.6 мс` (`0` дропов) | **Отключение `Naive1L` под MTP дало `+12.5%`!** |
-| **`extQ40 MTP n=1, p=0.00, pf=0`** | **`5`** | **`8.20` (`122.0 мс`, `wall 33.8 с`)** | `9.15 GiB` | **`5.8 / 6.4 мс` (`0` дропов)** | **При `n=1` `p_min=0` не выкидывает уже оплаченный draft!** |
-| `embMTP (встр. blk.40) n=1, p=0.75` (`4200 MiB`, `n=256`) | `5` | `7.20` (`138.9 мс`) | **`7.91 GiB`** | **`5.5 / 10.1 мс` (`0` дропов)** | Строго `≤ 8.0 GiB` без внешнего `-md` |
-
-### 13.3. Этап 2 — `E3` (`FR-Spec 65k d2t MTP`, 0% потери качества, `stage2_e3_e7_results.json`, `n=256`)
-
-На смоук-тесте (`--verbose`) `FR-Spec 65k` показал **`72.2%` acceptance (`mean len = 1.72`)** при времени одного драфта всего **`8.33 мс`** (`150.0 мс` на 18 вызовов).
-
-| Режим (`-t 5`, `n=256`, Pure CPU `-ngl 0`, `100% lossless`) | Домен | `tok/s` (`мс/ток`) | `wall` | Peak WS | UI `p99` / `max` (`>16.6мс`) | `decode_SSD` / `wait` |
-|---|---|---:|---:|---:|---:|---:|
-| **Full-RAM (`ompBT1 -t 5`):** | | | | | | |
-| Full-RAM + `248k MTP` (`n=1, p=0`) | Prose | `9.70` (`103.1 мс`) | `51.6 с` | `23.14 GiB` | `6.4 / 40.4 мс` (`5`) | `0` |
-| **Full-RAM + `FR-Spec 65k MTP` (`n=1, p=0`)** | **Prose** | **`11.00` (`+13.4%`!!, `90.9 мс`)** | **`43.3 с`** | `22.95 GiB` | **`5.6 / 10.7 мс` (`0`!)** | **`0` — новый lossless-рекорд Zen 3 DDR4!** |
-| Full-RAM + `FR-Spec 65k MTP` (`n=2, p=0.6`) | Prose | `9.00` (`111.1 мс`) | `48.1 с` | `23.01 GiB` | `5.6 / 35.3 мс` (`3`) | Подтверждает `E2`: `n=1` >> `n=2` |
-| **Строго `≤ 8.0 GiB` WS (`--moe-ssd-mb 3650`, `18.8%` кэш, `pf=0`):** | | | | | | |
-| `noomp` + `248k MTP` (`n=1, p=0`) | Prose | `7.20` (`138.9 мс`) | `46.5 с` | `8.34 GiB` *(>8G)* | `5.6 / 12.7 мс` (`0`) | `105.0 MiB/t` / `23.4 мс` |
-| `noomp` + **`FR-Spec 65k`** (`n=1, p=0`) | Prose | `7.30` (`137.0 мс`) | `50.9 с` | **`7.95 GiB`** | `5.6 / 10.5 мс` (`0`) | `105.8 MiB/t` / `23.6 мс` |
-| **`ompBT1` + `FR-Spec 65k`** (`n=1, p=0`) | **Prose** | **`7.80` (`128.2 мс`)** | **`43.1 с`** | **`7.95 GiB`** | **`5.6 / 7.5 мс` (`0`!)** | `110.4 MiB/t` / `26.1 мс` |
-| **`noomp` + `FR-Spec 65k`** (`n=1, p=0`) | **C++ Code** | **`8.30` (`120.5 мс`)** | **`41.6 с`** | **`7.95 GiB`** | **`5.5 / 7.1 мс` (`0`!)** | `106.5 MiB/t` / `25.9 мс` |
-| **`ompBT1` + `FR-Spec 65k`** (`n=1, p=0`) | **C++ Code** | **`8.10` (`123.5 мс`)** | **`42.4 с`** | **`7.95 GiB`** | **`5.6 / 7.9 мс` (`0`!)** | `111.7 MiB/t` / `26.4 мс` |
-| `noomp` + `248k MTP` (`n=1, p=0`) | **Russian** | `6.90` (`144.9 мс`) | `51.8 с` | `8.34 GiB` *(>8G)* | `5.6 / 10.8 мс` (`0`) | `103.9 MiB/t` / `23.6 мс` |
-| **`noomp` + `FR-Spec 65k`** (`n=1, p=0`) | **Russian** | **`7.70` (`+11.6%`!, `129.9 мс`)** | **`43.8 с`** | **`7.95 GiB`** | **`5.6 / 8.0 мс` (`0`!)** | `104.1 MiB/t` / `24.8 мс` |
-
-### 13.4. Этап 2 — `E7` (честный `llama-perplexity --kl-divergence` для `top-k2` нормировки `arXiv 2609.04575` + живые замеры в `7.95 GiB` WS)
-
-Оценка KLD выполнена на неповторяющемся смешанном корпусе (`eval_kld_corpus.txt`: русский/английский техтекст + C++ код из локального проекта, 0 контаминации, `8 чанков × 512 токенов = 4,096 токенов`, `2,048` оценённых распределений):
-
-| Вариант роутинга (`Qwen4-35B-A3B`) | `PPL` (база `5.7788`) | `PPL(Q)/PPL(base)` | **Mean KLD** | **99% KLD** | **Median KLD** | **Same top-1 %** | Живая скорость (`7.95 GiB` WS, `ompBT1`, `65k MTP`) |
-|---|---:|---:|---:|---:|---:|---:|---|
-| `top-8` (lossless эталон) | `5.7788 ± 0.328` | `1.0000` | `0.0000` | `0.0000` | `0.0000` | `100.00%` | `7.8` (проза) / `8.1–8.3` (C++) / `7.7` (RU) `tok/s` |
-| `top-6 std` (`k2=0`) | `6.0768 ± 0.349` | `1.0516` (`+5.16%`) | `0.1176 ± 0.0064` | `1.2555` | `0.0223` | `84.02 ± 0.81%` | — |
-| **`top-6, k2=8` ⭐ (ПОБЕДИТЕЛЬ!)** | **`5.8203 ± 0.329`** | **`1.0072` (`+0.72%`!!)** | **`0.0733 ± 0.0044`** | **`0.6965`** | **`0.0137`** | **`86.91 ± 0.75%`** | **`9.10` (проза) / `9.00` (C++) / `8.20` (RU) `tok/s` (`0` дропов UI!)** |
-| `top-6, k2=16` | `5.9256 ± 0.330` | `1.0254` (`+2.54%`) | `0.1875 ± 0.0088` | `1.5115` | `0.0434` | `79.36 ± 0.90%` | `8.80` (проза) / `8.20` (C++) — хуже `std` по KLD! |
-| `top-4 std` (`k2=0`) | `7.3316 ± 0.449` | `1.2687` (`+26.87%`) | `0.3455 ± 0.0145` | `3.0675` | `0.0896` | `74.22 ± 0.97%` | — |
-| **`top-4, k2=8` ⭐** | **`6.1029 ± 0.350`** | **`1.0561` (`+5.61%`)** | **`0.1853 ± 0.0102`** | **`1.8440`** | **`0.0371`** | **`79.31 ± 0.90%`** | **`9.50` (проза, `wall 36.0 с`, `0` дропов UI!)** |
-| `top-4, k2=16` | `6.3235 ± 0.355` | `1.0943` (`+9.43%`) | `0.2901 ± 0.0115` | `2.2986` | `0.0727` | `75.44 ± 0.95%` | `9.10` (проза) — хуже `k2=8` |
-
-**Главное научное открытие `E7`:** оптимальный знаменатель нормировки — **ровно тренировочный `k2 = k_train = 8`**, а НЕ `16`! При `k2 = 8` оставшиеся 6 экспертов сохраняют **точный масштаб времён обучения** $p_i / \sum_{j=1}^8 p_j$, не раздувая residual stream (`top-6 std`) и не подавляя его (`k2=16`):
-- **`top-6 (k2=8)`** снижает потерю PPL в **7.2×** (`+5.16% → +0.72%`, внутри `±1 SE` от lossless!), режет `Mean KLD` на **`-37.7%`** (`0.1176 → 0.0733`) и `99% KLD` на **`-44.5%`** (`1.2555 → 0.6965`), одновременно разгоняя `Qwen4` в строгих **`7.95 GiB` WS** до **`9.10 tok/s` на прозе и `9.00 tok/s` на C++ (`95.8%` от Full-RAM `9.50 tok/s`, причём на `9.3 с` быстрее Full-RAM по wall-clock `37.8 с` против `47.1 с`, `UI p99 = 5.5 мс, max = 6.8 мс`, `0` дропов!)**.
-- **`top-4 (k2=8)`** сжимает ошибку PPL в **4.8×** (`+26.87% → +5.61%`) и режет `Mean KLD` почти вдвое (`0.3455 → 0.1853`), выдавая **`9.50 tok/s`** в **`7.95 GiB` WS** (`decode_wait = 13.2 мс/ток`, `decode_SSD = 46.1 MiB/ток`).
-
-### 13.5. Проверка 100% Bit-Exactness (`v5.1`, итого `63/63` по проекту)
-
-- **`llama-completion -no-cnv -t 5 -nr --temp 0 --seed 42` (`12/12` прогонов):** `Full-RAM -lm dio -nr` (4/4), `mnemo 3650 MiB pf=0 -nr` (4/4) и `mnemo 3650 MiB pf=1 -nr` (4/4) совпали **бит-в-бит по SHA-256 (`b33ceb1ac99d16d6`)**.
-- **`llama-cli -t 1 -nr` (`4/4` прогонов, 4 потока IOCP Direct I/O):** `full`, `pf=0`, `pf=1` (×2) — **100% SHA-256 (`0402f1ce1281f553`)**.
-- **`llama-perplexity --kl-divergence` (`512` токенов, `-t 5 -nr`):** `pf=0` и `pf=1` дали **`Same top-1 = 100.000%`** и **`Max KLD = 0.000051`** (до 6-го знака идентично повторному прогону Full-RAM — граница квантизации `uint16` лог-вероятностей).
-- *Честная оговорка по железу:* все замеры сняты на `Ryzen 7 5800XT` (`8c/16t`) с ограничением потоков `-t 5` (`5` потоков, эмуляция 6-ядерного `Ryzen 5 5600` + `1` ядро под ОС/браузер) и `DDR4-3200`; на физическом `Ryzen 5 5600 + 16 ГБ RAM` абсолютные цифры могут отличаться на `~5–10%` из-за частоты буста (`4.4` против `4.8 ГГц`), но соотношения режимов и отсутствие просадок UI полностью переносимы.
-
----
-
-## 14. `mnemo v5.2` (Шаг 13) — Прорыв `20+ tok/s` на 4 ядрах: `MiniCPM5-15B-A2.5B` (`3.98 GiB` WS) против плотной тернарной `Ternary-Bonsai-2.5-27B`
-
-В Шаге 13 проверены два новейших релиза конца 2026 года, которые окончательно закрепляют архитектурный закон `mnemo` на чистом CPU (`Zen 3 DDR4-3200`, `-ngl 0`, без лагов Windows):
-1. **`openbmb/MiniCPM5-15B-A2.5B-Q4_K_M` (`8.49 GiB` = `8,688.7 MiB`, `arch=minicpm5_moe`):** портирован upstream PR `#32644` в наш `third_party/llama.cpp` + подключены перекрытие `ARGSORT -> ffn_shexp`, `Naive0.5L`/`Naive1L` (с `exp_probs_b` sigmoid) и `LLAMA_MOE_NORM_K2` (`experiments/step08_stage4_cpp/minicpm5-moe.cpp`).
-   - **Идеальный профиль для `mnemo`:** **`90.1%` весов (`7,826.2 MiB`) — routed-эксперты** (`27` MoE-слоёв × `160` экспертов, `top-16 + 1 shared`, `2` KV-головы), а все плотные веса + эмбеддинги + голова занимают всего **`862.4 MiB` (`0.84 GiB`)**!
-   - Активный трафик на токен: всего **`1,501.6 MiB/ток`** (`719.0 MiB` плотные+head + `782.6 MiB` 16 экспертов) → теоретический потолок DDR4-3200 **`26.6 tok/s` без спекуляции**!
-   - **100% SHA-256 Bit-Exactness (`3/3`, итого `66/66` по 5 MoE-моделям проекта):** `Full-RAM -lm dio -nr`, `mnemo 2900 MiB pf=0 -nr` и `mnemo 2900 MiB pf=1 -nr` на `llama-completion -t 5` совпали бит-в-бит (`sha256 = 2b136f3cde7d1442`).
-2. **`prism-ml/Ternary-Bonsai-2.5-27B-Q2_0-mtp` (`7.37 GiB` = `7,535.0 MiB`, `arch=qwen35`, 64 плотных гибридных слоя + 1 MTP):** `0%` MoE, **все 27B параметров активны на каждом токене (`7,165.8 MiB/ток` — в `4.77×` больше трафика DDR4, чем у `MiniCPM5`!)**.
-
-### 14.1. Главный результат: `MiniCPM5-15B-A2.5B` — **`20+ tok/s`** на 4 разгруженных ядрах и **`≤ 4.0 GiB` RAM + KV** (`step13_results.json`)
-
-| Конфигурация (`MiniCPM5-15B-A2.5B-Q4_K_M`, `build-mnemo-noomp`, `-nr --prio -1 --poll 50`, `n=256`) | Потоки | Prose / Code / RU `tok/s` | Peak RAM WS | UI `p99` / `max` (`>16.6 мс`) | `hit+pf` / `decode_wait` | Качество / Примечание |
-|---|---:|---:|---:|---:|---:|---|
-| **Full-RAM (`-lm dio -nr`, lossless `top-16`)** | **`-t 4`** | **`20.10`** / — / — | `8.63 GiB` | **`5.7 / 6.0 мс` (`0`!)** | `100%` / `0 мс` | **Пол-процессора свободно, `20+ tok/s` lossless!** |
-| **Full-RAM (`-lm dio -nr`, lossless `top-16`)** | **`-t 5` / `-t 6`** | **`20.50` / `20.60` / `19.60`** (`-t 6`: **`20.80`**) | `8.63 GiB` | **`5.8 / 6.1–7.8 мс` (`0`)** | `100%` / `0 мс` | `-nr` быстрее `8x8` репака на `+10.9%` (`512`-строчные эксперты!) |
-| Full-RAM + **`top-12 (k2=16)`** / **`top-8 (k2=16)`** | `-t 4` | **`22.20`** / **`27.90`** | `8.62 GiB` | `5.7 / 6.0–10.9 мс` (`0`) | `100%` / `0 мс` | `top-12 (k2=16)`: `PPL +1.14%` (внутри `±1 SE`) |
-| **Строго `≤ 4.0 GiB` WS (`--moe-ssd-mb 3100`, `38.8%` кэш, `Naive1L` `99.6–99.8%` on-time!):** | | | | | | |
-| **`mnemo 3100 MiB` (`top-16`, 100% lossless)** | **`-t 4`** | **`12.00`** / **`11.50`** / **`11.80`** | **`3.98 GiB`** | **`5.7 / 7.0–11.0 мс` (`0`)** | `87.1–88.7%` / `21.7–25.1 мс` | **100% lossless в `3.98 GiB` RAM + KV, пол-CPU свободно!** |
-| **`mnemo 3100 MiB` + `top-12 (k2=16)`** ⭐ | **`-t 4`** | **`14.80`** / **`14.80`** / **`12.30`** | **`3.98 GiB`** | **`5.7 / 6.1–8.8 мс` (`0`)** | `88.8–89.2%` / `17.9–18.2 мс` | **`PPL +1.14%`, `Mean KLD 0.071`, `Same top-1 86.9%`!** |
-| `mnemo 3100 MiB` + `top-10 (k2=16)` | `-t 4` | **`16.20`** / — / — | **`3.98 GiB`** | `5.8 / 7.3 мс` (`0`) | `89.9%` / `16.3 мс` | `PPL +7.78%` (`Mean KLD 0.174`) |
-| `mnemo 3100 MiB` + `top-8 (k2=16)` *(lossy)* | `-t 4` | **`18.30`** / **`19.20`** / **`19.10`** | **`3.98 GiB`** | **`5.8 / 6.1–6.5 мс` (`0`)** | `90.4–92.2%` / `10.5–13.2 мс` | **Быстрее Full-RAM по wall-clock (`16.9` vs `20.1 с`) в `3.98 GiB`!** (`PPL +26%`) |
-| **`5.5 GiB` WS (`--moe-ssd-mb 4600`, `58.1%` кэш, `-t 4`):** | | | | | | |
-| **`mnemo 4600 MiB` (`top-16`, 100% lossless)** | **`-t 4`** | **`15.80`** / — / — | **`5.47 GiB`** | **`5.7 / 6.1 мс` (`0`)** | **`93.8%`** / **`12.0 мс`** | **100% lossless, `-3.2 GiB` RAM vs Full-RAM!** |
-| **`mnemo 4600 MiB` + `top-12 (k2=16)`** ⭐ | **`-t 4`** | **`18.50`** / **`16.90`** / — | **`5.47 GiB`** | **`5.8 / 6.1–6.7 мс` (`0`)** | **`94.5%`** / **`9.5 мс`** | **`PPL +1.14%`, ~`19 tok/s` на 4 ядрах с SSD!** |
-| `mnemo 4600 MiB` + `top-10` / `top-8 (k2=16)` | `-t 4` | **`19.70`** / **`21.80`** | **`5.47 GiB`** | **`5.7 / 6.0–6.1 мс` (`0`)** | **`94.7–94.9%`** / **`7.1–8.1 мс`** | **`21.8 tok/s` на SSD в `5.47 GiB` RAM!** |
-
-### 14.2. Честный `llama-perplexity --kl-divergence` для `MiniCPM5-15B-A2.5B` (`4 096` ток., `k2=16`)
-
-| Вариант роутинга (`MiniCPM5-15B-A2.5B`) | `PPL` (база `8.0838`) | `Δ PPL` | **Mean KLD** | **99% KLD** | **Same top-1 %** | Вердикт |
-|---|---:|---:|---:|---:|---:|---|
-| `top-16` (lossless эталон) | `8.0838 ± 0.508` | `0.00%` | `0.0000` | `0.0000` | `100.00%` | Эталон |
-| `top-12 std` (`k2=0`) | `8.5722 ± 0.546` | `+6.04%` | `0.0867` | `0.6415` | `85.59%` | Заметный сдвиг |
-| **`top-12, k2=16` ⭐ (ПОБЕДИТЕЛЬ!)** | **`8.1762 ± 0.509`** | **`+1.14%` (`5.3×` меньше!)** | **`0.0713`** | **`0.5944`** | **`86.91%`** | **Почти неотличим от lossless (внутри `±1 SE`)!** |
-| `top-10 std` / **`top-10, k2=16`** | `9.2561` / **`8.7126`** | `+14.5%` / **`+7.78%`** | `0.1940` / **`0.1739`** | `1.548` / `1.541` | `80.0%` / **`80.9%`** | Приемлемо для черновиков/скорости |
-| `top-8 std` / `top-8, k2=16` | `10.9236` / `10.1896` | `+35.1%` / `+26.0%` | `0.3965` / `0.3774` | `3.012` / `2.230` | `72.0%` / `72.9%` | Только как скоростной стресс-тест (`top-12` намного лучше!) |
-
-### 14.3. Прямая дуэль в одном бюджете `≤ 8 GiB` RAM на Pure CPU: Плотная тернарная `Ternary-Bonsai-2.5-27B` против Sparse MoE + `mnemo`
-
-| Модель (Pure CPU DDR4-3200, `-ngl 0`, `0` дропов UI) | Тип / Квантование | Активно / ток | Peak RAM WS | Prose / Code / RU `tok/s` | Wall | Сравнение с `Bonsai 2.5` |
-|---|---|---:|---:|---:|---:|---|
-| `Ternary-Bonsai-2.5-27B-Q2_0-mtp` (`NO-SPEC`, `-t 4 / -t 5`) | **Dense 27B** (`1.76 bpw`, RAM) | **`7,166 MiB`** | `7.84 GiB` | `3.30` (`-t 4`) / `3.70` (`-t 5`) | `78.6–88.5 с` | База (плотная тернарная) |
-| `Ternary-Bonsai-2.5-27B-Q2_0-mtp` (`MTP n=1 p=0.6`, `-t 5`) | **Dense 27B + MTP** (`1.76 bpw`) | **`7,166 MiB`** | `8.31 GiB` | **`3.90`** / `3.70` / `3.70` | `76.8–80.2 с` | Лучший режим Bonsai на DDR4 |
-| **`Qwen4-35B-A3B` (`mnemo v5.1`, lossless / `top-6 k2=8`)** | **Sparse MoE 35B+20B** (`Q4_K_M`, SSD) | `3,042 MiB` | **`7.95 GiB`** | **`7.8–8.3`** / **`9.0–9.1`** | `37.8–43.8 с` | **`2.1×–2.4×` быстрее в том же `8 GiB` RAM!** |
-| **`LFM2.5-24B-A2B` (`mnemo v5`, `6000 MiB` + `DSpark-Q4`)** | **Sparse MoE 24B** (`Q4_K_M`, SSD) | `~1,400 MiB` | **`6.96 GiB`** | **`10.30`** (lossless) | — | **`2.6×–2.8×` быстрее в меньшей RAM!** |
-| **`MiniCPM5-15B-A2.5B` (`mnemo v5.2`, `3100 MiB`, `-t 4`)** | **Sparse MoE 15B** (`Q4_K_M`, SSD) | **`1,502 MiB`** | **`3.98 GiB`** | **`12.0` (`top-16`) / `14.8` (`top-12`)** | **`21.1–25.6 с`** | **`3.1×–4.5×` быстрее в ВДВОЕ меньшей RAM!** |
-
-### 14.4. Строгий лимитер занятого `16 ГБ` ПК (`4.53 GiB` свободно, `mem_load = 94%`, `-t 4`, `n=192`)
-
-| Режим (`MiniCPM5-15B-A2.5B-Q4_K_M`, `-t 4`) | Decode `tok/s` | Общее время (`wall`) | Peak RAM WS | UI `p99` / **`max` (`>16.6 мс`)** | Поведение в Windows |
-|---|---:|---:|---:|---:|---|
-| Stock `llama.cpp -lm mmap -nr` | `12.90` | `26.5 с` | **`7.15 GiB`** *(пережор +2.6G!)* | `5.7 /` **`210.6 мс` (`2` фриза!)** | Вытесняет браузер/IDE в swap, **фриз UI `210.6 мс` (13 кадров!)** |
-| **`mnemo v5.2 3100 MiB` (`top-16`, lossless)** | `10.50` | **`24.3 с` (быстрее!)** | **`3.98 GiB`** | **`6.0 / 15.9 мс` (`0` дропов!)** | Строго в бюджете `≤ 4 GiB`, **`0` фризов UI!** |
-| **`mnemo v5.2 3100 MiB` (`top-12 k2=16`, `PPL +1.14%`)** | **`12.30`** | **`20.5 с` (`-6.0 с` быстрее!)** | **`3.98 GiB`** | **`6.0 / 7.5 мс` (`0` дропов!)** | **На `6 с` быстрее стока, на `3.17 GiB` меньше RAM, `28×` ниже пик задержки UI!** |
-
-### 14.5. Золотые архитектурные правила `mnemonic` для `20+ tok/s` на чистом CPU (`DDR4` + `4–8 GiB` RAM + `0` лагов UI)
-
-Подтверждено на 5 MoE-архитектурах (`66/66` SHA-256 bit-exact) и плотной тернарной 27B-модели (`Ternary-Bonsai-2.5-27B`):
-1. **Закон активных байтов (`≤ 1.5 GiB/ток`):** на DDR4-3200 (`~40 GB/s`) именно объём читаемых на каждый токен весов задаёт жёсткий потолок скорости. Плотная 1.76-битная 27B (`7.17 GiB/ток` → `3.3–3.9 tok/s`) и `Q8_0`-тяжёлый dense в `Qwen4` (`3.04 GiB/ток` → `7.8–11.0 tok/s`) упираются в память; порог **`20+ tok/s`** на DDR4 пробивают только модели с **`≤ 1.5 GiB/ток`** (`MiniCPM5-15B-A2.5B`, `LFM2.5-24B-A2B`).
-2. **Закон доли routed-экспертов (`≥ 85–90%` routed, плотный остаток `≤ 1.0 GiB`):** чем меньше постоянный «фундамент» модели, тем большая доля экспертов помещается в жёсткий RAM-бюджет (`MiniCPM5`: `90.1%` routed, `0.84 GiB` dense → `38.8%` экспертов и `~89%` hit+pf строго в **`3.98 GiB` RAM + KV**).
-3. **Закон разгруженного CPU (`-t 4` / `-t 5`, `GGML_OPENMP=OFF --prio -1 --poll 50` или `KMP_BLOCKTIME=1`):** 4–5 потоков полностью насыщают DDR4, оставляя 30–50% ядер свободными под Windows/браузер/IDE → **`0` просадок UI `> 16.6 мс`** и нередко более высокая скорость, чем на 7–8 потоках. На узких `512`-строчных экспертах `-nr` (`--no-repack`) быстрее `8x8` на `+10.9%`.
-4. **Закон префетча и `k2 = k_train` нормировки (`arXiv 2609.04575`):** `Naive0.5L` на тяжёлых слоях внимания (`95–98%` точность на 80B), `Naive1L` на быстрых слоях (`99.8%` on-time на `MiniCPM5`), отключение низкоточного `Naive1L` под MTP на `qwen4exp` (`+12.5%`). Нормировка знаменателя по **`LLAMA_MOE_NORM_K2 = k_train`** (`8` для `Qwen4`, `16` для `MiniCPM5`) позволяет срезать 25% хвостовых экспертов (`top-6` / `top-12`) при росте PPL всего **`+0.72%…+1.14%`** (`5.3×–7.2×` точнее наивной перенормировки!).
-5. **Закон Windows NTFS Direct I/O:** никогда не смешивать `mmap` и `FILE_FLAG_NO_BUFFERING` на одном файле GGUF (`DataSectionObject` роняет `QD=6` до `QD=1`, `-2.4×`), всегда диспетчеризовать `ReadFile()` из 4-поточного IOCP-пула вне `cache_mu`/`io_mu`.
-6. **Закон спекуляции на MoE (доказано в Шаге 15):** внешняя плотная draft-модель (`MiniCPM5-1B`, `12.8–18.1 мс`, соотношение к цели `1 : 3.8`) **не ускоряет** ультра-разреженный `top-16` MoE (`90.1%` routed), т.к. верификация батча раздувает число уникальных экспертов (`16 → 27–38`). Спекуляция даёт выигрыш на CPU только при высокой плотной доле (`Qwen4`: `75%` dense) и/или ультра-дешёвом драфтере (`FR-Spec 65k MTP` `8.3 мс`, `DSpark-Q4` `190 MiB`, соотношение `≥ 1 : 12`).
-7. **Закон хирургического переквантования под KLD (`E5`, Шаги 14–15):** `Q4_K` при том же `4.50 bpw` бьёт `Q4_0` по качеству (`-21%` KLD) и скорости prefill (`1.55×`), а чувствительность `output.weight` зависит от архитектуры (`+0.009` KLD на `Qwen4`, но `+0.055` KLD / `+3.24%` PPL на `MiniCPM5`!) — каждую группу тензоров необходимо проверять честным `llama-perplexity --kl-divergence`, а гипер-связи `hc_*` строго оставлять в `Q8_0`.
-
----
-
-## 15. Шаг 14 (`mnemo v5.3` — Этап 3 `E5`): хирургическое переквантование плотных `Q8_0` весов `Qwen4-35B-A3B` под контролем KLD (`experiments/step14_qwen4_e5/`)
-
-Для хирургической точечной переквантовки в `third_party/llama.cpp/src/llama-quant.cpp` (+41 строка) добавлен режим **`COPY --allow-requantize --tensor-type`** (незатронутые тензоры, включая все 20+ GiB routed `_exps` и `blk.40`, копируются побайтово), плюс `LLAMA_QUANT_NO_MMAP=1` (ноль загрязнения Windows Standby на исходнике) и `LLAMA_QUANT_SKIP_UNCHANGED_SPLITS=1` (мгновенный 0-байтовый NTFS-хардлинк сплита `00002-of-00002.gguf` с 20B Engram).
-
-### 15.1. Матрица чувствительности KLD (`llama-perplexity --kl-divergence`, `4 096` токенов, RU/EN/C++, `e5_kld_matrix.json`)
-
-| Вариант `E5` (`Qwen4-35B-A3B`, `_exps` и `00002` 100% нетронуты) | Экономия RAM/DDR4 | `PPL` | `Δ PPL` | **Mean KLD** | **99% KLD** | **Same Top-1** | Prefill wall | Вердикт |
-|---|---:|---:|---:|---:|---:|---:|---:|---|
-| `orig_UD_Q4_K_M` (эталон) | `0.0 MiB` | `5.7788` | `+0.00%` | `0.0000` | `0.0000` | `100.00%` | `89.7 с` | База |
-| `V1_qkv_gate_q4_0` (только `attn_qkv_gate → Q4_0`) | `-360.0 MiB` | `5.7669` | `-0.21%` | `0.0378` | `0.4488` | `89.31%` | `89.4 с` | Безопасен, но `Q4_K` лучше |
-| **`V2a_claude_safe_q4_k` ⭐ (`qkv_gate + attn_q + shexp → Q4_K`, `output → Q6_K`)** | **`-617.5 MiB`** | **`5.7272`** | **`-0.89%`** | **`0.0410`** | **`0.3589`** | **`88.24%`** | **`80.1 с`** | **Near-lossless чемпион! Лучше `p99`, чем у `V1`!** |
-| `V2b_all_safe_q4_k` (`V2a` + `ssm_out + attn_output → Q4_K`) | `-777.5 MiB` | `5.8240` | `+0.78%` | `0.0604` | `0.5194` | `86.52%` | `76.7 с` | Чистый (`-21.3%` KLD и `1.55×` prefill vs `V3`) |
-| `V3_all_safe_q4_0` (те же 201 тензор в `Q4_0`, `4.50 bpw`) | `-777.5 MiB` | `5.8191` | `+0.70%` | `0.0768` | `0.6587` | `85.88%` | `118.8 с` | **Проиграл `Q4_K` и по KLD, и по prefill!** |
-| **`V4_all_safe_q4_k_out_q4_k` ⭐ (`V2b` + `output → Q4_K`)** | **`-902.5 MiB`** | **`5.8268`** | **`+0.83%`** | **`0.0696`** | **`0.5311`** | **`84.31%`** | **`76.3 с`** | **Макс. сжатие (`-29.7%` активных байт!), `output Q4_K` стоил всего `+0.009` KLD!** |
-| `V5_plus_hc_q4_k` (`V2b` + 160 матриц `hc_* → Q4_K`) | `-938.7 MiB` | `5.9270` | `+2.57%` | `0.0843` | `0.7456` | `84.95%` | `72.1 с` | **Подтверждает чувствительность `hc_*` (оставляем `Q8_0`!)** |
-| Комбинированный `V4 + top-6 (k2=8)` *(измерен честно!)* | `-902.5 MiB` | `5.9015` | `+2.12%` | `0.1063` | `0.7727` | `82.21%` | `67.2 с` | Лучше по KLD, чем один `top-6 std` (`0.1176`, `+5.16%`)! |
-
-### 15.2. Живая скорость `E5` в строгих **`≤ 8.0 GiB` WS** (`-t 5`, `FR-Spec 65k MTP`, `0` дропов UI, `e5_live_results.json`)
-
-Экономия `-617…-902 MiB` плотных весов напрямую переводится в расширение горячего кэша экспертов `mnemo` (`3650 → 4250 / 4550 MiB`, `48 → 55 / 59` экспертов/слой) **внутри того же `Peak WS ≤ 7.88 GiB`** (двойной компаундирующий эффект!):
-
-| Конфигурация (`Qwen4-35B-A3B`, `ompBT1 -t 5`, `n=256`, `FR-Spec 65k n=1 p=0`) | Prose / Code / RU `tok/s` | Peak WS | UI `p99` / `max` (`>16.6 мс`) | `hit` / `decode_wait` | Сравнение с `orig` (Шаг 12) |
-|---|---:|---:|---:|---:|---|
-| Full-RAM `orig` (`NO-SPEC` / `FR-Spec 65k`) | `9.40` / **`11.00`** | `22.95 GiB` | `5.6 / 10.7 мс` (`0`) | — | База Шага 12 |
-| **Full-RAM `V2a` (`NO-SPEC` / `FR-Spec 65k`)** ⭐ | `10.60` / **`13.00`** | `22.34 GiB` | **`5.8 / 6.5 мс` (`0`)** | — | **`+18.2%` Full-RAM при `PPL -0.89%` (`KLD 0.041`)!** |
-| Full-RAM `V4` (`NO-SPEC` / `FR-Spec 65k`) | **`11.60`** / `12.80` | `22.06 GiB` | `5.9 / 6.5 мс` (`0`) | — | `+23.4%` NO-SPEC (`V2a` чуть выше с MTP за счёт лучшего `Top-1` совпадения!) |
-| `orig` `mnemo 3650 MiB` (`top-8`, lossless) | `7.80` / `8.10–8.30` / `7.70` | `7.95 GiB` | `5.5 / 7.9 мс` (`0`) | `77.0%` / `26.1 мс` | База Шага 12 в `≤ 8 GiB` |
-| **`V2a` `mnemo 4250 MiB` (`top-8`, `KLD 0.041`)** ⭐ | **`9.30`** / **`9.00`** / **`9.50`** | **`7.87 GiB`** | **`5.8 / 6.2–7.9 мс` (`0`)** | **`80.1%`** / `25.9–27.0 мс` | **`+19.2%` (проза), `+23.4%` (RU, быстрее Full-RAM `36.3` vs `38.0 с`!), `0` дропов UI!** |
-| `V4` `mnemo 4550 MiB` (`top-8`, `KLD 0.070`) | `8.70` / **`9.20`** / `9.30` | **`7.88 GiB`** | **`5.8 / 6.1–8.8 мс` (`0`)** | **`81.1%`** / `24.9–25.7 мс` | `4/4` SHA-256 bit-exact с `-nr` (`a031cefc722aa06f`)! |
-| **`V4` `mnemo 4550 MiB` + `top-6 (k2=8)`** ⭐ | **`10.90`** / **`10.30`** / **`10.40`** | **`7.88 GiB`** | **`5.8 / 7.2–9.6 мс` (`0`)** | **`84.7–85.3%`** / **`16.2–17.1 мс`** | **`~11 tok/s` 57B-флагмана в `7.88 GiB` RAM (на `6.8 с` быстрее Full-RAM!), `ΔPPL +2.12%`!** |
-
----
-
-## 16. Шаг 15 (`mnemo v5.3` — Пробитие `20+ tok/s` прямо с NVMe SSD на `MiniCPM5-15B-A2.5B`, `-t 4`, `0` дропов UI, `experiments/step15_minicpm5_opt/`)
-
-### 16.1. Отрицательный результат (честный NO-GO): внешний драфтер `openbmb/MiniCPM5-1B` на ультра-разреженном `top-16` MoE
-
-Проверен официальный `openbmb/MiniCPM5-1B-GGUF` (`656.2 MiB`, словарь `130 560` совпал по SHA-256 `53176ea76ed6711f`, исправлен пропущенный OpenBMB флаг `tokenizer.ggml.add_bos_token=bool:true`). Применение находки `E5` ускорило сам драфтер на `-t 4 -nr` с `55.3` (`18.1 мс`) до **`67.7 tok/s` (`14.8 мс`, `Q4_K_fast`)** и **`78.1 tok/s` (`12.8 мс`, `Q3_K_S`)**. Однако в паре с `MiniCPM5-15B-A2.5B` (`20.3–20.8 tok/s` = `49 мс/ток`) спекуляция **устойчиво замедляла генерацию**:
-- Full-RAM (`<think>`): `10.8–15.1 tok/s` (`pos-0 acc 59.6%`, `pos-1 14.9%`, `1.87 ток/шаг`, verify-батч из 3 токенов читал `~38` уникальных экспертов за `108 мс` + `29 мс` драфт).
-- Full-RAM (`--reasoning-budget 0`, C++ и проза, `n=1..2`): `14.3–14.8 tok/s` против `20.2–20.8 tok/s` без спекуляции; на SSD (`5.38 GiB` WS): `11.30 tok/s` против `15.80 tok/s`.
-- **Вывод:** на `90.1%`-routed `top-16` MoE внешний 1B-драфтер (цена `1 : 3.8` к цели + взрыв уникальных экспертов в батче) — структурный **NO-GO**; для ускорения таких моделей нужна либо встроенная MTP-голова `< 3 мс`, либо сокращение байтов/ток и префетч (`v5.3` + `E5`).
-
-### 16.2. Апгрейд `ggml-moe-ssd v5.3` + KLD-матрица `E5` для `MiniCPM5-15B-A2.5B` (`4 096` токенов)
-
-В `ggml-moe-ssd.cpp` v5.3 увеличен буфер staging (`N_STAGING_SLOTS = 12`: `6` common + `6` max, O(1) zero-copy для обоих классов размеров `Q4_K`/`Q6_K`), сняты потолки `PF_MAX` (до 8), `SLICE_QD` (до 16), `BG_QD` (до 12) и `top_id[32]`. Свип подтвердил, что для `MiniCPM5` оптимальный префетч с минимальным Read Amplification — **`Naive1L (k=8, m=2, BG_QD=3, RA = 1.08–1.24×, 99.8–100% on-time)`** (агрессивный `k=16` задирал `RA` до `1.6–2.2×` и терял `1–1.6 tok/s`).
-
-Побайтовый аудит `MiniCPM5-15B-A2.5B-Q4_K_M.gguf` (`8.49 GiB`) выявил `13` слоёв `ffn_down_exps` в `Q6_K` (`1,706 MiB` вместо `1,170 MiB` в `Q4_K`) и `output.weight` в `Q6_K` (`209 MiB`):
-
-| Вариант `E5` (`MiniCPM5-15B-A2.5B`) | Размер файла (экономия) | `PPL` (база `8.0838`) | `Δ PPL` | **Mean KLD** | **99% KLD** | **Same Top-1** | Вердикт |
-|---|---:|---:|---:|---:|---:|---:|---|
-| `orig_Q4_K_M` (эталон) | `8.49 GiB` (`0`) | `8.0838` | `+0.00%` | `0.0000` | `0.0000` | `100.00%` | Эталон |
-| **`C2_exps_q4k_out_q6k` ⭐ (только 13 `ffn_down_exps → Q4_K`, `output` в `Q6_K`)** | **`7.97 GiB` (`-536.2 MiB`)** | **`8.1163`** | **`+0.40%`** | **`0.0261`** | **`0.1772`** | **`90.34%`** | **Near-lossless чемпион! Однородные 27 слоёв `Q4_K`, `SHA-256` совпал даже с оригиналом!** |
-| **`C2 + top-12 (k2=16)` ⭐ *(измерен честно!)*** | **`7.97 GiB` (`-536.2 MiB`)** | **`8.1875`** | **`+1.28%`** | **`0.0779`** | **`0.7010`** | **`87.06%`** | **Золотая середина `20.1 tok/s` с SSD в `5.44 GiB` RAM!** |
-| `C1_pure_q4_k` (`C2` + `output.weight → Q4_K`) | `7.89 GiB` (`-611.3 MiB`) | `8.3780` | `+3.64%` | `0.0814` | `0.5531` | `83.78%` | **NO-GO:** `output Q4_K` дал `89%` потерь ради `65 MiB`! |
-| **`C3_exps_q3_k` ⭐ (все `_exps → Q3_K`, весь dense и `output Q6_K` нетронуты)** | **`6.29 GiB` (`-2,257.5 MiB`)** | **`8.4277`** | **`+4.25%`** | **`0.0846`** | **`0.6648`** | **`84.56%`** | **Король скорости на SSD (`21.4 tok/s` `top-16` в `5.46 GiB` и `21.4 tok/s` в `3.98 GiB`!)** |
-
-### 16.3. Пробитие **`20+ tok/s` прямо с NVMe SSD** на 4 разгруженных ядрах (`-t 4`, `0` дропов UI, `step15_winners_results.json`)
-
-**100% SHA-256 Bit-Exactness (`v5.3`, итого `74/74` по всему проекту):** `orig_fullram == orig_v53_3100 == C2_fullram == C2_v53_3100` (`sha256 = 9c3938d9af067f67`, на `n=64` даже `C2` выдал те же 64 токена бит-в-бит, что и оригинал!).
-
-| Конфигурация (`MiniCPM5-15B-A2.5B`, `noomp -t 4 -nr --prio -1 --poll 50`, `n=256`, **`0` дропов UI во всех строках!**) | Prose / Code / RU `tok/s` | Peak RAM WS | UI `max` (`>16.6 мс`) | `hit+pf` / `decode_wait` | Качество / Комментарий |
-|---|---:|---:|---:|---:|---|
-| `C2` Full-RAM (`top-16` / `top-12 k2=16`) | **`22.20`** / **`25.70`** | `8.10 GiB` | `6.0–6.9 мс` (`0`) | `100%` / `0 мс` | `+10.4%` vs `orig` (`20.10`) при `ΔPPL +0.40%`! |
-| `orig` `mnemo 5400 MiB` (`top-16`, `0.000` KLD) | `16.60` / `17.30` / — | `6.25 GiB` | `6.0–6.2 мс` (`0`) | `95.4%` / `9.1 мс` | 100% нетронутый `Q4_K_M` |
-| `C2` `mnemo 5400 MiB` (`top-16`, `73.1%` кэш) | **`18.60`** / **`18.30`** / **`18.30`** | `6.25 GiB` | `6.0–6.4 мс` (`0`) | `96.1%` / `8.0–8.8 мс` | Near-lossless (`ΔPPL +0.40%`, `KLD 0.026`) |
-| `C2` `mnemo 4600 MiB` (`top-16`, `62.5%` кэш) | **`17.30`** / **`16.80`** / **`16.90`** | `5.44 GiB` | `6.0–6.3 мс` (`0`) | `94.7%` / `9.5–10.9 мс` | Near-lossless (`ΔPPL +0.40%`) |
-| **`C2` `mnemo 4600 MiB` + `top-12 (k2=16)`** ⭐ | **`20.10` / `20.10` / `19.90`** | **`5.44 GiB`** | **`6.0–6.2 мс` (`0`)** | **`95.1%` / `7.6–8.4 мс`** | **ПРОБИТО `20+ tok/s` с SSD при `ΔPPL +1.28%` (`KLD 0.078`)!** |
-| **`C3` (`_exps Q3_K`) `mnemo 4600 MiB` (ВСЕ `top-16`!)** ⭐ | **`21.40` / `20.90` / `20.90`** | **`5.46 GiB`** | **`7.6–8.5 мс` (`0`)** | **`96.8%` / `5.0–6.4 мс`** | **ПРОБИТО `21+ tok/s` с SSD со ВСЕМИ `top-16` (`KLD 0.085`)!** |
-| `C2` `mnemo 3100 MiB` (`top-16` / `top-12 k2=16`) | **`14.30` / `16.70`** (Code `13.6`/`16.5`) | **`4.00 GiB`** | **`6.0–6.2 мс` (`0`)** | `89–90%` / `14.1–18.7 мс` | `+2.3` / `+1.9 tok/s` к оригиналу в строгих `4.0 GiB`! |
-| `C3` `mnemo 3100 MiB` (ВСЕ `top-16`) | **`18.40`** / **`17.70`** / — | **`3.99 GiB`** | `8.6–14.7 мс` (`0`) | `93.0%` / `9.4–9.9 мс` | **`18.4 tok/s` всех 16 экспертов строго в `3.99 GiB` RAM!** |
-| **`C3` `mnemo 3100 MiB` + `top-12 (k2=16)`** ⭐ | **`21.40` / `21.00`** / — | **`3.98 GiB`** | **`6.0 мс` (`0`!)** | **`94.2%` / `6.7–7.1 мс`** | **ПРОБИТО `21.4 tok/s` с SSD СТРОГО В `3.98 GiB` RAM (`wall 15.3 с`)!** |
-| **Лимитер `4.53 GiB` (`mem_load=91%`, `-t 4`):** `C2 top-16` / `C2 top-12` / **`C3 top-16`** | `13.70` / `16.10` / **`17.60`** | **`3.98–4.01 GiB`** | **`6.2–6.5 мс` (`0`!)** | `89–93%` / `11.5–21.7 мс` | Против Stock `mmap`: `7.15 GiB` WS, **`210.6 мс` фриз**, `wall 26.5 с` (`C3`: **`18.2 с`**!) |
-
----
-
-## 17. Шаг 16 (`mnemo v5.4` — Lossless-дожим префетча, авто-профилировщик, `mnemo` CLI и масштабирование DDR4 → DDR5, `experiments/step16_v54_lossless/`)
-
-В `ggml-moe-ssd v5.4` реализованы три чисто системных улучшения **без снижения кванта и без потери качества (`80/80` SHA-256 bit-exact по всему проекту!)**:
-1. **`batch_decode Naive1L` (`1 ≤ n_tokens ≤ 8`) на `LFM2.5-24B-A2B-Q4_K_M` (`100%` lossless) + `DSpark-Q4` (`-t 5`, `KMP_BLOCKTIME=1`, `0` дропов UI):**
-   - `8000 MiB` (`ws = 8.95 GiB`): **`14.60–14.70 tok/s`** (проза, `hit+pf = 90.2%`, `prec = 58.2%`, `decode_wait` упал с `22.22` до **`18.16 мс/ток` (`-18.3%`)**, `UI max = 6.4 мс`) и **`12.90 tok/s`** (C++ код, `prec = 62.9%`).
-   - `6000 MiB` (`ws = 6.93 GiB`): **`11.80–11.90 tok/s`** (**`+15.5%`** к `10.30` в Шаге 11!, `hit+pf = 81.6%`, `prec = 64.5%`, `UI max = 6.7 мс`); `4000 MiB` (`4.91 GiB` WS): **`8.70 tok/s`** (`UI max = 6.2 мс`).
-   - **SHA-256:** `fc886336593667b6` (Full-RAM == `batch Naive1L`, 100% бит-в-бит!).
-2. **Pre-attention `Naive0.5L` (`moe_ssd_pf05` на `attn_mix.cur` в `qwen4exp.cpp`) на `Qwen4-35B-A3B V2a` (`7.87 GiB` WS, `PPL -0.89%`, `FR-Spec 65k MTP`):**
-   - Снизил `decode_wait` на `-6.9 мс` (`26.53 → 19.61–20.41 мс/ток`, `hit+pf = 84.0–84.6%`, `96.4%` on-time) и `-11.7 мс` под `NO-SPEC` (`wall 45.7 → 42.2 с`), однако из-за поворота потоков Hyper-Connections (`hc_attn ≠ hc_ffn`) точность осталась `34.7–38.2%` (`RA = 1.37×`), компенсировав выигрыш под MTP (`9.0–9.1` vs `9.1 tok/s`). Вывод: `pf=0` (`RA=1.000×`) остаётся оптимальным дефолтом для `qwen4exp` под MTP, а `V2a` (`9.3–9.5 tok/s` в `7.87 GiB` WS, `13.0` Full-RAM) достигает физического потолка DDR4-3200 без потери качества (**SHA-256:** `03956477e8d0b3f8`, 100% бит-в-бит!).
-3. **Встроенный авто-профилировщик + Confidence-Gated `Naive1L` на `MiniCPM5-15B C2` (`Q4_K`, без Q3!):**
-   - `ggml-moe-ssd v5.4` автоматически распознаёт `exp_probs_b` и сам включает `Naive1L (k=8, m=2)` **без единой env-переменной** (`prec = 63–70%`, `RA = 1.09–1.12×`, **SHA-256:** `9c3938d9af067f67`!). Confidence-Gated `m=3, margin=0.10` добавил `+0.2 tok/s` (`16.0 → 16.2`), подтвердив, что `k=8, m=2` на `-t 4` уже близок к оптимуму (`-t 4` также стабильно лучше или равен `-t 5` при меньшей нагрузке на CPU).
-4. **Единый пользовательский CLI без зависимостей ([mnemo.py](file:///d:/Research/moe-ssd-cpu/mnemo.py) + [mnemo.cmd](file:///d:/Research/moe-ssd-cpu/mnemo.cmd)):**
-   - Команды `inspect`, `run`, `serve`, `bench` с `--ram auto|50%|6G|8G` и `--mode lossless|balanced`. Автоматически читает GGUF, считает границы ползунка RAM (`[min .. Full-RAM plateau]`), вычитает dense/KV/draft из `--ram`, выбирает бинарь/потоки/`-nr`/префетч и авто-подключает драфтер (`live bench`: `MiniCPM5 C2 --ram 5.5G` → `Peak WS = 5.21 GiB`, `max UI = 6.2 мс`, `0` дропов!).
-5. **Честное масштабирование DDR4-3200 → DDR5-5600/6000:** все локальные цифры сняты на `Zen 3 + DDR4-3200` (`~40 GB/s` пик, `~27–30 GB/s` эффективных) + PCIe 3.0 NVMe (`3.32 GB/s`). На современных системах с **DDR5-5600/6000 (`~75–85 GB/s`, `1.8×–2.0×`) + Zen 4/5 (AVX-512) + PCIe 4.0/5.0 NVMe** этот же движок `v5.4` масштабируется до **`~17–22+ tok/s`** на `Qwen4-35B-A3B` и **`~30–35+ tok/s`** на `MiniCPM5-15B-A2.5B` без потери качества. В перспективе объединяется с компаньоном **[`mneme-kv`](https://github.com/TheRofli/mneme-kv)** (20% RAM / 80% NVMe KV-кэш на 32K–128K контекст).
-
-
-
-
-
+## 6. Reproducibility Index
+
+| Folder | Artifact & Purpose |
+|---|---|
+| `experiments/step0/` & `step05/` | `OLMoE-1B-7B` traces, NVMe Direct I/O characterization (`local_hw_bench.json`), simulator v2, neural prefetcher & `KEEP`/`Q2` falsifications |
+| `experiments/step06_qwen36/` & `step07_stage2_local/` | `Qwen3.6-35B` traces (`Naive0.5L` discovery), GGUF audit (`3slice_QD6 == 1blob_QD2`), Windows `mmap` wall proof (`ZeroCommitRAMLimiter`) |
+| `experiments/step08_stage4_cpp/` | Core C++ engine (`ggml-moe-ssd.{h,cpp}` v5.4.1, `minicpm5-moe.cpp`, `moe_ssd_llama_b12499.patch`) |
+| `experiments/step09_qwen3_80b/` & `step10_gpu_hybrid/` | Live `Qwen3-Next-80B` Pure-CPU (`1.9×` vs `mmap`) & small-GPU (`1.8–2.5 GiB` VRAM) hybrid results |
+| `experiments/step11_mnemo_v5/` .. `step13_minicpm5_bonsai/` | Clang 23.1.7 `LFM2.5` + `DSpark-Q4`, `Qwen4` `FR-Spec 65k` + `k2=8`, `MiniCPM5` `20+ tok/s` vs `Ternary-Bonsai-2.5-27B` |
+| `experiments/step14_qwen4_e5/` .. `step16_v54_lossless/` | KLD sensitivity matrices (`V2a`/`V4`, `C2`/`C3`), `batch_decode Naive1L`, auto-profiler, & `mnemo` CLI |
+| `app/` | `.NET 9` + `WebView2` portable Windows tray app (`mnemonic.exe`), `27` xUnit tests, & `package_portable.ps1` |
