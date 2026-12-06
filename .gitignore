@@ -2,6 +2,12 @@
 models/
 tools/
 third_party/
+dist/
+.superpowers/
+app/bin/
+app/obj/
+app/Tests/bin/
+app/Tests/obj/
 *.gguf
 *.bin
 *.pt
