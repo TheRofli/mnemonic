@@ -68,7 +68,9 @@ if ($Missing.Count -gt 0) {
 }
 Write-Host "DLL closure verified: 0 missing non-OS DLLs."
 
-Write-Host "=== 6. Writing QUICKSTART.txt ==="
+Write-Host "=== 6. Writing QUICKSTART.txt & license notices ==="
+Copy-Item -Force (Join-Path $RepoRoot "LICENSE") (Join-Path $OutDir "LICENSE")
+Copy-Item -Force (Join-Path $RepoRoot "THIRD_PARTY_NOTICES.md") (Join-Path $OutDir "THIRD_PARTY_NOTICES.md")
 $qs = @"
 mnemonic $Version — Portable Pure-CPU + NVMe Direct I/O MoE + mneme-kv Launcher (Windows x64)
 =============================================================================================

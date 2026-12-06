@@ -7,7 +7,7 @@
   <img src="https://img.shields.io/badge/BIT--EXACT-80%2F80%20SHA--256-18D860?style=for-the-badge&labelColor=111015" alt="80/80 SHA-256 Bit-Exact" />
   <img src="https://img.shields.io/badge/UI%20JITTER-0%20DROPS-FFB800?style=for-the-badge&labelColor=111015" alt="0 UI Drops" />
   <img src="https://img.shields.io/badge/GPU%20REQUIRED-NONE%20(CPU%20ONLY)-FF5722?style=for-the-badge&labelColor=111015" alt="No GPU Required" />
-  <a href="LICENSE"><img src="https://img.shields.io/badge/LICENSE-NON--COMMERCIAL-8E87A8?style=for-the-badge&labelColor=111015" alt="License: Non-Commercial" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/LICENSE-MIT-18D860?style=for-the-badge&labelColor=111015" alt="License: MIT" /></a>
 </p>
 
 <p align="center">
@@ -107,10 +107,4 @@ Prefer scripts, terminal workflows, or custom integrations? `mnemo.py` / `mnemo.
 
 ### License
 
-> [!IMPORTANT]
-> **Source-Available Non-Commercial License — Copyright (c) 2026 TheRofli**
->
-> - **Permitted (Free):** Personal, academic, educational, research, and non-commercial use — including downloading, building from source, customizing, modifying, and sharing non-commercially with attribution.
-> - **Prohibited Without Written License:** Commercial sale, resale, bundling into paid/commercial products, or offering as a paid/commercial hosted service. All commercial rights are reserved exclusively to **TheRofli**.
->
-> See the full **[LICENSE](LICENSE)** text and **[CONTRIBUTING.md](CONTRIBUTING.md)** for details.
+**`mnemonic`** is open-source software licensed under the **[MIT License](LICENSE)** (`Copyright (c) 2026 TheRofli`). Third-party notices — including `llama.cpp` / `ggml` (`Copyright (c) 2023-2026 The ggml authors`, MIT License) — are documented in **[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)**.

@@ -14,5 +14,5 @@ Describe what this PR changes and why.
 - [ ] No `.gguf`, `.exe`, `.dll`, `dist/`, `app/bin/`, `app/obj/`, or personal local paths committed
 - [ ] All documentation links verified and no fabricated benchmark numbers introduced
 
-## Contributor License Agreement
-- [ ] I have read [CONTRIBUTING.md](https://github.com/TheRofli/mnemonic/blob/main/CONTRIBUTING.md) and [LICENSE](https://github.com/TheRofli/mnemonic/blob/main/LICENSE), and I agree to license my contribution under the Contributor Terms in `CONTRIBUTING.md`.
+## License
+- [ ] I agree to license my contribution under the [MIT License](https://github.com/TheRofli/mnemonic/blob/main/LICENSE) and preserve attributions in [THIRD_PARTY_NOTICES.md](https://github.com/TheRofli/mnemonic/blob/main/THIRD_PARTY_NOTICES.md).

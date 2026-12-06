@@ -215,15 +215,15 @@ public sealed class SetupForm : Form
         var cardLic = CreateCard(0, 246, 484, 72);
         var lblLicHead = new Label
         {
-            Text = "SOURCE-AVAILABLE NON-COMMERCIAL LICENSE (v1.0 · TheRofli)",
+            Text = "MIT LICENSE (OPEN SOURCE · Copyright 2026 TheRofli)",
             Font = new Font("Cascadia Mono", 8f, FontStyle.Bold),
-            ForeColor = ArcYellow,
+            ForeColor = ArcGreen,
             Location = new Point(12, 10),
             AutoSize = true,
         };
         _chkLicense = new CheckBox
         {
-            Text = "I accept: free for personal, research & custom use; no commercial resale.",
+            Text = "I accept the MIT License (free for personal, research & commercial use).",
             Checked = true,
             ForeColor = InkCream,
             Font = new Font("Segoe UI", 8.8f),

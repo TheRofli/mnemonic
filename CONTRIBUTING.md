@@ -4,20 +4,11 @@ Thank you for your interest in contributing to **`mnemonic`**! Whether you are s
 
 ---
 
-## Contributor License Agreement (CLA) & Licensing
+## Licensing & Contributions
 
-This repository is licensed under the **[Source-Available Non-Commercial License (v1.0)](LICENSE)** (`Copyright (c) 2026 TheRofli`).
+This repository is open source under the **[MIT License](LICENSE)** (`Copyright (c) 2026 TheRofli`). No separate Contributor License Agreement (CLA) is required: by opening a pull request, you agree that your contributions are licensed under the MIT License (inbound = outbound).
 
-- **Free for Non-Commercial Use:** Anyone may freely download, build from source, customize, modify, and share non-commercial forks with attribution for personal, academic, educational, and research use.
-- **Commercial Rights Reserved:** Commercial sale, resale, bundling into paid/commercial products, or offering as a paid hosted service requires a separate written commercial license from **TheRofli**.
-
-By submitting a pull request, patch, code snippet, documentation change, benchmark dataset, or other contribution ("Contribution") to this repository, you agree to the following Contributor Terms:
-
-1. **Right to Contribute:** You represent that your Contribution is your original work (or that you have all necessary rights and permissions to submit it) and that submitting it does not violate any third-party intellectual property rights or obligations.
-2. **Grant of Rights:** You retain copyright in your Contribution, and you grant **TheRofli** a perpetual, worldwide, non-exclusive, no-charge, royalty-free, irrevocable copyright and patent license to reproduce, prepare derivative works of, publicly display, publicly perform, sublicense, and distribute your Contribution and any derivative works thereof — including under the [Source-Available Non-Commercial License](LICENSE) and under separate commercial licenses granted by TheRofli.
-3. **No Obligation & As-Is:** Your Contribution is provided on an "AS IS" basis without warranty, and TheRofli is under no obligation to accept or merge any Contribution.
-
-If you cannot agree to these terms, please do not submit a pull request. You are still welcome to fork and modify the repository privately or non-commercially under the terms of [LICENSE](LICENSE).
+Third-party attributions (including `llama.cpp` / `ggml` MIT license notices) are maintained in **[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)**.
 
 ---
 
@@ -100,4 +91,4 @@ Before opening a pull request, please verify:
 - [ ] **App Tests & Security (`app/`):** `dotnet test app\Tests\Mnemonic.Tests.csproj` passes 100% with `0` warnings; zero `innerHTML` usage in `app/wwwroot/app.js`; forced dark theme preserved.
 - [ ] **Clean Repo Hygiene:** No `.gguf` weights, compiled binaries (`.exe`, `.dll`, `.lib`), `dist/`, `bin/`, `obj/`, or personal absolute paths committed.
 - [ ] **Honest Metrics:** Never fabricate or extrapolate unmeasured benchmark numbers as measured hardware results.
-- [ ] **License & CLA:** You have read and agree to the Contributor License Agreement above and [LICENSE](LICENSE).
+- [ ] **License:** Contributions are submitted under the [MIT License](LICENSE) (and third-party notices in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) are preserved).
