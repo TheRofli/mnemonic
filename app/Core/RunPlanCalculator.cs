@@ -1,0 +1,321 @@
+namespace Mnemonic.App.Core;
+
+public sealed record EngineRunPlan(
+    GgufModelInfo Info,
+    HardwareInfo Host,
+    string BinaryServerPath,
+    string BinaryCliPath,
+    bool UseNoomp,
+    int Threads,
+    bool UseNr,
+    double RamMinGib,
+    double RamMaxGib,
+    double RamTargetGib,
+    double FixedBytesGib,
+    int PoolMb,
+    double CachePct,
+    string Mode,
+    int KActive,
+    int K2Norm,
+    string PrefetchMode,
+    string? DraftPath,
+    string DraftSpecType,
+    int DraftNMax,
+    double DraftPMin,
+    int ContextSize,
+    double EstimatedTokPerSec,
+    double EstimatedDdr5TokPerSec,
+    IReadOnlyDictionary<string, string> EnvVars
+)
+{
+    public IReadOnlyList<string> BuildServerArgs(string hostBind, int port)
+    {
+        var args = BuildBaseArgs();
+        args.Add("--no-webui");
+        args.Add("--host");
+        args.Add(hostBind);
+        args.Add("--port");
+        args.Add(port.ToString());
+        return args;
+    }
+
+    public IReadOnlyList<string> BuildBenchArgs(string prompt, int nGen)
+    {
+        var args = BuildBaseArgs();
+        args.Add("--temp");
+        args.Add("0");
+        args.Add("--seed");
+        args.Add("42");
+        args.Add("-n");
+        args.Add(nGen.ToString());
+        args.Add("--single-turn");
+        args.Add("--simple-io");
+        args.Add("--show-timings");
+        args.Add("-p");
+        args.Add(prompt);
+        return args;
+    }
+
+    private List<string> BuildBaseArgs()
+    {
+        var args = new List<string>
+        {
+            "-m", Info.Path,
+            "-ngl", "0",
+            "-t", Threads.ToString(),
+            "-c", ContextSize.ToString(),
+            "-ub", "128",
+            "-ctk", "q8_0",
+            "-ctv", "q8_0",
+        };
+        if (UseNoomp)
+        {
+            args.Add("--prio");
+            args.Add("-1");
+            args.Add("--poll");
+            args.Add("50");
+        }
+        if (UseNr)
+        {
+            args.Add("-nr");
+        }
+        if (PoolMb <= 0)
+        {
+            args.Add("-lm");
+            args.Add("dio");
+            args.Add("--moe-ssd-mb");
+            args.Add("0");
+        }
+        else
+        {
+            args.Add("--moe-ssd-mb");
+            args.Add(PoolMb.ToString());
+            args.Add("--moe-ssd-stats");
+            if (PrefetchMode == "off")
+            {
+                args.Add("--moe-ssd-prefetch");
+                args.Add("0");
+            }
+            else if (PrefetchMode == "on")
+            {
+                args.Add("--moe-ssd-prefetch");
+                args.Add("1");
+            }
+        }
+        if (!string.IsNullOrWhiteSpace(DraftPath))
+        {
+            args.Add("-md");
+            args.Add(DraftPath);
+            args.Add("-td");
+            args.Add(Threads.ToString());
+            args.Add("--spec-type");
+            args.Add(DraftSpecType);
+            args.Add("--spec-draft-n-max");
+            args.Add(DraftNMax.ToString());
+            args.Add("--spec-draft-p-min");
+            args.Add(DraftPMin.ToString("F1", System.Globalization.CultureInfo.InvariantCulture));
+        }
+        if (Mode == "balanced" && KActive > 0 && KActive < Info.KTrain)
+        {
+            args.Add("--override-kv");
+            args.Add($"{Info.Arch}.expert_used_count=int:{KActive}");
+        }
+        return args;
+    }
+}
+
+public static class RunPlanCalculator
+{
+    public static EngineRunPlan Compute(
+        GgufModelInfo info,
+        HardwareInfo host,
+        double ramTargetGib,
+        string mode,
+        int ctxSize,
+        string? draftPath,
+        string engineDir,
+        int? threadsOverride = null)
+    {
+        mode = AppSettings.ValidateMode(mode);
+        ctxSize = AppSettings.ValidateContextSize(ctxSize);
+
+        string? resolvedDraft = !string.IsNullOrWhiteSpace(draftPath) ? draftPath : null;
+        string draftType = "";
+        int draftN = 0;
+        double draftP = 0.0;
+        long draftBytes = 0;
+
+        if (resolvedDraft != null)
+        {
+            draftType = info.Arch == "qwen4exp" ? "draft-mtp"
+                : (info.Arch == "lfm2moe" ? "draft-dspark" : "draft-simple");
+            (draftN, draftP) = draftType == "draft-mtp" ? (1, 0.0) : (4, 0.5);
+            if (File.Exists(resolvedDraft))
+            {
+                draftBytes = new FileInfo(resolvedDraft).Length;
+            }
+            else
+            {
+                // Fallback size estimate for unit tests with non-existent synthetic draft paths
+                draftBytes = draftType == "draft-mtp" ? 860L * 1024 * 1024 : 200L * 1024 * 1024;
+            }
+        }
+
+        long residentDense = info.DenseBytes + (resolvedDraft != null ? 0L : info.BlkNextnBytes);
+        long kvBytes = (long)(info.KvQ84kBytes * (ctxSize / 4096.0));
+        long extraCtx = (info.Arch == "qwen4exp" && resolvedDraft != null)
+            ? 520L * 1024 * 1024
+            : (resolvedDraft != null ? 200L * 1024 * 1024 : 0L);
+        long computeOverhead = 320L * 1024 * 1024 + extraCtx;
+        long fixedBytes = residentDense + draftBytes + kvBytes + computeOverhead;
+
+        double ramMinGib = info.IsMoe
+            ? Math.Round((fixedBytes + 750.0 * 1024 * 1024) / (1024.0 * 1024 * 1024), 2)
+            : Math.Round(fixedBytes / (1024.0 * 1024 * 1024), 2);
+        double ramMaxGib = Math.Round((fixedBytes + info.RoutedBytes) / (1024.0 * 1024 * 1024), 2);
+        if (ramMaxGib < ramMinGib) ramMaxGib = ramMinGib;
+
+        double targetGib = ramTargetGib <= 0.0
+            ? HardwareProbe.ComputeRecommendedRamGib(host.TotalRamGib, host.AvailRamGib, ramMinGib, ramMaxGib)
+            : Math.Round(Math.Clamp(ramTargetGib, ramMinGib, ramMaxGib), 2);
+
+        int poolMb = 0;
+        double cachePct = 100.0;
+        if (info.IsMoe)
+        {
+            long availPoolBytes = (long)(targetGib * 1024.0 * 1024 * 1024) - fixedBytes;
+            if (availPoolBytes < (long)(info.RoutedBytes * 0.96))
+            {
+                poolMb = (int)Math.Max(750L, availPoolBytes / (1024L * 1024L));
+                cachePct = Math.Min(100.0, 100.0 * (poolMb * 1024.0 * 1024.0) / Math.Max(1.0, info.RoutedBytes));
+            }
+        }
+
+        // Golden Rule #3: narrow <=512-row experts with small dense (<1.2 GiB) win with noomp + -nr + -t 4
+        bool preferNoomp = info.IsNarrowExperts && (info.DenseBytes < 1300L * 1024 * 1024);
+        bool useNr = preferNoomp;
+        int defaultCap = preferNoomp ? 4 : 5;
+        int threads = threadsOverride is > 0
+            ? Math.Clamp(threadsOverride.Value, 1, Math.Max(1, host.LogicalCores - 1))
+            : Math.Min(Math.Max(2, host.PhysicalCores - 2), defaultCap);
+
+        string suffix = preferNoomp ? "noomp" : "clang";
+        string srvBin = ResolveBinary(engineDir, $"llama-server-{suffix}.exe", preferNoomp);
+        string cliBin = ResolveBinary(engineDir, $"llama-cli-{suffix}.exe", preferNoomp);
+
+        var env = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["CUDA_VISIBLE_DEVICES"] = "",
+        };
+        if (!preferNoomp)
+        {
+            env["KMP_BLOCKTIME"] = "1";
+        }
+
+        string prefetchMode = "auto";
+        if (info.Arch == "qwen4exp" && resolvedDraft != null)
+        {
+            prefetchMode = "off";
+        }
+        else if (info.Arch == "lfm2moe" && resolvedDraft != null)
+        {
+            prefetchMode = "on";
+            env["LLAMA_MOE_SSD_PF_1L"] = "1";
+            env["LLAMA_MOE_SSD_PF_K"] = "4";
+            env["LLAMA_MOE_SSD_PF_MAX"] = "2";
+            env["LLAMA_MOE_SSD_BG_QD"] = "6";
+        }
+
+        int kActive = info.KTrain;
+        int k2Norm = 0;
+        if (mode == "balanced" && info.KTrain >= 6)
+        {
+            kActive = Math.Max(4, (int)Math.Round(info.KTrain * 0.75));
+            k2Norm = info.KTrain;
+            env["LLAMA_MOE_NORM_K2"] = k2Norm.ToString();
+        }
+
+        // DDR4/DDR5 realistic single-process effective memory bandwidth + SSD wait law
+        double effectiveActiveGib = Math.Max(0.35, info.ActiveBytesPerTok / (1024.0 * 1024 * 1024));
+        if (mode == "balanced" && info.KTrain > 0 && kActive < info.KTrain)
+        {
+            double routedActive = info.RoutedBytes * ((double)info.KTrain / Math.Max(1, info.NExperts));
+            double saved = routedActive * (1.0 - (double)kActive / info.KTrain);
+            effectiveActiveGib = Math.Max(0.35, (info.ActiveBytesPerTok - saved) / (1024.0 * 1024 * 1024));
+        }
+
+        double hostBwGbs = EstimateBandwidthGbs(host.DdrGeneration, host.DdrSpeedMhz);
+        double ddr5BwGbs = 54.0;
+        double specMult = resolvedDraft != null ? 1.18 : 1.0;
+
+        double computeMsHost = (effectiveActiveGib / hostBwGbs) * 1000.0 / specMult;
+        double computeMsDdr5 = (effectiveActiveGib / ddr5BwGbs) * 1000.0 / specMult;
+
+        double ssdWaitMs = 0.0;
+        if (poolMb > 0 && info.IsMoe)
+        {
+            double activeRoutedGib = (info.RoutedBytes * ((double)kActive / Math.Max(1, info.NExperts))) / (1024.0 * 1024 * 1024);
+            // Empirical power-law hotness: e.g. 60% cache -> ~11% effective miss rate after LFU+prefetch
+            double frac = Math.Clamp(cachePct / 100.0, 0.02, 0.99);
+            double missRate = Math.Pow(1.0 - frac, 2.0) * 0.65;
+            ssdWaitMs = (activeRoutedGib * missRate / 2.8) * 1000.0;
+        }
+
+        double estHost = Math.Round(1000.0 / Math.Max(5.0, computeMsHost + ssdWaitMs), 1);
+        double estDdr5 = Math.Round(1000.0 / Math.Max(5.0, computeMsDdr5 + ssdWaitMs * 0.7), 1);
+
+        return new EngineRunPlan(
+            Info: info,
+            Host: host,
+            BinaryServerPath: srvBin,
+            BinaryCliPath: cliBin,
+            UseNoomp: preferNoomp,
+            Threads: threads,
+            UseNr: useNr,
+            RamMinGib: ramMinGib,
+            RamMaxGib: ramMaxGib,
+            RamTargetGib: targetGib,
+            FixedBytesGib: Math.Round(fixedBytes / (1024.0 * 1024 * 1024), 2),
+            PoolMb: poolMb,
+            CachePct: Math.Round(cachePct, 1),
+            Mode: mode,
+            KActive: kActive,
+            K2Norm: k2Norm,
+            PrefetchMode: prefetchMode,
+            DraftPath: resolvedDraft,
+            DraftSpecType: draftType,
+            DraftNMax: draftN,
+            DraftPMin: draftP,
+            ContextSize: ctxSize,
+            EstimatedTokPerSec: estHost,
+            EstimatedDdr5TokPerSec: estDdr5,
+            EnvVars: env
+        );
+    }
+
+    private static double EstimateBandwidthGbs(string ddrGen, int mhz)
+    {
+        if (ddrGen.Contains("DDR5", StringComparison.OrdinalIgnoreCase))
+        {
+            double effMhz = mhz > 0 ? mhz : 5600;
+            return Math.Clamp(54.0 * (effMhz / 5600.0), 40.0, 85.0);
+        }
+        double eff4 = mhz > 0 ? mhz : 3200;
+        return Math.Clamp(27.0 * (eff4 / 3200.0), 16.0, 42.0);
+    }
+
+    private static string ResolveBinary(string engineDir, string packagedName, bool preferNoomp)
+    {
+        string direct = Path.Combine(engineDir, packagedName);
+        if (File.Exists(direct)) return direct;
+
+        // Dev fallback inside repo: third_party/llama.cpp/build-mnemo-{noomp|clang}/bin/llama-{server|cli}.exe
+        string buildFolder = preferNoomp ? "build-mnemo-noomp" : "build-mnemo-clang";
+        string devExe = packagedName.StartsWith("llama-server", StringComparison.OrdinalIgnoreCase)
+            ? "llama-server.exe" : "llama-cli.exe";
+        string devPath = Path.Combine(engineDir, buildFolder, "bin", devExe);
+        if (File.Exists(devPath)) return devPath;
+
+        return direct;
+    }
+}
