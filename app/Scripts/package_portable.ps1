@@ -1,0 +1,85 @@
+﻿# Package portable Windows x64 distribution -> dist/mnemonic-win64/
+# Includes self-contained .NET 9 Mnemonic.exe, all 5 patched v5.4.1 engine binaries,
+# and all 4 verified VC++/OpenMP runtime DLLs (checked via llvm-objdump -p!).
+$ErrorActionPreference = "Stop"
+
+$RepoRoot = Resolve-Path (Join-Path $PSScriptRoot "..\..")
+$OutDir   = Join-Path $RepoRoot "dist\mnemonic-win64"
+$EngineDir = Join-Path $OutDir "engine"
+$AppCsproj = Join-Path $RepoRoot "app\Mnemonic.App.csproj"
+$ObjDump   = Join-Path $RepoRoot "tools\llvm\bin\llvm-objdump.exe"
+
+Write-Host "=== 1. Cleaning $OutDir ==="
+if (Test-Path $OutDir) {
+    Remove-Item -Recurse -Force $OutDir
+}
+New-Item -ItemType Directory -Force -Path $EngineDir | Out-Null
+
+Write-Host "=== 2. Publishing self-contained .NET 9 Mnemonic.exe (win-x64) ==="
+dotnet publish $AppCsproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=false -p:DebugType=none -p:DebugSymbols=false -o $OutDir
+if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed with exit code $LASTEXITCODE" }
+
+Write-Host "=== 3. Copying patched v5.4.1 C++ engine binaries ==="
+$BinMap = @(
+    @{ Src = "third_party\llama.cpp\build-mnemo-noomp\bin\llama-server.exe";   Dst = "llama-server-noomp.exe" },
+    @{ Src = "third_party\llama.cpp\build-mnemo-noomp\bin\llama-cli.exe";      Dst = "llama-cli-noomp.exe" },
+    @{ Src = "third_party\llama.cpp\build-mnemo-noomp\bin\llama-quantize.exe"; Dst = "llama-quantize.exe" },
+    @{ Src = "third_party\llama.cpp\build-mnemo-clang\bin\llama-server.exe";   Dst = "llama-server-clang.exe" },
+    @{ Src = "third_party\llama.cpp\build-mnemo-clang\bin\llama-cli.exe";      Dst = "llama-cli-clang.exe" }
+)
+foreach ($b in $BinMap) {
+    $srcFull = Join-Path $RepoRoot $b.Src
+    if (-not (Test-Path $srcFull)) { throw "Missing engine binary: $srcFull" }
+    Copy-Item -Force $srcFull (Join-Path $EngineDir $b.Dst)
+}
+
+Write-Host "=== 4. Copying verified VC++ & OpenMP redistributable DLLs ==="
+$RuntimeDlls = @("msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll", "libomp140.x86_64.dll")
+foreach ($dll in $RuntimeDlls) {
+    $sysPath = Join-Path "C:\Windows\System32" $dll
+    if (-not (Test-Path $sysPath)) { throw "Missing required runtime DLL: $sysPath" }
+    Copy-Item -Force $sysPath (Join-Path $EngineDir $dll)
+}
+
+Write-Host "=== 5. Verifying DLL import closure via llvm-objdump -p ==="
+if (-not (Test-Path $ObjDump)) { throw "Missing llvm-objdump: $ObjDump" }
+$OsAllow = @("kernel32.dll", "advapi32.dll", "ws2_32.dll", "psapi.dll", "user32.dll", "shell32.dll", "ole32.dll", "ntdll.dll", "ucrtbase.dll")
+$Missing = @()
+foreach ($exe in (Get-ChildItem $EngineDir -Filter "*.exe")) {
+    $imports = & $ObjDump -p $exe.FullName | Select-String "DLL Name:" | ForEach-Object {
+        ($_ -replace ".*DLL Name:\s*", "").Trim()
+    }
+    foreach ($imp in $imports) {
+        $low = $imp.ToLowerInvariant()
+        if ($OsAllow -contains $low -or $low.StartsWith("api-ms-win-crt-")) { continue }
+        if (-not (Test-Path (Join-Path $EngineDir $imp))) {
+            $Missing += "$($exe.Name) -> $imp"
+        }
+    }
+}
+if ($Missing.Count -gt 0) {
+    throw "DLL closure check FAILED! Missing non-OS DLLs in engine/: $($Missing -join ', ')"
+}
+Write-Host "DLL closure verified: 0 missing non-OS DLLs."
+
+Write-Host "=== 6. Writing QUICKSTART.txt ==="
+$qs = @"
+mnemonic v5.4.1 — Portable Pure-CPU + NVMe Direct I/O MoE Launcher (Windows x64)
+================================================================================
+
+1. Extract this folder onto your NVMe SSD (recommended: D:\mnemonic\ — avoid full C: drives).
+2. Double-click Mnemonic.exe (starts cleanly in the system tray at ~15-25 MB RAM).
+3. Double-click the 4-stripe ARC tray icon (or right-click it) to open the Control Panel:
+   - Your CPU, RAM, and DDR4/DDR5 clock speed are detected automatically.
+   - Pick one of the 3 optimized models (MiniCPM5-15B is recommended for 16 GB PCs -> 20+ tok/s!).
+   - Adjust the RAM slider, keep Zero-Lag 50% CPU ON, and click LAUNCH ENGINE.
+4. Switch to CHAT for built-in streaming replies, or BENCH for a 1-click hardware report
+   (Decode tok/s, Peak RAM Working Set, Windows UI Jitter drops) ready to paste to GitHub!
+
+OpenAI-compatible local API endpoint: http://127.0.0.1:11435/v1/chat/completions
+Zero Python, zero Visual Studio, and zero GPU required.
+"@
+Set-Content -Path (Join-Path $OutDir "QUICKSTART.txt") -Value $qs -Encoding UTF8
+
+$totalMb = [math]::Round(((Get-ChildItem $OutDir -Recurse -File | Measure-Object Length -Sum).Sum / 1MB), 1)
+Write-Host "=== DONE: Portable bundle ready at $OutDir ($totalMb MB) ==="
