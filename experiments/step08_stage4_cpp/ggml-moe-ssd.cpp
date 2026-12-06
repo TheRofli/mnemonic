@@ -223,15 +223,18 @@ struct Engine {
     std::vector<std::thread> workers;
     std::atomic<bool>        worker_running{false};
 
-    // Naive0.5L prefetch mailbox
+    // Naive0.5L / Naive1L prefetch mailbox (supports 1..8 batch-decode tokens)
     std::mutex            pf_mail_mu;
     int                   pf_mail_layer   = -1;
+    int                   pf_mail_n_tok   = 1;
     bool                  pf_mail_raw_rms = false;
     float                 pf_mail_eps     = 1e-6f;
     std::vector<float>    pf_mail_h;
     std::atomic<uint64_t> pf_mail_gen{0};
     uint64_t              pf_mail_seen   = 0;
     int                   pf_k_effective = 3;
+    int                   pf_gate_k      = 0;     // optional extended scan rank for confidence-gated prefetch
+    float                 pf_margin      = -1.0f; // >=0 enables margin gating for ranks [pf_k_effective .. pf_gate_k-1]
 
     // Active mul_mat_id op plan (written by ith==0 before barrier, read-only after!)
     std::vector<int>     op_order;
@@ -314,6 +317,13 @@ struct Engine {
         }
         if (const char * v = std::getenv("LLAMA_MOE_SSD_PF_1L")) {
             pf_1l_override = (std::atoi(v) != 0) ? 1 : 0;
+        }
+        if (const char * v = std::getenv("LLAMA_MOE_SSD_PF_GATE_K")) {
+            int gk = std::atoi(v);
+            if (gk >= 2 && gk <= 30) pf_gate_k = gk;
+        }
+        if (const char * v = std::getenv("LLAMA_MOE_SSD_PF_MARGIN")) {
+            pf_margin = (float) std::atof(v);
         }
     }
 
@@ -505,9 +515,10 @@ struct Engine {
         return res;
     }
 
-    // Runs on dedicated background IOCP thread (~25 us!)
+    // Runs on dedicated background IOCP thread (~25 us/tok!) — supports 1..8 batch-decode tokens & confidence gating.
     void handle_naive05l_prefetch() {
         int                il       = -1;
+        int                n_tok    = 1;
         bool               need_rms = false;
         float              eps      = 1e-6f;
         std::vector<float> h_buf;
@@ -517,11 +528,13 @@ struct Engine {
             if (g == pf_mail_seen) return;
             pf_mail_seen = g;
             il           = pf_mail_layer;
+            n_tok        = pf_mail_n_tok;
             need_rms     = pf_mail_raw_rms;
             eps          = pf_mail_eps;
             h_buf        = pf_mail_h;
         }
         if (il <= 0 || il >= (int) layers.size()) return; // skip layer 0 (low recall)
+        if (n_tok < 1 || n_tok > 8) return;
         LayerState & L = layers[il];
         if (!L.gate_inp) return;
         const bool    use_i8 = !L.host_gate_inp_i8.empty();
@@ -533,58 +546,95 @@ struct Engine {
 
         const int hidden = (int) L.gate_inp->ne[0];
         const int n_exp  = (int) L.gate_inp->ne[1];
-        if ((int) h_buf.size() != hidden || n_exp != L.n_experts) return;
+        if ((int) h_buf.size() != n_tok * hidden || n_exp != L.n_experts) return;
         if (use_i8 && (L.host_gate_inp_i8.size() < (size_t) hidden * (size_t) n_exp || (int) L.host_gate_scales.size() < n_exp)) return;
         if (!L.host_post_norm.empty() && L.host_post_norm.size() < (size_t) hidden) return;
 
-        if (need_rms) {
-            double sum_sq = 0.0;
-            for (int i = 0; i < hidden; ++i) {
-                sum_sq += (double) h_buf[i] * (double) h_buf[i];
-            }
-            const float inv_rms = 1.0f / std::sqrt((float) (sum_sq / (double) hidden) + eps);
-            if (nw) {
-                for (int i = 0; i < hidden; ++i) {
-                    h_buf[i] = h_buf[i] * inv_rms * nw[i];
-                }
-            } else {
-                for (int i = 0; i < hidden; ++i) {
-                    h_buf[i] = h_buf[i] * inv_rms;
-                }
-            }
-        } else if (nw) {
-            for (int i = 0; i < hidden; ++i) {
-                h_buf[i] *= nw[i];
-            }
-        }
-
-        const int k_pf = std::min(std::min(pf_k_effective, n_exp), 32);
-        int   top_id[32];
-        float top_val[32];
-        for (int k = 0; k < k_pf; ++k) {
-            top_id[k]  = -1;
-            top_val[k] = -1e30f;
-        }
         const float * bias_p = (!gpu_hybrid && L.exp_probs_b && L.exp_probs_b->data &&
                                 L.exp_probs_b->type == GGML_TYPE_F32 && (int) L.exp_probs_b->ne[0] >= n_exp)
             ? (const float *) L.exp_probs_b->data : nullptr;
-        for (int e = 0; e < n_exp; ++e) {
-            float v = use_i8
-                ? dot_i8_f32_avx2(L.host_gate_inp_i8.data() + (size_t) e * hidden, h_buf.data(), hidden) * L.host_gate_scales[e]
-                : dot_f32_avx2(W + (size_t) e * hidden, h_buf.data(), hidden);
-            if (bias_p) {
-                v = (1.0f / (1.0f + std::exp(-v))) + bias_p[e];
-            }
-            if (v > top_val[k_pf - 1]) {
-                int pos = k_pf - 1;
-                while (pos > 0 && v > top_val[pos - 1]) {
-                    top_val[pos] = top_val[pos - 1];
-                    top_id[pos]  = top_id[pos - 1];
-                    --pos;
+
+        const int k_base = std::min(std::min(pf_k_effective, n_exp), 31);
+        const bool use_gate = (pf_margin >= 0.0f && pf_gate_k > k_base && pf_gate_k < n_exp);
+        const int k_scan = use_gate ? std::min(pf_gate_k + 1, std::min(n_exp, 32)) : k_base;
+
+        // Collect candidate experts across all 1..8 tokens in the batch (ranked by token votes then best rank/score)
+        struct Cand {
+            int   e;
+            int   votes;
+            int   best_rank;
+            float best_val;
+        };
+        std::vector<Cand> cands;
+        cands.reserve((size_t) k_scan * (size_t) n_tok);
+
+        for (int t = 0; t < n_tok; ++t) {
+            float * ht = h_buf.data() + (size_t) t * hidden;
+            if (need_rms) {
+                double sum_sq = 0.0;
+                for (int i = 0; i < hidden; ++i) {
+                    sum_sq += (double) ht[i] * (double) ht[i];
                 }
-                top_val[pos] = v;
-                top_id[pos]  = e;
+                const float inv_rms = 1.0f / std::sqrt((float) (sum_sq / (double) hidden) + eps);
+                if (nw) {
+                    for (int i = 0; i < hidden; ++i) ht[i] = ht[i] * inv_rms * nw[i];
+                } else {
+                    for (int i = 0; i < hidden; ++i) ht[i] = ht[i] * inv_rms;
+                }
+            } else if (nw) {
+                for (int i = 0; i < hidden; ++i) ht[i] *= nw[i];
             }
+
+            int   top_id[32];
+            float top_val[32];
+            for (int k = 0; k < k_scan; ++k) {
+                top_id[k]  = -1;
+                top_val[k] = -1e30f;
+            }
+            for (int e = 0; e < n_exp; ++e) {
+                float v = use_i8
+                    ? dot_i8_f32_avx2(L.host_gate_inp_i8.data() + (size_t) e * hidden, ht, hidden) * L.host_gate_scales[e]
+                    : dot_f32_avx2(W + (size_t) e * hidden, ht, hidden);
+                if (bias_p) {
+                    v = (1.0f / (1.0f + std::exp(-v))) + bias_p[e];
+                }
+                if (v > top_val[k_scan - 1]) {
+                    int pos = k_scan - 1;
+                    while (pos > 0 && v > top_val[pos - 1]) {
+                        top_val[pos] = top_val[pos - 1];
+                        top_id[pos]  = top_id[pos - 1];
+                        --pos;
+                    }
+                    top_val[pos] = v;
+                    top_id[pos]  = e;
+                }
+            }
+            const float v_cut = use_gate ? top_val[k_scan - 1] : -1e30f;
+            const int   k_lim = use_gate ? (k_scan - 1) : k_base;
+            for (int k = 0; k < k_lim; ++k) {
+                int e = top_id[k];
+                if (e < 0) continue;
+                if (k >= k_base && (top_val[k] - v_cut) < pf_margin) continue;
+                bool found = false;
+                for (auto & c : cands) {
+                    if (c.e == e) {
+                        c.votes++;
+                        if (k < c.best_rank) c.best_rank = k;
+                        if (top_val[k] > c.best_val) c.best_val = top_val[k];
+                        found = true;
+                        break;
+                    }
+                }
+                if (!found) cands.push_back(Cand{e, 1, k, top_val[k]});
+            }
+        }
+        if (cands.empty()) return;
+        if (n_tok > 1) {
+            std::sort(cands.begin(), cands.end(), [](const Cand & a, const Cand & b) {
+                if (a.votes != b.votes) return a.votes > b.votes;
+                if (a.best_rank != b.best_rank) return a.best_rank < b.best_rank;
+                return a.best_val > b.best_val;
+            });
         }
 
         // Strict lock hierarchy: cache_mu -> io_mu, enqueue into bg_q and wake all IOCP workers!
@@ -597,12 +647,12 @@ struct Engine {
             }
 
             std::vector<std::pair<int, Slot *>> chosen_list;
-            const int pf_cap = pf_max_experts; // up to 2 predicted experts (demand_q strictly preempts bg_q!)
-            for (int k = 0; k < k_pf && (int) chosen_list.size() < pf_cap; ++k) {
+            const int pf_cap = pf_max_experts; // up to pf_max_experts predicted experts (demand_q strictly preempts bg_q!)
+            for (size_t ci = 0; ci < cands.size() && (int) chosen_list.size() < pf_cap; ++ci) {
                 if (!use_1l_prefetch && inflight_demand_slices + ((int) chosen_list.size() + 1) * L.n_slices > max_inflight_slices) {
                     break;
                 }
-                int e = top_id[k];
+                int e = cands[ci].e;
                 if (e < 0) continue;
                 if (L.expert_to_slot[e] >= 0) continue;
                 bool in_stg = false;
@@ -1356,10 +1406,18 @@ void ggml_moe_ssd_finalize(void) {
     g_eng.op_is_ring_miss.resize(max_n_experts);
     g_eng.op_slot_for_expert.assign(max_n_experts, nullptr);
 
+    bool has_router_bias = false;
+    for (const auto & L : g_eng.layers) {
+        if (L.exp_probs_b != nullptr) { has_router_bias = true; break; }
+    }
     const double cache_pct = 100.0 * (double) slots_per_layer / std::max(1, max_n_experts);
-    g_eng.pf_k_effective   = g_eng.pf_k_override > 0 ? g_eng.pf_k_override : (cache_pct >= 20.0 ? 3 : 4);
+    // Auto-profiler (mnemo v5.4): zero-config optimal prefetch selection by GGUF architecture!
+    //  - Sigmoid+bias fast-layer MoE (MiniCPM5, 160 experts top-16): Naive1L (k=8, m=2, RA~1.1x)
+    //  - Small-expert fast-conv MoE (LFM2.5 <=128 experts): Naive1L (batch_decode enabled!)
+    //  - Heavy-attention large-expert MoE (Qwen3-Next 512 / Qwen3.6 256): Naive0.5L (k=3..4)
+    g_eng.pf_k_effective   = g_eng.pf_k_override > 0 ? g_eng.pf_k_override : (has_router_bias ? 8 : (cache_pct >= 20.0 ? 3 : 4));
     g_eng.use_1l_prefetch  = (g_eng.pf_1l_override >= 0) ? (g_eng.pf_1l_override != 0)
-                                                         : (g_eng.gpu_hybrid || max_n_experts <= 128 || g_eng.attn_norm_to_layer.empty());
+                                                         : (g_eng.gpu_hybrid || has_router_bias || max_n_experts <= 128 || g_eng.attn_norm_to_layer.empty());
 
     g_eng.worker_running.store(true);
     g_eng.workers.reserve(N_IO_WORKERS);
@@ -1756,6 +1814,7 @@ void ggml_moe_ssd_maybe_prefetch_attn_norm(const struct ggml_tensor * mul_tensor
     {
         std::lock_guard<std::mutex> lk(g_eng.pf_mail_mu);
         g_eng.pf_mail_layer   = il;
+        g_eng.pf_mail_n_tok   = 1;
         g_eng.pf_mail_raw_rms = false;
         g_eng.pf_mail_eps     = 1e-6f;
         g_eng.pf_mail_h.resize(hidden);
@@ -1784,6 +1843,7 @@ void ggml_moe_ssd_maybe_prefetch_rms_norm_mul(const struct ggml_tensor * rms_nod
     {
         std::lock_guard<std::mutex> lk(g_eng.pf_mail_mu);
         g_eng.pf_mail_layer   = il;
+        g_eng.pf_mail_n_tok   = 1;
         g_eng.pf_mail_raw_rms = true;
         g_eng.pf_mail_eps     = eps;
         g_eng.pf_mail_h.resize(hidden);
@@ -1795,17 +1855,18 @@ void ggml_moe_ssd_maybe_prefetch_rms_norm_mul(const struct ggml_tensor * rms_nod
 
 void ggml_moe_ssd_maybe_prefetch_next_layer(const struct ggml_tensor * src0, const struct ggml_tensor * src1, int64_t n_tokens) {
     if (!g_eng.finalized || !g_eng.prefetch_enable || !g_eng.use_1l_prefetch) return;
-    if (n_tokens != 1 || !src0 || !src1 || src1->type != GGML_TYPE_F32 || !src1->data) return;
+    if (n_tokens < 1 || n_tokens > 8 || !src0 || !src1 || src1->type != GGML_TYPE_F32 || !src1->data) return;
     // F4 fix: on 256-expert HC models (qwen4exp, no attn_norm), low-precision (~32%) Naive1L hurts MTP by +12.5%;
-    // automatically suppress Naive1L once speculative batch_decode is active!
-    if (g_eng.attn_norm_to_layer.empty() &&
-        g_eng.stat_batch_decode_steps.load(std::memory_order_relaxed) > (uint64_t) (4 * std::max<size_t>(1, g_eng.layers.size()))) {
-        return;
-    }
+    // automatically suppress Naive1L on large-expert HC models during speculative batch_decode,
+    // while ALLOWING batch-decode Naive1L on <=128-expert models (e.g. LFM2.5 + DSpark)!
     auto it = g_eng.tensor_map.find(src0);
     if (it == g_eng.tensor_map.end()) return;
     const TensorMeta & tm = it->second;
     if (tm.role != GGML_MOE_SSD_ROLE_GATE && tm.role != GGML_MOE_SSD_ROLE_GATE_UP) return;
+    if (tm.n_experts > 128 && g_eng.attn_norm_to_layer.empty() &&
+        (n_tokens > 1 || g_eng.stat_batch_decode_steps.load(std::memory_order_relaxed) > (uint64_t) (4 * std::max<size_t>(1, g_eng.layers.size())))) {
+        return;
+    }
     const int next_il = tm.layer_idx + 1;
     if (next_il <= 0 || next_il >= (int) g_eng.layers.size()) return;
     const LayerState & Lnext = g_eng.layers[next_il];
@@ -1814,14 +1875,49 @@ void ggml_moe_ssd_maybe_prefetch_next_layer(const struct ggml_tensor * src0, con
     if (!has_w) return;
     const int hidden = (int) Lnext.gate_inp->ne[0];
     if ((int) src1->ne[0] != hidden) return;
+    const int n_tok_avail = (src1->ne[2] >= n_tokens) ? (int) n_tokens : ((src1->ne[1] >= n_tokens) ? (int) n_tokens : 1);
+    const size_t tok_stride = (src1->ne[2] >= n_tokens && n_tok_avail > 1) ? src1->nb[2] : src1->nb[1];
 
     {
         std::lock_guard<std::mutex> lk(g_eng.pf_mail_mu);
         g_eng.pf_mail_layer   = next_il;
+        g_eng.pf_mail_n_tok   = n_tok_avail;
         g_eng.pf_mail_raw_rms = true; // re-normalize cur(il) with post_norm(il+1)
         g_eng.pf_mail_eps     = 1e-6f;
-        g_eng.pf_mail_h.resize(hidden);
-        std::memcpy(g_eng.pf_mail_h.data(), src1->data, (size_t) hidden * sizeof(float));
+        g_eng.pf_mail_h.resize((size_t) n_tok_avail * hidden);
+        const uint8_t * base = (const uint8_t *) src1->data;
+        for (int t = 0; t < n_tok_avail; ++t) {
+            std::memcpy(g_eng.pf_mail_h.data() + (size_t) t * hidden, base + (size_t) t * tok_stride, (size_t) hidden * sizeof(float));
+        }
+        g_eng.pf_mail_gen.fetch_add(1, std::memory_order_release);
+    }
+    PostQueuedCompletionStatus(g_eng.h_iocp, 0, IOCP_KEY_PREFETCH, nullptr);
+}
+
+void ggml_moe_ssd_maybe_prefetch_hidden(const struct ggml_tensor * hidden_node) {
+    if (!g_eng.finalized || !g_eng.prefetch_enable || g_eng.use_1l_prefetch) return;
+    if (!hidden_node || hidden_node->type != GGML_TYPE_F32 || !hidden_node->data) return;
+    if (std::strncmp(hidden_node->name, "moe_ssd_pf05-", 13) != 0) return;
+    const int il = std::atoi(hidden_node->name + 13);
+    if (il <= 0 || il >= (int) g_eng.layers.size()) return;
+    const int n_tok = (int) hidden_node->ne[1];
+    if (n_tok < 1 || n_tok > 8) return;
+    const LayerState & L = g_eng.layers[il];
+    if (!L.gate_inp) return;
+    const int hidden = (int) L.gate_inp->ne[0];
+    if ((int) hidden_node->ne[0] != hidden) return;
+
+    {
+        std::lock_guard<std::mutex> lk(g_eng.pf_mail_mu);
+        g_eng.pf_mail_layer   = il;
+        g_eng.pf_mail_n_tok   = n_tok;
+        g_eng.pf_mail_raw_rms = false; // already mixed/normalized pre-attention stream (e.g. qwen4exp hc_attn)
+        g_eng.pf_mail_eps     = 1e-6f;
+        g_eng.pf_mail_h.resize((size_t) n_tok * hidden);
+        const uint8_t * base = (const uint8_t *) hidden_node->data;
+        for (int t = 0; t < n_tok; ++t) {
+            std::memcpy(g_eng.pf_mail_h.data() + (size_t) t * hidden, base + (size_t) t * hidden_node->nb[1], (size_t) hidden * sizeof(float));
+        }
         g_eng.pf_mail_gen.fetch_add(1, std::memory_order_release);
     }
     PostQueuedCompletionStatus(g_eng.h_iocp, 0, IOCP_KEY_PREFETCH, nullptr);

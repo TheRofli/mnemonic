@@ -102,6 +102,8 @@ GGML_API void ggml_moe_ssd_maybe_prefetch_attn_norm(const struct ggml_tensor * m
 GGML_API void ggml_moe_ssd_maybe_prefetch_rms_norm_mul(const struct ggml_tensor * rms_node, const struct ggml_tensor * mul_w);
 // In GPU+CPU hybrid mode (attn_norm runs on GPU), trigger inter-layer Naive1L prefetch for il+1 from CPU src1.
 GGML_API void ggml_moe_ssd_maybe_prefetch_next_layer(const struct ggml_tensor * src0, const struct ggml_tensor * src1, int64_t n_tokens);
+// Trigger Naive0.5L prefetch on explicit pre-attention hidden tensors tagged "moe_ssd_pf05-<il>" (supports 1..8 tokens).
+GGML_API void ggml_moe_ssd_maybe_prefetch_hidden(const struct ggml_tensor * hidden_node);
 
 // Called by ith == 0 right after GGML_OP_ARGSORT on moe_ssd_topk-<il>-<k> to dispatch misses
 // BEFORE shared_expert (ffn_shexp) runs, overlapping ~0.25 ms of resident compute with NVMe!

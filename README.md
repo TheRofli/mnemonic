@@ -2,11 +2,11 @@
 
 > **Run 24B–80B+ sparse Mixture-of-Experts (MoE) LLMs on a regular Windows CPU PC with 16 GB RAM and a consumer NVMe SSD — leaving RAM free for your browser and IDE, without touching a GPU, and with 100% bit-exact output.**
 
-[![Engine](https://img.shields.io/badge/engine-ggml--moe--ssd%20v5.3-blue)]()
-[![Exactness](https://img.shields.io/badge/bit--exactness-74%2F74%20SHA--256%20PASS-brightgreen)]()
+[![Engine](https://img.shields.io/badge/engine-ggml--moe--ssd%20v5.4-blue)]()
+[![Exactness](https://img.shields.io/badge/bit--exactness-80%2F80%20SHA--256%20PASS-brightgreen)]()
 [![Compiler](https://img.shields.io/badge/compiler-LLVM%2023.1.7%20clang--cl-0078D6)]()
 [![Base](https://img.shields.io/badge/upstream-llama.cpp%20b12499%20%2B%20Qwen4%20%2B%20MiniCPM5-orange)]()
-[![Focus](https://img.shields.io/badge/focus-Pure%20CPU%20%2B%204--8GB%20WS%20%2B%2020--21%20tok%2Fs%20SSD-purple)]()
+[![Focus](https://img.shields.io/badge/focus-Pure%20CPU%20%2B%204--8GB%20WS%20%2B%20Zero--Config%20CLI-purple)]()
 
 ---
 
@@ -36,7 +36,7 @@ Modern sparse MoE models (`24B–80B+` total parameters, `2B–3B` active per to
   └─────────────────────────────────────────────────────────────────────┘
         │
         ▼  ggml_compute_forward_mul_mat_id (+ tiled path)
-  100% Bit-Exact Token Output (74/74 SHA-256 verified across 5 MoE models)
+  100% Bit-Exact Token Output (80/80 SHA-256 verified across 5 MoE models)
 ```
 
 ---
@@ -60,16 +60,15 @@ Measured on `AMD Ryzen 7 5800XT` (plus `-t 5` thread-capped **Ryzen 5 5600** sim
 | **Busy 16 GB PC (`4.53 GiB` limiter, `-t 4`):** `Stock mmap` vs **`mnemo v5.3 (C2 / C3)`** | `-t 4` | `12.90` (`26.5 s`) vs **`13.7 / 16.1 / 17.6`** (`18.2 s`) | `7.15 GiB` vs **`3.98 GiB`** | **`210.6 ms` (2 freezes!)** vs **`6.2–6.5 ms` (`0`)** | **Up to `8.3 s` faster wall-clock, `-3.17 GiB` RAM, zero UI freeze!** |
 | **`Ternary-Bonsai-2.5-27B-Q2_0-mtp`** (Dense 27B Ternary, `100%` RAM) | `-t 4` / `-t 5` | `3.30` / **`3.90`** (MTP `n=1 p=0.6`) | `7.84–8.31 GiB` | `6.5–10.7 ms` (`0`) | **`7.17 GiB/tok` DDR4 wall — `3.5×–5.5×` slower than `MiniCPM5` in `3.98 GiB`!** |
 
-#### `LiquidAI/LFM2.5-24B-A2B-Q4_K_M` (`13.53 GiB`, `24B / 2.3B` active) + `DSpark-Q4_K_M` (`190.4 MiB`)
+#### `LiquidAI/LFM2.5-24B-A2B-Q4_K_M` (`13.53 GiB`, `24B / 2.3B` active) + `DSpark-Q4_K_M` (`190.4 MiB`) — **`mnemo v5.4` `batch_decode Naive1L` (`100%` Lossless!)**
 
-| Configuration (`n=256`, Pure CPU `-ngl 0`) | Threads | Prose / Code `tok/s` | Peak RAM WS | `decode_SSD` / `wait` | Notes |
+| Configuration (`n=256`, Pure CPU `-ngl 0`, `0` UI drops `>16.6 ms` on `-t 5`) | Threads | Prose / Code `tok/s` | Peak RAM WS | `hit+pf` / `wait` | Notes |
 |---|---:|---:|---:|---:|---|
-| Full-RAM + `DSpark-Q4_K_M` | `-t 7` / **`-t 5`** | **`21.6` / `21.9`** (`-t 5`: **`20.4` / `21.0`**) | `14.0 GiB` | `0` | **20+ tok/s lossless on 5 Zen 3 cores!** |
-| **`mnemo v5 8000 MiB` + `DSpark-Q4`** | `-t 7` | **`13.3–14.2`** / `12.2` | `8.98 GiB` | `97.8 MiB/t` / `22.8 ms` | `+15–19%` vs NO-SPEC (`11.6–12.4`) |
-| **`mnemo v5 6000 MiB` + `DSpark-Q4`** | `-t 7` / **`-t 5`** | **`10.30`** / **`10.30`** (`-t 5`) | **`6.96 GiB`** | `156.6 MiB/t` / `33.7 ms` | **`+21.2%` vs NO-SPEC; 0% drop on `-t 5`!** |
-| **Strict Busy 16 GB PC (`4.68 GiB` limiter, `-t 5`):** | | | | | |
-| Stock `llama.cpp -lm mmap -nr` (`-t 5`) | `-t 5` | `3.80` (`TTFT ~25.3 s`) | `7.58 GiB` | `0.61 GB/s` (cliff) | `Standby 3.10 GiB` |
-| **`mnemo v5 --moe-ssd-mb auto` + `DSpark-Q4`** | **`-t 5`** | **`5.40` (`1.42×`, `TTFT ~8.0 s`)** | **`3.72 GiB`** | **`2.47 GB/s` (`4.0×`)** | **`3.16×` TTFT, `2.0×` less RAM, `3.3×` less Standby** |
+| Full-RAM + `DSpark-Q4_K_M` | `-t 7` / **`-t 5`** | **`21.6` / `21.9`** (`-t 5`: **`20.4` / `21.0`**) | `14.0 GiB` | `100%` / `0` | **20+ tok/s lossless on 5 Zen 3 cores!** |
+| **`mnemo v5.4 8000 MiB` + `DSpark-Q4` (`batch Naive1L`)** ⭐ | **`-t 5`** | **`14.70` / `12.90`** | `8.95 GiB` | **`90.2%`** / **`18.2 ms`** | **100% lossless (`-18.3%` SSD wait, `UI max 6.4 ms`, `0` drops!)** |
+| **`mnemo v5.4 6000 MiB` + `DSpark-Q4` (`batch Naive1L`)** ⭐ | **`-t 5`** | **`11.90` / `10.20`** | **`6.93 GiB`** | **`81.6%`** / **`32.9 ms`** | **`+15.5%` vs v5.0 (`10.30`), `prec 64.5–71.6%`, `UI max 6.7 ms`!** |
+| **`mnemo v5.4 4000 MiB` + `DSpark-Q4`** | **`-t 5`** | **`8.70`** / — | **`4.91 GiB`** | `63.9%` / `59.2 ms` | `UI max 6.2 ms` (`0` drops!) |
+| **Strict Busy 16 GB PC (`4.68 GiB` limiter, `-t 5`):** Stock `mmap` vs **`mnemo auto`** | **`-t 5`** | `3.80` (`TTFT 25.3 s`) vs **`5.40` (`1.42×`, `TTFT 8.0 s`)** | `7.58 GiB` vs **`3.72 GiB`** | `0.61` vs **`2.47 GB/s`** | **`3.16×` TTFT, `2.0×` less RAM, `3.3×` less Standby** |
 
 #### `unsloth/Qwen4-35B-A3B-UD-Q4_K_M` (`32.77 GiB` = `22.04 GiB` MoE + `10.73 GiB` 20B PLE Engram) + `FR-Spec 65k MTP` + `E5` — **`mnemo v5.3` Strict `≤ 8.0 GiB` WS & Zero UI Lag**
 
@@ -128,36 +127,47 @@ Validated across 5 MoE architectures (`74/74` SHA-256 bit-exact) plus a dense 1.
 
 ---
 
-## CLI Usage (`mnemo v5.3`, Clang 23.1.7, Zero Windows UI Lag)
+> **Important Hardware Context — DDR4-3200 (Measured) vs. DDR5-5600/6000 (Projected Scaling):**
+> All live numbers above were measured on **Zen 3 + dual-channel DDR4-3200 (`~40 GB/s` peak, `~27–30 GB/s` effective single-process)** and **PCIe 3.0 NVMe (`3.32 GB/s`)**. On DDR4-3200, `Qwen4-35B-A3B V2a` (`2.48 GiB/tok` active) is physically memory-bandwidth bound at **`13.0 tok/s` Full-RAM** and **`9.3–9.5 tok/s` in `7.87 GiB` WS** (`10.3–10.9 tok/s` balanced `top-6 k2=8`). On modern **DDR5-5600/6000 (`~75–85 GB/s`, `~1.8×–2.0×` bandwidth) + Zen 4/5 (AVX-512) + PCIe 4.0/5.0 NVMe**, the exact same lossless `mnemo v5.4` engine scales cleanly to **`~17–22+ tok/s` on `Qwen4-35B-A3B`** and **`~30–35+ tok/s` on `MiniCPM5-15B-A2.5B`**!
+>
+> **Companion Project — Long Context KV-Cache on NVMe:** [`TheRofli/mneme-kv`](https://github.com/TheRofli/mneme-kv) pairs directly with `mnemonic` (sparse `20% RAM / 80% NVMe` KV-cache via Direct I/O + Quest index for `32K–128K+` contexts on CPU).
+
+---
+
+## Zero-Config CLI (`mnemo v5.4` — One Command, Auto-Profiled by GGUF)
+
+No env variables or per-model flags required — **`mnemo.py` / `mnemo.cmd`** (zero third-party Python dependencies!) reads the GGUF header in `< 5 ms`, calculates exact RAM slider bounds (`[min .. Full-RAM plateau]`), subtracts dense + KV + draft weights from your `--ram` budget, picks the optimal zero-lag binary & thread count (`0` UI drops!), and auto-attaches fast draft sidecars:
 
 ```powershell
-# 1. MiniCPM5-15B-A2.5B (C2 E5, ΔPPL +1.28%) — 20.1 tok/s STRAIGHT FROM SSD in 5.44 GiB RAM, 4 cores (50% CPU free, 0 UI drops!):
-$env:LLAMA_MOE_SSD_PF_1L="1"; $env:LLAMA_MOE_SSD_PF_K="8"; $env:LLAMA_MOE_NORM_K2="16"
-build-mnemo-noomp\bin\llama-cli -m MiniCPM5-15B-A2.5B-Q4_K_exps.gguf `
-  -ngl 0 -t 4 -td 4 -nr --prio -1 --poll 50 -c 4096 -ub 128 -ctk q8_0 -ctv q8_0 `
-  --override-kv minicpm5_moe.expert_used_count=int:12 --moe-ssd-mb 4600 --moe-ssd-stats -p "..."
+# 1. Inspect any GGUF (shows RAM slider range, routed %, DDR4/DDR5 estimates, auto-profile):
+.\mnemo.cmd inspect models\minicpm5\E5_work\MiniCPM5-15B-A2.5B-Q4_K_exps.gguf --ram 5.5G
 
-# 2. Qwen4-35B-A3B (32.77 GiB -> E5 V2a/V4) strictly <= 7.88 GiB WS, 9.3–10.9 tok/s, 0 UI drops:
-$env:KMP_BLOCKTIME="1"; $env:LLAMA_MOE_NORM_K2="8"
-build-mnemo-clang\bin\llama-cli -m qwen4_e5-00001-of-00002.gguf `
-  -md mtp-Qwen4-35B-A3B-Q4_0-65k.gguf --spec-type draft-mtp --spec-draft-n-max 1 --spec-draft-p-min 0.0 `
-  -ngl 0 -t 5 -td 5 -c 4096 -ub 128 -ctk q8_0 -ctv q8_0 `
-  --override-kv qwen4exp.expert_used_count=int:6 --moe-ssd-mb 4550 --moe-ssd-prefetch 0 --moe-ssd-stats -p "..."
+# 2. Run interactive chat or single prompt (supports --ram auto, 50%, 6G, 8G; --mode lossless|balanced):
+.\mnemo.cmd run models\minicpm5\E5_work\MiniCPM5-15B-A2.5B-Q4_K_exps.gguf --ram 5.5G --mode balanced -p "Explain NVMe FTL"
+.\mnemo.cmd run models\qwen4\E5_work\qwen4_e5-00001-of-00002.gguf --ram 8G -p "Write a C++17 ring buffer"
+.\mnemo.cmd run models\lfm25\LFM2.5-24B-A2B-Q4_K_M.gguf --ram 50%
+
+# 3. Start OpenAI-compatible local API server (for Open WebUI, Continue, Cursor, future Desktop GUI):
+.\mnemo.cmd serve models\minicpm5\E5_work\MiniCPM5-15B-A2.5B-Q4_K_exps.gguf --ram 5.5G --port 8080
+
+# 4. Run standardized 1-command benchmark on any Windows PC (tok/s, Peak WS, UI Jitter + JSON/Markdown):
+.\mnemo.cmd bench models\minicpm5\E5_work\MiniCPM5-15B-A2.5B-Q4_K_exps.gguf --ram 5.5G --out r5_5600_bench.json
 ```
 
 ---
 
-## Status & Next Steps (`mnemo v5.3`)
+## Status & Next Steps (`mnemo v5.4`)
 
-Completed through **`mnemo v5.3`**:
-- [x] **Engine v5.1–v5.3 (`F1/F2/F4/F5`, `ARGSORT` barrier, `N_STAGING_SLOTS=12` 6+6 zero-copy, surgical `llama-quantize COPY --allow-requantize --tensor-type` + 0-byte split hardlink):** `0` UI drops `>16.6 ms`, **`74/74` SHA-256 bit-exactness verified across 5 MoE architectures**.
-- [x] **`Qwen4-35B-A3B` (`E1–E5`, `E7`, `FR-Spec 65k d2t`):** Full-RAM **`13.0 tok/s` (`V2a`, `PPL -0.89%`)**, strictly inside **`7.87–7.88 GiB` WS**: **`9.0–9.5 tok/s` (`V2a top-8`, `KLD 0.041`)** and **`10.3–10.9 tok/s` (`V4 + top-6 k2=8`, `ΔPPL +2.12%`)**.
-- [x] **`MiniCPM5-15B-A2.5B` (`v5.3` + `E5` `C2`/`C3`) vs `Ternary-Bonsai-2.5-27B`:** **`20.1 tok/s` (`C2 top-12`, `ΔPPL +1.28%`) & `21.4 tok/s` (`C3 ALL top-16`) in `5.44–5.46 GiB` WS**, and **`18.4` (`top-16`) / `21.4 tok/s` (`top-12`) strictly inside `3.98 GiB` RAM on 4 cores with `0` UI drops** (`3.5×–5.5×` faster than dense ternary 27B!).
+Completed through **`mnemo v5.4`**:
+- [x] **Engine v5.1–v5.4 (`F1/F2/F4/F5`, `ARGSORT` barrier, `N_STAGING_SLOTS=12` 6+6 zero-copy, `batch_decode Naive1L`, Confidence-Gated `Naive1L`, `moe_ssd_pf05` hook, built-in Auto-Profiler, surgical `llama-quantize COPY --allow-requantize --tensor-type`):** `0` UI drops `>16.6 ms`, **`80/80` SHA-256 bit-exactness verified across 5 MoE architectures**.
+- [x] **Zero-config `mnemo` CLI (`mnemo.py` + `mnemo.cmd`):** `inspect`, `run`, `serve`, `bench` with `--ram auto|50%|6G|8G` & `--mode lossless|balanced` (zero pip deps!).
+- [x] **`LFM2.5-24B-A2B` (`100%` lossless `batch_decode Naive1L`):** **`14.70 tok/s` (`8.95 GiB` WS)** and **`11.90 tok/s` (`+15.5%` in `6.93 GiB` WS)** on `-t 5` with `0` UI drops!
+- [x] **`Qwen4-35B-A3B` (`E5 V2a` near-lossless `PPL -0.89%`):** Full-RAM **`13.0 tok/s`**, strict `7.87 GiB` WS **`9.0–9.5 tok/s`** (`V4 + top-6 k2=8`: **`10.3–10.9 tok/s`** in `7.88 GiB` WS).
+- [x] **`MiniCPM5-15B-A2.5B` (`Q4_K` `C2`, NO Q3!):** **`20.1 tok/s` (`top-12 k2=16`, `ΔPPL +1.28%`)** and **`17.3–18.6 tok/s` (`top-16`, `ΔPPL +0.40%`)** straight from SSD on 4 cores (`0` UI drops!).
 
-Next (`v5.4` — see **[NEXT-STEPS.md](NEXT-STEPS.md)**):
-- [ ] Enable `Naive1L` prefetch during `batch_decode` (`2 ≤ n_tokens ≤ 8`, `n_experts ≤ 128`) for `LFM2.5-24B-A2B`
-- [ ] Evaluate official sub-4-bit QAD/LCO releases (`LFM2.5-24B-QAD-Q2_K_L`, `MiniCPM5-15B-Q3_gud-LCO`, `Qwen4-UD-IQ3_XXS`)
-- [ ] Physical `Ryzen 5 5600 + 16 GB RAM` hardware validation & auto-select `Naive1L` on short-attention layers (`attn_ms < 0.6 ms`)
+Next (`v5.5` — see **[NEXT-STEPS.md](NEXT-STEPS.md)**):
+- [ ] Real-hardware validation on a physical **`Ryzen 5 5600 + 16 GB RAM`** PC using `mnemo bench`
+- [ ] Unified Desktop App (ARC-Raiders-inspired cassette-futurist industrial UI with RAM↔Speed slider) combining **`mnemonic`** (MoE weights on NVMe) + **[`mneme-kv`](https://github.com/TheRofli/mneme-kv)** (128K sparse KV-cache on NVMe)
 
 ---
 
