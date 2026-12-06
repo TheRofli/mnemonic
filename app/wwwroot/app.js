@@ -1,4 +1,4 @@
-// mnemonic v5.5.0 — WebView2 Frontend Controller (zero external deps, safe DOM rendering)
+// mnemonic v5.6.0 — WebView2 Frontend Controller (zero external deps, safe DOM rendering)
 
 const post = (payload) => {
   if (window.chrome?.webview) {
@@ -26,6 +26,8 @@ const state = {
   activeTab: "ctrl",
   sliderDebounce: null,
   toastTimer: null,
+  wizardHydrated: false,
+  wizardDismissing: false,
 };
 
 // -------------------- Window Chrome & Tabs --------------------
@@ -54,7 +56,8 @@ function switchTab(tab) {
   document.querySelectorAll(".tab-panel").forEach((panel) => {
     panel.classList.toggle("active", panel.id === `panel-${tab}`);
   });
-  post({ cmd: "window_action", action: tab === "chat" ? "resize_chat" : "resize_compact" });
+  const inSetup = state.settings && !state.settings.setupCompleted;
+  post({ cmd: "window_action", action: (!inSetup && tab === "chat") ? "resize_chat" : "resize_compact" });
   if (tab === "chat") {
     scrollChatToBottom();
     $("chat-input").focus();
@@ -75,6 +78,33 @@ function showToast(level, message) {
   state.toastTimer = setTimeout(() => el.classList.add("hidden"), 4500);
 }
 
+function normalizeKvTierValue(enabled, frac) {
+  if (!enabled) return "0.00";
+  const n = Number(frac);
+  if (!Number.isFinite(n) || n <= 0) return "0.00";
+  if (n >= 0.90) return "1.00";
+  if (n >= 0.28) return "0.35";
+  return "0.20";
+}
+
+function formatKvTierShort(tierVal) {
+  if (tierVal === "0.00") return "Off";
+  if (tierVal === "1.00") return "Pure-RAM Sparse";
+  if (tierVal === "0.35") return "35/65";
+  return "20/80";
+}
+
+function formatWizKvHint(tierVal) {
+  if (tierVal === "0.00") {
+    return "Stock llama.cpp Q8_0 KV at all contexts (mneme-kv disabled)";
+  }
+  if (tierVal === "1.00") {
+    return "4K uses compact RAM KV · Pure-RAM Sparse auto-activates at >=16K (0 SSD I/O)";
+  }
+  const shortLbl = formatKvTierShort(tierVal);
+  return `4K uses compact RAM KV · mneme-kv ${shortLbl} auto-activates at >=16K`;
+}
+
 // -------------------- Controls Wiring --------------------
 
 $("btn-pick-dir").addEventListener("click", () => post({ cmd: "pick_models_dir" }));
@@ -82,17 +112,36 @@ $("btn-default-dir").addEventListener("click", () => post({ cmd: "reset_default_
 $("btn-open-dir").addEventListener("click", () => post({ cmd: "open_models_folder" }));
 $("btn-add-gguf").addEventListener("click", () => post({ cmd: "add_custom_gguf" }));
 
+$("btn-wiz-pick-dir").addEventListener("click", () => post({ cmd: "pick_models_dir" }));
+$("btn-wiz-default-dir").addEventListener("click", () => post({ cmd: "reset_default_models_dir" }));
+$("wiz-sel-kv-tier").addEventListener("change", () => {
+  $("wiz-kv-hint").textContent = formatWizKvHint($("wiz-sel-kv-tier").value);
+});
+$("btn-wiz-init").addEventListener("click", () => {
+  const btn = $("btn-wiz-init");
+  btn.disabled = true;
+  const tierVal = parseFloat($("wiz-sel-kv-tier").value);
+  const kvEnabled = Number.isFinite(tierVal) && tierVal > 0;
+  post({
+    cmd: "complete_setup",
+    modelsDir: state.settings?.modelsDir || state.defaultModelsDir,
+    mnemeKvEnabled: kvEnabled,
+    mnemeKvRamFraction: kvEnabled ? tierVal : 0.20,
+    autoE5: $("wiz-chk-e5").checked,
+  });
+});
+
 $("chk-e5").addEventListener("change", () => {
   post({ cmd: "save_settings", autoE5: $("chk-e5").checked });
 });
 
-$("chk-mneme-kv").addEventListener("change", () => {
-  post({ cmd: "save_settings", mnemeKvEnabled: $("chk-mneme-kv").checked });
-});
-
-$("cfg-sel-kv-frac").addEventListener("change", () => {
-  const frac = parseFloat($("cfg-sel-kv-frac").value) || 0.20;
-  post({ cmd: "save_settings", mnemeKvRamFraction: frac });
+$("cfg-sel-kv-tier").addEventListener("change", () => {
+  const val = parseFloat($("cfg-sel-kv-tier").value);
+  if (!Number.isFinite(val) || val <= 0) {
+    post({ cmd: "save_settings", mnemeKvEnabled: false });
+  } else {
+    post({ cmd: "save_settings", mnemeKvEnabled: true, mnemeKvRamFraction: val });
+  }
 });
 
 $("cfg-sel-ctx").addEventListener("change", () => {
@@ -247,6 +296,7 @@ $("btn-save-json").addEventListener("click", () => post({ cmd: "save_bench_json"
 // -------------------- Renderers --------------------
 
 function renderAll() {
+  renderSetupWizard();
   renderHardware();
   renderModels();
   renderPlan();
@@ -255,6 +305,77 @@ function renderAll() {
   renderChatMessages();
   if (state.lastBench) renderBenchResult(state.lastBench);
   if (state.lastUpdate) renderUpdateStatus(state.lastUpdate);
+}
+
+function renderSetupWizard() {
+  const s = state.settings;
+  const hw = state.hardware;
+  const overlay = $("setup-overlay");
+  const shell = $("app-shell");
+  if (!s || !overlay || !shell) return;
+
+  if (s.setupCompleted) {
+    if (!overlay.classList.contains("hidden") && !state.wizardDismissing) {
+      state.wizardDismissing = true;
+      const reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      const finishHide = () => {
+        overlay.classList.add("hidden");
+        overlay.classList.remove("setup-exit");
+        shell.classList.remove("setup-active");
+        state.wizardDismissing = false;
+        $("btn-wiz-init").disabled = false;
+      };
+      if (reduced) {
+        finishHide();
+      } else {
+        overlay.classList.add("setup-exit");
+        setTimeout(finishHide, 180);
+      }
+    } else if (!state.wizardDismissing) {
+      overlay.classList.add("hidden");
+      shell.classList.remove("setup-active");
+    }
+    return;
+  }
+
+  state.wizardDismissing = false;
+  overlay.classList.remove("hidden", "setup-exit");
+  shell.classList.add("setup-active");
+  $("btn-wiz-init").disabled = false;
+
+  if (hw) {
+    const tNarrow = Math.min(Math.max(2, hw.physicalCores - 2), 4);
+    const tStd = Math.min(Math.max(2, hw.physicalCores - 2), 5);
+    const recThreads = tNarrow === tStd ? `${tNarrow}T` : `${tNarrow}–${tStd}T`;
+    const ddrStr = hw.ddrSpeedMhz > 0 ? `${hw.ddrGeneration}-${hw.ddrSpeedMhz}` : hw.ddrGeneration;
+    const estBw = hw.ddrGeneration.toUpperCase().includes("DDR5")
+      ? Math.min(88, Math.max(42, 56 * ((hw.ddrSpeedMhz || 5600) / 5600)))
+      : Math.min(44, Math.max(18, 30.5 * ((hw.ddrSpeedMhz || 3200) / 3200)));
+
+    $("wiz-threads-pill").textContent = `${recThreads} ZERO-LAG`;
+    $("wiz-cpu").textContent = hw.cpuName;
+    $("wiz-cores").textContent = `${hw.physicalCores}C / ${hw.logicalCores}T · rec ${recThreads}`;
+    $("wiz-ram").textContent = `${hw.availRamGib.toFixed(1)} / ${hw.totalRamGib.toFixed(1)} GiB free`;
+    $("wiz-ddr").textContent = `${ddrStr} (~${estBw.toFixed(0)} GB/s)`;
+    $("wiz-drive-free").textContent = `${hw.modelsDriveRoot} · ${hw.modelsDriveFreeGib.toFixed(1)} GiB free`;
+    $("wiz-c-warn").classList.toggle("hidden", !hw.isSystemDriveLowSpace);
+  }
+
+  const curDir = s.modelsDir || state.defaultModelsDir;
+  $("wiz-models-dir").textContent = curDir;
+  $("btn-wiz-default-dir").textContent = `USE ${state.defaultModelsDir}`;
+  $("btn-wiz-default-dir").classList.toggle(
+    "hidden",
+    curDir.replace(/\\+$/, "").toLowerCase() === state.defaultModelsDir.replace(/\\+$/, "").toLowerCase()
+  );
+
+  if (!state.wizardHydrated) {
+    const tierVal = normalizeKvTierValue(s.mnemeKvEnabled !== false, s.mnemeKvRamFraction);
+    $("wiz-sel-kv-tier").value = tierVal;
+    $("wiz-kv-hint").textContent = formatWizKvHint(tierVal);
+    $("wiz-chk-e5").checked = s.autoE5 !== false;
+    state.wizardHydrated = true;
+  }
 }
 
 function renderHardware() {
@@ -288,27 +409,45 @@ function renderSettingsTab() {
   $("sel-ctx").value = ctxStr;
 
   const kvSupported = !p || p.mnemeKvSupported !== false;
-  $("chk-mneme-kv").checked = !!s.mnemeKvEnabled && kvSupported;
-  $("chk-mneme-kv").disabled = !kvSupported;
-  $("cfg-sel-kv-frac").disabled = !kvSupported || !s.mnemeKvEnabled;
-  $("cfg-sel-kv-frac").value = Number(s.mnemeKvRamFraction || 0.20).toFixed(2);
-  $("cfg-kv-toggle-wrap").classList.toggle("cfg-hazard", !kvSupported);
+  const tierVal = normalizeKvTierValue(s.mnemeKvEnabled !== false, s.mnemeKvRamFraction);
+  const tierShort = formatKvTierShort(tierVal);
+  const ctx = s.contextSize || 4096;
+  const ctxK = Math.round(ctx / 1024);
 
+  const kvSel = $("cfg-sel-kv-tier");
+  kvSel.disabled = !kvSupported;
+  kvSel.value = tierVal;
+  $("cfg-kv-tier-row").classList.toggle("cfg-hazard", !kvSupported);
+
+  const kvBadge = $("cfg-kv-badge");
   if (!kvSupported) {
-    $("cfg-kv-badge").textContent = "NATIVE QSA";
-    $("cfg-kv-sub").textContent = "Qwen4-35B already uses trained QSA sparse attention (top-2048) natively.";
-    $("cfg-kv-savings").textContent = p ? `Context ${Math.round(p.contextSize / 1024)}K · Native QSA active (${p.kvBytesGib.toFixed(2)} GiB KV)` : "Native QSA active";
+    kvBadge.className = "pill pill-yellow";
+    kvBadge.textContent = "NATIVE QSA";
+    $("cfg-kv-savings").textContent = p
+      ? `${ctxK}K · NATIVE QSA active (${p.kvBytesGib.toFixed(2)} GiB KV) — Qwen4 uses trained sparse attention natively`
+      : "NATIVE QSA — Qwen4 uses trained sparse attention natively";
+  } else if (tierVal === "0.00") {
+    kvBadge.className = "pill pill-yellow";
+    kvBadge.textContent = "STOCK KV";
+    $("cfg-kv-savings").textContent = p
+      ? `${ctxK}K Stock Q8_0 KV: ${p.stockKvBytesGib.toFixed(2)} GiB (mneme-kv Off)`
+      : `${ctxK}K Stock llama.cpp Q8_0 KV (mneme-kv Off)`;
+  } else if (ctx < 16384) {
+    kvBadge.className = "pill pill-cyan";
+    kvBadge.textContent = "AUTO >=16K";
+    $("cfg-kv-savings").textContent = `${ctxK}K uses compact RAM KV · mneme-kv ${tierShort} auto-activates at >=16K`;
   } else {
-    $("cfg-kv-badge").textContent = s.mnemeKvEnabled ? "ACTIVE 20/80" : "256K READY";
-    $("cfg-kv-sub").textContent = "20% RAM / 80% NVMe · Quest top-12.5% · +70% decode & 5x less KV RAM at 32K–256K";
-    if (p) {
-      const ctxK = Math.round(p.contextSize / 1024);
-      if (p.mnemeKvActive) {
-        const saved = Math.max(0, p.stockKvBytesGib - p.kvBytesGib);
-        $("cfg-kv-savings").textContent = `${ctxK}K KV RAM: ${p.kvBytesGib.toFixed(2)} GiB (stock Q8_0: ${p.stockKvBytesGib.toFixed(2)} GiB · saved ${saved.toFixed(2)} GiB)`;
+    kvBadge.className = "pill pill-green";
+    kvBadge.textContent = tierVal === "1.00" ? "ACTIVE RAM" : `ACTIVE ${tierShort}`;
+    if (p && p.mnemeKvActive) {
+      if (tierVal === "1.00") {
+        $("cfg-kv-savings").textContent = `${ctxK}K Pure-RAM Sparse: ${p.kvBytesGib.toFixed(2)} GiB (stock Q8_0: ${p.stockKvBytesGib.toFixed(2)} GiB · 0 SSD I/O)`;
       } else {
-        $("cfg-kv-savings").textContent = `${ctxK}K Stock Q8_0 KV: ${p.stockKvBytesGib.toFixed(2)} GiB — enable mneme-kv for 32K–256K`;
+        const saved = Math.max(0, p.stockKvBytesGib - p.kvBytesGib);
+        $("cfg-kv-savings").textContent = `${ctxK}K KV RAM: ${p.kvBytesGib.toFixed(2)} GiB vs stock Q8_0 ${p.stockKvBytesGib.toFixed(2)} GiB (saved ${saved.toFixed(2)} GiB · ${tierShort} NVMe)`;
       }
+    } else {
+      $("cfg-kv-savings").textContent = `${ctxK}K: mneme-kv ${tierShort} active (Quest top-12.5% · up to 5x less KV RAM at 32K–256K)`;
     }
   }
 
@@ -321,6 +460,13 @@ function renderModels() {
   const list = $("model-list");
   list.replaceChildren();
   const selectedId = state.settings?.selectedModelId || "minicpm5";
+  const customCount = (state.customModels || []).length;
+  const lblEl = $("models-section-label");
+  if (lblEl) {
+    lblEl.textContent = customCount > 0
+      ? `CURATED MoE MODELS (${state.catalog.length}) + ${customCount} LOCAL`
+      : `CURATED MoE MODELS (${state.catalog.length})`;
+  }
 
   for (const m of state.catalog) {
     const row = document.createElement("div");
@@ -468,10 +614,13 @@ function updateModeButtons(mode, plan) {
     balBtn.classList.toggle("active", mode === "balanced");
     if (plan && plan.kTrain >= 6) {
       const kCut = Math.max(4, Math.round(plan.kTrain * 0.75));
-      const pplHint = plan.arch === "qwen4exp" ? "ΔPPL +0.7%" : "ΔPPL +1.1%";
-      balSub.textContent = `top-${kCut}/${plan.kTrain} k2 · +16–18% · ${pplHint}`;
+      if (plan.arch === "qwen4exp") {
+        balSub.textContent = `top-${kCut}/${plan.kTrain} · <1% quality loss · +16%`;
+      } else {
+        balSub.textContent = `top-${kCut}/${plan.kTrain} · ~1% quality loss · +18%`;
+      }
     } else {
-      balSub.textContent = "top-75% k2 norm · +16–18%";
+      balSub.textContent = "top-12/16 · ~1% quality loss · +18%";
     }
   }
 }
@@ -577,7 +726,7 @@ function renderUpdateStatus(u) {
   }
 }
 
-// -------------------- Safe Markdown/Code DOM Builder (Zero innerHTML!) --------------------
+// -------------------- Safe Markdown/Code DOM Builder (strictly safe DOM APIs) --------------------
 
 function buildSafeRichContent(container, text) {
   container.replaceChildren();
@@ -834,6 +983,10 @@ if (window.chrome?.webview) {
           }
           break;
         case "toast":
+          if (msg.level === "error") {
+            const wizBtn = $("btn-wiz-init");
+            if (wizBtn) wizBtn.disabled = false;
+          }
           showToast(msg.level, msg.message);
           break;
       }

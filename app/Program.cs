@@ -31,13 +31,21 @@ internal static class Program
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "mnemonic", "settings.json");
 
+        bool settingsExisted = File.Exists(settingsPath);
         var settings = AppSettings.Load(settingsPath);
         if (string.IsNullOrWhiteSpace(settings.ModelsDir))
         {
-            // Default to sibling/repo models/ if present, otherwise D:\mnemonic-models (keeps C: clean!)
-            settings.ModelsDir = extraRoots.Count > 0 ? extraRoots[0] : AppSettings.SuggestedDefaultModelsDir();
-            try { Directory.CreateDirectory(settings.ModelsDir); } catch { }
-            settings.Save(settingsPath);
+            if (!settingsExisted)
+            {
+                // Fresh user: suggest clean D:\mnemonic-models (if fixed D: exists) without hiding the First-Run Setup Wizard
+                settings.ModelsDir = AppSettings.SuggestedDefaultModelsDir();
+            }
+            else
+            {
+                settings.ModelsDir = extraRoots.Count > 0 ? extraRoots[0] : AppSettings.SuggestedDefaultModelsDir();
+                try { Directory.CreateDirectory(settings.ModelsDir); } catch { }
+                settings.Save(settingsPath);
+            }
         }
 
         bool showOnStart = args.Any(a => a.Equals("--show", StringComparison.OrdinalIgnoreCase));

@@ -4,7 +4,7 @@ namespace Mnemonic.App.Core;
 
 public sealed class AppSettings
 {
-    public const string AppVersion = "v5.5.0";
+    public const string AppVersion = "v5.6.0";
     public const string GitHubRepo = "TheRofli/mnemonic";
     public const int DefaultApiPort = 11435;
     public const int DefaultContextSize = 4096;
@@ -20,8 +20,9 @@ public sealed class AppSettings
     public bool StartMinimized { get; set; } = true;
     public int? ThreadsOverride { get; set; } = null;
     public List<string> CustomGgufPaths { get; set; } = new();
-    public bool MnemeKvEnabled { get; set; } = false;
+    public bool MnemeKvEnabled { get; set; } = true;
     public double MnemeKvRamFraction { get; set; } = 0.20; // 0.20 = 20% RAM / 80% NVMe; 1.0 = Pure-RAM Sparse
+    public bool SetupCompleted { get; set; } = false;
 
     private static readonly JsonSerializerOptions JsonOpts = new()
     {

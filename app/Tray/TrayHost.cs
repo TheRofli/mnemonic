@@ -62,9 +62,12 @@ public sealed class TrayHost : ApplicationContext
         menu.Items.Add("Run Quick Benchmark", null, (_, _) => _ = _bridge.RunQuickBenchmarkFromTrayAsync());
         menu.Items.Add("Open Models Folder", null, (_, _) =>
         {
-            Directory.CreateDirectory(_settings.ModelsDir);
+            string dir = string.IsNullOrWhiteSpace(_settings.ModelsDir)
+                ? AppSettings.SuggestedDefaultModelsDir()
+                : _settings.ModelsDir;
+            Directory.CreateDirectory(dir);
             var psi = new ProcessStartInfo("explorer.exe") { UseShellExecute = false };
-            psi.ArgumentList.Add(_settings.ModelsDir);
+            psi.ArgumentList.Add(dir);
             Process.Start(psi);
         });
         menu.Items.Add(new ToolStripSeparator());
@@ -86,7 +89,7 @@ public sealed class TrayHost : ApplicationContext
         _engine.TelemetryChanged += OnTelemetryChanged;
         UpdateTrayMenuState(_engine.Current);
 
-        if (showOnStart)
+        if (showOnStart || !_settings.SetupCompleted)
         {
             ShowTab("ctrl");
         }
@@ -193,7 +196,11 @@ public sealed class TrayHost : ApplicationContext
             using var dlg = new FolderBrowserDialog
             {
                 Description = "Select folder for mnemonic MoE models (prefer NVMe D: / non-C: drive)",
-                SelectedPath = Directory.Exists(_settings.ModelsDir) ? _settings.ModelsDir : AppContext.BaseDirectory,
+                SelectedPath = Directory.Exists(_settings.ModelsDir)
+                    ? _settings.ModelsDir
+                    : (Directory.Exists(Path.GetPathRoot(_settings.ModelsDir) ?? "")
+                        ? Path.GetPathRoot(_settings.ModelsDir)!
+                        : AppContext.BaseDirectory),
                 UseDescriptionForTitle = true,
             };
             if (dlg.ShowDialog(_overlay) == DialogResult.OK) res = dlg.SelectedPath;

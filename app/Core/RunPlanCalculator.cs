@@ -134,6 +134,8 @@ public sealed record EngineRunPlan(
 
 public static class RunPlanCalculator
 {
+    public const int MnemeKvAutoThreshold = 16384;
+
     public static EngineRunPlan Compute(
         GgufModelInfo info,
         HardwareInfo host,
@@ -143,7 +145,7 @@ public static class RunPlanCalculator
         string? draftPath,
         string engineDir,
         int? threadsOverride = null,
-        bool mnemeKvEnabled = false,
+        bool mnemeKvEnabled = true,
         double mnemeKvRamFrac = 0.20,
         string? mnemeKvDir = null)
     {
@@ -158,7 +160,7 @@ public static class RunPlanCalculator
         }
 
         bool mnemeKvSupported = info.SupportsMnemeKv;
-        bool mnemeKvActive = mnemeKvEnabled && mnemeKvSupported;
+        bool mnemeKvActive = mnemeKvEnabled && mnemeKvSupported && ctxSize >= MnemeKvAutoThreshold;
 
         string? resolvedDraft = !string.IsNullOrWhiteSpace(draftPath) ? draftPath : null;
         string draftType = "";
@@ -215,10 +217,9 @@ public static class RunPlanCalculator
         // Golden Rule #3: narrow <=512-row experts with small dense (<1.2 GiB) win with noomp + -nr + -t 4
         bool preferNoomp = info.IsNarrowExperts && (info.DenseBytes < 1300L * 1024 * 1024);
         bool useNr = preferNoomp;
-        int defaultCap = preferNoomp ? 4 : 5;
         int threads = threadsOverride is > 0
             ? Math.Clamp(threadsOverride.Value, 1, Math.Max(1, host.LogicalCores - 1))
-            : Math.Min(Math.Max(2, host.PhysicalCores - 2), defaultCap);
+            : HardwareProbe.ComputeRecommendedThreads(host.PhysicalCores, preferNoomp);
 
         string suffix = preferNoomp ? "noomp" : "clang";
         string srvBin = ResolveBinary(engineDir, $"llama-server-{suffix}.exe", preferNoomp);

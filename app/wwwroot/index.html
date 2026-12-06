@@ -3,17 +3,17 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>mnemonic v5.5.0</title>
+  <title>mnemonic v5.6.0</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
-  <div class="app-shell">
+  <div class="app-shell" id="app-shell">
     <!-- Retro-Industrial Draggable Header -->
     <header class="titlebar" id="titlebar">
       <div class="brand" id="drag-zone" title="Drag panel">
         <div class="brand-text">
           <span class="brand-name">mnemonic</span>
-          <span class="brand-ver" id="app-ver">v5.5.0</span>
+          <span class="brand-ver" id="app-ver">v5.6.0</span>
         </div>
       </div>
 
@@ -36,6 +36,94 @@
 
     <!-- Toast Banner -->
     <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
+
+    <!-- ==================== FIRST-RUN SYSTEM ANALYSIS & QUICK SETUP OVERLAY ==================== -->
+    <section class="setup-overlay scroller hidden" id="setup-overlay" aria-label="First-run system setup">
+      <div class="wiz-header">
+        <div class="card-head">
+          <span class="section-label">FIRST-RUN SYSTEM ANALYSIS</span>
+          <span class="pill pill-green" id="wiz-hw-badge">ZERO-LAG READY</span>
+        </div>
+        <h1 class="wiz-title">WELCOME TO mnemonic</h1>
+        <p class="wiz-sub">Pure-CPU + NVMe Direct I/O MoE engine — zero GPU, zero UI lag.</p>
+      </div>
+
+      <!-- Live Hardware Scan -->
+      <section class="card">
+        <div class="card-head">
+          <span class="section-label">DETECTED HARDWARE</span>
+          <span class="mono cfg-free" id="wiz-threads-pill">4T ZERO-LAG</span>
+        </div>
+        <div class="telemetry-grid">
+          <div class="t-item">
+            <span class="t-key">PROCESSOR</span>
+            <span class="t-val" id="wiz-cpu">Scanning CPU...</span>
+          </div>
+          <div class="t-item">
+            <span class="t-key">CORES / RECOMMENDED</span>
+            <span class="t-val" id="wiz-cores">Detecting cores...</span>
+          </div>
+          <div class="t-item">
+            <span class="t-key">MEMORY (FREE / TOTAL)</span>
+            <span class="t-val" id="wiz-ram">Scanning RAM...</span>
+          </div>
+          <div class="t-item">
+            <span class="t-key">MEMORY BUS</span>
+            <span class="t-val" id="wiz-ddr">Detecting DDR...</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- Models & NVMe Cache Folder -->
+      <section class="card">
+        <div class="card-head">
+          <span class="section-label">MODELS &amp; NVMe CACHE FOLDER</span>
+          <span class="mono cfg-free" id="wiz-drive-free">D:\ free</span>
+        </div>
+        <div class="cfg-path mono" id="wiz-models-dir">D:\mnemonic-models</div>
+        <div class="cfg-btn-row">
+          <button class="btn-micro" id="btn-wiz-pick-dir">CHANGE FOLDER</button>
+          <button class="btn-micro" id="btn-wiz-default-dir">USE DEFAULT (D:\)</button>
+        </div>
+        <div class="warn-strip hidden" id="wiz-c-warn">
+          C: drive low on space — choose D: or another NVMe drive before downloading 8–35 GB models.
+        </div>
+      </section>
+
+      <!-- Engine Defaults -->
+      <section class="card">
+        <div class="card-head">
+          <span class="section-label">ENGINE DEFAULTS</span>
+          <span class="pill pill-cyan">AUTO &ge;16K</span>
+        </div>
+        <div class="cfg-inline-row">
+          <label class="t-key" for="wiz-sel-kv-tier">KV CACHE TIER (AUTO &ge; 16K)</label>
+          <select id="wiz-sel-kv-tier" class="cfg-select mono" aria-label="Initial KV cache tier">
+            <option value="0.20" selected>20% RAM / 80% NVMe (Recommended)</option>
+            <option value="0.35">35% RAM / 65% NVMe (Warm)</option>
+            <option value="1.00">100% Pure-RAM Sparse (No SSD)</option>
+            <option value="0.00">Off (Stock llama.cpp KV)</option>
+          </select>
+        </div>
+        <div class="cfg-kv-savings mono" id="wiz-kv-hint">4K uses compact RAM KV · mneme-kv 20/80 auto-activates at &gt;=16K</div>
+        <label class="cfg-toggle-row">
+          <input type="checkbox" id="wiz-chk-e5" checked />
+          <div class="cfg-toggle-text">
+            <span class="cfg-toggle-title">Auto E5 Compression after Download</span>
+            <span class="cfg-toggle-sub">Compresses cold down-projections &amp; draft sidecars (-0.5 to -0.6 GiB RAM, +12–18% speed)</span>
+          </div>
+        </label>
+      </section>
+
+      <!-- Primary Setup Action -->
+      <footer class="wiz-footer">
+        <button class="btn-launch wiz-init-btn" id="btn-wiz-init">
+          <span>&#9654;</span>
+          <span>INITIALIZE mnemonic</span>
+        </button>
+        <div class="wiz-note mono">Creates folder &amp; saves settings · editable anytime in CFG</div>
+      </footer>
+    </section>
 
     <!-- ==================== TAB 1: CONTROL PANEL (ZERO-SCROLL) ==================== -->
     <main class="tab-panel active scroller ctrl-panel" id="panel-ctrl" role="tabpanel" aria-labelledby="tab-ctrl">
@@ -63,13 +151,13 @@
       <!-- Curated 3-Model Selector -->
       <section class="card">
         <div class="card-head">
-          <span class="section-label">CURATED MoE MODELS (3)</span>
+          <span class="section-label" id="models-section-label">CURATED MoE MODELS (3)</span>
           <div class="head-actions">
             <button class="btn-micro" id="btn-add-gguf">+ LOCAL GGUF</button>
           </div>
         </div>
 
-        <div class="model-list" id="model-list"></div>
+        <div class="model-list scroller" id="model-list"></div>
       </section>
 
       <!-- RAM Allocation Slider & Mode -->
@@ -111,7 +199,7 @@
           </button>
           <button class="mode-pill" data-mode="balanced" id="mode-balanced">
             <span class="mode-title">BALANCED</span>
-            <span class="mode-sub" id="mode-balanced-sub">top-75% k2 norm · +18%</span>
+            <span class="mode-sub" id="mode-balanced-sub">top-12/16 · ~1% quality loss · +18%</span>
           </button>
         </div>
 
@@ -275,10 +363,10 @@
       <section class="card" id="cfg-kv-card">
         <div class="card-head">
           <span class="section-label">LONG CONTEXT &amp; mneme-kv</span>
-          <span class="pill pill-cyan" id="cfg-kv-badge">256K READY</span>
+          <span class="pill pill-cyan" id="cfg-kv-badge">AUTO &ge;16K</span>
         </div>
         <div class="cfg-inline-row">
-          <span class="t-key">CONTEXT WINDOW</span>
+          <label class="t-key" for="cfg-sel-ctx">CONTEXT WINDOW</label>
           <select id="cfg-sel-ctx" class="cfg-select mono" aria-label="Context window">
             <option value="4096">4K (Short chat)</option>
             <option value="16384">16K (Docs / Code)</option>
@@ -288,22 +376,16 @@
             <option value="262144">256K (Extreme NVMe)</option>
           </select>
         </div>
-        <label class="cfg-toggle-row" id="cfg-kv-toggle-wrap">
-          <input type="checkbox" id="chk-mneme-kv" />
-          <div class="cfg-toggle-text">
-            <span class="cfg-toggle-title">Enable mneme-kv Sparse NVMe KV-Cache</span>
-            <span class="cfg-toggle-sub" id="cfg-kv-sub">20% RAM / 80% NVMe · Quest top-12.5% · +70% decode &amp; 5x less KV RAM at 32K–256K</span>
-          </div>
-        </label>
-        <div class="cfg-inline-row" id="cfg-kv-frac-row">
-          <span class="t-key">KV RAM TIER</span>
-          <select id="cfg-sel-kv-frac" class="cfg-select mono" aria-label="KV RAM tier">
-            <option value="0.20" selected>20% RAM / 80% NVMe (Pareto)</option>
+        <div class="cfg-inline-row" id="cfg-kv-tier-row">
+          <label class="t-key" for="cfg-sel-kv-tier">KV CACHE TIER (AUTO &ge; 16K)</label>
+          <select id="cfg-sel-kv-tier" class="cfg-select mono" aria-label="KV cache tier">
+            <option value="0.20" selected>20% RAM / 80% NVMe (Recommended)</option>
             <option value="0.35">35% RAM / 65% NVMe (Warm)</option>
             <option value="1.00">100% Pure-RAM Sparse (No SSD)</option>
+            <option value="0.00">Off (Stock llama.cpp KV)</option>
           </select>
         </div>
-        <div class="cfg-kv-savings mono" id="cfg-kv-savings">KV RAM: --</div>
+        <div class="cfg-kv-savings mono" id="cfg-kv-savings">4K uses compact RAM KV · mneme-kv 20/80 auto-activates at &gt;=16K</div>
       </section>
 
       <!-- Local OpenAI Server Port -->
@@ -326,7 +408,7 @@
       <section class="card">
         <div class="card-head">
           <span class="section-label">APP UPDATES (GITHUB RELEASES)</span>
-          <span class="mono cfg-free" id="cfg-cur-ver">v5.5.0</span>
+          <span class="mono cfg-free" id="cfg-cur-ver">v5.6.0</span>
         </div>
         <div class="cfg-update-status mono" id="cfg-update-status">
           Click CHECK UPDATES to query github.com/TheRofli/mnemonic/releases.

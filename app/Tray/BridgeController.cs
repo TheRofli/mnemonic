@@ -128,13 +128,20 @@ public sealed class BridgeController : IDisposable
                     HandleSaveSettings(root);
                     break;
 
+                case "complete_setup":
+                    HandleCompleteSetup(root);
+                    break;
+
                 case "pick_models_dir":
                     var chosenDir = _pickFolderDialog();
                     if (!string.IsNullOrWhiteSpace(chosenDir))
                     {
                         Directory.CreateDirectory(chosenDir);
                         _settings.ModelsDir = chosenDir;
-                        _settings.Save(_settingsPath);
+                        if (_settings.SetupCompleted)
+                        {
+                            _settings.Save(_settingsPath);
+                        }
                         _hardware = HardwareProbe.Probe(_settings.ModelsDir);
                         RefreshCatalog();
                         PushFullState();
@@ -144,20 +151,26 @@ public sealed class BridgeController : IDisposable
 
                 case "reset_default_models_dir":
                     string defDir = AppSettings.SuggestedDefaultModelsDir();
-                    Directory.CreateDirectory(defDir);
                     _settings.ModelsDir = defDir;
-                    _settings.Save(_settingsPath);
+                    if (_settings.SetupCompleted)
+                    {
+                        Directory.CreateDirectory(defDir);
+                        _settings.Save(_settingsPath);
+                    }
                     _hardware = HardwareProbe.Probe(_settings.ModelsDir);
                     RefreshCatalog();
                     PushFullState();
-                    PushToast("ok", $"Created & switched to {defDir}");
+                    PushToast("ok", _settings.SetupCompleted ? $"Created & switched to {defDir}" : $"Selected default {defDir}");
                     break;
 
                 case "open_models_folder":
-                    Directory.CreateDirectory(_settings.ModelsDir);
                     {
+                        string dirToOpen = string.IsNullOrWhiteSpace(_settings.ModelsDir)
+                            ? AppSettings.SuggestedDefaultModelsDir()
+                            : _settings.ModelsDir;
+                        Directory.CreateDirectory(dirToOpen);
                         var psi = new ProcessStartInfo("explorer.exe") { UseShellExecute = false };
-                        psi.ArgumentList.Add(_settings.ModelsDir);
+                        psi.ArgumentList.Add(dirToOpen);
                         Process.Start(psi);
                     }
                     break;
@@ -303,9 +316,12 @@ public sealed class BridgeController : IDisposable
     {
         // Only fall back to repo extraModelRoots when user is still pointing at one of them;
         // once user picks a dedicated clean folder (e.g. D:\mnemonic-models), scan ONLY that folder!
+        string curDir = string.IsNullOrWhiteSpace(_settings.ModelsDir)
+            ? AppSettings.SuggestedDefaultModelsDir()
+            : _settings.ModelsDir;
         bool useExtras = _extraModelRoots.Any(r =>
-            string.Equals(Path.GetFullPath(r).TrimEnd('\\'), Path.GetFullPath(_settings.ModelsDir).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase));
-        _catalog = ModelCatalog.Scan(_settings.ModelsDir, useExtras ? _extraModelRoots : null);
+            string.Equals(Path.GetFullPath(r).TrimEnd('\\'), Path.GetFullPath(curDir).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase));
+        _catalog = ModelCatalog.Scan(curDir, useExtras ? _extraModelRoots : null);
     }
 
     private EngineRunPlan? BuildPlanFor(string modelId, double ramTargetGib, string mode, int ctxSize)
@@ -368,9 +384,59 @@ public sealed class BridgeController : IDisposable
         if (root.TryGetProperty("ramTargetGib", out var rt)) _settings.RamTargetGib = rt.GetDouble();
         if (root.TryGetProperty("autoE5", out var e5)) _settings.AutoE5 = e5.GetBoolean();
         if (root.TryGetProperty("mnemeKvEnabled", out var mk)) _settings.MnemeKvEnabled = mk.GetBoolean();
-        if (root.TryGetProperty("mnemeKvRamFraction", out var mf)) _settings.MnemeKvRamFraction = AppSettings.ValidateMnemeKvRamFraction(mf.GetDouble());
+        if (root.TryGetProperty("mnemeKvRamFraction", out var mf))
+        {
+            double val = mf.GetDouble();
+            if (val <= 0.0)
+            {
+                _settings.MnemeKvEnabled = false;
+            }
+            else
+            {
+                _settings.MnemeKvRamFraction = AppSettings.ValidateMnemeKvRamFraction(val);
+            }
+        }
         _settings.Save(_settingsPath);
         PushFullState();
+    }
+
+    private void HandleCompleteSetup(JsonElement root)
+    {
+        if (root.TryGetProperty("modelsDir", out var dirEl) && !string.IsNullOrWhiteSpace(dirEl.GetString()))
+        {
+            _settings.ModelsDir = dirEl.GetString()!.Trim();
+        }
+        if (string.IsNullOrWhiteSpace(_settings.ModelsDir))
+        {
+            _settings.ModelsDir = AppSettings.SuggestedDefaultModelsDir();
+        }
+        if (root.TryGetProperty("autoE5", out var e5El))
+        {
+            _settings.AutoE5 = e5El.GetBoolean();
+        }
+        if (root.TryGetProperty("mnemeKvEnabled", out var mkEl))
+        {
+            _settings.MnemeKvEnabled = mkEl.GetBoolean();
+        }
+        if (root.TryGetProperty("mnemeKvRamFraction", out var mfEl))
+        {
+            double val = mfEl.GetDouble();
+            if (val <= 0.0)
+            {
+                _settings.MnemeKvEnabled = false;
+            }
+            else
+            {
+                _settings.MnemeKvRamFraction = AppSettings.ValidateMnemeKvRamFraction(val);
+            }
+        }
+        _settings.SetupCompleted = true;
+        Directory.CreateDirectory(_settings.ModelsDir);
+        _settings.Save(_settingsPath);
+        _hardware = HardwareProbe.Probe(_settings.ModelsDir);
+        RefreshCatalog();
+        PushFullState();
+        PushToast("ok", $"mnemonic initialized · {_settings.ModelsDir}");
     }
 
     private async Task HandleCheckUpdatesAsync()

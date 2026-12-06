@@ -100,7 +100,7 @@ public sealed class ModelDownloader
         long existing = File.Exists(partPath) ? new FileInfo(partPath).Length : 0L;
 
         using var req = new HttpRequestMessage(HttpMethod.Get, file.Url);
-        req.Headers.UserAgent.ParseAdd("mnemonic-desktop/5.4.1");
+        req.Headers.UserAgent.ParseAdd($"mnemonic-desktop/{AppSettings.AppVersion.TrimStart('v')}");
         if (existing > 0)
         {
             req.Headers.Range = new RangeHeaderValue(existing, null);

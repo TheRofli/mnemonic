@@ -4,6 +4,7 @@ tools/
 third_party/
 dist/
 .superpowers/
+AGENTS.md
 app/bin/
 app/obj/
 app/Tests/bin/

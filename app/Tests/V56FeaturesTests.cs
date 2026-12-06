@@ -1,0 +1,300 @@
+using System.Text.Json;
+using Mnemonic.App.Core;
+using Mnemonic.App.Tray;
+using Xunit;
+
+namespace Mnemonic.Tests;
+
+public sealed class V56FeaturesTests
+{
+    private static readonly HardwareInfo SampleDdr4Host =
+        new("AMD Ryzen 5 5600 6-Core", 6, 12, 16.0, 10.5, 34, "DDR4", 3200, @"D:\", 120.0, false);
+
+    private static GgufModelInfo MakeMiniCpm5Info() => new(
+        Path: @"D:\models\minicpm5\MiniCPM5-15B-A2.5B-Q4_K_exps.gguf",
+        SplitFiles: new[] { @"D:\models\minicpm5\MiniCPM5-15B-A2.5B-Q4_K_exps.gguf" },
+        Arch: "minicpm5_moe", Name: "MiniCPM5-15B-A2.5B", NLayer: 28, NEmbd: 2048,
+        NExperts: 160, KTrain: 16, FfnExpDim: 512, NKvHeads: 2, HeadDim: 128,
+        TotalBytes: 8_560_000_000L, RoutedBytes: 7_660_000_000L, DenseBytes: 880_000_000L,
+        LazyBytes: 0, BlkNextnBytes: 0, ActiveBytesPerTok: 1_450_000_000L,
+        HasRouterBias: true, HasAttnNorm: true, KvQ84kBytes: 64_000_000L,
+        NAttnLayers: 28, MaxContext: 524288);
+
+    [Fact]
+    public void AppSettings_V56Defaults_VersionMnemeKvOnAndSetupIncomplete()
+    {
+        Assert.Equal("v5.6.0", AppSettings.AppVersion);
+
+        var cfg = new AppSettings();
+        Assert.True(cfg.MnemeKvEnabled);
+        Assert.Equal(0.20, cfg.MnemeKvRamFraction);
+        Assert.False(cfg.SetupCompleted);
+        Assert.True(cfg.AutoE5);
+
+        var tmp = Path.Combine(Path.GetTempPath(), $"mnemo_v56_{Guid.NewGuid():N}.json");
+        try
+        {
+            cfg.SetupCompleted = true;
+            cfg.MnemeKvEnabled = false;
+            cfg.MnemeKvRamFraction = 0.35;
+            cfg.Save(tmp);
+
+            var loaded = AppSettings.Load(tmp);
+            Assert.True(loaded.SetupCompleted);
+            Assert.False(loaded.MnemeKvEnabled);
+            Assert.Equal(0.35, loaded.MnemeKvRamFraction);
+        }
+        finally
+        {
+            if (File.Exists(tmp)) File.Delete(tmp);
+        }
+    }
+
+    [Fact]
+    public void RunPlanCalculator_DefaultOnMnemeKv_AutoActivatesAt16KAndStaysOffAt4K()
+    {
+        var mini = MakeMiniCpm5Info();
+
+        // At 4K and 8K: stay lightweight stock KV cleanly without NVMe slab overhead
+        var plan4k = RunPlanCalculator.Compute(mini, SampleDdr4Host, 5.5, "lossless", 4096, null, @"D:\engine");
+        Assert.True(plan4k.MnemeKvSupported);
+        Assert.False(plan4k.MnemeKvActive);
+        Assert.False(plan4k.EnvVars.ContainsKey("LLAMA_MNEME_KV"));
+        Assert.Equal(plan4k.StockKvBytesGib, plan4k.KvBytesGib);
+
+        var plan8k = RunPlanCalculator.Compute(mini, SampleDdr4Host, 5.5, "lossless", 8192, null, @"D:\engine", mnemeKvEnabled: true);
+        Assert.False(plan8k.MnemeKvActive);
+        Assert.False(plan8k.EnvVars.ContainsKey("LLAMA_MNEME_KV"));
+
+        // At >=16K (16K, 32K, 256K): auto-activate mneme-kv with default 20/80 tier
+        var plan16k = RunPlanCalculator.Compute(mini, SampleDdr4Host, 6.0, "lossless", 16384, null, @"D:\engine");
+        Assert.True(plan16k.MnemeKvActive);
+        Assert.Equal("1", plan16k.EnvVars["LLAMA_MNEME_KV"]);
+        Assert.Equal("0.20", plan16k.EnvVars["LLAMA_MNEME_KV_RAM_FRAC"]);
+
+        var plan256k = RunPlanCalculator.Compute(mini, SampleDdr4Host, 7.2, "balanced", 262144, null, @"D:\engine");
+        Assert.True(plan256k.MnemeKvActive);
+        Assert.True(plan256k.KvBytesGib < plan256k.StockKvBytesGib * 0.55);
+
+        // Explicit Off ("0.00" -> mnemeKvEnabled: false) disables mneme-kv even at 256K
+        var planOff = RunPlanCalculator.Compute(mini, SampleDdr4Host, 7.2, "lossless", 262144, null, @"D:\engine", mnemeKvEnabled: false);
+        Assert.False(planOff.MnemeKvActive);
+        Assert.False(planOff.EnvVars.ContainsKey("LLAMA_MNEME_KV"));
+
+        // Pure-RAM Sparse (1.00) activates at >=16K with RAM_FRAC=1.00
+        var planPureRam = RunPlanCalculator.Compute(mini, SampleDdr4Host, 7.2, "lossless", 32768, null, @"D:\engine", mnemeKvEnabled: true, mnemeKvRamFrac: 1.00);
+        Assert.True(planPureRam.MnemeKvActive);
+        Assert.Equal("1.00", planPureRam.EnvVars["LLAMA_MNEME_KV_RAM_FRAC"]);
+
+        // Qwen4 uses native QSA -> never activates mneme-kv at any context
+        var qwen = mini with { Arch = "qwen4exp", KTrain = 8, NExperts = 256, NAttnLayers = 10 };
+        var qwen16k = RunPlanCalculator.Compute(qwen, SampleDdr4Host, 7.9, "balanced", 16384, null, @"D:\engine");
+        Assert.True(qwen16k.BalancedSupported);
+        Assert.Equal(6, qwen16k.KActive);
+        Assert.Equal(8, qwen16k.K2Norm);
+        Assert.False(qwen16k.MnemeKvSupported);
+        Assert.False(qwen16k.MnemeKvActive);
+        Assert.False(qwen16k.EnvVars.ContainsKey("LLAMA_MNEME_KV"));
+
+        // LFM2.5 locks Balanced (KTrain=4) and auto-activates mneme-kv only at >=16K
+        var lfm = mini with { Arch = "lfm2moe", KTrain = 4, NExperts = 64, NAttnLayers = 10, NKvHeads = 8, HeadDim = 64 };
+        var lfm4k = RunPlanCalculator.Compute(lfm, SampleDdr4Host, 7.0, "balanced", 4096, null, @"D:\engine");
+        var lfm16k = RunPlanCalculator.Compute(lfm, SampleDdr4Host, 7.0, "balanced", 16384, null, @"D:\engine");
+        Assert.False(lfm4k.BalancedSupported);
+        Assert.Equal("lossless", lfm4k.Mode);
+        Assert.False(lfm4k.MnemeKvActive);
+        Assert.True(lfm16k.MnemeKvActive);
+    }
+
+    [Fact]
+    public void HardwareProbe_ComputeRecommendedThreads_RespectsZeroLagCaps()
+    {
+        Assert.Equal(2, HardwareProbe.ComputeRecommendedThreads(4, narrowExperts: true));
+        Assert.Equal(2, HardwareProbe.ComputeRecommendedThreads(4, narrowExperts: false));
+        Assert.Equal(4, HardwareProbe.ComputeRecommendedThreads(6, narrowExperts: true));
+        Assert.Equal(4, HardwareProbe.ComputeRecommendedThreads(6, narrowExperts: false));
+        Assert.Equal(4, HardwareProbe.ComputeRecommendedThreads(8, narrowExperts: true));
+        Assert.Equal(5, HardwareProbe.ComputeRecommendedThreads(8, narrowExperts: false));
+        Assert.Equal(4, HardwareProbe.ComputeRecommendedThreads(16, narrowExperts: true));
+        Assert.Equal(5, HardwareProbe.ComputeRecommendedThreads(16, narrowExperts: false));
+    }
+
+    [Fact]
+    public async Task BridgeController_CompleteSetup_PersistsSettingsCreatesFolderAndRevealsCtrl()
+    {
+        var tmpDir = Path.Combine(Path.GetTempPath(), $"mnemo_setup_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tmpDir);
+        try
+        {
+            var settingsPath = Path.Combine(tmpDir, "settings.json");
+            var targetModelsDir = Path.Combine(tmpDir, "my-nvme-models");
+            var settings = AppSettings.Load(settingsPath);
+            settings.ModelsDir = targetModelsDir;
+
+            using var engine = new EngineManager();
+            using var chat = new ChatSessionService();
+            var dl = new ModelDownloader();
+            var sent = new List<string>();
+
+            using var bridge = new BridgeController(
+                settings, settingsPath, tmpDir, Array.Empty<string>(),
+                engine, chat, dl,
+                postToUi: json => sent.Add(json),
+                requestWindowAction: (_, _) => { },
+                pickFolderDialog: () => null,
+                pickGgufDialog: () => null,
+                saveJsonDialog: (_, _) => { },
+                copyClipboard: _ => { });
+
+            // Before setup: get_state reports setupCompleted=false and v5.6.0
+            await bridge.HandleMessageAsync("{\"cmd\":\"get_state\"}");
+            using (var before = JsonDocument.Parse(sent[^1]))
+            {
+                Assert.Equal("v5.6.0", before.RootElement.GetProperty("version").GetString());
+                var sEl = before.RootElement.GetProperty("settings");
+                Assert.False(sEl.GetProperty("setupCompleted").GetBoolean());
+                Assert.True(sEl.GetProperty("mnemeKvEnabled").GetBoolean());
+                Assert.Equal(0.20, sEl.GetProperty("mnemeKvRamFraction").GetDouble(), 2);
+            }
+
+            // Complete setup with custom folder + Warm 35/65 KV tier + AutoE5=true
+            string cmdJson = JsonSerializer.Serialize(new
+            {
+                cmd = "complete_setup",
+                modelsDir = targetModelsDir,
+                mnemeKvEnabled = true,
+                mnemeKvRamFraction = 0.35,
+                autoE5 = true,
+            });
+            await bridge.HandleMessageAsync(cmdJson);
+
+            Assert.True(Directory.Exists(targetModelsDir), "complete_setup must create the selected models folder.");
+            Assert.True(File.Exists(settingsPath), "complete_setup must save settings.json.");
+
+            var reloaded = AppSettings.Load(settingsPath);
+            Assert.True(reloaded.SetupCompleted);
+            Assert.Equal(targetModelsDir, reloaded.ModelsDir);
+            Assert.True(reloaded.MnemeKvEnabled);
+            Assert.Equal(0.35, reloaded.MnemeKvRamFraction);
+            Assert.True(reloaded.AutoE5);
+
+            var stateMsg = sent.Last(m => m.Contains("\"event\":\"state\"", StringComparison.Ordinal));
+            using var after = JsonDocument.Parse(stateMsg);
+            Assert.True(after.RootElement.GetProperty("settings").GetProperty("setupCompleted").GetBoolean());
+        }
+        finally
+        {
+            if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task BridgeController_SaveSettings_SingleKvTierHandlesOffAndActiveFractions()
+    {
+        var tmpDir = Path.Combine(Path.GetTempPath(), $"mnemo_kvt_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tmpDir);
+        try
+        {
+            var settingsPath = Path.Combine(tmpDir, "settings.json");
+            var settings = AppSettings.Load(settingsPath);
+            settings.ModelsDir = Path.Combine(tmpDir, "models");
+
+            using var engine = new EngineManager();
+            using var chat = new ChatSessionService();
+            var dl = new ModelDownloader();
+            var sent = new List<string>();
+
+            using var bridge = new BridgeController(
+                settings, settingsPath, tmpDir, Array.Empty<string>(),
+                engine, chat, dl,
+                postToUi: json => sent.Add(json),
+                requestWindowAction: (_, _) => { },
+                pickFolderDialog: () => null,
+                pickGgufDialog: () => null,
+                saveJsonDialog: (_, _) => { },
+                copyClipboard: _ => { });
+
+            await bridge.HandleMessageAsync("{\"cmd\":\"save_settings\",\"mnemeKvEnabled\":false}");
+            Assert.False(settings.MnemeKvEnabled);
+
+            await bridge.HandleMessageAsync("{\"cmd\":\"save_settings\",\"mnemeKvEnabled\":true,\"mnemeKvRamFraction\":1.0}");
+            Assert.True(settings.MnemeKvEnabled);
+            Assert.Equal(1.0, settings.MnemeKvRamFraction);
+
+            // Defensive: sending 0.00 fraction disables mneme-kv cleanly
+            await bridge.HandleMessageAsync("{\"cmd\":\"save_settings\",\"mnemeKvRamFraction\":0.0}");
+            Assert.False(settings.MnemeKvEnabled);
+        }
+        finally
+        {
+            if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void FrontendAssets_MeetV56UxAndModernWebInvariants()
+    {
+        string wwwroot = LocateWwwroot();
+        string html = File.ReadAllText(Path.Combine(wwwroot, "index.html"));
+        string js = File.ReadAllText(Path.Combine(wwwroot, "app.js"));
+        string css = File.ReadAllText(Path.Combine(wwwroot, "styles.css"));
+
+        // 1. Version bump
+        Assert.Contains("v5.6.0", html);
+        Assert.Contains("v5.6.0", js);
+
+        // 2. Plain-language BALANCED hints (no ΔPPL jargon!)
+        Assert.DoesNotContain("ΔPPL", js);
+        Assert.DoesNotContain("ΔPPL", html);
+        Assert.Contains("~1% quality loss · +18%", js);
+        Assert.Contains("<1% quality loss · +16%", js);
+        Assert.Contains("LOCKED · LOSSLESS ONLY", js);
+
+        // 3. Future-proof scrollable model list
+        Assert.Contains("class=\"model-list scroller\"", html);
+        Assert.Contains("max-height: 216px;", css);
+        Assert.Contains("overflow-y: auto;", css);
+
+        // 4. Single clean KV Cache Tier selector (no old checkbox)
+        Assert.Contains("cfg-sel-kv-tier", html);
+        Assert.DoesNotContain("chk-mneme-kv", html);
+        Assert.Contains("20% RAM / 80% NVMe (Recommended)", html);
+        Assert.Contains("35% RAM / 65% NVMe (Warm)", html);
+        Assert.Contains("100% Pure-RAM Sparse (No SSD)", html);
+        Assert.Contains("Off (Stock llama.cpp KV)", html);
+        Assert.Contains("NATIVE QSA", js);
+
+        // 5. First-Run Setup Wizard + complete_setup
+        Assert.Contains("id=\"setup-overlay\"", html);
+        Assert.Contains("INITIALIZE mnemonic", html);
+        Assert.Contains("complete_setup", js);
+
+        // 6. Modern-web-guidance: zero innerHTML, forced dark color-scheme, scrollbar-color, prefers-reduced-motion
+        Assert.DoesNotContain("innerHTML", js);
+        Assert.Contains("color-scheme: only dark;", css);
+        Assert.Contains("scrollbar-color:", css);
+        Assert.Contains("prefers-reduced-motion: reduce", css);
+
+        // 7. Every $("id") reference in app.js MUST exist as id="..." in index.html
+        var idRefs = System.Text.RegularExpressions.Regex.Matches(js, @"\$\(""([a-z0-9-]+)""\)");
+        Assert.True(idRefs.Count > 30, "Expected at least 30 DOM ID lookups in app.js");
+        foreach (System.Text.RegularExpressions.Match m in idRefs)
+        {
+            string id = m.Groups[1].Value;
+            Assert.Contains($"id=\"{id}\"", html);
+        }
+    }
+
+    private static string LocateWwwroot()
+    {
+        var cur = new DirectoryInfo(AppContext.BaseDirectory);
+        for (int i = 0; i < 8 && cur != null; i++, cur = cur.Parent)
+        {
+            string cand = Path.Combine(cur.FullName, "wwwroot");
+            if (File.Exists(Path.Combine(cand, "index.html"))) return cand;
+            string appCand = Path.Combine(cur.FullName, "app", "wwwroot");
+            if (File.Exists(Path.Combine(appCand, "index.html"))) return appCand;
+        }
+        throw new DirectoryNotFoundException("Could not locate app/wwwroot directory for frontend invariant test.");
+    }
+}

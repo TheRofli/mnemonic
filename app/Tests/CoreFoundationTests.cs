@@ -18,7 +18,9 @@ public sealed class CoreFoundationTests
             Assert.Equal("lossless", cfg.Mode);
             Assert.Equal(4096, cfg.ContextSize);
             Assert.True(cfg.MinimizeToTray);
-            Assert.False(cfg.MnemeKvEnabled);
+            Assert.True(cfg.MnemeKvEnabled);
+            Assert.Equal(0.20, cfg.MnemeKvRamFraction);
+            Assert.False(cfg.SetupCompleted);
         }
         finally
         {

@@ -1,9 +1,9 @@
 ﻿# Package portable Windows x64 distribution -> dist/mnemonic-win64/ + zip + SHA256SUMS.txt
-# Includes self-contained .NET 9 mnemonic.exe, all 5 patched v5.5.0 engine binaries (with mneme-kv),
+# Includes self-contained .NET 9 mnemonic.exe, all 5 patched v5.6.0 engine binaries (with mneme-kv),
 # and all 4 verified VC++/OpenMP runtime DLLs (checked via llvm-objdump -p!).
 $ErrorActionPreference = "Stop"
 
-$Version   = "v5.5.0"
+$Version   = "v5.6.0"
 $RepoRoot  = Resolve-Path (Join-Path $PSScriptRoot "..\..")
 $OutDir    = Join-Path $RepoRoot "dist\mnemonic-win64"
 $ZipPath   = Join-Path $RepoRoot "dist\mnemonic-win64-$Version.zip"
@@ -71,13 +71,14 @@ mnemonic $Version — Portable Pure-CPU + NVMe Direct I/O MoE + mneme-kv Launche
 =============================================================================================
 
 1. Extract this folder onto your NVMe SSD (recommended: D:\mnemonic\ — avoid full C: drives).
-2. Double-click mnemonic.exe (starts cleanly in the system tray at low idle RAM, 0 background WebView2 processes).
-3. Double-click the mnemonic 'm' tray icon (or right-click it) to open the Control Panel:
-   - Your CPU, RAM, and DDR4/DDR5 clock speed are detected automatically.
-   - Pick one of the 3 optimized models (MiniCPM5-15B is recommended for 16 GB PCs -> 20+ tok/s!).
-   - Adjust the RAM slider, keep Zero-Lag 50% CPU ON, and click LAUNCH ENGINE.
-4. Switch to CHAT for built-in streaming replies, BENCH for a 1-click hardware report,
-   or CFG to configure models folder, API port, 32K–256K mneme-kv NVMe KV-cache, and GitHub Auto-Updates!
+2. Double-click mnemonic.exe — on first launch the System Analysis & Quick Setup Wizard opens automatically:
+   - Detects your CPU, RAM, DDR4/DDR5 clock speed, and recommended zero-lag threads.
+   - Confirms your NVMe Models & Cache folder (defaults to D:\mnemonic-models when D: exists).
+   - Enables 20/80 NVMe mneme-kv automatically at >=16K context (compact RAM KV at 4K) and Auto E5 compression.
+3. Click INITIALIZE mnemonic, pick one of the 3 curated MoE models (MiniCPM5-15B is recommended for 16 GB PCs -> 20+ tok/s!),
+   adjust the RAM slider, and click LAUNCH ENGINE.
+4. After first-run setup, mnemonic starts cleanly in the system tray at low idle RAM (0 background WebView2 processes).
+   Double-click the 'm' tray icon to open CTRL, CHAT, BENCH (1-click hardware report), or CFG (KV Cache Tier, API port, GitHub Auto-Updates).
 
 OpenAI-compatible local API endpoint: http://127.0.0.1:11435/v1/chat/completions
 Zero Python, zero Visual Studio, and zero GPU required.

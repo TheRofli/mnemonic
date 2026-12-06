@@ -41,6 +41,12 @@ public static class HardwareProbe
         return Math.Round(clamped, 2);
     }
 
+    public static int ComputeRecommendedThreads(int physicalCores, bool narrowExperts = false)
+    {
+        int cap = narrowExperts ? 4 : 5;
+        return Math.Min(Math.Max(2, physicalCores - 2), cap);
+    }
+
     public static HardwareInfo Probe(string? modelsDrivePath = null)
     {
         int logicalCores = Math.Max(2, Environment.ProcessorCount);
