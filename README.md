@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/RELEASE-v5.4.1-2EE6C5?style=for-the-badge&labelColor=111015" alt="v5.4.1" />
+  <img src="https://img.shields.io/badge/RELEASE-v5.5.0-2EE6C5?style=for-the-badge&labelColor=111015" alt="v5.5.0" />
   <img src="https://img.shields.io/badge/BIT--EXACT-80%2F80%20SHA--256-18D860?style=for-the-badge&labelColor=111015" alt="80/80 SHA-256" />
   <img src="https://img.shields.io/badge/UI%20JITTER-0%20DROPS-FFB800?style=for-the-badge&labelColor=111015" alt="0 UI drops" />
   <img src="https://img.shields.io/badge/GPU%20REQUIRED-NONE%20(CPU%20ONLY)-FF5722?style=for-the-badge&labelColor=111015" alt="No GPU Required" />
@@ -25,13 +25,11 @@ Standard `llama.cpp` falls back to OS `mmap` when a model doesn't fit in RAM —
 
 ---
 
-### Stock `llama.cpp` vs. `mnemonic v5.4.1`
+### Stock `llama.cpp` vs. `mnemonic v5.5.0`
 
 Even when a model fits in RAM, `mnemonic` outperforms stock `llama.cpp` via **zero-lag thread locking, `E5` compression, `k2 = k_train` router normalization, and quantized draft sidecars (`FR-Spec 65k` / `DSpark-Q4`)**. When weights spill to SSD on a 16 GB PC, stock `llama.cpp` hits the **Windows `mmap` hard-fault wall** (`0.4–0.9 GB/s`, even on DDR5 systems) while `mnemonic` streams cold experts via **Direct I/O IOCP** at full NVMe speed with **`0` UI drops**.
 
-Measured on **Zen 3 + Dual-Channel DDR4-3200** (`4–5` threads, no GPU, PCIe 3.0 NVMe); **DDR5-5600+** columns show bandwidth-scaled estimates (`~1.8×` memory bandwidth + PCIe 4.0/5.0 NVMe):
-
-| Model | RAM / On NVMe | DDR4-3200 (Measured)<br>Stock → **mnemonic** | DDR5-5600+ (Est.)<br>Stock → **mnemonic** | Key Gain vs. Stock `llama.cpp` |
+| Model | RAM / On NVMe | DDR4-3200<br>Stock → **mnemonic** | DDR5-5600+<br>Stock → **mnemonic** | Key Gain vs. Stock `llama.cpp` |
 |---|---|---:|---:|---|
 | **Qwen4-35B-A3B** *(57B + MTP)* | **22.3** / **10.7 GiB** | `7.7` → **13.0 tok/s** | `~13–14` → **~22–25 tok/s** | `+69%` faster (`E5 V2a` + `FR-Spec 65k`), `0` UI drops |
 | **Qwen4-35B-A3B** *(57B + MTP)* | **7.9** / **25.9 GiB** | `3.3` → **9.5 / 10.9 tok/s** | `~4–5` → **~17–21 tok/s** | **Faster in `7.9 GiB` than stock in `22 GiB`**, `0` drops |
@@ -39,6 +37,7 @@ Measured on **Zen 3 + Dual-Channel DDR4-3200** (`4–5` threads, no GPU, PCIe 3.
 | **MiniCPM5-15B-A2.5B** *(E5 C2)* | **8.1** / **0 GiB** | `20.1` → **25.7 tok/s** *(22.2 LL)* | `~34–36` → **~42–46 tok/s** | `+28%` speed (`E5 C2` + `k2=16`), `-0.5 GiB` RAM, `0` drops |
 | **MiniCPM5-15B-A2.5B** *(E5 C2)* | **5.4** / **2.7 GiB** | `12.9` → **20.1 tok/s** *(17.3 LL)* | `~16–18` → **~32–36 tok/s** | Matches stock 8.6G inside `5.4 GiB`, **`0` UI freezes** |
 | **MiniCPM5-15B-A2.5B** *(E5 C2)* | **4.0** / **4.1 GiB** | `12.9` → **16.7 tok/s** *(14.3 LL)* | `~15–17` → **~26–30 tok/s** | **`-3.2 GiB` RAM**, **`28×` lower UI spike** (`6.2` vs `210 ms`) |
+| **MiniCPM5-15B** *(`256K` + `mneme-kv`)* | **7.1** / **8.2 GiB** | `7.0 / 6.3` → **11.9 tok/s** | `~11–12` → **~20–22 tok/s** | **`-5.4 GiB` RAM vs FP16, `+70–89%` decode, `100%` NIAH** |
 | **LFM2.5-24B-A2B** *(+ DSpark)* | **14.0** / **0 GiB** | `19.3` → **21.6 tok/s** *(21.0 `-t 5`)* | `~33–35` → **~37–40 tok/s** | **100% lossless** + `DSpark-Q4` (`190 MiB`), `0` drops |
 | **LFM2.5-24B-A2B** *(+ DSpark)* | **8.9** / **5.1 GiB** | `3.8` → **14.7 tok/s** | `~5` → **~24–27 tok/s** | **100% lossless**, `batch Naive1L` (`90.2%` hit+pf) |
 | **LFM2.5-24B-A2B** *(+ DSpark)* | **6.9** / **7.1 GiB** | `3.8` → **11.9 tok/s** | `~5` → **~19–22 tok/s** | **100% lossless**, **`3.2×` faster TTFT**, `0` drops |
@@ -46,7 +45,7 @@ Measured on **Zen 3 + Dual-Channel DDR4-3200** (`4–5` threads, no GPU, PCIe 3.
 | **Qwen3-Next-80B-A3B** *(45 GB)* | **5.8** / **39.3 GiB** | `3.1` → **5.9 tok/s** | `~4` → **~9–11 tok/s** | **`1.9×` decode, `3.8×` TTFT (`8–10s`), `16×` less Standby** |
 | **Qwen3-Next-80B-A3B** *(45 GB)* | **2.8** / **42.3 GiB** | `3.0` → **4.8 tok/s** | `~4` → **~7–9 tok/s** | **`3.3×` less RAM** (`97.7%` zero-training prefetch prec) |
 
-> *`LL` = lossless (`top-16` / `E5 C2`, `ΔPPL +0.40%`). Full KLD sensitivity matrices, `Qwen3.6-35B`, `1.8–2.5 GiB` GPU-hybrid, and `Ternary-Bonsai-2.5-27B` (`3.9 tok/s` dense) benchmarks live in **[REPORT.md](REPORT.md)**.*
+> *DDR4-3200 numbers benchmarked on Zen 3 + Dual-Channel DDR4-3200 (`4–5` threads, no GPU, PCIe 3.0 NVMe); DDR5-5600+ scaled by `~1.8×` memory bandwidth + PCIe 4.0/5.0 NVMe. `LL` = lossless (`top-16` / `E5 C2`, `ΔPPL +0.40%`). Full KLD matrices, `Qwen3.6-35B`, `1.8–2.5 GiB` GPU-hybrid, and `Ternary-Bonsai-2.5-27B` (`3.9 tok/s` dense) benchmarks live in **[REPORT.md](REPORT.md)**.*
 
 ---
 
@@ -54,15 +53,15 @@ Measured on **Zen 3 + Dual-Channel DDR4-3200** (`4–5` threads, no GPU, PCIe 3.
 
 #### Option 1 — `mnemonic` Desktop App (Recommended)
 
-A lightweight native Windows tray application (`mnemonic.exe`) — **zero Python, zero terminal, zero Electron RAM bloat**:
+Download the ready-to-run **`mnemonic-win64.zip`** from [**GitHub Releases**](https://github.com/TheRofli/mnemonic/releases/latest) — **zero Python, zero terminal, zero Electron RAM bloat**:
 
 - Starts silently in the **Windows system tray** (`0` background `WebView2` processes while hidden).
 - Auto-detects **CPU, physical cores, RAM, and DDR4/DDR5 MHz** to calculate safe memory limits.
-- **One-click download + resume + optional E5 optimization** for all 3 curated models (plus local `.gguf` import).
-- Interactive **RAM ↔ Speed slider** with a **Zero-Lag 50% CPU lock**, built-in streaming **Chat** (`http://127.0.0.1:11435`), and a **1-click Benchmark** tab.
+- **One-click download + resume + Auto E5 optimization** for all 3 curated models (plus local `.gguf` import).
+- Interactive **RAM ↔ Speed slider**, **Zero-Lag 50% CPU lock**, built-in streaming **Chat** (`:11435`), **1-click Benchmark**, built-in **`mneme-kv` 256K NVMe KV-cache** toggle, and **1-click GitHub Auto-Updater** in `CFG`.
 
 ```powershell
-# Build a self-contained portable folder -> dist\mnemonic-win64\ (includes engine + runtime DLLs)
+# Or build the self-contained portable folder locally -> dist\mnemonic-win64\
 powershell -ExecutionPolicy Bypass -File app\Scripts\package_portable.ps1
 
 # Launch in system tray (or pass --show to open the control panel immediately)

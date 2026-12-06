@@ -467,9 +467,10 @@ public sealed class EngineManager : IDisposable
         };
         foreach (var a in args) psi.ArgumentList.Add(a);
 
-        // Remove stale LLAMA_MOE_*, OMP_*, KMP_* vars before applying plan overrides
+        // Remove stale LLAMA_MOE_*, LLAMA_MNEME_KV*, OMP_*, KMP_* vars before applying plan overrides
         var toRemove = psi.Environment.Keys
             .Where(k => k.StartsWith("LLAMA_MOE_", StringComparison.OrdinalIgnoreCase)
+                     || k.StartsWith("LLAMA_MNEME_KV", StringComparison.OrdinalIgnoreCase)
                      || k.StartsWith("OMP_", StringComparison.OrdinalIgnoreCase)
                      || k.StartsWith("KMP_", StringComparison.OrdinalIgnoreCase))
             .ToList();

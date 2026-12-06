@@ -1,0 +1,46 @@
+#pragma once
+
+#include "ggml.h"
+
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+
+struct llama_mneme_kv_state;
+
+bool llama_mneme_kv_env_enabled();
+
+class llama_mneme_kv_bridge {
+public:
+    llama_mneme_kv_bridge(
+        int32_t num_layers,
+        int32_t num_q_heads,
+        int32_t num_kv_heads,
+        int32_t head_dim,
+        int32_t max_seq_len,
+        float   rope_theta
+    );
+    ~llama_mneme_kv_bridge();
+
+    llama_mneme_kv_bridge(const llama_mneme_kv_bridge &) = delete;
+    llama_mneme_kv_bridge & operator=(const llama_mneme_kv_bridge &) = delete;
+
+    bool is_valid() const;
+
+    void reset();
+    void truncate(int32_t new_seq_len);
+
+    ggml_tensor * build_attn_op(
+        ggml_context * ctx,
+        ggml_tensor  * q_cur,
+        ggml_tensor  * k_cur,
+        ggml_tensor  * v_cur,
+        ggml_tensor  * pos_meta,
+        float          kq_scale,
+        int32_t        dense_layer_idx
+    );
+
+private:
+    std::unique_ptr<llama_mneme_kv_state> state_;
+};

@@ -1,3 +1,5 @@
+using System.Globalization;
+
 namespace Mnemonic.App.Core;
 
 public sealed record EngineRunPlan(
@@ -12,9 +14,12 @@ public sealed record EngineRunPlan(
     double RamMaxGib,
     double RamTargetGib,
     double FixedBytesGib,
+    double KvBytesGib,
+    double StockKvBytesGib,
     int PoolMb,
     double CachePct,
     string Mode,
+    bool BalancedSupported,
     int KActive,
     int K2Norm,
     string PrefetchMode,
@@ -23,6 +28,9 @@ public sealed record EngineRunPlan(
     int DraftNMax,
     double DraftPMin,
     int ContextSize,
+    bool MnemeKvActive,
+    bool MnemeKvSupported,
+    double MnemeKvRamFraction,
     double EstimatedTokPerSec,
     double EstimatedDdr5TokPerSec,
     IReadOnlyDictionary<string, string> EnvVars
@@ -64,7 +72,7 @@ public sealed record EngineRunPlan(
             "-ngl", "0",
             "-t", Threads.ToString(),
             "-c", ContextSize.ToString(),
-            "-ub", "128",
+            "-ub", ContextSize >= 16384 ? "256" : "128",
             "-ctk", "q8_0",
             "-ctv", "q8_0",
         };
@@ -113,7 +121,7 @@ public sealed record EngineRunPlan(
             args.Add("--spec-draft-n-max");
             args.Add(DraftNMax.ToString());
             args.Add("--spec-draft-p-min");
-            args.Add(DraftPMin.ToString("F1", System.Globalization.CultureInfo.InvariantCulture));
+            args.Add(DraftPMin.ToString("F1", CultureInfo.InvariantCulture));
         }
         if (Mode == "balanced" && KActive > 0 && KActive < Info.KTrain)
         {
@@ -134,10 +142,23 @@ public static class RunPlanCalculator
         int ctxSize,
         string? draftPath,
         string engineDir,
-        int? threadsOverride = null)
+        int? threadsOverride = null,
+        bool mnemeKvEnabled = false,
+        double mnemeKvRamFrac = 0.20,
+        string? mnemeKvDir = null)
     {
         mode = AppSettings.ValidateMode(mode);
         ctxSize = AppSettings.ValidateContextSize(ctxSize);
+        mnemeKvRamFrac = AppSettings.ValidateMnemeKvRamFraction(mnemeKvRamFrac);
+
+        bool balancedSupported = info.SupportsBalanced;
+        if (!balancedSupported)
+        {
+            mode = "lossless";
+        }
+
+        bool mnemeKvSupported = info.SupportsMnemeKv;
+        bool mnemeKvActive = mnemeKvEnabled && mnemeKvSupported;
 
         string? resolvedDraft = !string.IsNullOrWhiteSpace(draftPath) ? draftPath : null;
         string draftType = "";
@@ -156,13 +177,13 @@ public static class RunPlanCalculator
             }
             else
             {
-                // Fallback size estimate for unit tests with non-existent synthetic draft paths
                 draftBytes = draftType == "draft-mtp" ? 860L * 1024 * 1024 : 200L * 1024 * 1024;
             }
         }
 
         long residentDense = info.DenseBytes + (resolvedDraft != null ? 0L : info.BlkNextnBytes);
-        long kvBytes = (long)(info.KvQ84kBytes * (ctxSize / 4096.0));
+        long stockKvBytes = info.ComputeKvBytes(ctxSize, useMnemeKv: false, mnemeKvRamFrac);
+        long kvBytes = info.ComputeKvBytes(ctxSize, useMnemeKv: mnemeKvActive, mnemeKvRamFrac);
         long extraCtx = (info.Arch == "qwen4exp" && resolvedDraft != null)
             ? 520L * 1024 * 1024
             : (resolvedDraft != null ? 200L * 1024 * 1024 : 0L);
@@ -228,14 +249,27 @@ public static class RunPlanCalculator
 
         int kActive = info.KTrain;
         int k2Norm = 0;
-        if (mode == "balanced" && info.KTrain >= 6)
+        if (mode == "balanced" && balancedSupported)
         {
             kActive = Math.Max(4, (int)Math.Round(info.KTrain * 0.75));
             k2Norm = info.KTrain;
             env["LLAMA_MOE_NORM_K2"] = k2Norm.ToString();
         }
 
-        // DDR4/DDR5 realistic single-process effective memory bandwidth + SSD wait law
+        if (mnemeKvActive)
+        {
+            env["LLAMA_MNEME_KV"] = "1";
+            env["LLAMA_MNEME_KV_RAM_FRAC"] = mnemeKvRamFrac.ToString("F2", CultureInfo.InvariantCulture);
+            env["LLAMA_MNEME_KV_BUDGET"] = "0.125";
+            env["LLAMA_MNEME_KV_DENSE_THRESH"] = "2048";
+            env["LLAMA_MNEME_KV_THREADS"] = threads.ToString();
+            if (!string.IsNullOrWhiteSpace(mnemeKvDir))
+            {
+                env["LLAMA_MNEME_KV_DIR"] = mnemeKvDir;
+            }
+        }
+
+        // Calibrated DDR4-3200 / DDR5-5600+ bandwidth + NVMe wait predictor (anchored to live Zen 3 measurements)
         double effectiveActiveGib = Math.Max(0.35, info.ActiveBytesPerTok / (1024.0 * 1024 * 1024));
         if (mode == "balanced" && info.KTrain > 0 && kActive < info.KTrain)
         {
@@ -245,24 +279,34 @@ public static class RunPlanCalculator
         }
 
         double hostBwGbs = EstimateBandwidthGbs(host.DdrGeneration, host.DdrSpeedMhz);
-        double ddr5BwGbs = 54.0;
-        double specMult = resolvedDraft != null ? 1.18 : 1.0;
+        double turboBwGbs = host.DdrGeneration.Contains("DDR5", StringComparison.OrdinalIgnoreCase)
+            ? Math.Max(hostBwGbs * 1.18, 66.0)
+            : 56.0;
 
-        double computeMsHost = (effectiveActiveGib / hostBwGbs) * 1000.0 / specMult;
-        double computeMsDdr5 = (effectiveActiveGib / ddr5BwGbs) * 1000.0 / specMult;
+        double archEff = info.Arch switch
+        {
+            "minicpm5_moe" => 1.03, // Narrow 512-row -nr noomp achieves ~22.2 / 25.7 tok/s @ DDR4-3200
+            "lfm2moe" => resolvedDraft != null ? 1.08 : 0.85,
+            "qwen4exp" => resolvedDraft != null ? 1.16 : 0.90,
+            _ => resolvedDraft != null ? 1.12 : 1.0,
+        };
+
+        double computeMsHost = (effectiveActiveGib / (hostBwGbs * archEff)) * 1000.0;
+        double computeMsTurbo = (effectiveActiveGib / (turboBwGbs * archEff)) * 1000.0;
 
         double ssdWaitMs = 0.0;
         if (poolMb > 0 && info.IsMoe)
         {
             double activeRoutedGib = (info.RoutedBytes * ((double)kActive / Math.Max(1, info.NExperts))) / (1024.0 * 1024 * 1024);
-            // Empirical power-law hotness: e.g. 60% cache -> ~11% effective miss rate after LFU+prefetch
             double frac = Math.Clamp(cachePct / 100.0, 0.02, 0.99);
-            double missRate = Math.Pow(1.0 - frac, 2.0) * 0.65;
-            ssdWaitMs = (activeRoutedGib * missRate / 2.8) * 1000.0;
+            // Empirical hot-set Zipf law: 60% cache -> ~11 ms on MiniCPM5, 39% -> ~22 ms
+            double missFactor = info.Arch == "qwen4exp" ? 0.28 : 0.42;
+            double missRate = Math.Pow(1.0 - frac, 1.85) * missFactor;
+            ssdWaitMs = (activeRoutedGib * missRate / 3.0) * 1000.0;
         }
 
-        double estHost = Math.Round(1000.0 / Math.Max(5.0, computeMsHost + ssdWaitMs), 1);
-        double estDdr5 = Math.Round(1000.0 / Math.Max(5.0, computeMsDdr5 + ssdWaitMs * 0.7), 1);
+        double estHost = Math.Round(1000.0 / Math.Max(4.0, computeMsHost + ssdWaitMs), 1);
+        double estTurbo = Math.Round(1000.0 / Math.Max(3.5, computeMsTurbo + ssdWaitMs * 0.65), 1);
 
         return new EngineRunPlan(
             Info: info,
@@ -276,9 +320,12 @@ public static class RunPlanCalculator
             RamMaxGib: ramMaxGib,
             RamTargetGib: targetGib,
             FixedBytesGib: Math.Round(fixedBytes / (1024.0 * 1024 * 1024), 2),
+            KvBytesGib: Math.Round(kvBytes / (1024.0 * 1024 * 1024), 2),
+            StockKvBytesGib: Math.Round(stockKvBytes / (1024.0 * 1024 * 1024), 2),
             PoolMb: poolMb,
             CachePct: Math.Round(cachePct, 1),
             Mode: mode,
+            BalancedSupported: balancedSupported,
             KActive: kActive,
             K2Norm: k2Norm,
             PrefetchMode: prefetchMode,
@@ -287,8 +334,11 @@ public static class RunPlanCalculator
             DraftNMax: draftN,
             DraftPMin: draftP,
             ContextSize: ctxSize,
+            MnemeKvActive: mnemeKvActive,
+            MnemeKvSupported: mnemeKvSupported,
+            MnemeKvRamFraction: mnemeKvRamFrac,
             EstimatedTokPerSec: estHost,
-            EstimatedDdr5TokPerSec: estDdr5,
+            EstimatedDdr5TokPerSec: estTurbo,
             EnvVars: env
         );
     }
@@ -298,10 +348,10 @@ public static class RunPlanCalculator
         if (ddrGen.Contains("DDR5", StringComparison.OrdinalIgnoreCase))
         {
             double effMhz = mhz > 0 ? mhz : 5600;
-            return Math.Clamp(54.0 * (effMhz / 5600.0), 40.0, 85.0);
+            return Math.Clamp(56.0 * (effMhz / 5600.0), 42.0, 88.0);
         }
         double eff4 = mhz > 0 ? mhz : 3200;
-        return Math.Clamp(27.0 * (eff4 / 3200.0), 16.0, 42.0);
+        return Math.Clamp(30.5 * (eff4 / 3200.0), 18.0, 44.0);
     }
 
     private static string ResolveBinary(string engineDir, string packagedName, bool preferNoomp)
@@ -309,7 +359,6 @@ public static class RunPlanCalculator
         string direct = Path.Combine(engineDir, packagedName);
         if (File.Exists(direct)) return direct;
 
-        // Dev fallback inside repo: third_party/llama.cpp/build-mnemo-{noomp|clang}/bin/llama-{server|cli}.exe
         string buildFolder = preferNoomp ? "build-mnemo-noomp" : "build-mnemo-clang";
         string devExe = packagedName.StartsWith("llama-server", StringComparison.OrdinalIgnoreCase)
             ? "llama-server.exe" : "llama-cli.exe";

@@ -34,8 +34,9 @@ internal static class Program
         var settings = AppSettings.Load(settingsPath);
         if (string.IsNullOrWhiteSpace(settings.ModelsDir))
         {
-            // Default to sibling/repo models/ if present, otherwise <appDir>\models (keeps C: clean if portable on D:!)
-            settings.ModelsDir = extraRoots.Count > 0 ? extraRoots[0] : Path.Combine(appDir, "models");
+            // Default to sibling/repo models/ if present, otherwise D:\mnemonic-models (keeps C: clean!)
+            settings.ModelsDir = extraRoots.Count > 0 ? extraRoots[0] : AppSettings.SuggestedDefaultModelsDir();
+            try { Directory.CreateDirectory(settings.ModelsDir); } catch { }
             settings.Save(settingsPath);
         }
 

@@ -45,7 +45,8 @@ public sealed class TrayHost : ApplicationContext
             pickFolderDialog: PickFolderOnUiThread,
             pickGgufDialog: PickGgufOnUiThread,
             saveJsonDialog: SaveJsonOnUiThread,
-            copyClipboard: CopyTextOnUiThread);
+            copyClipboard: CopyTextOnUiThread,
+            requestAppExit: ExitAppOnUiThread);
 
         _overlay.AttachBridge(raw => _bridge.HandleMessageAsync(raw));
 
@@ -55,13 +56,16 @@ public sealed class TrayHost : ApplicationContext
         var menu = new ContextMenuStrip();
         menu.Items.Add("Open Control Panel", null, (_, _) => ShowTab("ctrl"));
         menu.Items.Add("Open Chat", null, (_, _) => ShowTab("chat"));
+        menu.Items.Add("Settings & Updates", null, (_, _) => ShowTab("cfg"));
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(_startStopItem);
         menu.Items.Add("Run Quick Benchmark", null, (_, _) => _ = _bridge.RunQuickBenchmarkFromTrayAsync());
         menu.Items.Add("Open Models Folder", null, (_, _) =>
         {
             Directory.CreateDirectory(_settings.ModelsDir);
-            Process.Start(new ProcessStartInfo("explorer.exe", _settings.ModelsDir) { UseShellExecute = true });
+            var psi = new ProcessStartInfo("explorer.exe") { UseShellExecute = false };
+            psi.ArgumentList.Add(_settings.ModelsDir);
+            Process.Start(psi);
         });
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Exit mnemonic", null, (_, _) => ExitApp());
@@ -69,7 +73,7 @@ public sealed class TrayHost : ApplicationContext
         _notifyIcon = new NotifyIcon
         {
             Icon = _arcIcon,
-            Text = "mnemonic v5.4.1 — Idle (double-click to open)",
+            Text = $"mnemonic {AppSettings.AppVersion} — Idle (double-click to open)",
             ContextMenuStrip = menu,
             Visible = true,
         };
@@ -90,7 +94,7 @@ public sealed class TrayHost : ApplicationContext
         {
             _notifyIcon.ShowBalloonTip(
                 2500,
-                "mnemonic v5.4.1",
+                $"mnemonic {AppSettings.AppVersion}",
                 "Ready in system tray — double-click icon to open control panel.",
                 ToolTipIcon.None);
         }
@@ -175,7 +179,7 @@ public sealed class TrayHost : ApplicationContext
         else
         {
             _startStopItem.Text = $"Start {_bridge.SelectedModelDisplayName}";
-            tip = "mnemonic v5.4.1 — Idle (double-click to open)";
+            tip = $"mnemonic {AppSettings.AppVersion} — Idle (double-click to open)";
         }
         // NotifyIcon.Text hard limit is 63 chars on Windows
         _notifyIcon.Text = tip.Length > 63 ? tip[..63] : tip;
@@ -244,6 +248,12 @@ public sealed class TrayHost : ApplicationContext
         }
         if (_overlay.InvokeRequired) _overlay.Invoke(Run);
         else Run();
+    }
+
+    private void ExitAppOnUiThread()
+    {
+        if (_overlay.InvokeRequired) _overlay.BeginInvoke(ExitApp);
+        else ExitApp();
     }
 
     private void ExitApp()

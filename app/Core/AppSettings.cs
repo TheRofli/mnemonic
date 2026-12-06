@@ -4,6 +4,8 @@ namespace Mnemonic.App.Core;
 
 public sealed class AppSettings
 {
+    public const string AppVersion = "v5.5.0";
+    public const string GitHubRepo = "TheRofli/mnemonic";
     public const int DefaultApiPort = 11435;
     public const int DefaultContextSize = 4096;
 
@@ -13,11 +15,13 @@ public sealed class AppSettings
     public string Mode { get; set; } = "lossless"; // "lossless" | "balanced"
     public int ContextSize { get; set; } = DefaultContextSize;
     public int ApiPort { get; set; } = DefaultApiPort;
+    public bool AutoE5 { get; set; } = true;
     public bool MinimizeToTray { get; set; } = true;
     public bool StartMinimized { get; set; } = true;
     public int? ThreadsOverride { get; set; } = null;
     public List<string> CustomGgufPaths { get; set; } = new();
-    public bool MnemeKvEnabled { get; set; } = false; // Reserved extension point for future mneme-kv integration
+    public bool MnemeKvEnabled { get; set; } = false;
+    public double MnemeKvRamFraction { get; set; } = 0.20; // 0.20 = 20% RAM / 80% NVMe; 1.0 = Pure-RAM Sparse
 
     private static readonly JsonSerializerOptions JsonOpts = new()
     {
@@ -32,13 +36,33 @@ public sealed class AppSettings
         string.Equals(mode, "balanced", StringComparison.OrdinalIgnoreCase) ? "balanced" : "lossless";
 
     public static int ValidateContextSize(int ctx) =>
-        (ctx >= 512 && ctx <= 131072) ? ctx : DefaultContextSize;
+        (ctx >= 512 && ctx <= 262144) ? ctx : DefaultContextSize;
+
+    public static double ValidateMnemeKvRamFraction(double frac) =>
+        (double.IsNaN(frac) || double.IsInfinity(frac)) ? 0.20 : Math.Round(Math.Clamp(frac, 0.10, 1.0), 2);
+
+    public static string SuggestedDefaultModelsDir()
+    {
+        try
+        {
+            var d = new DriveInfo(@"D:\");
+            if (d.IsReady && d.DriveType == DriveType.Fixed)
+            {
+                return @"D:\mnemonic-models";
+            }
+        }
+        catch { }
+        return Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "mnemonic", "models");
+    }
 
     public void Normalize()
     {
         ApiPort = ValidatePort(ApiPort);
         Mode = ValidateMode(Mode);
         ContextSize = ValidateContextSize(ContextSize);
+        MnemeKvRamFraction = ValidateMnemeKvRamFraction(MnemeKvRamFraction);
         if (RamTargetGib < 0 || double.IsNaN(RamTargetGib) || double.IsInfinity(RamTargetGib))
         {
             RamTargetGib = 0.0;
@@ -46,7 +70,6 @@ public sealed class AppSettings
         SelectedModelId = string.IsNullOrWhiteSpace(SelectedModelId) ? "minicpm5" : SelectedModelId.Trim();
         CustomGgufPaths ??= new List<string>();
         CustomGgufPaths = CustomGgufPaths.Where(p => !string.IsNullOrWhiteSpace(p)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-        MnemeKvEnabled = false; // v1 non-goal: keep reserved flag off
     }
 
     public static AppSettings Load(string path)

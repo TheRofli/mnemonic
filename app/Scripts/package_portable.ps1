@@ -1,10 +1,13 @@
-﻿# Package portable Windows x64 distribution -> dist/mnemonic-win64/
-# Includes self-contained .NET 9 Mnemonic.exe, all 5 patched v5.4.1 engine binaries,
+﻿# Package portable Windows x64 distribution -> dist/mnemonic-win64/ + zip + SHA256SUMS.txt
+# Includes self-contained .NET 9 mnemonic.exe, all 5 patched v5.5.0 engine binaries (with mneme-kv),
 # and all 4 verified VC++/OpenMP runtime DLLs (checked via llvm-objdump -p!).
 $ErrorActionPreference = "Stop"
 
-$RepoRoot = Resolve-Path (Join-Path $PSScriptRoot "..\..")
-$OutDir   = Join-Path $RepoRoot "dist\mnemonic-win64"
+$Version   = "v5.5.0"
+$RepoRoot  = Resolve-Path (Join-Path $PSScriptRoot "..\..")
+$OutDir    = Join-Path $RepoRoot "dist\mnemonic-win64"
+$ZipPath   = Join-Path $RepoRoot "dist\mnemonic-win64-$Version.zip"
+$ShaPath   = Join-Path $RepoRoot "dist\SHA256SUMS.txt"
 $EngineDir = Join-Path $OutDir "engine"
 $AppCsproj = Join-Path $RepoRoot "app\Mnemonic.App.csproj"
 $ObjDump   = Join-Path $RepoRoot "tools\llvm\bin\llvm-objdump.exe"
@@ -19,7 +22,7 @@ Write-Host "=== 2. Publishing self-contained .NET 9 mnemonic.exe (win-x64) ==="
 dotnet publish $AppCsproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=false -p:DebugType=none -p:DebugSymbols=false -o $OutDir
 if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed with exit code $LASTEXITCODE" }
 
-Write-Host "=== 3. Copying patched v5.4.1 C++ engine binaries ==="
+Write-Host "=== 3. Copying patched $Version C++ engine binaries (with mneme-kv) ==="
 $BinMap = @(
     @{ Src = "third_party\llama.cpp\build-mnemo-noomp\bin\llama-server.exe";   Dst = "llama-server-noomp.exe" },
     @{ Src = "third_party\llama.cpp\build-mnemo-noomp\bin\llama-cli.exe";      Dst = "llama-cli-noomp.exe" },
@@ -64,22 +67,30 @@ Write-Host "DLL closure verified: 0 missing non-OS DLLs."
 
 Write-Host "=== 6. Writing QUICKSTART.txt ==="
 $qs = @"
-mnemonic v5.4.1 — Portable Pure-CPU + NVMe Direct I/O MoE Launcher (Windows x64)
-================================================================================
+mnemonic $Version — Portable Pure-CPU + NVMe Direct I/O MoE + mneme-kv Launcher (Windows x64)
+=============================================================================================
 
 1. Extract this folder onto your NVMe SSD (recommended: D:\mnemonic\ — avoid full C: drives).
 2. Double-click mnemonic.exe (starts cleanly in the system tray at low idle RAM, 0 background WebView2 processes).
-3. Double-click the mnemonic tape-cartridge tray icon (or right-click it) to open the Control Panel:
+3. Double-click the mnemonic 'm' tray icon (or right-click it) to open the Control Panel:
    - Your CPU, RAM, and DDR4/DDR5 clock speed are detected automatically.
    - Pick one of the 3 optimized models (MiniCPM5-15B is recommended for 16 GB PCs -> 20+ tok/s!).
    - Adjust the RAM slider, keep Zero-Lag 50% CPU ON, and click LAUNCH ENGINE.
-4. Switch to CHAT for built-in streaming replies, or BENCH for a 1-click hardware report
-   (Decode tok/s, Peak RAM Working Set, Windows UI Jitter drops) ready to paste to GitHub!
+4. Switch to CHAT for built-in streaming replies, BENCH for a 1-click hardware report,
+   or CFG to configure models folder, API port, 32K–256K mneme-kv NVMe KV-cache, and GitHub Auto-Updates!
 
 OpenAI-compatible local API endpoint: http://127.0.0.1:11435/v1/chat/completions
 Zero Python, zero Visual Studio, and zero GPU required.
 "@
 Set-Content -Path (Join-Path $OutDir "QUICKSTART.txt") -Value $qs -Encoding UTF8
 
+Write-Host "=== 7. Creating release archive + SHA256SUMS.txt ==="
+if (Test-Path $ZipPath) { Remove-Item -Force $ZipPath }
+Compress-Archive -Path $OutDir -DestinationPath $ZipPath -CompressionLevel Optimal
+$hash = (Get-FileHash -Path $ZipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+$zipName = Split-Path -Leaf $ZipPath
+Set-Content -Path $ShaPath -Value "$hash  $zipName" -Encoding ASCII
+
 $totalMb = [math]::Round(((Get-ChildItem $OutDir -Recurse -File | Measure-Object Length -Sum).Sum / 1MB), 1)
-Write-Host "=== DONE: Portable bundle ready at $OutDir ($totalMb MB) ==="
+$zipMb = [math]::Round(((Get-Item $ZipPath).Length / 1MB), 1)
+Write-Host "=== DONE: Portable bundle at $OutDir ($totalMb MB) | Release zip: $ZipPath ($zipMb MB) ==="

@@ -119,8 +119,8 @@ public sealed class TrayAndBridgeTests
         var wa = new Rectangle(0, 0, 1920, 1040);
         var sz96 = OverlayWindow.ComputeScaledSize(compact: true, dpi: 96, workingArea: wa);
         var sz144 = OverlayWindow.ComputeScaledSize(compact: true, dpi: 144, workingArea: wa);
-        Assert.Equal(468, sz96.Width);
-        Assert.Equal(702, sz144.Width); // 468 * 1.5
+        Assert.Equal(472, sz96.Width);
+        Assert.Equal(708, sz144.Width); // 472 * 1.5
         Assert.True(sz144.Height <= wa.Height - 24);
     }
 }

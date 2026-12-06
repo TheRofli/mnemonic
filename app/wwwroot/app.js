@@ -1,4 +1,4 @@
-// mnemonic v5.4.1 — WebView2 Frontend Controller (zero external deps, safe DOM rendering)
+// mnemonic v5.5.0 — WebView2 Frontend Controller (zero external deps, safe DOM rendering)
 
 const post = (payload) => {
   if (window.chrome?.webview) {
@@ -11,6 +11,7 @@ const $ = (id) => document.getElementById(id);
 const state = {
   hardware: null,
   settings: null,
+  defaultModelsDir: "D:\\mnemonic-models",
   catalog: [],
   customModels: [],
   plan: null,
@@ -18,6 +19,7 @@ const state = {
   messages: [],
   isGenerating: false,
   lastBench: null,
+  lastUpdate: null,
   downloads: {}, // id -> DownloadProgress
   confirmDeleteId: null,
   confirmDeleteTimer: null,
@@ -42,7 +44,7 @@ document.addEventListener("keydown", (e) => {
 });
 
 function switchTab(tab) {
-  if (!["ctrl", "chat", "bench"].includes(tab)) tab = "ctrl";
+  if (!["ctrl", "chat", "bench", "cfg"].includes(tab)) tab = "ctrl";
   state.activeTab = tab;
   document.querySelectorAll(".tab-btn").forEach((btn) => {
     const active = btn.dataset.tab === tab;
@@ -76,7 +78,61 @@ function showToast(level, message) {
 // -------------------- Controls Wiring --------------------
 
 $("btn-pick-dir").addEventListener("click", () => post({ cmd: "pick_models_dir" }));
+$("btn-default-dir").addEventListener("click", () => post({ cmd: "reset_default_models_dir" }));
+$("btn-open-dir").addEventListener("click", () => post({ cmd: "open_models_folder" }));
 $("btn-add-gguf").addEventListener("click", () => post({ cmd: "add_custom_gguf" }));
+
+$("chk-e5").addEventListener("change", () => {
+  post({ cmd: "save_settings", autoE5: $("chk-e5").checked });
+});
+
+$("chk-mneme-kv").addEventListener("change", () => {
+  post({ cmd: "save_settings", mnemeKvEnabled: $("chk-mneme-kv").checked });
+});
+
+$("cfg-sel-kv-frac").addEventListener("change", () => {
+  const frac = parseFloat($("cfg-sel-kv-frac").value) || 0.20;
+  post({ cmd: "save_settings", mnemeKvRamFraction: frac });
+});
+
+$("cfg-sel-ctx").addEventListener("change", () => {
+  const ctxSize = Number($("cfg-sel-ctx").value) || 4096;
+  $("sel-ctx").value = String(ctxSize);
+  post({ cmd: "save_settings", ctxSize });
+});
+
+$("btn-save-port").addEventListener("click", () => {
+  const port = parseInt($("cfg-port").value, 10);
+  if (!Number.isFinite(port) || port < 1024 || port > 65535) {
+    showToast("warn", "Port must be between 1024 and 65535.");
+    return;
+  }
+  post({ cmd: "save_settings", apiPort: port });
+  showToast("ok", `API port set to :${port} (restart engine to apply).`);
+});
+
+$("btn-copy-api").addEventListener("click", () => {
+  const port = state.settings?.apiPort || 11435;
+  post({ cmd: "copy_text", text: `http://127.0.0.1:${port}/v1` });
+});
+
+$("btn-check-updates").addEventListener("click", () => {
+  $("btn-check-updates").disabled = true;
+  $("cfg-update-status").textContent = "Checking github.com/TheRofli/mnemonic/releases...";
+  post({ cmd: "check_updates" });
+});
+
+$("btn-install-update").addEventListener("click", () => {
+  $("btn-install-update").disabled = true;
+  $("cfg-update-prog").classList.remove("hidden");
+  post({ cmd: "install_update" });
+});
+
+$("btn-open-release").addEventListener("click", () => {
+  if (state.lastUpdate?.releaseUrl) {
+    post({ cmd: "open_url", url: state.lastUpdate.releaseUrl });
+  }
+});
 
 function syncSliderCss(slider) {
   slider.style.setProperty("--attr-min", slider.min || "0");
@@ -106,9 +162,10 @@ $("ram-slider").addEventListener("input", (e) => {
 
 document.querySelectorAll(".mode-pill").forEach((btn) => {
   btn.addEventListener("click", () => {
+    if (btn.disabled) return;
     const mode = btn.dataset.mode;
     if (state.settings) state.settings.mode = mode;
-    updateModeButtons(mode);
+    updateModeButtons(mode, state.plan);
     post({
       cmd: "compute_plan",
       modelId: state.settings?.selectedModelId,
@@ -138,6 +195,7 @@ $("btn-launch").addEventListener("click", () => {
 
 $("sel-ctx").addEventListener("change", () => {
   const ctxSize = Number($("sel-ctx").value) || 4096;
+  $("cfg-sel-ctx").value = String(ctxSize);
   post({ cmd: "save_settings", ctxSize });
 });
 
@@ -149,6 +207,10 @@ function sendChat() {
   const input = $("chat-input");
   const text = input.value.trim();
   if (!text) return;
+  if (state.engine?.state !== "ready") {
+    showToast("warn", "Launch a model on CTRL before sending a message.");
+    return;
+  }
   input.value = "";
   post({ cmd: "chat_send", text, systemPrompt: $("sys-prompt").value || "" });
 }
@@ -188,9 +250,11 @@ function renderAll() {
   renderHardware();
   renderModels();
   renderPlan();
+  renderSettingsTab();
   renderEngineStatus();
   renderChatMessages();
   if (state.lastBench) renderBenchResult(state.lastBench);
+  if (state.lastUpdate) renderUpdateStatus(state.lastUpdate);
 }
 
 function renderHardware() {
@@ -199,9 +263,58 @@ function renderHardware() {
   $("hw-cpu").textContent = `${hw.cpuName} (${hw.physicalCores}C/${hw.logicalCores}T)`;
   const ddrStr = hw.ddrSpeedMhz > 0 ? `${hw.ddrGeneration}-${hw.ddrSpeedMhz}` : hw.ddrGeneration;
   $("hw-ram").textContent = `${hw.availRamGib.toFixed(1)} / ${hw.totalRamGib.toFixed(1)} GiB · ${ddrStr}`;
-  $("hw-disk").textContent = `${hw.modelsDriveRoot} (${hw.modelsDriveFreeGib.toFixed(1)} GiB free) · ${state.settings?.modelsDir || ""}`;
   $("c-drive-warn").classList.toggle("hidden", !hw.isSystemDriveLowSpace);
-  $("est-ddr-key").textContent = `EST. (${ddrStr})`;
+  $("host-ddr-key").textContent = ddrStr;
+  $("turbo-ddr-key").textContent = hw.ddrGeneration.toUpperCase().includes("DDR5")
+    ? "DDR5-6800 OC"
+    : "DDR5-5600+";
+}
+
+function renderSettingsTab() {
+  const hw = state.hardware;
+  const s = state.settings;
+  const p = state.plan;
+  if (!s) return;
+
+  $("cfg-models-dir").textContent = s.modelsDir || state.defaultModelsDir;
+  $("btn-default-dir").textContent = `USE ${state.defaultModelsDir}`;
+  if (hw) {
+    $("cfg-drive-free").textContent = `${hw.modelsDriveRoot} · ${hw.modelsDriveFreeGib.toFixed(1)} GiB free`;
+  }
+  $("chk-e5").checked = s.autoE5 !== false;
+
+  const ctxStr = String(s.contextSize || 4096);
+  $("cfg-sel-ctx").value = ctxStr;
+  $("sel-ctx").value = ctxStr;
+
+  const kvSupported = !p || p.mnemeKvSupported !== false;
+  $("chk-mneme-kv").checked = !!s.mnemeKvEnabled && kvSupported;
+  $("chk-mneme-kv").disabled = !kvSupported;
+  $("cfg-sel-kv-frac").disabled = !kvSupported || !s.mnemeKvEnabled;
+  $("cfg-sel-kv-frac").value = Number(s.mnemeKvRamFraction || 0.20).toFixed(2);
+  $("cfg-kv-toggle-wrap").classList.toggle("cfg-hazard", !kvSupported);
+
+  if (!kvSupported) {
+    $("cfg-kv-badge").textContent = "NATIVE QSA";
+    $("cfg-kv-sub").textContent = "Qwen4-35B already uses trained QSA sparse attention (top-2048) natively.";
+    $("cfg-kv-savings").textContent = p ? `Context ${Math.round(p.contextSize / 1024)}K · Native QSA active (${p.kvBytesGib.toFixed(2)} GiB KV)` : "Native QSA active";
+  } else {
+    $("cfg-kv-badge").textContent = s.mnemeKvEnabled ? "ACTIVE 20/80" : "256K READY";
+    $("cfg-kv-sub").textContent = "20% RAM / 80% NVMe · Quest top-12.5% · +70% decode & 5x less KV RAM at 32K–256K";
+    if (p) {
+      const ctxK = Math.round(p.contextSize / 1024);
+      if (p.mnemeKvActive) {
+        const saved = Math.max(0, p.stockKvBytesGib - p.kvBytesGib);
+        $("cfg-kv-savings").textContent = `${ctxK}K KV RAM: ${p.kvBytesGib.toFixed(2)} GiB (stock Q8_0: ${p.stockKvBytesGib.toFixed(2)} GiB · saved ${saved.toFixed(2)} GiB)`;
+      } else {
+        $("cfg-kv-savings").textContent = `${ctxK}K Stock Q8_0 KV: ${p.stockKvBytesGib.toFixed(2)} GiB — enable mneme-kv for 32K–256K`;
+      }
+    }
+  }
+
+  const port = s.apiPort || 11435;
+  $("cfg-port").value = String(port);
+  $("cfg-api-url").textContent = `http://127.0.0.1:${port}/v1`;
 }
 
 function renderModels() {
@@ -337,9 +450,30 @@ function renderModels() {
   }
 }
 
-function updateModeButtons(mode) {
-  $("mode-lossless").classList.toggle("active", mode !== "balanced");
-  $("mode-balanced").classList.toggle("active", mode === "balanced");
+function updateModeButtons(mode, plan) {
+  const canBal = !plan || plan.balancedSupported !== false;
+  const balBtn = $("mode-balanced");
+  const balSub = $("mode-balanced-sub");
+
+  balBtn.disabled = !canBal;
+  balBtn.setAttribute("aria-disabled", String(!canBal));
+  balBtn.classList.toggle("mode-locked", !canBal);
+
+  if (!canBal) {
+    $("mode-lossless").classList.add("active");
+    balBtn.classList.remove("active");
+    balSub.textContent = "LOCKED · LOSSLESS ONLY";
+  } else {
+    $("mode-lossless").classList.toggle("active", mode !== "balanced");
+    balBtn.classList.toggle("active", mode === "balanced");
+    if (plan && plan.kTrain >= 6) {
+      const kCut = Math.max(4, Math.round(plan.kTrain * 0.75));
+      const pplHint = plan.arch === "qwen4exp" ? "ΔPPL +0.7%" : "ΔPPL +1.1%";
+      balSub.textContent = `top-${kCut}/${plan.kTrain} k2 · +16–18% · ${pplHint}`;
+    } else {
+      balSub.textContent = "top-75% k2 norm · +16–18%";
+    }
+  }
 }
 
 function renderPlan() {
@@ -348,8 +482,10 @@ function renderPlan() {
   const slider = $("ram-slider");
   if (!p || !hw) {
     $("ram-readout").textContent = "Model not downloaded";
-    $("est-tps").textContent = "--";
-    $("est-ddr5").textContent = "--";
+    $("host-tps").textContent = "--";
+    $("turbo-tps").textContent = "--";
+    $("kv-active-pill").classList.add("hidden");
+    updateModeButtons("lossless", null);
     return;
   }
 
@@ -360,8 +496,15 @@ function renderPlan() {
 
   $("ram-readout").textContent = `${p.ramTargetGib.toFixed(2)} / ${hw.totalRamGib.toFixed(1)} GB`;
   $("ram-min-lbl").textContent = `${p.ramMinGib.toFixed(1)}G min`;
-  $("ram-plateau-lbl").textContent = `${p.ramMaxGib.toFixed(1)}G Full-RAM`;
+  $("ram-plateau-lbl").textContent = `${p.ramMaxGib.toFixed(1)}G all-in-RAM`;
   $("cpu-lock-pill").textContent = `ZERO-LAG 50% (-t ${p.threads})`;
+
+  const kvPill = $("kv-active-pill");
+  kvPill.classList.toggle("hidden", !p.mnemeKvActive);
+  if (p.mnemeKvActive) {
+    const pct = Math.round((p.mnemeKvRamFraction || 0.20) * 100);
+    kvPill.textContent = pct >= 99 ? `mneme-kv RAM ${Math.round(p.contextSize / 1024)}K` : `mneme-kv ${pct}/${100 - pct} · ${Math.round(p.contextSize / 1024)}K`;
+  }
 
   const total = Math.max(hw.totalRamGib, p.ramTargetGib);
   const denseG = Math.min(p.fixedBytesGib, p.ramTargetGib);
@@ -376,10 +519,11 @@ function renderPlan() {
   $("leg-cache").textContent = p.poolMb <= 0 ? `${cacheG.toFixed(1)}G (100%)` : `${cacheG.toFixed(1)}G (${p.cachePct.toFixed(0)}%)`;
   $("leg-free").textContent = `${freeG.toFixed(1)}G`;
 
-  updateModeButtons(p.mode);
-  $("est-tps").textContent = `~${p.estimatedTokPerSec.toFixed(1)} tok/s`;
-  $("est-ddr5").textContent = `~${p.estimatedDdr5TokPerSec.toFixed(1)} tok/s`;
+  updateModeButtons(p.mode, p);
+  $("host-tps").textContent = `~${p.estimatedTokPerSec.toFixed(1)} tok/s`;
+  $("turbo-tps").textContent = `~${p.estimatedDdr5TokPerSec.toFixed(1)} tok/s`;
   $("sel-ctx").value = String(state.settings?.contextSize || 4096);
+  $("cfg-sel-ctx").value = String(state.settings?.contextSize || 4096);
 }
 
 function renderEngineStatus() {
@@ -408,6 +552,28 @@ function renderEngineStatus() {
     $("live-ws").textContent = `WS: ${e.currentWsGib.toFixed(2)}G (peak ${e.peakWsGib.toFixed(2)}G)`;
     $("live-hit").textContent = e.liveHitPfPct > 0 ? `hit+pf: ${e.liveHitPfPct.toFixed(1)}%` : "hit+pf: warm...";
     $("live-wait").textContent = e.liveWaitMs > 0 ? `wait: ${e.liveWaitMs.toFixed(1)} ms` : "wait: --";
+  }
+}
+
+function renderUpdateStatus(u) {
+  $("btn-check-updates").disabled = false;
+  if (!u) return;
+  if (u.error) {
+    $("cfg-update-status").textContent = `Check failed: ${u.error}`;
+    $("btn-install-update").classList.add("hidden");
+    $("btn-open-release").classList.remove("hidden");
+    return;
+  }
+  if (u.updateAvailable) {
+    const sizeMb = u.assetBytes > 0 ? ` (${(u.assetBytes / (1024 * 1024)).toFixed(1)} MB)` : "";
+    $("cfg-update-status").textContent = `Update ready: ${u.currentVersion} -> ${u.latestVersion}${sizeMb}\n${u.releaseNotes || ""}`;
+    $("btn-install-update").classList.toggle("hidden", !u.assetUrl);
+    $("btn-install-update").disabled = false;
+    $("btn-open-release").classList.remove("hidden");
+  } else {
+    $("cfg-update-status").textContent = `Up to date (${u.currentVersion} == latest ${u.latestVersion}).`;
+    $("btn-install-update").classList.add("hidden");
+    $("btn-open-release").classList.remove("hidden");
   }
 }
 
@@ -492,7 +658,7 @@ function createEmptyPlaceholder() {
   d.id = "chat-empty";
   const t = document.createElement("div");
   t.className = "empty-title";
-  t.textContent = "MNEMONIC LOCAL TERMINAL";
+  t.textContent = "mnemonic LOCAL TERMINAL";
   const p = document.createElement("p");
   p.textContent = "Launch a model on CTRL, then chat directly here. Replies keep streaming even if you hide the panel to tray.";
   d.append(t, p);
@@ -507,7 +673,7 @@ function createMessageNode(m) {
   const meta = document.createElement("div");
   meta.className = "msg-meta";
   const roleLbl = document.createElement("span");
-  roleLbl.textContent = m.role === "user" ? "YOU" : "MNEMONIC";
+  roleLbl.textContent = m.role === "user" ? "YOU" : "mnemonic";
   const speedLbl = document.createElement("span");
   speedLbl.className = "msg-tps";
   speedLbl.textContent = m.tokPerSec > 0 ? `${m.tokPerSec.toFixed(1)} tok/s` : (m.isStreaming ? "streaming..." : "");
@@ -594,6 +760,7 @@ if (window.chrome?.webview) {
         case "state":
           state.hardware = msg.hardware;
           state.settings = msg.settings;
+          if (msg.defaultModelsDir) state.defaultModelsDir = msg.defaultModelsDir;
           state.catalog = msg.catalog || [];
           state.customModels = msg.customModels || [];
           state.plan = msg.plan;
@@ -602,7 +769,11 @@ if (window.chrome?.webview) {
           state.isGenerating = !!msg.isGenerating;
           state.downloads = msg.activeDownloads || {};
           state.lastBench = msg.lastBench || null;
-          if (msg.version) $("app-ver").textContent = msg.version;
+          state.lastUpdate = msg.lastUpdateCheck || null;
+          if (msg.version) {
+            $("app-ver").textContent = msg.version;
+            $("cfg-cur-ver").textContent = msg.version;
+          }
           $("btn-run-bench").disabled = !!msg.isBenchmarking;
           $("btn-cancel-bench").classList.toggle("hidden", !msg.isBenchmarking);
           if (Array.isArray(msg.benchLog) && msg.benchLog.length > 0) {
@@ -619,6 +790,7 @@ if (window.chrome?.webview) {
         case "plan":
           state.plan = msg.plan;
           renderPlan();
+          renderSettingsTab();
           renderEngineStatus();
           break;
         case "download_progress":
@@ -644,6 +816,22 @@ if (window.chrome?.webview) {
         case "bench_result":
           state.lastBench = msg.data;
           renderBenchResult(msg.data);
+          break;
+        case "update_status":
+          state.lastUpdate = msg.data;
+          renderUpdateStatus(msg.data);
+          break;
+        case "update_progress":
+          if (msg.data) {
+            $("cfg-update-status").textContent = msg.data.message || "";
+            if (msg.data.stage === "downloading" || msg.data.stage === "verifying" || msg.data.stage === "extracting" || msg.data.stage === "applying") {
+              $("cfg-update-prog").classList.remove("hidden");
+              $("cfg-update-bar").style.width = `${Math.max(5, Math.min(100, msg.data.percent || 0)).toFixed(0)}%`;
+            } else if (msg.data.stage === "error") {
+              $("btn-install-update").disabled = false;
+              $("btn-check-updates").disabled = false;
+            }
+          }
           break;
         case "toast":
           showToast(msg.level, msg.message);

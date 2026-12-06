@@ -29,6 +29,8 @@ public sealed class BridgeController : IDisposable
     private readonly Func<string?> _pickGgufDialog;
     private readonly Action<string, string> _saveJsonDialog;
     private readonly Action<string> _copyClipboard;
+    private readonly Action? _requestAppExit;
+    private readonly AppUpdater _updater = new();
 
     private HardwareInfo _hardware;
     private List<CatalogModelStatus> _catalog = new();
@@ -39,6 +41,8 @@ public sealed class BridgeController : IDisposable
     private bool _isBenchmarking;
     private readonly List<string> _benchLog = new();
     private BenchmarkResult? _lastBench;
+    private UpdateCheckResult? _lastUpdateCheck;
+    private bool _isUpdating;
     private string? _pendingTab;
 
     public BridgeController(
@@ -54,7 +58,8 @@ public sealed class BridgeController : IDisposable
         Func<string?> pickFolderDialog,
         Func<string?> pickGgufDialog,
         Action<string, string> saveJsonDialog,
-        Action<string> copyClipboard)
+        Action<string> copyClipboard,
+        Action? requestAppExit = null)
     {
         _settings = settings;
         _settingsPath = settingsPath;
@@ -69,6 +74,7 @@ public sealed class BridgeController : IDisposable
         _pickGgufDialog = pickGgufDialog;
         _saveJsonDialog = saveJsonDialog;
         _copyClipboard = copyClipboard;
+        _requestAppExit = requestAppExit;
 
         _hardware = HardwareProbe.Probe(_settings.ModelsDir);
         RefreshCatalog();
@@ -126,17 +132,50 @@ public sealed class BridgeController : IDisposable
                     var chosenDir = _pickFolderDialog();
                     if (!string.IsNullOrWhiteSpace(chosenDir))
                     {
+                        Directory.CreateDirectory(chosenDir);
                         _settings.ModelsDir = chosenDir;
                         _settings.Save(_settingsPath);
                         _hardware = HardwareProbe.Probe(_settings.ModelsDir);
                         RefreshCatalog();
                         PushFullState();
+                        PushToast("ok", $"Models folder set to {chosenDir}");
                     }
+                    break;
+
+                case "reset_default_models_dir":
+                    string defDir = AppSettings.SuggestedDefaultModelsDir();
+                    Directory.CreateDirectory(defDir);
+                    _settings.ModelsDir = defDir;
+                    _settings.Save(_settingsPath);
+                    _hardware = HardwareProbe.Probe(_settings.ModelsDir);
+                    RefreshCatalog();
+                    PushFullState();
+                    PushToast("ok", $"Created & switched to {defDir}");
                     break;
 
                 case "open_models_folder":
                     Directory.CreateDirectory(_settings.ModelsDir);
-                    Process.Start(new ProcessStartInfo("explorer.exe", _settings.ModelsDir) { UseShellExecute = true });
+                    {
+                        var psi = new ProcessStartInfo("explorer.exe") { UseShellExecute = false };
+                        psi.ArgumentList.Add(_settings.ModelsDir);
+                        Process.Start(psi);
+                    }
+                    break;
+
+                case "check_updates":
+                    _ = HandleCheckUpdatesAsync();
+                    break;
+
+                case "install_update":
+                    _ = HandleInstallUpdateAsync();
+                    break;
+
+                case "open_url":
+                    if (root.TryGetProperty("url", out var urlEl) && urlEl.GetString() is string u &&
+                        (u.StartsWith("https://", StringComparison.OrdinalIgnoreCase) || u.StartsWith("http://", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        Process.Start(new ProcessStartInfo(u) { UseShellExecute = true });
+                    }
                     break;
 
                 case "add_custom_gguf":
@@ -262,7 +301,11 @@ public sealed class BridgeController : IDisposable
 
     private void RefreshCatalog()
     {
-        _catalog = ModelCatalog.Scan(_settings.ModelsDir, _extraModelRoots);
+        // Only fall back to repo extraModelRoots when user is still pointing at one of them;
+        // once user picks a dedicated clean folder (e.g. D:\mnemonic-models), scan ONLY that folder!
+        bool useExtras = _extraModelRoots.Any(r =>
+            string.Equals(Path.GetFullPath(r).TrimEnd('\\'), Path.GetFullPath(_settings.ModelsDir).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase));
+        _catalog = ModelCatalog.Scan(_settings.ModelsDir, useExtras ? _extraModelRoots : null);
     }
 
     private EngineRunPlan? BuildPlanFor(string modelId, double ramTargetGib, string mode, int ctxSize)
@@ -289,7 +332,9 @@ public sealed class BridgeController : IDisposable
         try
         {
             var info = cat?.InspectedInfo ?? GgufInspector.Inspect(mainPath);
-            return RunPlanCalculator.Compute(info, _hardware, ramTargetGib, mode, ctxSize, draftPath, _engineDir, _settings.ThreadsOverride);
+            return RunPlanCalculator.Compute(
+                info, _hardware, ramTargetGib, mode, ctxSize, draftPath, _engineDir, _settings.ThreadsOverride,
+                _settings.MnemeKvEnabled, _settings.MnemeKvRamFraction, _settings.ModelsDir);
         }
         catch
         {
@@ -321,8 +366,62 @@ public sealed class BridgeController : IDisposable
         if (root.TryGetProperty("ctxSize", out var cx)) _settings.ContextSize = AppSettings.ValidateContextSize(cx.GetInt32());
         if (root.TryGetProperty("mode", out var md)) _settings.Mode = AppSettings.ValidateMode(md.GetString());
         if (root.TryGetProperty("ramTargetGib", out var rt)) _settings.RamTargetGib = rt.GetDouble();
+        if (root.TryGetProperty("autoE5", out var e5)) _settings.AutoE5 = e5.GetBoolean();
+        if (root.TryGetProperty("mnemeKvEnabled", out var mk)) _settings.MnemeKvEnabled = mk.GetBoolean();
+        if (root.TryGetProperty("mnemeKvRamFraction", out var mf)) _settings.MnemeKvRamFraction = AppSettings.ValidateMnemeKvRamFraction(mf.GetDouble());
         _settings.Save(_settingsPath);
         PushFullState();
+    }
+
+    private async Task HandleCheckUpdatesAsync()
+    {
+        PostObject(new { @event = "update_progress", data = new UpdateProgress("checking", 0, "Checking GitHub Releases...") });
+        var res = await _updater.CheckForUpdateAsync(AppSettings.AppVersion, CancellationToken.None).ConfigureAwait(false);
+        _lastUpdateCheck = res;
+        PostObject(new { @event = "update_status", data = res });
+        if (!string.IsNullOrWhiteSpace(res.Error))
+        {
+            PushToast("warn", $"Update check: {res.Error}");
+        }
+        else if (res.UpdateAvailable)
+        {
+            PushToast("ok", $"New version {res.LatestVersion} available!");
+        }
+        else
+        {
+            PushToast("ok", $"You are on the latest version ({res.CurrentVersion}).");
+        }
+    }
+
+    private async Task HandleInstallUpdateAsync()
+    {
+        if (_isUpdating) return;
+        var info = _lastUpdateCheck;
+        if (info == null || !info.UpdateAvailable || string.IsNullOrWhiteSpace(info.AssetUrl))
+        {
+            PushToast("warn", "Check for updates first — no downloadable update package ready.");
+            return;
+        }
+        _isUpdating = true;
+        try
+        {
+            var prog = new Progress<UpdateProgress>(p => PostObject(new { @event = "update_progress", data = p }));
+            string stagedDir = await _updater.DownloadAndStageAsync(info, prog, CancellationToken.None).ConfigureAwait(false);
+            PostObject(new { @event = "update_progress", data = new UpdateProgress("applying", 100, "Stopping engine & restarting into new version...") });
+            _chat.Stop();
+            await _engine.StopServerAsync().ConfigureAwait(false);
+            AppUpdater.LaunchSwapScriptAndExit(stagedDir, AppContext.BaseDirectory, Environment.ProcessId);
+            _requestAppExit?.Invoke();
+        }
+        catch (Exception ex)
+        {
+            PostObject(new { @event = "update_progress", data = new UpdateProgress("error", 0, ex.Message) });
+            PushToast("error", $"Update failed: {ex.Message}");
+        }
+        finally
+        {
+            _isUpdating = false;
+        }
     }
 
     private async Task HandleDownloadModelAsync(JsonElement root)
@@ -575,7 +674,8 @@ public sealed class BridgeController : IDisposable
         PostObject(new
         {
             @event = "state",
-            version = "v5.4.1",
+            version = AppSettings.AppVersion,
+            defaultModelsDir = AppSettings.SuggestedDefaultModelsDir(),
             initialTab = tabToSend,
             hardware = _hardware,
             settings = _settings,
@@ -589,6 +689,7 @@ public sealed class BridgeController : IDisposable
             isBenchmarking = isBench,
             benchLog = benchLogSnap,
             lastBench = _lastBench,
+            lastUpdateCheck = _lastUpdateCheck,
         });
     }
 
@@ -610,15 +711,23 @@ public sealed class BridgeController : IDisposable
             ramMaxGib = p.RamMaxGib,
             ramTargetGib = p.RamTargetGib,
             fixedBytesGib = p.FixedBytesGib,
+            kvBytesGib = p.KvBytesGib,
+            stockKvBytesGib = p.StockKvBytesGib,
             poolMb = p.PoolMb,
             cachePct = p.CachePct,
             threads = p.Threads,
             useNoomp = p.UseNoomp,
             useNr = p.UseNr,
             mode = p.Mode,
+            balancedSupported = p.BalancedSupported,
             prefetchMode = p.PrefetchMode,
             hasDraft = p.DraftPath != null,
             draftName = p.DraftPath != null ? Path.GetFileName(p.DraftPath) : null,
+            contextSize = p.ContextSize,
+            maxContext = p.Info.MaxContext,
+            mnemeKvActive = p.MnemeKvActive,
+            mnemeKvSupported = p.MnemeKvSupported,
+            mnemeKvRamFraction = p.MnemeKvRamFraction,
             estimatedTokPerSec = p.EstimatedTokPerSec,
             estimatedDdr5TokPerSec = p.EstimatedDdr5TokPerSec,
             binaryFound = File.Exists(p.BinaryServerPath),

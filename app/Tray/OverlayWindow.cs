@@ -6,10 +6,10 @@ namespace Mnemonic.App.Tray;
 
 public sealed class OverlayWindow : Form
 {
-    private const int CompactWidth = 468;
-    private const int CompactHeight = 696;
-    private const int ChatWidth = 800;
-    private const int ChatHeight = 716;
+    private const int CompactWidth = 472;
+    private const int CompactHeight = 684;
+    private const int ChatWidth = 780;
+    private const int ChatHeight = 684;
 
     private readonly string _wwwrootDir;
     private readonly string _userDataDir;
@@ -105,10 +105,10 @@ public sealed class OverlayWindow : Form
         _isCompact = compact;
         int rightEdge = _positionedOnce ? Right : wa.Right - 14;
         int bottomEdge = _positionedOnce ? Bottom : wa.Bottom - 14;
-        Size = scaled;
-        Location = new Point(
-            Math.Clamp(rightEdge - scaled.Width, wa.Left + 8, wa.Right - scaled.Width - 8),
-            Math.Clamp(bottomEdge - scaled.Height, wa.Top + 8, wa.Bottom - scaled.Height - 8));
+        int newX = Math.Clamp(rightEdge - scaled.Width, wa.Left + 8, wa.Right - scaled.Width - 8);
+        int newY = Math.Clamp(bottomEdge - scaled.Height, wa.Top + 8, wa.Bottom - scaled.Height - 8);
+        // Single atomic SetWindowPos prevents double-move right-then-left jump!
+        Bounds = new Rectangle(newX, newY, scaled.Width, scaled.Height);
     }
 
     public void BeginWindowDrag()

@@ -23,12 +23,33 @@ public sealed record GgufModelInfo(
     long ActiveBytesPerTok,
     bool HasRouterBias,
     bool HasAttnNorm,
-    long KvQ84kBytes
+    long KvQ84kBytes,
+    int NAttnLayers = 0,
+    int MaxContext = 131072
 )
 {
     public double RoutedPct => 100.0 * RoutedBytes / Math.Max(1L, RoutedBytes + DenseBytes);
     public bool IsMoe => NExperts > 0 && RoutedBytes > 0;
     public bool IsNarrowExperts => FfnExpDim > 0 && FfnExpDim <= 512;
+    public bool SupportsBalanced => IsMoe && KTrain >= 6;
+    public int EffectiveAttnLayers => NAttnLayers > 0 ? NAttnLayers : Math.Max(1, NLayer);
+    public bool SupportsMnemeKv => EffectiveAttnLayers >= 6 && !string.Equals(Arch, "qwen4exp", StringComparison.OrdinalIgnoreCase);
+
+    public long ComputeKvBytes(int ctxSize, bool useMnemeKv, double mnemeKvRamFrac)
+    {
+        // Exact FP16 KV bytes = 2 (K+V) * n_attn_layers * n_kv_heads * head_dim * ctx * 2 bytes
+        double fp16Bytes = 2.0 * EffectiveAttnLayers * Math.Max(1, NKvHeads) * Math.Max(64, HeadDim) * Math.Max(512, ctxSize) * 2.0;
+        if (useMnemeKv && SupportsMnemeKv)
+        {
+            double frac = Math.Clamp(mnemeKvRamFrac, 0.10, 1.0);
+            // RAM pool (frac of FP16) + Quest min/max bounding-box index (~3.1%) + tail buffers
+            double mnemeBytes = fp16Bytes * (frac + 0.035) + 16.0 * 1024 * 1024;
+            return (long)Math.Max(24.0 * 1024 * 1024, mnemeBytes);
+        }
+        // Stock -ctk q8_0 -ctv q8_0 (~0.531x FP16)
+        double q8Bytes = fp16Bytes * 0.54;
+        return (long)Math.Max(64.0 * 1024 * 1024, q8Bytes);
+    }
 }
 
 public static class GgufInspector
@@ -163,8 +184,10 @@ public static class GgufInspector
         int nExperts = GetInt(kv, $"{arch}.expert_count", 0);
         int kTrain = GetInt(kv, $"{arch}.expert_used_count", 0);
         int ffnExpDim = GetInt(kv, $"{arch}.expert_feed_forward_length", 0);
-        int nKvHeads = GetKvHeads(kv, $"{arch}.attention.head_count_kv", 4);
-        int headDim = GetInt(kv, $"{arch}.attention.key_length", 128);
+        var (nKvHeads, nAttnLayers) = GetKvHeadsAndAttnLayers(kv, $"{arch}.attention.head_count_kv", nLayer, 4);
+        int nHead = GetInt(kv, $"{arch}.attention.head_count", 16);
+        int headDim = GetInt(kv, $"{arch}.attention.key_length", nHead > 0 && nEmbd > 0 ? Math.Max(64, nEmbd / nHead) : 128);
+        int maxCtx = GetInt(kv, $"{arch}.context_length", 131072);
 
         long totalB = 0, routedB = 0, denseB = 0, lazyB = 0, nextnB = 0, tokEmbdB = 0;
         bool hasRouterBias = false;
@@ -208,8 +231,8 @@ public static class GgufInspector
         long activeRoutedB = (nExperts > 0 && kTrain > 0) ? (long)(routedB * ((double)kTrain / nExperts)) : 0L;
         long activeB = activeDenseB + activeRoutedB;
 
-        long kvQ84k = (long)(2.0 * Math.Max(1, nLayer) * Math.Max(1, nKvHeads) * Math.Max(64, headDim) * 4096.0 * 1.1);
-        kvQ84k = Math.Clamp(kvQ84k, 96L * 1024 * 1024, 768L * 1024 * 1024);
+        long kvQ84k = (long)(2.0 * Math.Max(1, nAttnLayers) * Math.Max(1, nKvHeads) * Math.Max(64, headDim) * 4096.0 * 2.0 * 0.54);
+        kvQ84k = Math.Clamp(kvQ84k, 64L * 1024 * 1024, 768L * 1024 * 1024);
 
         return new GgufModelInfo(
             Path: fullPath,
@@ -231,7 +254,9 @@ public static class GgufInspector
             ActiveBytesPerTok: activeB,
             HasRouterBias: hasRouterBias,
             HasAttnNorm: hasAttnNorm,
-            KvQ84kBytes: kvQ84k
+            KvQ84kBytes: kvQ84k,
+            NAttnLayers: nAttnLayers,
+            MaxContext: maxCtx
         );
     }
 
@@ -324,14 +349,22 @@ public static class GgufInspector
         try { return Convert.ToInt32(v); } catch { return fallback; }
     }
 
-    private static int GetKvHeads(Dictionary<string, object> kv, string key, int fallback)
+    private static (int KvHeads, int AttnLayers) GetKvHeadsAndAttnLayers(Dictionary<string, object> kv, string key, int nLayer, int fallback)
     {
-        if (!kv.TryGetValue(key, out var v)) return fallback;
+        int attnLayers = Math.Max(1, nLayer);
+        // Check recurrent_layers array (e.g. qwen4exp)
+        string recKey = key.Replace("head_count_kv", "recurrent_layers", StringComparison.Ordinal);
+        if (kv.TryGetValue(recKey, out var recObj) && recObj is List<double> recArr && recArr.Count > 0)
+        {
+            int nonRec = recArr.Count(x => x == 0.0);
+            if (nonRec > 0) attnLayers = nonRec;
+        }
+        if (!kv.TryGetValue(key, out var v)) return (fallback, attnLayers);
         if (v is List<double> arr)
         {
             var nz = arr.Where(x => x > 0).ToList();
-            return nz.Count > 0 ? (int)Math.Round(nz.Average()) : fallback;
+            return nz.Count > 0 ? ((int)Math.Round(nz.Average()), nz.Count) : (fallback, attnLayers);
         }
-        try { return Convert.ToInt32(v); } catch { return fallback; }
+        try { return (Convert.ToInt32(v), attnLayers); } catch { return (fallback, attnLayers); }
     }
 }

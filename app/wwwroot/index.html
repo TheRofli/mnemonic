@@ -3,17 +3,17 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>mnemonic v5.4.1</title>
+  <title>mnemonic v5.5.0</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
   <div class="app-shell">
-    <!-- Custom ARC Raiders Industrial Header (Draggable) -->
+    <!-- Retro-Industrial Draggable Header -->
     <header class="titlebar" id="titlebar">
       <div class="brand" id="drag-zone" title="Drag panel">
         <div class="brand-text">
           <span class="brand-name">mnemonic</span>
-          <span class="brand-ver" id="app-ver">v5.4.1</span>
+          <span class="brand-ver" id="app-ver">v5.5.0</span>
         </div>
       </div>
 
@@ -21,6 +21,7 @@
         <button class="tab-btn active" role="tab" aria-selected="true" data-tab="ctrl" id="tab-ctrl">CTRL</button>
         <button class="tab-btn" role="tab" aria-selected="false" data-tab="chat" id="tab-chat">CHAT</button>
         <button class="tab-btn" role="tab" aria-selected="false" data-tab="bench" id="tab-bench">BENCH</button>
+        <button class="tab-btn" role="tab" aria-selected="false" data-tab="cfg" id="tab-cfg">CFG</button>
       </nav>
 
       <div class="win-controls">
@@ -36,9 +37,9 @@
     <!-- Toast Banner -->
     <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
 
-    <!-- ==================== TAB 1: CONTROL PANEL ==================== -->
-    <main class="tab-panel active scroller" id="panel-ctrl" role="tabpanel" aria-labelledby="tab-ctrl">
-      <!-- Hardware Telemetry -->
+    <!-- ==================== TAB 1: CONTROL PANEL (ZERO-SCROLL) ==================== -->
+    <main class="tab-panel active scroller ctrl-panel" id="panel-ctrl" role="tabpanel" aria-labelledby="tab-ctrl">
+      <!-- Compact Hardware Telemetry -->
       <section class="card telemetry-card">
         <div class="card-head">
           <span class="section-label">SYSTEM TELEMETRY</span>
@@ -53,16 +54,9 @@
             <span class="t-key">MEMORY</span>
             <span class="t-val" id="hw-ram">Detecting RAM...</span>
           </div>
-          <div class="t-item t-wide">
-            <span class="t-key">NVMe STORAGE</span>
-            <div class="storage-row">
-              <span class="t-val mono" id="hw-disk">Checking drive...</span>
-              <button class="btn-micro" id="btn-pick-dir" title="Choose models folder">CHANGE</button>
-            </div>
-          </div>
         </div>
         <div class="warn-strip hidden" id="c-drive-warn">
-          C: drive has &lt;35 GiB free — switch folder to your NVMe D: drive before downloading large models.
+          C: drive low on space — switch Models Folder to D: in <b>CFG</b> before downloading.
         </div>
       </section>
 
@@ -71,10 +65,6 @@
         <div class="card-head">
           <span class="section-label">CURATED MoE MODELS (3)</span>
           <div class="head-actions">
-            <label class="e5-check" title="Auto-apply lossless/near-lossless E5 optimization after download">
-              <input type="checkbox" id="chk-e5" checked />
-              <span>Auto E5</span>
-            </label>
             <button class="btn-micro" id="btn-add-gguf">+ LOCAL GGUF</button>
           </div>
         </div>
@@ -86,7 +76,10 @@
       <section class="card" id="ram-card">
         <div class="card-head">
           <span class="section-label">RAM ALLOCATION</span>
-          <span class="ram-readout mono" id="ram-readout">5.50 / 16.0 GB</span>
+          <div class="head-actions">
+            <span class="pill pill-cyan hidden" id="kv-active-pill">mneme-kv 20/80</span>
+            <span class="ram-readout mono" id="ram-readout">5.50 / 16.0 GB</span>
+          </div>
         </div>
 
         <div class="slider-wrap">
@@ -94,7 +87,7 @@
           <input type="range" id="ram-slider" min="2.0" max="8.5" step="0.1" value="5.5" />
           <div class="slider-bounds mono">
             <span id="ram-min-lbl">2.0G min</span>
-            <span id="ram-plateau-lbl">8.5G Full-RAM</span>
+            <span id="ram-plateau-lbl">8.5G max</span>
           </div>
         </div>
 
@@ -118,19 +111,19 @@
           </button>
           <button class="mode-pill" data-mode="balanced" id="mode-balanced">
             <span class="mode-title">BALANCED</span>
-            <span class="mode-sub">top-75% k2 norm · +18%</span>
+            <span class="mode-sub" id="mode-balanced-sub">top-75% k2 norm · +18%</span>
           </button>
         </div>
 
-        <!-- Live Speed & DDR Forecast -->
+        <!-- Speed & Hardware Readout (Clean — no EST/MEASURED clutter) -->
         <div class="forecast-grid mono">
           <div class="f-box">
-            <span class="f-key" id="est-ddr-key">EST. SPEED</span>
-            <span class="f-val accent-cyan" id="est-tps">~17.5 tok/s</span>
+            <span class="f-key" id="host-ddr-key">DDR4-3200</span>
+            <span class="f-val accent-cyan" id="host-tps">~17.5 tok/s</span>
           </div>
           <div class="f-box">
-            <span class="f-key">DDR5-5600 EST.</span>
-            <span class="f-val" id="est-ddr5">~31.0 tok/s</span>
+            <span class="f-key" id="turbo-ddr-key">DDR5-5600+</span>
+            <span class="f-val" id="turbo-tps">~31.0 tok/s</span>
           </div>
           <div class="f-box">
             <span class="f-key">UI LAG</span>
@@ -171,9 +164,12 @@
           <label class="ctx-wrap mono">
             CTX
             <select id="sel-ctx" aria-label="Context length">
-              <option value="2048">2K</option>
               <option value="4096" selected>4K</option>
-              <option value="8192">8K</option>
+              <option value="16384">16K</option>
+              <option value="32768">32K</option>
+              <option value="65536">64K</option>
+              <option value="131072">128K</option>
+              <option value="262144">256K</option>
             </select>
           </label>
           <button class="btn-micro" id="btn-sys-toggle">SYS</button>
@@ -188,7 +184,7 @@
 
       <div class="chat-messages scroller" id="chat-messages">
         <div class="chat-empty" id="chat-empty">
-          <div class="empty-title">MNEMONIC LOCAL TERMINAL</div>
+          <div class="empty-title">mnemonic LOCAL TERMINAL</div>
           <p>Launch any model on <b>CTRL</b>, then chat here directly. Streams run in C# — hiding the window to tray never interrupts generation.</p>
         </div>
       </div>
@@ -249,6 +245,100 @@
           </div>
         </div>
         <pre class="bench-raw mono" id="b-moe-raw"></pre>
+      </section>
+    </section>
+
+    <!-- ==================== TAB 4: SETTINGS & UPDATES (CFG) ==================== -->
+    <section class="tab-panel scroller" id="panel-cfg" role="tabpanel" aria-labelledby="tab-cfg">
+      <!-- Storage & Downloads -->
+      <section class="card">
+        <div class="card-head">
+          <span class="section-label">NVMe MODELS STORAGE</span>
+          <span class="mono cfg-free" id="cfg-drive-free">D:\ free</span>
+        </div>
+        <div class="cfg-path mono" id="cfg-models-dir">D:\mnemonic-models</div>
+        <div class="cfg-btn-row">
+          <button class="btn-micro" id="btn-pick-dir">CHANGE FOLDER</button>
+          <button class="btn-micro" id="btn-default-dir">USE DEFAULT (D:\)</button>
+          <button class="btn-micro" id="btn-open-dir">OPEN</button>
+        </div>
+        <label class="cfg-toggle-row">
+          <input type="checkbox" id="chk-e5" checked />
+          <div class="cfg-toggle-text">
+            <span class="cfg-toggle-title">Auto E5 Compression after Download</span>
+            <span class="cfg-toggle-sub">Compresses cold down-projections &amp; draft sidecars (-0.5 to -0.6 GiB RAM, +12–18% speed)</span>
+          </div>
+        </label>
+      </section>
+
+      <!-- Long Context & mneme-kv -->
+      <section class="card" id="cfg-kv-card">
+        <div class="card-head">
+          <span class="section-label">LONG CONTEXT &amp; mneme-kv</span>
+          <span class="pill pill-cyan" id="cfg-kv-badge">256K READY</span>
+        </div>
+        <div class="cfg-inline-row">
+          <span class="t-key">CONTEXT WINDOW</span>
+          <select id="cfg-sel-ctx" class="cfg-select mono" aria-label="Context window">
+            <option value="4096">4K (Short chat)</option>
+            <option value="16384">16K (Docs / Code)</option>
+            <option value="32768">32K (Long repo)</option>
+            <option value="65536">64K (Large codebase)</option>
+            <option value="131072">128K (Book / Archive)</option>
+            <option value="262144">256K (Extreme NVMe)</option>
+          </select>
+        </div>
+        <label class="cfg-toggle-row" id="cfg-kv-toggle-wrap">
+          <input type="checkbox" id="chk-mneme-kv" />
+          <div class="cfg-toggle-text">
+            <span class="cfg-toggle-title">Enable mneme-kv Sparse NVMe KV-Cache</span>
+            <span class="cfg-toggle-sub" id="cfg-kv-sub">20% RAM / 80% NVMe · Quest top-12.5% · +70% decode &amp; 5x less KV RAM at 32K–256K</span>
+          </div>
+        </label>
+        <div class="cfg-inline-row" id="cfg-kv-frac-row">
+          <span class="t-key">KV RAM TIER</span>
+          <select id="cfg-sel-kv-frac" class="cfg-select mono" aria-label="KV RAM tier">
+            <option value="0.20" selected>20% RAM / 80% NVMe (Pareto)</option>
+            <option value="0.35">35% RAM / 65% NVMe (Warm)</option>
+            <option value="1.00">100% Pure-RAM Sparse (No SSD)</option>
+          </select>
+        </div>
+        <div class="cfg-kv-savings mono" id="cfg-kv-savings">KV RAM: --</div>
+      </section>
+
+      <!-- Local OpenAI Server Port -->
+      <section class="card">
+        <div class="card-head">
+          <span class="section-label">LOCAL OPENAI API SERVER</span>
+          <button class="btn-micro" id="btn-copy-api">COPY URL</button>
+        </div>
+        <div class="cfg-inline-row">
+          <span class="t-key">PORT (127.0.0.1)</span>
+          <div class="cfg-port-group">
+            <input type="number" id="cfg-port" class="cfg-input mono" min="1024" max="65535" value="11435" />
+            <button class="btn-micro" id="btn-save-port">APPLY</button>
+          </div>
+        </div>
+        <div class="cfg-hint mono" id="cfg-api-url">http://127.0.0.1:11435/v1</div>
+      </section>
+
+      <!-- Auto-Updater (GitHub Releases) -->
+      <section class="card">
+        <div class="card-head">
+          <span class="section-label">APP UPDATES (GITHUB RELEASES)</span>
+          <span class="mono cfg-free" id="cfg-cur-ver">v5.5.0</span>
+        </div>
+        <div class="cfg-update-status mono" id="cfg-update-status">
+          Click CHECK UPDATES to query github.com/TheRofli/mnemonic/releases.
+        </div>
+        <div class="dl-progress-wrap hidden" id="cfg-update-prog">
+          <div class="dl-bar-track"><div class="dl-bar-fill" id="cfg-update-bar" style="width:0%"></div></div>
+        </div>
+        <div class="cfg-btn-row">
+          <button class="btn-micro" id="btn-check-updates">CHECK UPDATES</button>
+          <button class="btn-dl hidden" id="btn-install-update">INSTALL UPDATE</button>
+          <button class="btn-micro hidden" id="btn-open-release">RELEASE NOTES</button>
+        </div>
       </section>
     </section>
   </div>
