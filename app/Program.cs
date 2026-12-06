@@ -1,10 +1,84 @@
+using System.Runtime.InteropServices;
+using Mnemonic.App.Core;
+using Mnemonic.App.Tray;
+
 namespace Mnemonic.App;
 
 internal static class Program
 {
+    private const string MutexName = @"Global\MnemonicDesktopApp_SingleInstance";
+    private const int HWND_BROADCAST = 0xFFFF;
+
     [STAThread]
-    private static void Main()
+    private static void Main(string[] args)
     {
+        uint wakeMsg = RegisterWindowMessageW("MNEMONIC_WAKE_OVERLAY");
+        using var singleInstance = new Mutex(initiallyOwned: true, MutexName, out bool createdNew);
+        if (!createdNew)
+        {
+            PostMessageW((IntPtr)HWND_BROADCAST, wakeMsg, IntPtr.Zero, IntPtr.Zero);
+            return;
+        }
+
         ApplicationConfiguration.Initialize();
+
+        string appDir = AppContext.BaseDirectory;
+        string wwwrootDir = Path.Combine(appDir, "wwwroot");
+        string engineDir = ResolveEngineDir(appDir);
+        var extraRoots = ResolveExtraModelRoots(appDir);
+
+        string settingsPath = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "mnemonic", "settings.json");
+
+        var settings = AppSettings.Load(settingsPath);
+        if (string.IsNullOrWhiteSpace(settings.ModelsDir))
+        {
+            // Default to sibling/repo models/ if present, otherwise <appDir>\models (keeps C: clean if portable on D:!)
+            settings.ModelsDir = extraRoots.Count > 0 ? extraRoots[0] : Path.Combine(appDir, "models");
+            settings.Save(settingsPath);
+        }
+
+        bool showOnStart = args.Any(a => a.Equals("--show", StringComparison.OrdinalIgnoreCase));
+        using var trayHost = new TrayHost(
+            settings, settingsPath, engineDir, wwwrootDir, extraRoots, wakeMsg, showOnStart);
+
+        Application.Run(trayHost);
     }
+
+    private static string ResolveEngineDir(string appDir)
+    {
+        string packaged = Path.Combine(appDir, "engine");
+        if (Directory.Exists(packaged)) return packaged;
+
+        // Walk up to detect dev repo root containing third_party\llama.cpp
+        var cur = new DirectoryInfo(appDir);
+        for (int i = 0; i < 6 && cur != null; i++, cur = cur.Parent)
+        {
+            string dev = Path.Combine(cur.FullName, "third_party", "llama.cpp");
+            if (Directory.Exists(dev)) return dev;
+        }
+        return packaged;
+    }
+
+    private static List<string> ResolveExtraModelRoots(string appDir)
+    {
+        var roots = new List<string>();
+        var cur = new DirectoryInfo(appDir);
+        for (int i = 0; i < 6 && cur != null; i++, cur = cur.Parent)
+        {
+            string cand = Path.Combine(cur.FullName, "models");
+            if (Directory.Exists(cand) && !roots.Contains(cand, StringComparer.OrdinalIgnoreCase))
+            {
+                roots.Add(cand);
+            }
+        }
+        return roots;
+    }
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern uint RegisterWindowMessageW(string lpString);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern bool PostMessageW(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
 }
