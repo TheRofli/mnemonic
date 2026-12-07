@@ -43,8 +43,10 @@ public static class HardwareProbe
 
     public static int ComputeRecommendedThreads(int physicalCores, bool narrowExperts = false)
     {
-        int cap = narrowExperts ? 4 : 5;
-        return Math.Min(Math.Max(2, physicalCores - 2), cap);
+        // Stay below CCX/XI DRAM queueing knee while leaving 50%+ physical cores free for 120/165Hz UI + Excel/Chrome
+        if (physicalCores <= 4) return 2;
+        if (physicalCores <= 8) return narrowExperts ? 3 : 4;
+        return narrowExperts ? 4 : 5;
     }
 
     public static nint ComputeBackgroundAffinityMask(int physicalCores, int logicalCores, int llmThreads)
@@ -52,10 +54,10 @@ public static class HardwareProbe
         if (logicalCores <= 4 || logicalCores > 64) return 0;
         int effPhys = Math.Clamp(physicalCores > 0 ? physicalCores : logicalCores / 2, 2, logicalCores);
         int tpc = Math.Max(1, logicalCores / effPhys);
-        // Reserve lower physical cores (Core 0+) exclusively for Windows DWM, mouse, audio & desktop UI,
-        // while keeping >= (llmThreads + 1) physical cores available for compute + IOCP + mneme-kv!
-        int llmPhysBudget = Math.Max(llmThreads + 1, effPhys / 2);
-        int reservePhys = Math.Clamp(effPhys - llmPhysBudget, 1, Math.Max(1, effPhys - 2));
+        // Reserve AT LEAST half of lower physical cores (e.g., Cores 0..3 on 8C/16T -> 0xFF00, or full CCD 0 on 16C)
+        // exclusively for Windows DWM, mouse, Excel, and browser, while keeping upper cores for compute + IOCP.
+        int upperPhys = Math.Max(Math.Max(llmThreads, 2), (effPhys + 1) / 2);
+        int reservePhys = Math.Clamp(effPhys - upperPhys, 1, Math.Max(1, effPhys / 2));
         int reserveLogical = Math.Clamp(reservePhys * tpc, 2, Math.Max(2, logicalCores - Math.Max(2, llmThreads)));
         if (reserveLogical >= logicalCores) return 0;
         ulong allMask = logicalCores == 64 ? ulong.MaxValue : ((1UL << logicalCores) - 1UL);

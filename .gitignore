@@ -4,6 +4,7 @@
 /third_party/
 /dist/
 /experiments/
+/research_runs/
 /REPORT.md
 /.superpowers/
 /AGENTS.md

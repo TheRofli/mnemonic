@@ -1,4 +1,4 @@
-# `mnemonic v6.0–v6.1` + `mneme-kv v2.0–v2.1` — Complete Benchmark & Verification Archive
+# `mnemonic v6.0–v6.2` + `mneme-kv v2.0–v3.0` — Complete Benchmark & Verification Archive
 
 **Date:** December 7, 2026  
 **Host Hardware:** `AMD Ryzen 7 5800XT` (8C/16T Zen 3) · Dual-Channel **DDR4-3200** (`~40 GB/s` practical CPU bandwidth) · `Samsung 970 EVO Plus` PCIe 3.0 NVMe · Windows 11 · **Pure CPU (`CUDA_VISIBLE_DEVICES=""`, 0% GPU)**  
@@ -234,3 +234,48 @@ Tasks: **S-NIAH** (single needle @ 50% depth), **MK-NIAH** (2 needles @ 22% & 78
 | `MiniCPM5 32K` | **`mnemonic 4600M + Turbo + v2.1 K8V4`** | `50.6 t/s` | **`7.5 tok/s` (`+23%` vs v2.0 `6.1`, `2.42×` vs Stock)** | **`5.63 GiB`** | `hit 81.9%, io 836 ms, 5 drops` |
 | **`Qwen4-35B 16K`** | **`v2.1 Native QSA K8V4 + 65k MTP + Turbo-A`** | `39.7–43.7 t/s` | **`7.1–8.0 tok/s` (`+44%` vs Stock `5.0`)** | `8.19 GiB` | **`4/4` (`100%`)**: `S 7.1,` **`MK 8.0, VT 7.4, CWE 7.7`** (`0` drops on MTP) |
 | **`Qwen4-35B 32K`** | **`v2.1 Native QSA K8V4 + 65k MTP + Turbo-A`** | `39.1 t/s` | **`7.7 tok/s` (`+28.3%` vs Stock `6.0`, `+40%` vs v2.0)** | `8.36 GiB` | `wall 629.8 s` (beats Stock `648.6 s`!), `hit 91.8%` |
+
+---
+
+## 6. `mnemonic v6.2.0` + `mneme-kv v3.0.0`: 4× Lower KV Overhead (`14.1–17.8 tok/s` at 32K) & Zero-Lag Windows EcoQoS
+
+**Raw JSONs:** [`benchmarks/v62_kv30_speed_ruler.json`](benchmarks/v62_kv30_speed_ruler.json) · [`benchmarks/v62_zerolag_165hz.json`](benchmarks/v62_zerolag_165hz.json)
+
+### 6.1 `mneme-kv v3.0.0` Engine Upgrades (`16/16` C++ Tests PASS, 0 Warnings)
+- **Cooperative `ggml-MT` (`n_tasks = GGML_N_TASKS_MAX`):** Eliminates secondary `SpinThreadPool` OS threads completely (zero oversubscription, zero `ggml_barrier` spin-fighting).
+- **Offset-Binary Unsigned `K` (`vpxor 0x80` + 7-bit `Q in [-64..+64]`):** Removes **100% of `_mm256_sign_epi8`** from both the 4-query K-scan and Q8 Quest scoring kernels, halving live K YMM registers (`8 → 4`) to eliminate x86-64 register spills while preserving `cos = 0.999986` (`Q8_0`) / `0.995706` (`K8V4`).
+- **Peak-First Page-Tiled 2-Pass Block-Max Softmax + 8-Wide AVX2 Minimax `fast_exp` + Bitmask Sparse-V Skip:** Evaluates intra-batch & recent tokens first to lock `m[q]` before scanning middle pages, skipping 90%+ of V dequantization blocks.
+- **`LServe`-Style Temporal Step Reuse (`LLAMA_MNEME_KV_STEP_REUSE = 4`):** Reuses selected page indices across 4 decode tokens (always forcing fresh Quest on decode step `0` after prefill, after `truncate`, and on every closed page), cutting Quest compute and NVMe sync wait by `~3×–4×`.
+
+### 6.2 Live Steady-State `4K / 16K / 32K` Speed (`n_gen=64`, Zero-Lag `-t 3` MiniCPM5 / `-t 4` Qwen4)
+
+| Model & Context | Configuration (`mneme-kv v3.0 K8V4`) | Prefill (`pp`) | Decode (`tg`) | Peak WS | `attn` / `io_wait` | `ram_hit` | vs Stock / `v2.1` |
+|---|---|---:|---:|---:|---|---:|---|
+| `MiniCPM5 4K` | `5.56 GiB` SSD (`4600M`) + Pure-RAM `K8V4` (`-t 3`) | `65.1 t/s` | **`14.70 tok/s`** | `5.56 GiB` | **`2.28` / `0.00 ms/t`** | `100.0%` | **`1.75×` vs Stock Q8** (`8.4`) |
+| `MiniCPM5 4K` | Full-RAM + Pure-RAM `K8V4` (`-t 3`) | `71.2 t/s` | **`15.30–19.40 tok/s`** | `7.84 GiB` | **`2.55–3.39` / `0.00 ms/t`** | `100.0%` | **`1.8×–2.3×` vs Stock Q8** |
+| **`MiniCPM5 16K`** | **`5.57 GiB` SSD (`4600M`) + `20/80` NVMe Turbo (`-t 3`)** | **`73.3 t/s`** | **`14.50 tok/s`** | **`5.57 GiB`** | **`6.27` / `1.68 ms/t`** | **`94.3%`** | **`+66.7%` vs v2.1 (`8.7`) · `2.54×` vs Stock FR** |
+| **`MiniCPM5 16K`** | **Full-RAM + `20/80` NVMe Lossless / Turbo (`-t 3`)** | **`84.5 t/s`** | **`17.00 tok/s`** | `7.96–8.00 GiB` | **`7.33–7.55` / `1.74 ms/t`** | **`94.7%`** | **`+39.3%` vs v2.1 (`12.2`) · `2.98×` vs Stock** |
+| **`MiniCPM5 32K`** | **`5.64 GiB` SSD (`4600M`) + `20/80` NVMe Turbo (`-t 3`)** | **`74.6 t/s`** | **`14.10 tok/s`** | **`5.64 GiB`** | **`10.50` / `2.30 ms/t`** | **`91.2%`** | **`+88.0%` vs v2.1 (`7.5`) · `4.55×` vs Stock FR!** |
+| **`MiniCPM5 32K`** | **Full-RAM + `20/80` NVMe Lossless (`-t 3`)** | `78.5 t/s` | **`14.30 tok/s`** | `8.07 GiB` | `14.79` / `2.84 ms/t` | `93.0%` | **`+50.5%` vs v2.1 (`9.5`) · `4.61×` vs Stock** |
+| **`MiniCPM5 32K`** | **Full-RAM + `20/80` NVMe Turbo (`-t 3`)** | **`83.9 t/s`** | **`17.80 tok/s`** | **`8.04 GiB`** | **`10.43` / `2.22 ms/t`** | **`91.1%`** | **`+49.6%` vs v2.1 (`11.9`) · `5.74×` vs Stock `3.1`!** |
+| **`Qwen4-35B 16K`** | **`4250M` SSD + `65k` MTP + `v3.0 QSA` Turbo (`-t 4`)** | `42.9 t/s` | **`9.10 tok/s`** | `8.18 GiB` | **`4.68` / `4.60 ms/t`** | `88.3%` | **`+82.0%` vs Stock `5.0`** |
+| **`Qwen4-35B 32K`** | **`4250M` SSD + `65k` MTP + `v3.0 QSA` Turbo (`-t 4`)** | **`42.0 t/s`** | **`7.50 tok/s`** | `8.37 GiB` | **`9.05` / `7.31 ms/t`** | **`91.0%`** | **`+25.0%` vs Stock `6.0`** (Zero-Lag `-t 4`) |
+
+### 6.3 Real End-to-End `16K–32K` RULER Verification (`mneme-kv v3.0`, `StepReuse=4` + `adapt=0.75`: **`12/12` = `100.0%` PASS**)
+
+| Model & Context | KV Mode (`20/80` NVMe) | `S-NIAH-50` | `MK-NIAH` | `VT-4hop` | `CWE-top5` | **Mean RULER** | Decode (`tg`) |
+|---|---|---:|---:|---:|---:|---:|---:|
+| **`MiniCPM5 16K`** | **`v3.0 K8V4 + StepReuse=4 + adapt=0.75` (`-t 3`)** | **`1.00`** (`14.6`) | **`1.00`** (`16.1`) | **`1.00`** (**`17.3`**) | **`1.00`** (`12.8`) | **`100.0%` (`4/4`)** | **`12.8–17.3 tok/s`** (`91.6–96.0%` hit) |
+| **`MiniCPM5 32K`** | **`v3.0 K8V4 + StepReuse=4 + adapt=0.75` (`-t 3`)** | **`1.00`** (`13.6`) | **`1.00`** (**`15.2`**) | **`1.00`** (`13.5`) | **`1.00`** (`8.6`) | **`100.0%` (`4/4`)** | **`8.6–15.2 tok/s`** (`90.0–92.9%` hit) |
+| **`Qwen4-35B 16K`** | **`v3.0 Native QSA K8V4 + 65k MTP` (`-t 4`, `4250M`)** | **`1.00`** (`5.5`) | **`1.00`** (`6.7`) | **`1.00`** (`5.7`) | **`1.00`** (`5.8`) | **`100.0%` (`4/4`)** | **`5.5–6.7 tok/s`** (`84.6–94.4%` hit) |
+
+### 6.4 Active-Desktop 165 Hz DWM + Excel 1 MB Memcpy + NVMe Lag Audit (`v6.1.1` vs `v6.2.0`)
+Concurrent probe running `DwmFlush` (165 Hz = `6.06 ms` target) + 12 MB strided 1 MB memory copy + 64 KB random NVMe reads during live `llama-server` generation (`part3_zerolag_165hz.json`):
+
+| Configuration | Active-Load `tg` | 165 Hz DWM `p50` / `p99` | Excel 1 MB Copy `p50` / `p99` | NVMe 64 KB `p99` | Windows Policy |
+|---|---:|---:|---:|---:|---|
+| *Idle Desktop Baseline (no LLM)* | — | `6.04` / `10.39 ms` | `0.07` / `0.15 ms` | — | — |
+| `MiniCPM5` `v6.1.1` (`-t 4`, `BelowNormal`, `0xFFC0`) | `12.79 tok/s` | `8.07` / `19.99 ms` | `0.10` / `0.35 ms` | `0.89 ms` | `BelowNormal` |
+| **`MiniCPM5` `v6.2.0` (`-t 3`, `IDLE + EcoQoS`, `0xFF00`)** | `12.58 tok/s` | **`7.29` / `17.83 ms`** | **`0.09` / `0.29 ms`** | **`0.53 ms` (`-40%`)** | `IDLE + EcoQoS + MEM_VERY_LOW + 60µs barrier` |
+| `Qwen4` `clang -t 5` (`IDLE + EcoQoS`, `0xFF00` — SMT oversub) | `4.31 tok/s` | `11.99` / `26.11 ms` | `0.12` / `0.26 ms` | `22.71 ms` | 5T on 4 physical cores (NO-GO) |
+| **`Qwen4` `v6.2.0` (`clang -t 4`, `IDLE + EcoQoS`, `0xFF00`)** | **`7.22 tok/s`** | **`7.54` / `29.13 ms`** | **`0.11` / `0.33 ms`** | **`1.10 ms` (`20×`↓)** | 1T/core + `KMP_BLOCKTIME=1` + `EcoQoS` |

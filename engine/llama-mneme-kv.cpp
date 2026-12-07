@@ -113,6 +113,7 @@ struct llama_mneme_kv_state {
     int32_t kv_quant_mode = MNEME_KV_QUANT_FP16;
     float   adaptive_top_p = 0.0f;
     float   min_budget_frac = 0.04f;
+    int32_t step_reuse = 1;
     std::string slab_path;
     bool    owns_slab = false;
     uint64_t decode_steps = 0;
@@ -122,9 +123,6 @@ struct llama_mneme_kv_state {
 };
 
 static void llama_mneme_kv_custom_op(struct ggml_tensor * dst, int ith, int nth, void * userdata) {
-    (void) nth;
-    if (ith != 0) return;
-
     auto * ud = static_cast<llama_mneme_kv_layer_ud *>(userdata);
     if (!ud || !ud->state || !ud->state->handle) return;
     auto * st = ud->state;
@@ -153,7 +151,7 @@ static void llama_mneme_kv_custom_op(struct ggml_tensor * dst, int ith, int nth,
     if (sel_t && sel_t->data && sel_t->type == GGML_TYPE_I32) {
         const int32_t * sel_ptr = static_cast<const int32_t *>(sel_t->data);
         const int32_t n_sel_per_tok = static_cast<int32_t>(sel_t->ne[0]);
-        rc = mneme_kv_step_batch_qsa_fp32(
+        rc = mneme_kv_step_batch_qsa_mt_fp32(
             st->handle,
             ud->dense_layer,
             pos0,
@@ -165,10 +163,12 @@ static void llama_mneme_kv_custom_op(struct ggml_tensor * dst, int ith, int nth,
             ud->kq_scale,
             st->dense_threshold,
             sel_ptr,
-            n_sel_per_tok
+            n_sel_per_tok,
+            ith,
+            nth
         );
     } else {
-        rc = mneme_kv_step_batch_fp32(
+        rc = mneme_kv_step_batch_mt_fp32(
             st->handle,
             ud->dense_layer,
             pos0,
@@ -178,9 +178,12 @@ static void llama_mneme_kv_custom_op(struct ggml_tensor * dst, int ith, int nth,
             v_ptr,
             out_ptr,
             ud->kq_scale,
-            st->dense_threshold
+            st->dense_threshold,
+            ith,
+            nth
         );
     }
+    if (ith != 0) return;
     if (rc != 0) {
         LLAMA_LOG_ERROR("[mneme-kv] step_batch failed (rc=%d, layer=%d, pos0=%d, n_tokens=%d, cur_len=%d)\n",
             rc, ud->dense_layer, pos0, n_tokens, mneme_kv_seq_len(st->handle, ud->dense_layer));
@@ -249,6 +252,7 @@ llama_mneme_kv_bridge::llama_mneme_kv_bridge(
     st->cross_step_pf   = env_int("LLAMA_MNEME_KV_PREFETCH", 1, 0, 1);
     st->adaptive_top_p  = env_float("LLAMA_MNEME_KV_ADAPTIVE_TOPP", 0.0f, 0.0f, 0.9995f);
     st->min_budget_frac = env_float("LLAMA_MNEME_KV_MIN_BUDGET", 0.04f, 0.005f, 1.0f);
+    st->step_reuse      = env_int("LLAMA_MNEME_KV_STEP_REUSE", 4, 1, 16);
     {
         const char * qenv = std::getenv("LLAMA_MNEME_KV_QUANT");
         if (qenv && (std::strcmp(qenv, "k8v4") == 0 || std::strcmp(qenv, "K8V4") == 0 || std::strcmp(qenv, "q4") == 0 || std::strcmp(qenv, "2") == 0)) {
@@ -260,10 +264,7 @@ llama_mneme_kv_bridge::llama_mneme_kv_bridge(
         }
     }
 
-    int32_t def_threads = std::clamp(static_cast<int32_t>(std::thread::hardware_concurrency() / 2), 2, 4);
-    int32_t n_threads   = env_int("LLAMA_MNEME_KV_THREADS", def_threads, 1, 16);
-
-    // Choose 4 KiB-aligned coalesced head group size (MiniCPM5: 2 -> 32 KiB; Qwen4: 2,d=256 -> 64 KiB; LFM2.5: 8 -> 64 KiB)
+    // v3.0 runs directly on ggml's own worker threads (n_tasks = GGML_N_TASKS_MAX), so SpinThreadPool spawns 0 extra OS threads!
     int32_t hgs = num_kv_heads;
     if (num_kv_heads > 4 && (num_kv_heads % 4) == 0 && (2ULL * 4 * 32 * head_dim * 2) >= 65536ULL) {
         hgs = 4;
@@ -283,7 +284,8 @@ llama_mneme_kv_bridge::llama_mneme_kv_bridge(
     cfg.recent_pages               = 4;
     cfg.ram_fraction               = st->ram_fraction;
     cfg.eviction_mode              = MNEME_KV_EVICT_AUTO;
-    cfg.num_threads                = n_threads;
+    // v3.0 runs directly on ggml's own worker threads (n_tasks = GGML_N_TASKS_MAX), so SpinThreadPool spawns 0 extra OS threads!
+    cfg.num_threads                = 1;
     cfg.rope_theta                 = (rope_theta > 0.0f) ? rope_theta : 1000000.0f;
     cfg.quest_alpha                = st->quest_alpha;
     cfg.enable_successor_cofetch   = st->cofetch;
@@ -291,6 +293,7 @@ llama_mneme_kv_bridge::llama_mneme_kv_bridge(
     cfg.kv_quant_mode              = st->kv_quant_mode;
     cfg.adaptive_top_p             = st->adaptive_top_p;
     cfg.min_budget_frac            = st->min_budget_frac;
+    cfg.step_reuse_interval        = st->step_reuse;
 
     if (st->ram_fraction < 0.999f) {
         st->slab_path = build_default_slab_path(st);
@@ -325,12 +328,12 @@ llama_mneme_kv_bridge::llama_mneme_kv_bridge(
     const char * qname         = (st->kv_quant_mode == MNEME_KV_QUANT_K8V4) ? "K8V4" : (st->kv_quant_mode == MNEME_KV_QUANT_Q8_0 ? "Q8_0" : "FP16");
 
     std::fprintf(stderr,
-        "[mneme-kv v2.1] ACTIVE: %dL %dQ/%dKV d=%d ctx=%d quant=%s page=%zuKiB ram=%.0f%% B=%.1f%% adapt=%.2f(min=%.0f%%) alpha=%.2f cofetch=%d pf=%d thr=%d | RAM~%.1fMiB (vs %.1fMiB FP16) | slab=%s\n",
+        "[mneme-kv v3.0] ACTIVE: %dL %dQ/%dKV d=%d ctx=%d quant=%s page=%zuKiB ram=%.0f%% B=%.1f%% adapt=%.2f(min=%.0f%%) reuse=%d alpha=%.2f cofetch=%d pf=%d ggml_mt=1 | RAM~%.1fMiB (vs %.1fMiB FP16) | slab=%s\n",
         num_layers, num_q_heads, num_kv_heads, head_dim, max_seq_len,
         qname,
         page_kib, st->ram_fraction * 100.0f, st->budget_frac * 100.0f,
-        st->adaptive_top_p, st->min_budget_frac * 100.0f,
-        st->quest_alpha, st->cofetch, st->cross_step_pf, n_threads,
+        st->adaptive_top_p, st->min_budget_frac * 100.0f, st->step_reuse,
+        st->quest_alpha, st->cofetch, st->cross_step_pf,
         ram_kv_bytes / (1024.0 * 1024.0), full_kv_bytes / (1024.0 * 1024.0),
         st->slab_path.empty() ? "PURE-RAM" : st->slab_path.c_str());
     std::fflush(stderr);
@@ -414,7 +417,7 @@ ggml_tensor * llama_mneme_kv_bridge::build_attn_op(
         out_dim, n_tokens, 1, 1,
         args, 4,
         llama_mneme_kv_custom_op,
-        /*n_tasks=*/1,
+        /*n_tasks=*/GGML_N_TASKS_MAX,
         &ud
     );
     return out;
@@ -451,7 +454,7 @@ ggml_tensor * llama_mneme_kv_bridge::build_attn_op_qsa(
         out_dim, n_tokens, 1, 1,
         args, 5,
         llama_mneme_kv_custom_op,
-        /*n_tasks=*/1,
+        /*n_tasks=*/GGML_N_TASKS_MAX,
         &ud
     );
     return out;

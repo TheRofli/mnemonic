@@ -1,4 +1,4 @@
-// mnemonic v6.1.1 — WebView2 Frontend Controller (zero external deps, safe DOM rendering)
+// mnemonic v6.2.0 — WebView2 Frontend Controller (zero external deps, safe DOM rendering)
 
 const post = (payload) => {
   if (window.chrome?.webview) {
@@ -202,9 +202,10 @@ $("cfg-sel-kv-tier").addEventListener("change", () => {
   }
 });
 
-$("cfg-sel-ctx").addEventListener("change", () => {
-  const ctxSize = Number($("cfg-sel-ctx").value) || 4096;
+$("ctrl-sel-ctx").addEventListener("change", () => {
+  const ctxSize = Number($("ctrl-sel-ctx").value) || 4096;
   $("sel-ctx").value = String(ctxSize);
+  if (state.settings) state.settings.contextSize = ctxSize;
   post({ cmd: "save_settings", ctxSize });
 });
 
@@ -308,7 +309,8 @@ $("btn-launch").addEventListener("click", () => {
 
 $("sel-ctx").addEventListener("change", () => {
   const ctxSize = Number($("sel-ctx").value) || 4096;
-  $("cfg-sel-ctx").value = String(ctxSize);
+  $("ctrl-sel-ctx").value = String(ctxSize);
+  if (state.settings) state.settings.contextSize = ctxSize;
   post({ cmd: "save_settings", ctxSize });
 });
 
@@ -406,8 +408,8 @@ function renderSetupWizard() {
   $("btn-wiz-init").disabled = false;
 
   if (hw) {
-    const tNarrow = Math.min(Math.max(2, hw.physicalCores - 2), 4);
-    const tStd = Math.min(Math.max(2, hw.physicalCores - 2), 5);
+    const tNarrow = hw.physicalCores <= 4 ? 2 : (hw.physicalCores <= 8 ? 3 : 4);
+    const tStd = hw.physicalCores <= 4 ? 2 : (hw.physicalCores <= 8 ? 4 : 5);
     const recThreads = tNarrow === tStd ? `${tNarrow}T` : `${tNarrow}–${tStd}T`;
     const ddrStr = hw.ddrSpeedMhz > 0 ? `${hw.ddrGeneration}-${hw.ddrSpeedMhz}` : hw.ddrGeneration;
     const estBw = hw.ddrGeneration.toUpperCase().includes("DDR5")
@@ -448,7 +450,7 @@ function renderHardware() {
   const ddrStr = hw.ddrSpeedMhz > 0 ? `${hw.ddrGeneration}-${hw.ddrSpeedMhz}` : hw.ddrGeneration;
   $("hw-ram").textContent = `${hw.availRamGib.toFixed(1)} / ${hw.totalRamGib.toFixed(1)} GiB · ${ddrStr}`;
   $("c-drive-warn").classList.toggle("hidden", !hw.isSystemDriveLowSpace);
-  $("host-ddr-key").textContent = `${ddrStr} BASE`;
+  $("host-ddr-key").textContent = `${ddrStr} (0 CTX)`;
 }
 
 function renderSettingsTab() {
@@ -465,7 +467,7 @@ function renderSettingsTab() {
   $("chk-e5").checked = s.autoE5 !== false;
 
   const ctxStr = String(s.contextSize || 4096);
-  $("cfg-sel-ctx").value = ctxStr;
+  $("ctrl-sel-ctx").value = ctxStr;
   $("sel-ctx").value = ctxStr;
 
   const kvSupported = !p || p.mnemeKvSupported !== false;
@@ -493,10 +495,14 @@ function renderSettingsTab() {
     $("cfg-kv-savings").textContent = p
       ? `${ctxK}K Stock Q8_0 KV: ${p.stockKvBytesGib.toFixed(2)} GiB (mneme-kv Off)`
       : `${ctxK}K Stock llama.cpp Q8_0 KV (mneme-kv Off)`;
+  } else if (ctx < 16384 && p && p.mnemeKvActive && (p.mnemeKvRamFraction || 0) >= 0.99) {
+    kvBadge.className = "pill pill-green";
+    kvBadge.textContent = "K8V4 RAM";
+    $("cfg-kv-savings").textContent = `${ctxK}K Pure-RAM K8V4 (v3.0): ${p.kvBytesGib.toFixed(2)} GiB · 0 SSD I/O · ${tierShort} NVMe auto-activates at >=16K`;
   } else if (ctx < 16384) {
     kvBadge.className = "pill pill-cyan";
     kvBadge.textContent = isQsa ? "QSA AUTO >=16K" : "AUTO >=16K";
-    $("cfg-kv-savings").textContent = `${ctxK}K uses compact RAM KV · mneme-kv v2.1 K8V4 (${tierShort}) auto-activates at >=16K`;
+    $("cfg-kv-savings").textContent = `${ctxK}K uses compact RAM KV · mneme-kv v3.0 K8V4 (${tierShort}) auto-activates at >=16K`;
   } else {
     kvBadge.className = "pill pill-green";
     kvBadge.textContent = isQsa ? `QSA K8V4 ${tierShort}` : (tierVal === "1.00" ? "K8V4 RAM" : `K8V4 ${tierShort}`);
@@ -508,7 +514,7 @@ function renderSettingsTab() {
         $("cfg-kv-savings").textContent = `${ctxK}K K8V4 KV RAM: ${p.kvBytesGib.toFixed(2)} GiB vs stock Q8_0 ${p.stockKvBytesGib.toFixed(2)} GiB (saved ${saved.toFixed(2)} GiB · ${tierShort} NVMe)`;
       }
     } else {
-      $("cfg-kv-savings").textContent = `${ctxK}K: mneme-kv v2.1 K8V4 ${tierShort} active (Quest alpha=0.25 · 100% 16K–32K RULER)`;
+      $("cfg-kv-savings").textContent = `${ctxK}K: mneme-kv v3.0 K8V4 ${tierShort} active (Q8 Quest + ggml-MT · 100% 16K–32K RULER)`;
     }
   }
 
@@ -706,8 +712,9 @@ function renderPlan() {
   if (!p || !hw) {
     $("ram-readout").textContent = "Select a model";
     $("base-tps").textContent = "--";
-    $("kv-cost-key").textContent = "\u2212 KV";
+    $("kv-cost-key").textContent = "KV (0 \u2192 max)";
     $("kv-cost-tps").textContent = "--";
+    $("net-speed-key").textContent = "SPEED (0 \u2192 max)";
     $("host-tps").textContent = "--";
     $("kv-active-pill").classList.add("hidden");
     $("plan-preview-pill").classList.add("hidden");
@@ -724,13 +731,13 @@ function renderPlan() {
   $("ram-readout").textContent = `${p.ramTargetGib.toFixed(2)} / ${hw.totalRamGib.toFixed(1)} GB`;
   $("ram-min-lbl").textContent = `${p.ramMinGib.toFixed(1)}G min`;
   $("ram-plateau-lbl").textContent = `${p.ramMaxGib.toFixed(1)}G all-in-RAM`;
-  $("cpu-lock-pill").textContent = `ZERO-LAG 50% (-t ${p.threads})`;
+  $("cpu-lock-pill").textContent = `ZERO-LAG EcoQoS (-t ${p.threads})`;
 
   const kvPill = $("kv-active-pill");
   kvPill.classList.toggle("hidden", !p.mnemeKvActive);
   if (p.mnemeKvActive) {
     const pct = Math.round((p.mnemeKvRamFraction || 0.20) * 100);
-    kvPill.textContent = pct >= 99 ? `mneme-kv RAM ${Math.round(p.contextSize / 1024)}K` : `mneme-kv ${pct}/${100 - pct} · ${Math.round(p.contextSize / 1024)}K`;
+    kvPill.textContent = pct >= 99 ? "mneme-kv RAM" : `mneme-kv ${pct}/${100 - pct}`;
   }
 
   const total = Math.max(hw.totalRamGib, p.ramTargetGib);
@@ -750,16 +757,19 @@ function renderPlan() {
   const baseTps = p.estimatedBaseTokPerSec > 0 ? p.estimatedBaseTokPerSec : p.estimatedTokPerSec;
   const kvPen = Math.max(0, p.estimatedKvPenaltyTokPerSec || 0);
   const ctxK = Math.round((p.contextSize || 4096) / 1024);
-  const kvTag = p.mnemeKvActive ? `${ctxK}K` : (ctxK >= 16 ? `${ctxK}K STK` : `${ctxK}K`);
+  const kvTag = !p.mnemeKvActive && ctxK >= 16 ? `${ctxK}K STK` : `${ctxK}K`;
   $("base-tps").textContent = `~${baseTps.toFixed(1)}`;
-  $("kv-cost-key").textContent = `\u2212 KV (${kvTag})`;
+  $("kv-cost-key").textContent = `KV (0 \u2192 ${kvTag})`;
   const kvEl = $("kv-cost-tps");
-  kvEl.textContent = kvPen > 0.05 ? `-${kvPen.toFixed(1)}` : "0.0";
+  kvEl.textContent = kvPen > 0.05 ? `0 \u2192 -${kvPen.toFixed(1)}` : "0.0";
   kvEl.classList.remove("accent-amber", "accent-red");
   kvEl.classList.add(!p.mnemeKvActive && ctxK >= 16 ? "accent-red" : "accent-amber");
-  $("host-tps").textContent = `~${p.estimatedTokPerSec.toFixed(1)} tok/s`;
+  $("net-speed-key").textContent = `SPEED (0 \u2192 ${ctxK}K)`;
+  $("host-tps").textContent = kvPen > 0.05
+    ? `${baseTps.toFixed(1)} \u2192 ${p.estimatedTokPerSec.toFixed(1)}`
+    : `~${p.estimatedTokPerSec.toFixed(1)} tok/s`;
   $("sel-ctx").value = String(state.settings?.contextSize || 4096);
-  $("cfg-sel-ctx").value = String(state.settings?.contextSize || 4096);
+  $("ctrl-sel-ctx").value = String(state.settings?.contextSize || 4096);
 }
 
 function renderEngineStatus() {

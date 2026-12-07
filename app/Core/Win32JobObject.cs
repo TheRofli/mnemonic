@@ -77,6 +77,70 @@ public sealed class Win32JobObject : IDisposable
         }
     }
 
+    /// <summary>
+    /// Applies user-space zero-lag QoS to the background LLM process (no admin rights required):
+    ///   - ProcessMemoryPriority = MEMORY_PRIORITY_VERY_LOW (1): protects Chrome/Excel/DWM working set
+    ///   - ProcessPowerThrottling = EcoQoS (EXECUTION_SPEED): yields immediately to foreground 120/165Hz UI
+    /// Note: intentionally leaves I/O Priority at Normal so NVMe Direct I/O expert reads are never throttled.
+    /// </summary>
+    public static void ApplyZeroLagProcessQoS(Process process, bool enableEcoQoS = true)
+    {
+        IntPtr hProc = IntPtr.Zero;
+        try
+        {
+            hProc = process.Handle;
+        }
+        catch
+        {
+            return;
+        }
+        if (hProc == IntPtr.Zero) return;
+
+        // 1. MEMORY_PRIORITY_VERY_LOW (1) — Windows 8+
+        try
+        {
+            var memInfo = new MEMORY_PRIORITY_INFORMATION { MemoryPriority = MEMORY_PRIORITY_VERY_LOW };
+            int sz = Marshal.SizeOf<MEMORY_PRIORITY_INFORMATION>();
+            IntPtr ptr = Marshal.AllocHGlobal(sz);
+            try
+            {
+                Marshal.StructureToPtr(memInfo, ptr, false);
+                SetProcessInformation(hProc, ProcessMemoryPriority, ptr, (uint)sz);
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(ptr);
+            }
+        }
+        catch { }
+
+        // 2. Windows 11 Efficiency Mode (EcoQoS) — safely no-ops on Windows 10
+        if (enableEcoQoS)
+        {
+            try
+            {
+                var pwr = new PROCESS_POWER_THROTTLING_STATE
+                {
+                    Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+                    ControlMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+                    StateMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+                };
+                int sz = Marshal.SizeOf<PROCESS_POWER_THROTTLING_STATE>();
+                IntPtr ptr = Marshal.AllocHGlobal(sz);
+                try
+                {
+                    Marshal.StructureToPtr(pwr, ptr, false);
+                    SetProcessInformation(hProc, ProcessPowerThrottling, ptr, (uint)sz);
+                }
+                finally
+                {
+                    Marshal.FreeHGlobal(ptr);
+                }
+            }
+            catch { }
+        }
+    }
+
     public void Dispose()
     {
         if (_disposed) return;
@@ -92,6 +156,25 @@ public sealed class Win32JobObject : IDisposable
     private const uint JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000;
     private const uint PROCESS_QUERY_INFORMATION = 0x0400;
     private const uint PROCESS_VM_READ = 0x0010;
+    private const int ProcessMemoryPriority = 0;
+    private const int ProcessPowerThrottling = 4;
+    private const uint MEMORY_PRIORITY_VERY_LOW = 1;
+    private const uint PROCESS_POWER_THROTTLING_CURRENT_VERSION = 1;
+    private const uint PROCESS_POWER_THROTTLING_EXECUTION_SPEED = 0x1;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MEMORY_PRIORITY_INFORMATION
+    {
+        public uint MemoryPriority;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PROCESS_POWER_THROTTLING_STATE
+    {
+        public uint Version;
+        public uint ControlMask;
+        public uint StateMask;
+    }
 
     [StructLayout(LayoutKind.Sequential)]
     private struct JOBOBJECT_BASIC_LIMIT_INFORMATION
@@ -159,6 +242,9 @@ public sealed class Win32JobObject : IDisposable
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool CloseHandle(IntPtr hObject);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool SetProcessInformation(IntPtr hProcess, int processInformationClass, IntPtr processInformation, uint processInformationSize);
 
     [DllImport("psapi.dll", SetLastError = true)]
     private static extern bool GetProcessMemoryInfo(IntPtr hProcess, out PROCESS_MEMORY_COUNTERS_EX ppsmemCounters, uint cb);

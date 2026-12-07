@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>mnemonic v6.1.1</title>
+  <title>mnemonic v6.2.0</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
@@ -13,7 +13,7 @@
       <div class="brand" id="drag-zone" title="Drag panel">
         <div class="brand-text">
           <span class="brand-name">mnemonic</span>
-          <span class="brand-ver" id="app-ver">v6.1.1</span>
+          <span class="brand-ver" id="app-ver">v6.2.0</span>
         </div>
       </div>
 
@@ -158,13 +158,12 @@
         <div class="model-list scroller" id="model-list"></div>
       </section>
 
-      <!-- RAM Allocation Slider & Mode -->
+      <!-- RAM Allocation Slider, Context Window & Mode -->
       <section class="card" id="ram-card">
         <div class="card-head">
           <span class="section-label">RAM ALLOCATION</span>
           <div class="head-actions">
             <span class="pill pill-yellow hidden" id="plan-preview-pill">PREVIEW</span>
-            <span class="pill pill-cyan hidden" id="kv-active-pill">mneme-kv 20/80</span>
             <span class="ram-readout mono" id="ram-readout">5.50 / 16.0 GB</span>
           </div>
         </div>
@@ -190,6 +189,22 @@
           <span><i class="dot dot-dim"></i>Win Free <b id="leg-free">10.5G</b></span>
         </div>
 
+        <!-- Direct Context Window Selector (syncs with CHAT CTX & mneme-kv auto >=16K) -->
+        <div class="ctx-ctrl-row">
+          <div class="ctx-ctrl-left">
+            <label class="t-key" for="ctrl-sel-ctx">CONTEXT WINDOW</label>
+            <span class="pill pill-cyan hidden" id="kv-active-pill">mneme-kv 20/80</span>
+          </div>
+          <select id="ctrl-sel-ctx" class="ctrl-ctx-select mono" aria-label="Context window">
+            <option value="4096" selected>4K &middot; Short chat</option>
+            <option value="16384">16K &middot; Docs / Code</option>
+            <option value="32768">32K &middot; Long repo</option>
+            <option value="65536">64K &middot; Codebase</option>
+            <option value="131072">128K &middot; Archive</option>
+            <option value="262144">256K &middot; Extreme NVMe</option>
+          </select>
+        </div>
+
         <!-- Quality Mode Toggle (Same Q4 Model: Lossless / Balanced / Cache-Aware Turbo) -->
         <div class="mode-row">
           <button class="mode-pill active" data-mode="lossless" id="mode-lossless">
@@ -202,27 +217,27 @@
           </button>
           <button class="mode-pill mode-turbo" data-mode="turbo" id="mode-turbo">
             <span class="mode-title">TURBO</span>
-            <span class="mode-sub" id="mode-turbo-sub">Q4 fast · ~1–3%</span>
+            <span class="mode-sub" id="mode-turbo-sub">Q4 fast &middot; ~1–3%</span>
           </button>
         </div>
 
-        <!-- Speed Formula Readout: Base (host DDR) − KV cost = Final speed + UI Lag -->
+        <!-- Honest Speed Formula Readout: 0-ctx Base, 0 -> max ctx KV Cost, Net Range + UI Lag -->
         <div class="forecast-grid forecast-eq mono">
           <div class="f-box">
-            <span class="f-key" id="host-ddr-key">DDR4-3200 BASE</span>
+            <span class="f-key" id="host-ddr-key">DDR4-3200 (0 CTX)</span>
             <span class="f-val" id="base-tps">~18.4</span>
           </div>
           <div class="f-box">
-            <span class="f-key" id="kv-cost-key">&minus; KV (4K)</span>
-            <span class="f-val accent-amber" id="kv-cost-tps">-1.8</span>
+            <span class="f-key" id="kv-cost-key">KV (0 &rarr; 4K)</span>
+            <span class="f-val accent-amber" id="kv-cost-tps">0 &rarr; -1.2</span>
           </div>
           <div class="f-box">
-            <span class="f-key">= NET SPEED</span>
-            <span class="f-val accent-cyan" id="host-tps">~16.6 tok/s</span>
+            <span class="f-key" id="net-speed-key">SPEED (0 &rarr; 4K)</span>
+            <span class="f-val accent-cyan" id="host-tps">18.4 &rarr; 17.2</span>
           </div>
           <div class="f-box">
             <span class="f-key">UI LAG</span>
-            <span class="f-val accent-green">0 drops</span>
+            <span class="f-val accent-green" id="ui-lag-val">0 drops</span>
           </div>
         </div>
       </section>
@@ -366,22 +381,11 @@
         </label>
       </section>
 
-      <!-- Long Context & mneme-kv -->
+      <!-- Long Context & mneme-kv Tier (Context Window lives directly on CTRL & CHAT) -->
       <section class="card" id="cfg-kv-card">
         <div class="card-head">
-          <span class="section-label">LONG CONTEXT &amp; mneme-kv</span>
+          <span class="section-label">mneme-kv v3.0 TIER</span>
           <span class="pill pill-cyan" id="cfg-kv-badge">AUTO &ge;16K</span>
-        </div>
-        <div class="cfg-inline-row">
-          <label class="t-key" for="cfg-sel-ctx">CONTEXT WINDOW</label>
-          <select id="cfg-sel-ctx" class="cfg-select mono" aria-label="Context window">
-            <option value="4096">4K (Short chat)</option>
-            <option value="16384">16K (Docs / Code)</option>
-            <option value="32768">32K (Long repo)</option>
-            <option value="65536">64K (Large codebase)</option>
-            <option value="131072">128K (Book / Archive)</option>
-            <option value="262144">256K (Extreme NVMe)</option>
-          </select>
         </div>
         <div class="cfg-inline-row" id="cfg-kv-tier-row">
           <label class="t-key" for="cfg-sel-kv-tier">KV CACHE TIER (AUTO &ge; 16K)</label>
@@ -392,7 +396,8 @@
             <option value="0.00">Off (Stock llama.cpp KV)</option>
           </select>
         </div>
-        <div class="cfg-kv-savings mono" id="cfg-kv-savings">4K uses compact RAM KV · mneme-kv 20/80 auto-activates at &gt;=16K</div>
+        <div class="cfg-kv-savings mono" id="cfg-kv-savings">4K uses compact RAM KV &middot; mneme-kv v3.0 K8V4 (20/80) auto-activates at &gt;=16K</div>
+        <div class="cfg-hint mono">Tip: Switch Context Window (4K–256K) directly on CTRL or CHAT.</div>
       </section>
 
       <!-- Local OpenAI Server Port -->
@@ -415,7 +420,7 @@
       <section class="card">
         <div class="card-head">
           <span class="section-label">APP UPDATES (GITHUB RELEASES)</span>
-          <span class="mono cfg-free" id="cfg-cur-ver">v6.1.0</span>
+          <span class="mono cfg-free" id="cfg-cur-ver">v6.2.0</span>
         </div>
         <div class="cfg-update-status mono" id="cfg-update-status">
           Click CHECK UPDATES to query github.com/TheRofli/mnemonic/releases.

@@ -86,10 +86,15 @@ public sealed record EngineRunPlan(
         };
         if (!MnemeKvActive)
         {
-            args.Add("-ctk");
-            args.Add("q8_0");
-            args.Add("-ctv");
-            args.Add("q8_0");
+            args.Add("-fa");
+            args.Add("on");
+            if (ContextSize >= 16384)
+            {
+                args.Add("-ctk");
+                args.Add("q8_0");
+                args.Add("-ctv");
+                args.Add("q8_0");
+            }
         }
         if (UseNoomp)
         {
@@ -172,7 +177,11 @@ public static class RunPlanCalculator
         }
 
         bool mnemeKvSupported = info.SupportsMnemeKv;
-        bool mnemeKvActive = mnemeKvEnabled && mnemeKvSupported && ctxSize >= MnemeKvAutoThreshold;
+        // v6.2.0: Non-QSA models use Pure-RAM K8V4 at 4K-8K (zero NVMe slab, ~2.3-3.4 ms/tok, ~2x faster than stock Q8_0!),
+        // and switch automatically to the user's NVMe tier (20/80 or 35/65) at >=16K.
+        bool mnemeKvPureRamShort = mnemeKvEnabled && mnemeKvSupported && ctxSize < MnemeKvAutoThreshold && info.Arch != "qwen4exp";
+        bool mnemeKvActive = mnemeKvEnabled && mnemeKvSupported && (ctxSize >= MnemeKvAutoThreshold || mnemeKvPureRamShort);
+        double effectiveKvRamFrac = mnemeKvPureRamShort ? 1.00 : mnemeKvRamFrac;
 
         string? resolvedDraft = !string.IsNullOrWhiteSpace(draftPath) ? draftPath : null;
         string draftType = "";
@@ -196,8 +205,8 @@ public static class RunPlanCalculator
         }
 
         long residentDense = info.DenseBytes + (resolvedDraft != null ? 0L : info.BlkNextnBytes);
-        long stockKvBytes = info.ComputeKvBytes(ctxSize, useMnemeKv: false, mnemeKvRamFrac);
-        long kvBytes = info.ComputeKvBytes(ctxSize, useMnemeKv: mnemeKvActive, mnemeKvRamFrac);
+        long stockKvBytes = info.ComputeKvBytes(ctxSize, useMnemeKv: false, effectiveKvRamFrac);
+        long kvBytes = info.ComputeKvBytes(ctxSize, useMnemeKv: mnemeKvActive, effectiveKvRamFrac);
         long extraCtx = (info.Arch == "qwen4exp" && resolvedDraft != null)
             ? 520L * 1024 * 1024
             : (resolvedDraft != null ? 200L * 1024 * 1024 : 0L);
@@ -320,16 +329,21 @@ public static class RunPlanCalculator
             env["LLAMA_MNEME_KV"] = "1";
             env["LLAMA_MNEME_KV_QUANT"] = "k8v4";
             env["LLAMA_MNEME_KV_ALPHA"] = "0.25";
-            env["LLAMA_MNEME_KV_RAM_FRAC"] = mnemeKvRamFrac.ToString("F2", CultureInfo.InvariantCulture);
-            env["LLAMA_MNEME_KV_BUDGET"] = "0.125";
+            env["LLAMA_MNEME_KV_RAM_FRAC"] = effectiveKvRamFrac.ToString("F2", CultureInfo.InvariantCulture);
+            env["LLAMA_MNEME_KV_BUDGET"] = ctxSize < MnemeKvAutoThreshold ? "0.25" : "0.125";
             env["LLAMA_MNEME_KV_DENSE_THRESH"] = "2048";
-            env["LLAMA_MNEME_KV_THREADS"] = threads.ToString();
+            env["LLAMA_MNEME_KV_STEP_REUSE"] = "4";
             if (mode == "turbo")
             {
                 env["LLAMA_MNEME_KV_ADAPTIVE_TOPP"] = "0.75";
                 env["LLAMA_MNEME_KV_MIN_BUDGET"] = "0.04";
             }
-            if (!string.IsNullOrWhiteSpace(mnemeKvDir))
+            else if (mode == "balanced")
+            {
+                env["LLAMA_MNEME_KV_ADAPTIVE_TOPP"] = "0.85";
+                env["LLAMA_MNEME_KV_MIN_BUDGET"] = "0.05";
+            }
+            if (effectiveKvRamFrac < 0.999 && !string.IsNullOrWhiteSpace(mnemeKvDir))
             {
                 env["LLAMA_MNEME_KV_DIR"] = mnemeKvDir;
             }
@@ -358,14 +372,15 @@ public static class RunPlanCalculator
             : info.KTrain;
         double turboExtraEff = balancedSupported && info.Arch == "qwen4exp" ? 1.03 : 1.0;
 
-        double kvMsStd = EstimateKvOverheadMs(info, ctxSize, mnemeKvActive, mnemeKvRamFrac, isTurbo: false, hostBwGbs);
-        double kvMsTurbo = EstimateKvOverheadMs(info, ctxSize, mnemeKvActive, mnemeKvRamFrac, isTurbo: true, hostBwGbs);
+        double kvMsLossless = EstimateKvOverheadMs(info, ctxSize, mnemeKvActive, effectiveKvRamFrac, adaptiveScale: 1.0, hostBwGbs);
+        double kvMsBalanced = EstimateKvOverheadMs(info, ctxSize, mnemeKvActive, effectiveKvRamFrac, adaptiveScale: 0.88, hostBwGbs);
+        double kvMsTurbo = EstimateKvOverheadMs(info, ctxSize, mnemeKvActive, effectiveKvRamFrac, adaptiveScale: 0.78, hostBwGbs);
 
         var predLossless = PredictSpeed(
-            info, poolMb, cachePct, info.KTrain, hostBwGbs, turboBwGbs, archEff, coldWaitScale: 1.0, kvOverheadMs: kvMsStd);
+            info, poolMb, cachePct, info.KTrain, hostBwGbs, turboBwGbs, archEff, coldWaitScale: 1.0, kvOverheadMs: kvMsLossless);
 
         var predBalanced = balancedSupported
-            ? PredictSpeed(info, poolMb, cachePct, kBalEff, hostBwGbs, turboBwGbs, archEff, coldWaitScale: 0.88, kvOverheadMs: kvMsStd)
+            ? PredictSpeed(info, poolMb, cachePct, kBalEff, hostBwGbs, turboBwGbs, archEff, coldWaitScale: 0.88, kvOverheadMs: kvMsBalanced)
             : predLossless;
 
         var predTurbo = balancedSupported
@@ -402,7 +417,7 @@ public static class RunPlanCalculator
             ContextSize: ctxSize,
             MnemeKvActive: mnemeKvActive,
             MnemeKvSupported: mnemeKvSupported,
-            MnemeKvRamFraction: mnemeKvRamFrac,
+            MnemeKvRamFraction: effectiveKvRamFrac,
             EstimatedTokPerSec: activePred.NetHostTps,
             EstimatedDdr5TokPerSec: activePred.NetTurboTps,
             EnvVars: env,
@@ -420,7 +435,7 @@ public static class RunPlanCalculator
         int ctxSize,
         bool mnemeKvActive,
         double mnemeKvRamFrac,
-        bool isTurbo,
+        double adaptiveScale,
         double hostBwGbs)
     {
         double bwRatio = Math.Clamp(30.5 / Math.Max(16.0, hostBwGbs), 0.35, 2.0);
@@ -430,34 +445,38 @@ public static class RunPlanCalculator
 
         if (!mnemeKvActive)
         {
-            // Stock llama.cpp Q8_0 dense KV scan (linear in ctxSize; Qwen4 Native QSA caps active cells to ~2048)
-            double effToks = info.Arch == "qwen4exp" ? Math.Min(ctxSize, 2048.0) + 0.04 * ctxSize : ctxSize;
-            double scanGib = (effToks * kvBytesPerTokFp16 * 0.54) / (1024.0 * 1024.0 * 1024.0);
-            double computeMs = (scanGib / (hostBwGbs * 0.34)) * 1000.0;
-            // Additional soft-attn & cache-miss pressure at large dense contexts (matches MiniCPM5 32K stock ~3.1 tok/s)
-            double densePenalty = info.Arch == "qwen4exp"
-                ? 4.0 * ctxScale32k * bwRatio
-                : 155.0 * ctxScale32k * layerScale * bwRatio;
-            return Math.Max(1.0, computeMs + densePenalty);
+            // Stock llama.cpp dense KV scan (f16 <= 8K, Q8_0 >= 16K; Qwen4 Native QSA caps active cells to ~2048)
+            if (info.Arch == "qwen4exp")
+            {
+                double qsaStockMs = ctxSize <= 4096 ? 2.5 : (4.0 + 18.0 * ctxScale32k);
+                return Math.Max(1.0, qsaStockMs * bwRatio);
+            }
+            double scanScale = ctxSize < MnemeKvAutoThreshold ? 1.0 : 0.54;
+            double scanGib = (ctxSize * kvBytesPerTokFp16 * scanScale) / (1024.0 * 1024.0 * 1024.0);
+            double computeMs = (scanGib / (hostBwGbs * 0.42)) * 1000.0;
+            // Nonlinear cache-thrash & attention overhead at 16K-32K (matches MiniCPM5 stock 4K=11.9, 16K=5.7, 32K=3.1 tok/s)
+            double densePenalty = 165.0 * Math.Pow(ctxScale32k, 1.15) * layerScale * bwRatio;
+            return Math.Max(1.5, computeMs + densePenalty);
         }
 
-        // mneme-kv v2.1 K8V4 sparse attention + Quest index + optional NVMe paging (calibrated to 16K/32K measurements)
+        // mneme-kv v3.0 K8V4 (Offset-Binary Q7 + Cooperative ggml-MT + LServe StepReuse=4):
+        // Calibrated directly to live DDR4-3200 measurements (step22):
+        //   MiniCPM5 (-t 3): 4K=2.3-3.4ms, 16K=8.0-9.3ms (14.5-17.0 tok/s), 32K=12.7-17.6ms (14.1-17.8 tok/s)
+        //   Qwen4 QSA (-t 4): 16K=9.3ms (9.1 tok/s), 32K=16.4ms (7.5 tok/s)
         double ramFrac = Math.Clamp(mnemeKvRamFrac, 0.10, 1.0);
         if (info.Arch == "qwen4exp")
         {
-            // Native QSA fixed cell budget + K8V4 NVMe tier: ~17 ms @ 16K, ~24 ms @ 32K on DDR4-3200
-            double qsaAttnMs = (12.0 + 7.5 * Math.Sqrt(Math.Max(0.25, ctxScale32k))) * bwRatio;
-            double qsaNvmeMs = ramFrac >= 0.99 ? 0.0 : (1.0 - ramFrac) * 6.5 * Math.Min(2.5, Math.Sqrt(Math.Max(0.25, ctxScale32k)));
-            return Math.Max(3.0, (qsaAttnMs + qsaNvmeMs) * (isTurbo ? 0.92 : 1.0));
+            double qsaAttnMs = (9.2 * Math.Pow(Math.Max(0.125, ctxScale32k), 0.90) + 0.4) * bwRatio;
+            double qsaNvmeMs = ramFrac >= 0.99 ? 0.0 : (1.0 - ramFrac) * 9.0 * Math.Pow(Math.Max(0.125, ctxScale32k), 0.70);
+            double qsaModeScale = adaptiveScale < 0.99 ? 0.94 : 1.0;
+            return Math.Max(2.0, (qsaAttnMs + qsaNvmeMs) * qsaModeScale);
         }
 
-        // GQA Quest sparse (MiniCPM5 28L, LFM2.5 10L): ~26-34 ms @ 16K, ~45-58 ms @ 32K on DDR4-3200
-        double adaptiveScale = isTurbo ? 0.80 : 1.0;
-        double questComputeMs = (36.0 * Math.Pow(Math.Max(0.25, ctxScale32k), 0.78) + 6.0) * layerScale * adaptiveScale * bwRatio;
+        double questComputeMs = (13.0 * Math.Pow(Math.Max(0.125, ctxScale32k), 0.72) + 0.6) * layerScale * adaptiveScale * bwRatio;
         double nvmeWaitMs = ramFrac >= 0.99
             ? 0.0
-            : (1.0 - ramFrac) * 18.0 * Math.Pow(Math.Max(0.25, ctxScale32k), 0.85) * Math.Max(0.45, layerScale) * adaptiveScale;
-        return Math.Max(4.0, questComputeMs + nvmeWaitMs);
+            : (1.0 - ramFrac) * 3.6 * Math.Pow(Math.Max(0.125, ctxScale32k), 0.65) * Math.Max(0.45, layerScale) * adaptiveScale;
+        return Math.Max(1.5, questComputeMs + nvmeWaitMs);
     }
 
     private static (double BaseHostTps, double NetHostTps, double KvPenaltyHostTps, double NetTurboTps) PredictSpeed(

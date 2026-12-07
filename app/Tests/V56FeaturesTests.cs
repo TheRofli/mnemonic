@@ -23,7 +23,7 @@ public sealed class V56FeaturesTests
     [Fact]
     public void AppSettings_V56Defaults_VersionMnemeKvOnAndSetupIncomplete()
     {
-        Assert.Equal("v6.1.1", AppSettings.AppVersion);
+        Assert.Equal("v6.2.0", AppSettings.AppVersion);
 
         var cfg = new AppSettings();
         Assert.True(cfg.MnemeKvEnabled);
@@ -55,22 +55,27 @@ public sealed class V56FeaturesTests
     {
         var mini = MakeMiniCpm5Info();
 
-        // At 4K and 8K: stay lightweight stock KV cleanly without NVMe slab overhead
+        // At 4K and 8K on dense-attention models (MiniCPM5): lightweight Pure-RAM K8V4 v3.0 (0 SSD slab, ~2.5 ms/tok!)
         var plan4k = RunPlanCalculator.Compute(mini, SampleDdr4Host, 5.5, "lossless", 4096, null, @"D:\engine");
         Assert.True(plan4k.MnemeKvSupported);
-        Assert.False(plan4k.MnemeKvActive);
-        Assert.False(plan4k.EnvVars.ContainsKey("LLAMA_MNEME_KV"));
-        Assert.Equal(plan4k.StockKvBytesGib, plan4k.KvBytesGib);
+        Assert.True(plan4k.MnemeKvActive);
+        Assert.Equal("1.00", plan4k.EnvVars["LLAMA_MNEME_KV_RAM_FRAC"]);
+        Assert.Equal("0.25", plan4k.EnvVars["LLAMA_MNEME_KV_BUDGET"]);
+        Assert.Equal("4", plan4k.EnvVars["LLAMA_MNEME_KV_STEP_REUSE"]);
+        Assert.False(plan4k.EnvVars.ContainsKey("LLAMA_MNEME_KV_DIR"));
+        // 4K KV penalty must stay tiny (<= 2.5 tok/s, fixing the v6.1.1 bogus -11.0 tok/s bug!)
+        Assert.True(plan4k.EstimatedKvPenaltyTokPerSec < 2.5);
 
         var plan8k = RunPlanCalculator.Compute(mini, SampleDdr4Host, 5.5, "lossless", 8192, null, @"D:\engine", mnemeKvEnabled: true);
-        Assert.False(plan8k.MnemeKvActive);
-        Assert.False(plan8k.EnvVars.ContainsKey("LLAMA_MNEME_KV"));
+        Assert.True(plan8k.MnemeKvActive);
+        Assert.Equal("1.00", plan8k.EnvVars["LLAMA_MNEME_KV_RAM_FRAC"]);
 
-        // At >=16K (16K, 32K, 256K): auto-activate mneme-kv with default 20/80 tier
+        // At >=16K (16K, 32K, 256K): auto-switch to 20/80 NVMe tier with StepReuse=4
         var plan16k = RunPlanCalculator.Compute(mini, SampleDdr4Host, 6.0, "lossless", 16384, null, @"D:\engine");
         Assert.True(plan16k.MnemeKvActive);
         Assert.Equal("1", plan16k.EnvVars["LLAMA_MNEME_KV"]);
         Assert.Equal("0.20", plan16k.EnvVars["LLAMA_MNEME_KV_RAM_FRAC"]);
+        Assert.Equal("4", plan16k.EnvVars["LLAMA_MNEME_KV_STEP_REUSE"]);
 
         var plan256k = RunPlanCalculator.Compute(mini, SampleDdr4Host, 7.2, "balanced", 262144, null, @"D:\engine");
         Assert.True(plan256k.MnemeKvActive);
@@ -126,14 +131,22 @@ public sealed class V56FeaturesTests
         int pollIdx = miniSrvArgs.ToList().IndexOf("--poll");
         Assert.True(pollIdx >= 0 && miniSrvArgs[pollIdx + 1] == "0");
 
-        // LFM2.5 locks Balanced (KTrain=4) and auto-activates mneme-kv only at >=16K
+        // LFM2.5 locks Balanced (KTrain=4), uses Pure-RAM K8V4 at 4K and 20/80 NVMe at >=16K
         var lfm = mini with { Arch = "lfm2moe", KTrain = 4, NExperts = 64, NAttnLayers = 10, NKvHeads = 8, HeadDim = 64 };
         var lfm4k = RunPlanCalculator.Compute(lfm, SampleDdr4Host, 7.0, "balanced", 4096, null, @"D:\engine");
         var lfm16k = RunPlanCalculator.Compute(lfm, SampleDdr4Host, 7.0, "balanced", 16384, null, @"D:\engine");
         Assert.False(lfm4k.BalancedSupported);
         Assert.Equal("lossless", lfm4k.Mode);
-        Assert.False(lfm4k.MnemeKvActive);
+        Assert.True(lfm4k.MnemeKvActive);
+        Assert.Equal("1.00", lfm4k.EnvVars["LLAMA_MNEME_KV_RAM_FRAC"]);
         Assert.True(lfm16k.MnemeKvActive);
+        Assert.Equal("0.20", lfm16k.EnvVars["LLAMA_MNEME_KV_RAM_FRAC"]);
+
+        // Qwen4 at 4K stays native Stock QSA (mneme-kv auto-activates at >=16K)
+        var qwenReal = qwen with { ActiveBytesPerTok = 3_040_000_000L };
+        var qwen4k = RunPlanCalculator.Compute(qwenReal, SampleDdr4Host, 7.9, "turbo", 4096, null, @"D:\engine");
+        Assert.False(qwen4k.MnemeKvActive);
+        Assert.True(qwen4k.EstimatedKvPenaltyTokPerSec < 1.0);
     }
 
     [Fact]
@@ -141,20 +154,20 @@ public sealed class V56FeaturesTests
     {
         Assert.Equal(2, HardwareProbe.ComputeRecommendedThreads(4, narrowExperts: true));
         Assert.Equal(2, HardwareProbe.ComputeRecommendedThreads(4, narrowExperts: false));
-        Assert.Equal(4, HardwareProbe.ComputeRecommendedThreads(6, narrowExperts: true));
+        Assert.Equal(3, HardwareProbe.ComputeRecommendedThreads(6, narrowExperts: true));
         Assert.Equal(4, HardwareProbe.ComputeRecommendedThreads(6, narrowExperts: false));
-        Assert.Equal(4, HardwareProbe.ComputeRecommendedThreads(8, narrowExperts: true));
-        Assert.Equal(5, HardwareProbe.ComputeRecommendedThreads(8, narrowExperts: false));
+        Assert.Equal(3, HardwareProbe.ComputeRecommendedThreads(8, narrowExperts: true));
+        Assert.Equal(4, HardwareProbe.ComputeRecommendedThreads(8, narrowExperts: false));
         Assert.Equal(4, HardwareProbe.ComputeRecommendedThreads(16, narrowExperts: true));
         Assert.Equal(5, HardwareProbe.ComputeRecommendedThreads(16, narrowExperts: false));
 
-        // Background CPU affinity mask reserves lower cores (Core 0+) exclusively for Windows/DWM/UI!
-        nint mask8cMini = HardwareProbe.ComputeBackgroundAffinityMask(8, 16, 4);
-        Assert.Equal((nint)0xFFC0, mask8cMini);
-        nint mask8cQwen = HardwareProbe.ComputeBackgroundAffinityMask(8, 16, 5);
-        Assert.Equal((nint)0xFFF0, mask8cQwen);
-        nint mask6c = HardwareProbe.ComputeBackgroundAffinityMask(6, 12, 4);
-        Assert.Equal((nint)0x0FFC, mask6c);
+        // Background CPU affinity mask reserves at least half of lower physical cores exclusively for Windows/DWM/UI!
+        nint mask8cMini = HardwareProbe.ComputeBackgroundAffinityMask(8, 16, 3);
+        Assert.Equal((nint)0xFF00, mask8cMini);
+        nint mask8cQwen = HardwareProbe.ComputeBackgroundAffinityMask(8, 16, 4);
+        Assert.Equal((nint)0xFF00, mask8cQwen);
+        nint mask6c = HardwareProbe.ComputeBackgroundAffinityMask(6, 12, 3);
+        Assert.Equal((nint)0x0FC0, mask6c);
         Assert.Equal((nint)0, HardwareProbe.ComputeBackgroundAffinityMask(2, 4, 2));
     }
 
@@ -189,7 +202,7 @@ public sealed class V56FeaturesTests
             await bridge.HandleMessageAsync("{\"cmd\":\"get_state\"}");
             using (var before = JsonDocument.Parse(sent[^1]))
             {
-                Assert.Equal("v6.1.1", before.RootElement.GetProperty("version").GetString());
+                Assert.Equal("v6.2.0", before.RootElement.GetProperty("version").GetString());
                 var sEl = before.RootElement.GetProperty("settings");
                 Assert.False(sEl.GetProperty("setupCompleted").GetBoolean());
                 Assert.True(sEl.GetProperty("mnemeKvEnabled").GetBoolean());
@@ -278,12 +291,15 @@ public sealed class V56FeaturesTests
         string js = File.ReadAllText(Path.Combine(wwwroot, "app.js"));
         string css = File.ReadAllText(Path.Combine(wwwroot, "styles.css"));
 
-        // 1. Version bump & 3-way Runtime Mode + Base - KV = Net formula + live Thinking Trace toggle
-        Assert.Contains("v6.1.1", html);
-        Assert.Contains("v6.1.1", js);
+        // 1. Version bump & 3-way Runtime Mode + 0->max KV range + CTRL Context Window + live Thinking Trace
+        Assert.Contains("v6.2.0", html);
+        Assert.Contains("v6.2.0", js);
         Assert.Contains("id=\"mode-turbo\"", html);
+        Assert.Contains("id=\"ctrl-sel-ctx\"", html);
+        Assert.DoesNotContain("id=\"cfg-sel-ctx\"", html);
         Assert.Contains("id=\"base-tps\"", html);
         Assert.Contains("id=\"kv-cost-tps\"", html);
+        Assert.Contains("id=\"net-speed-key\"", html);
         Assert.DoesNotContain("DDR5-5600+", html);
         Assert.Contains("estimatedTurboTokPerSec", js);
         Assert.Contains("estimatedBaseTokPerSec", js);

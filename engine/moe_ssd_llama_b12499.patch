@@ -162,7 +162,7 @@ index 2e2f9c0..a5ef308 100644
                          if (ggml_backend_supports_op(sched->backends[b], tensor) && ggml_backend_offload_op(sched->backends[b], tensor)) {
                              SET_CAUSE(tensor, "1.off");
 diff --git a/ggml/src/ggml-cpu/ggml-cpu.c b/ggml/src/ggml-cpu/ggml-cpu.c
-index a76af84..8c5d75f 100644
+index a76af84..302ca3d 100644
 --- a/ggml/src/ggml-cpu/ggml-cpu.c
 +++ b/ggml/src/ggml-cpu/ggml-cpu.c
 @@ -13,9 +13,19 @@
@@ -185,7 +185,36 @@ index a76af84..8c5d75f 100644
  #if defined(_MSC_VER) || defined(__MINGW32__)
  #include <malloc.h> // using malloc.h with MSC/MINGW
  #elif !defined(__FreeBSD__) && !defined(__NetBSD__) && !defined(__OpenBSD__)
-@@ -1686,21 +1696,58 @@ static void ggml_compute_forward_mul_mat_id(
+@@ -605,9 +615,25 @@ void ggml_barrier(struct ggml_threadpool * tp) {
+         return;
+     }
+ 
+-    // wait for other threads
+-    while (atomic_load_explicit(&tp->n_barrier_passed, memory_order_relaxed) == n_passed) {
+-        ggml_thread_cpu_relax();
++    // wait for other threads: progressive yield prevents Windows lock-holder preemption convoying
++    // under BELOW_NORMAL / IDLE / EcoQoS when foreground apps (DWM/Chrome/Excel) preempt a worker thread.
++    // Threshold 4096 pauses (~60 us on Zen 3) avoids kernel traps during normal 5-50 us matmuls,
++    // while yielding immediately on OS preemption or multi-ms NVMe stalls!
++    {
++        const int spin_limit = (tp->poll == 0) ? 4096 : 16384;
++        int spins = 0;
++        while (atomic_load_explicit(&tp->n_barrier_passed, memory_order_relaxed) == n_passed) {
++            if (++spins < spin_limit) {
++                ggml_thread_cpu_relax();
++            } else {
++#if defined(_WIN32)
++                SwitchToThread();
++#else
++                sched_yield();
++#endif
++                spins = spin_limit >> 1;
++            }
++        }
+     }
+ 
+     // exit barrier (full seq-cst fence)
+@@ -1686,21 +1712,58 @@ static void ggml_compute_forward_mul_mat_id(
          *current_chunk_ctr = nth;
      }
  
@@ -231,17 +260,17 @@ index a76af84..8c5d75f 100644
 +            }
 +        } else {
 +            src0_cur = (const char *) src0->data + cur_a * nb02;
-         }
- 
--        const char * src0_cur = (const char *) src0->data + cur_a * nb02;
++        }
++
 +        // Fast path for mnemo v5 hot-cache 8x8 repacked experts (Q4_K / Q4_0 / Q5_K / Q6_K)
 +        if (use_moe_ssd && !ssd_ring_miss[loop_i] && ggml_moe_ssd_is_slice_repacked(src0, cur_a)) {
 +            const void * wdata_rep = (src1->type == vec_dot_type) ? src1->data : params->wdata;
 +            if (ggml_cpu_moe_ssd_mul_mat_id_repacked(params, dst, cur_a, cne1, (const int32_t *) &MMID_MATRIX_ROW(cur_a, 0), src0_cur, wdata_rep)) {
 +                continue;
 +            }
-+        }
-+
+         }
+ 
+-        const char * src0_cur = (const char *) src0->data + cur_a * nb02;
 +        // tiled takes over if profitable for this expert (see tiled.h) - now works with moe_ssd too!
 +        if (ggml_compute_forward_mul_mat_id_tiled(params, dst, cur_a, cne1, (const int32_t *) &MMID_MATRIX_ROW(cur_a, 0), tiled_scratch, src0_cur)) {
 +            continue;
@@ -249,7 +278,7 @@ index a76af84..8c5d75f 100644
          const void * wdata = (src1->type == vec_dot_type) ? src1->data : params->wdata;
          const size_t row_size = ggml_row_size(vec_dot_type, ne10);
  
-@@ -1753,6 +1800,13 @@ static void ggml_compute_forward_mul_mat_id(
+@@ -1753,6 +1816,13 @@ static void ggml_compute_forward_mul_mat_id(
              current_chunk = atomic_fetch_add_explicit(current_chunk_ctr, 1, memory_order_relaxed);
          }
      }
@@ -263,7 +292,7 @@ index a76af84..8c5d75f 100644
  }
  
  /////////////////////////////////
-@@ -1792,6 +1846,9 @@ static void ggml_compute_forward(struct ggml_compute_params * params, struct ggm
+@@ -1792,6 +1862,9 @@ static void ggml_compute_forward(struct ggml_compute_params * params, struct ggm
              } break;
          case GGML_OP_MUL:
              {
@@ -273,7 +302,7 @@ index a76af84..8c5d75f 100644
                  ggml_compute_forward_mul(params, tensor);
              } break;
          case GGML_OP_DIV:
-@@ -2017,6 +2074,12 @@ static void ggml_compute_forward(struct ggml_compute_params * params, struct ggm
+@@ -2017,6 +2090,12 @@ static void ggml_compute_forward(struct ggml_compute_params * params, struct ggm
          case GGML_OP_ARGSORT:
              {
                  ggml_compute_forward_argsort(params, tensor);
@@ -286,7 +315,7 @@ index a76af84..8c5d75f 100644
              } break;
          case GGML_OP_TOP_K:
              {
-@@ -3098,6 +3161,9 @@ static int ggml_cpu_try_fuse_ops(
+@@ -3098,6 +3177,9 @@ static int ggml_cpu_try_fuse_ops(
                  mul_w->ne[0]        == node->ne[0]   &&
                  mul_w->nb[0]        == sizeof(float)) {
  
@@ -296,7 +325,7 @@ index a76af84..8c5d75f 100644
                  ggml_compute_forward_rms_norm_mul_fused(params, node, mul_node);
                  return 1;
              }
-@@ -3164,6 +3230,9 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
+@@ -3164,6 +3246,9 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
  
          if (node_n + 1 < cgraph->n_nodes) {
              ggml_barrier(state->threadpool);
@@ -575,6 +604,26 @@ index 6f3e8dc..604935b 100644
  
  #ifdef __cplusplus
  }
+diff --git a/gguf-py/gguf/constants.py b/gguf-py/gguf/constants.py
+index c33a579..b447407 100644
+--- a/gguf-py/gguf/constants.py
++++ b/gguf-py/gguf/constants.py
+@@ -722,6 +722,7 @@ class MODEL_ARCH(IntEnum):
+     DOTS3NOTE        = auto()
+     ARCEE            = auto()
+     AFMOE            = auto()
++    MINICPM5_MOE     = auto()
+     LAGUNA           = auto()
+     RICURSIVE        = auto()
+     ERNIE4_5         = auto()
+@@ -1709,6 +1710,7 @@ MODEL_ARCH_NAMES: dict[MODEL_ARCH, str] = {
+     MODEL_ARCH.DOTS3NOTE:        "dots3note",
+     MODEL_ARCH.ARCEE:            "arcee",
+     MODEL_ARCH.AFMOE:            "afmoe",
++    MODEL_ARCH.MINICPM5_MOE:     "minicpm5_moe",
+     MODEL_ARCH.LAGUNA:           "laguna",
+     MODEL_ARCH.RICURSIVE:        "ricursive",
+     MODEL_ARCH.ERNIE4_5:         "ernie4_5",
 diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
 index 426c487..5bc8d50 100644
 --- a/src/CMakeLists.txt
@@ -979,6 +1028,280 @@ index 2d8c657..9420a0e 100644
  
      llm_attn_mask self_attn_mask;
  
+diff --git a/src/llama-kv-cache.cpp b/src/llama-kv-cache.cpp
+index 5dd0e5f..0ac5ac0 100644
+--- a/src/llama-kv-cache.cpp
++++ b/src/llama-kv-cache.cpp
+@@ -162,6 +162,54 @@ llama_kv_cache::llama_kv_cache(
+ 
+     const bool is_mla = hparams.is_mla();
+ 
++    // Check eligibility for mneme-kv sparse NVMe/RAM KV engine (opt-in via LLAMA_MNEME_KV=1)
++    bool use_mneme_kv = false;
++    int32_t mneme_n_layers = 0;
++    int32_t mneme_n_q = 0, mneme_n_kv = 0, mneme_head_dim = 0;
++    if (llama_mneme_kv_env_enabled() && !no_alloc && !is_mla && !is_indexer &&
++        n_swa == 0 && swa_type == LLAMA_SWA_TYPE_NONE && other == nullptr && !reuse && !share &&
++        n_stream == 1 && kv_size >= 512 && (name_tag == nullptr || name_tag[0] == '\0')) {
++        bool uniform = true;
++        for (uint32_t il = 0; il < n_layer; ++il) {
++            if (!hparams.has_kv(il)) continue;
++            if (filter && !filter(il)) continue;
++            if (offload) {
++                auto * dev = model.dev_layer(il);
++                if (dev && ggml_backend_dev_type(dev) != GGML_BACKEND_DEVICE_TYPE_CPU) {
++                    uniform = false;
++                    break;
++                }
++            }
++            int32_t nq = static_cast<int32_t>(hparams.n_head(il));
++            int32_t nk = static_cast<int32_t>(hparams.n_head_kv(il));
++            int32_t dk = static_cast<int32_t>(hparams.n_embd_head_k(il));
++            int32_t dv = static_cast<int32_t>(hparams.n_embd_head_v(il));
++            if (nq <= 0 || nk <= 0 || dk <= 0 || dk != dv || (dk % 8) != 0 || (nq % nk) != 0) {
++                uniform = false;
++                break;
++            }
++            if (mneme_n_layers == 0) {
++                mneme_n_q = nq; mneme_n_kv = nk; mneme_head_dim = dk;
++            } else if (nq != mneme_n_q || nk != mneme_n_kv || dk != mneme_head_dim) {
++                uniform = false;
++                break;
++            }
++            mneme_n_layers++;
++        }
++        // Skip tiny draft models (< 6 KV layers); activate on target GQA / hybrid-GQA models!
++        if (uniform && mneme_n_layers >= 6) {
++            mneme_kv = std::make_unique<llama_mneme_kv_bridge>(
++                mneme_n_layers, mneme_n_q, mneme_n_kv, mneme_head_dim,
++                static_cast<int32_t>(kv_size), hparams.rope_freq_base_train);
++            if (mneme_kv && mneme_kv->is_valid()) {
++                use_mneme_kv = true;
++            } else {
++                mneme_kv.reset();
++            }
++        }
++    }
++    const uint32_t kv_alloc_size = use_mneme_kv ? std::min<uint32_t>(kv_size, 32u) : kv_size;
++
+     for (uint32_t il = 0; il < n_layer; il++) {
+         if (!hparams.has_kv(il)) {
+             LLAMA_LOG_DEBUG("%s: layer %3d: does not have KV cache\n", __func__, il);
+@@ -230,8 +278,8 @@ llama_kv_cache::llama_kv_cache(
+         const bool has_k = true;
+         const bool has_v = !is_mla;
+ 
+-        ggml_tensor * k = has_k ? ggml_new_tensor_3d(ctx, type_k, n_embd_k_gqa, kv_size, n_stream) : nullptr;
+-        ggml_tensor * v = has_v ? ggml_new_tensor_3d(ctx, type_v, n_embd_v_gqa, kv_size, n_stream) : nullptr;
++        ggml_tensor * k = has_k ? ggml_new_tensor_3d(ctx, type_k, n_embd_k_gqa, kv_alloc_size, n_stream) : nullptr;
++        ggml_tensor * v = has_v ? ggml_new_tensor_3d(ctx, type_v, n_embd_v_gqa, kv_alloc_size, n_stream) : nullptr;
+ 
+         has_k && ggml_format_name(k, "cache_%sk_l%d", name_tag, il);
+         has_v && ggml_format_name(v, "cache_%sv_l%d", name_tag, il);
+@@ -240,8 +288,8 @@ llama_kv_cache::llama_kv_cache(
+         std::vector<ggml_tensor *> v_stream;
+ 
+         for (uint32_t s = 0; s < n_stream; ++s) {
+-            k_stream.push_back(has_k ? ggml_view_2d(ctx, k, n_embd_k_gqa, kv_size, k->nb[1], s*k->nb[2]) : nullptr);
+-            v_stream.push_back(has_v ? ggml_view_2d(ctx, v, n_embd_v_gqa, kv_size, v->nb[1], s*v->nb[2]) : nullptr);
++            k_stream.push_back(has_k ? ggml_view_2d(ctx, k, n_embd_k_gqa, kv_alloc_size, k->nb[1], s*k->nb[2]) : nullptr);
++            v_stream.push_back(has_v ? ggml_view_2d(ctx, v, n_embd_v_gqa, kv_alloc_size, v->nb[1], s*v->nb[2]) : nullptr);
+         }
+ 
+         map_layer_ids[il] = layers.size();
+@@ -302,10 +350,10 @@ llama_kv_cache::llama_kv_cache(
+         //   the model setting, for the contexts of one model - see llama_model_set_attn_rot
+         const char * env_rot_disable = getenv("LLAMA_ATTN_ROT_DISABLE");
+ 
+-        const bool attn_rot_disable = !model.attn_rot || (env_rot_disable != nullptr && atoi(env_rot_disable) != 0);
++        const bool attn_rot_disable = use_mneme_kv || !model.attn_rot || (env_rot_disable != nullptr && atoi(env_rot_disable) != 0);
+         if (attn_rot_disable) {
+             LLAMA_LOG_INFO("%s: attention rotation force disabled (%s)\n", __func__,
+-                    model.attn_rot ? "LLAMA_ATTN_ROT_DISABLE" : "llama_model_set_attn_rot");
++                    use_mneme_kv ? "mneme-kv" : (model.attn_rot ? "LLAMA_ATTN_ROT_DISABLE" : "llama_model_set_attn_rot"));
+         }
+ 
+         bool attn_rot_k =
+@@ -435,6 +483,10 @@ void llama_kv_cache::clear(bool data) {
+             ggml_backend_buffer_clear(buf.get(), 0);
+         }
+     }
++
++    if (mneme_kv) {
++        mneme_kv->reset();
++    }
+ }
+ 
+ bool llama_kv_cache::seq_rm(llama_seq_id seq_id, llama_pos p0, llama_pos p1) {
+@@ -491,6 +543,17 @@ bool llama_kv_cache::seq_rm(llama_seq_id seq_id, llama_pos p0, llama_pos p1) {
+         }
+     }
+ 
++    if (mneme_kv && (seq_id == -1 || seq_id == 0)) {
++        if (p1 == std::numeric_limits<llama_pos>::max()) {
++            mneme_kv->truncate(static_cast<int32_t>(p0));
++        } else if (p0 == 0 && p1 > 0) {
++            // Prefix eviction (e.g. context shift) isn't needed with 128K-256K NVMe slabs; reset safely if entire sequence cleared
++            if (seq_pos_max(0) < 0) {
++                mneme_kv->reset();
++            }
++        }
++    }
++
+     return true;
+ }
+ 
+@@ -1233,6 +1296,10 @@ bool llama_kv_cache::get_can_shift() const {
+     if (hparams.n_pos_per_embd() > 1) {
+         return false;
+     }
++    if (mneme_kv) {
++        return false;
++    }
++
+     return true;
+ }
+ 
+@@ -3134,3 +3201,63 @@ void llama_kv_cache_context::set_input_relative_pos(ggml_tensor * dst, const lla
+ void llama_kv_cache_context::get_prev_tokens(const llama_ubatch & ubatch, uint32_t n, std::vector<llama_token> & res) const {
+     kv->get_prev_tokens(ubatch, n, res);
+ }
++
++ggml_tensor * llama_kv_cache::build_mneme_kv_attn(
++        ggml_context * ctx,
++        ggml_tensor  * q_cur,
++        ggml_tensor  * k_cur,
++        ggml_tensor  * v_cur,
++        ggml_tensor  * pos_meta,
++        float          kq_scale,
++        int32_t        il) const {
++    if (!mneme_kv || !mneme_kv->is_valid()) return nullptr;
++    auto it = map_layer_ids.find(il);
++    if (it == map_layer_ids.end()) return nullptr;
++    return mneme_kv->build_attn_op(ctx, q_cur, k_cur, v_cur, pos_meta, kq_scale, it->second);
++}
++
++ggml_tensor * llama_kv_cache::build_mneme_kv_attn_qsa(
++        ggml_context * ctx,
++        ggml_tensor  * q_cur,
++        ggml_tensor  * k_cur,
++        ggml_tensor  * v_cur,
++        ggml_tensor  * pos_meta,
++        ggml_tensor  * sel_idx,
++        float          kq_scale,
++        int32_t        il) const {
++    if (!mneme_kv || !mneme_kv->is_valid()) return nullptr;
++    auto it = map_layer_ids.find(il);
++    if (it == map_layer_ids.end()) return nullptr;
++    return mneme_kv->build_attn_op_qsa(ctx, q_cur, k_cur, v_cur, pos_meta, sel_idx, kq_scale, it->second);
++}
++
++bool llama_kv_cache_context::has_mneme_kv() const {
++    return kv != nullptr && kv->has_mneme_kv();
++}
++
++bool llama_kv_cache_context::is_mneme_kv_layer(int32_t il) const {
++    return kv != nullptr && kv->is_mneme_kv_layer(il);
++}
++
++ggml_tensor * llama_kv_cache_context::build_mneme_kv_attn(
++        ggml_context * ctx,
++        ggml_tensor  * q_cur,
++        ggml_tensor  * k_cur,
++        ggml_tensor  * v_cur,
++        ggml_tensor  * pos_meta,
++        float          kq_scale,
++        int32_t        il) const {
++    return kv ? kv->build_mneme_kv_attn(ctx, q_cur, k_cur, v_cur, pos_meta, kq_scale, il) : nullptr;
++}
++
++ggml_tensor * llama_kv_cache_context::build_mneme_kv_attn_qsa(
++        ggml_context * ctx,
++        ggml_tensor  * q_cur,
++        ggml_tensor  * k_cur,
++        ggml_tensor  * v_cur,
++        ggml_tensor  * pos_meta,
++        ggml_tensor  * sel_idx,
++        float          kq_scale,
++        int32_t        il) const {
++    return kv ? kv->build_mneme_kv_attn_qsa(ctx, q_cur, k_cur, v_cur, pos_meta, sel_idx, kq_scale, il) : nullptr;
++}
+diff --git a/src/llama-kv-cache.h b/src/llama-kv-cache.h
+index 1b40f6f..70e3155 100644
+--- a/src/llama-kv-cache.h
++++ b/src/llama-kv-cache.h
+@@ -4,6 +4,7 @@
+ #include "llama-graph.h"
+ #include "llama-kv-cells.h"
+ #include "llama-memory.h"
++#include "llama-mneme-kv.h"
+ 
+ #include <unordered_map>
+ #include <vector>
+@@ -174,6 +175,26 @@ public:
+     // The stream holding seq_id's cells.
+     uint32_t get_stream(llama_seq_id seq_id) const;
+ 
++    bool has_mneme_kv() const { return mneme_kv != nullptr && mneme_kv->is_valid(); }
++    bool is_mneme_kv_layer(int32_t il) const { return has_mneme_kv() && map_layer_ids.find(il) != map_layer_ids.end(); }
++    ggml_tensor * build_mneme_kv_attn(
++            ggml_context * ctx,
++            ggml_tensor  * q_cur,
++            ggml_tensor  * k_cur,
++            ggml_tensor  * v_cur,
++            ggml_tensor  * pos_meta,
++            float          kq_scale,
++            int32_t        il) const;
++    ggml_tensor * build_mneme_kv_attn_qsa(
++            ggml_context * ctx,
++            ggml_tensor  * q_cur,
++            ggml_tensor  * k_cur,
++            ggml_tensor  * v_cur,
++            ggml_tensor  * pos_meta,
++            ggml_tensor  * sel_idx,
++            float          kq_scale,
++            int32_t        il) const;
++
+     // state_read, plus the cells the restored tokens were placed in
+     // a cache that mirrors another one (the qwen4exp indexer) must not search for its own cells: two searches agree only by luck
+     //   sinfos_out: if set, filled with the layout used; a stream with no cells leaves an empty entry
+@@ -342,6 +363,9 @@ private:
+     // model layer id -> KV cache layer id
+     std::unordered_map<int32_t, int32_t> map_layer_ids;
+ 
++    // Optional mneme-kv sparse NVMe/RAM KV engine (enabled via LLAMA_MNEME_KV=1)
++    std::unique_ptr<llama_mneme_kv_bridge> mneme_kv;
++
+     size_t total_size() const;
+ 
+     size_t size_k_bytes() const;
+@@ -459,6 +483,26 @@ public:
+     // see llama_kv_cache::get_prev_tokens()
+     void get_prev_tokens(const llama_ubatch & ubatch, uint32_t n, std::vector<llama_token> & res) const;
+ 
++    bool has_mneme_kv() const;
++    bool is_mneme_kv_layer(int32_t il) const;
++    ggml_tensor * build_mneme_kv_attn(
++            ggml_context * ctx,
++            ggml_tensor  * q_cur,
++            ggml_tensor  * k_cur,
++            ggml_tensor  * v_cur,
++            ggml_tensor  * pos_meta,
++            float          kq_scale,
++            int32_t        il) const;
++    ggml_tensor * build_mneme_kv_attn_qsa(
++            ggml_context * ctx,
++            ggml_tensor  * q_cur,
++            ggml_tensor  * k_cur,
++            ggml_tensor  * v_cur,
++            ggml_tensor  * pos_meta,
++            ggml_tensor  * sel_idx,
++            float          kq_scale,
++            int32_t        il) const;
++
+ private:
+     llama_memory_status status;
+ 
 diff --git a/src/llama-model-loader.cpp b/src/llama-model-loader.cpp
 index 548ade1..4b428d5 100644
 --- a/src/llama-model-loader.cpp
@@ -1146,6 +1469,50 @@ index 548ade1..4b428d5 100644
                  mapping->unmap_fragment(0, mmap_used.first);
                  if (mmap_used.second != 0) {
                      mapping->unmap_fragment(mmap_used.second, mapping->size());
+diff --git a/src/llama-model-loader.h b/src/llama-model-loader.h
+index ed59079..8deeb0a 100644
+--- a/src/llama-model-loader.h
++++ b/src/llama-model-loader.h
+@@ -78,6 +78,7 @@ struct llama_model_loader {
+ 
+     bool use_mmap = false;
+     bool use_direct_io = false;
++    int  moe_ssd_max_layer = 0;
+     bool check_tensors;
+     bool no_alloc;
+     bool load_mtp;
+@@ -116,6 +117,8 @@ struct llama_model_loader {
+     } lazy;
+ 
+     llama_files files;
++    std::vector<std::string> file_paths;
++    bool use_moe_ssd = false;
+     llama_ftype ftype;
+     llama_fver  fver;
+ 
+@@ -145,10 +148,11 @@ struct llama_model_loader {
+         }
+     };
+ 
+-    // lazy tensors need dedicated context
++    // lazy / moe_ssd tensors need dedicated context
+     struct ctx_key {
+         ggml_backend_buffer_type_t buft;
+         bool lazy;
++        bool moe_ssd;
+     };
+ 
+     struct ctx_key_comparator {
+@@ -156,6 +160,9 @@ struct llama_model_loader {
+             if (lhs.lazy != rhs.lazy) {
+                 return lhs.lazy < rhs.lazy;
+             }
++            if (lhs.moe_ssd != rhs.moe_ssd) {
++                return lhs.moe_ssd < rhs.moe_ssd;
++            }
+             return strcmp(ggml_backend_buft_name(lhs.buft), ggml_backend_buft_name(rhs.buft)) < 0;
+         }
+     };
 diff --git a/src/llama-model.cpp b/src/llama-model.cpp
 index 728473f..180676f 100644
 --- a/src/llama-model.cpp
