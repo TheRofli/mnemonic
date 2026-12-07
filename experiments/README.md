@@ -23,8 +23,9 @@ This directory contains the reproducible C++ engine implementation, discrete-eve
 | [`step18_v6_phase_b2_kv/`](step18_v6_phase_b2_kv/) | **`mneme-kv v2.0` Live `16K–32K` Benchmarks:** `Q8_0 Sparse-V`, cross-step prefetch, `Qwen4` Native QSA | `run_phase_b2_live_kv.py`, `run_phase_b2_qwen4.py`, `phase_b2_live_kv_results.json` |
 | [`step19_v6_phase_c_ruler/`](step19_v6_phase_c_ruler/) | **Real `16K–32K` RULER Evaluation:** `v1.x` vs `v2.0` (`100%` across `S-NIAH`/`MK-NIAH`/`VT-4hop`/`CWE-top5`) | `run_ruler_eval.py`, `ruler_eval_results.json` |
 | [`step20_v6_phase_c_h2h/`](step20_v6_phase_c_h2h/) | **Competitor Head-to-Head:** `mnemonic v6.0` vs Stock `llama.cpp` vs `Swap-MoE` (`6.5G`/`8.5G`/`4.5G`) & `PR #25294` audit | `run_h2h_competitors.py`, `phase_c_h2h_results.json` |
+| [`step21_v61_turbo_and_kv21/`](step21_v61_turbo_and_kv21/) | **`v6.1` + `mneme-kv v2.1`:** Cache-Aware Runtime Turbo on Q4, Prefill-LFU, steady `4K`, `K8V4` + GQA-Tiling + Adaptive + MTP, & `18/18` RULER | `run_v61_turbo_kv21.py`, `v61_turbo_kv21_results.json` |
 
-For the full `v6.0` + `mneme-kv v2.0` benchmark tables, see [`docs/BENCHMARKS_V6.md`](../docs/BENCHMARKS_V6.md).
+For the full `v6.0–v6.1` + `mneme-kv v2.0–v2.1` benchmark tables, see [`docs/BENCHMARKS_V6.md`](../docs/BENCHMARKS_V6.md).
 
 ## Running Simulator Unit Tests
 

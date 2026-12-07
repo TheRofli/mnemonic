@@ -184,7 +184,8 @@ struct Engine {
     int      max_inflight_slices = 6; // 6 slices = 3slice_QD6 (3.32 GB/s!), phase-first ordered!
     int      max_bg_slices       = 3; // 1 predicted expert = 3 slices (3slice_QD3 = 3.26 GB/s)
     int      prefill_qd          = 6; // Wave-ready QD=6 prefill ring (saturates PCIe 3.0/4.0 NVMe!)
-    bool     tail_skip_active    = false; // True when LLAMA_MOE_TAIL_TAU or LLAMA_MOE_TAIL_TOPP is set
+    int      prefill_lfu_mode    = 1; // 1 = v6.1 bounded recency-weighted prefill warmup, 0 = legacy v6.0
+    bool     tail_skip_active    = false; // True when LLAMA_MOE_TAIL_TAU, TAIL_TOPP, or TAIL_COLD_TOPP is set
     bool     print_stats         = false;
     bool     finalized           = false;
     bool     atexit_reg          = false;
@@ -390,12 +391,17 @@ struct Engine {
             int pqd = std::atoi(v);
             if (pqd >= 1 && pqd <= 10) prefill_qd = pqd;
         }
+        if (const char * v = std::getenv("LLAMA_MOE_SSD_PREFILL_LFU_MODE")) {
+            prefill_lfu_mode = std::atoi(v);
+        }
         {
-            const char * t_tau  = std::getenv("LLAMA_MOE_TAIL_TAU");
-            const char * t_topp = std::getenv("LLAMA_MOE_TAIL_TOPP");
-            float tau_v  = (t_tau  && t_tau[0])  ? (float) std::atof(t_tau)  : 0.0f;
-            float topp_v = (t_topp && t_topp[0]) ? (float) std::atof(t_topp) : 0.0f;
-            tail_skip_active = (tau_v > 0.0f) || (topp_v > 0.0f && topp_v < 1.0f);
+            const char * t_tau   = std::getenv("LLAMA_MOE_TAIL_TAU");
+            const char * t_topp  = std::getenv("LLAMA_MOE_TAIL_TOPP");
+            const char * t_ctopp = std::getenv("LLAMA_MOE_TAIL_COLD_TOPP");
+            float tau_v   = (t_tau   && t_tau[0])   ? (float) std::atof(t_tau)   : 0.0f;
+            float topp_v  = (t_topp  && t_topp[0])  ? (float) std::atof(t_topp)  : 0.0f;
+            float ctopp_v = (t_ctopp && t_ctopp[0]) ? (float) std::atof(t_ctopp) : 0.0f;
+            tail_skip_active = (tau_v > 0.0f) || (topp_v > 0.0f && topp_v < 1.0f) || (ctopp_v > 0.0f && ctopp_v < 1.0f);
         }
     }
 
@@ -1651,9 +1657,11 @@ void ggml_moe_ssd_prepare_op(
             if (L.token_clock == 0 && !L.prefill_warm_planned) {
                 L.prefill_warm_planned = true;
                 std::vector<std::pair<int64_t, int>> ranked;
+                int64_t max_cnt = 1;
                 for (int e = 0; e < n_as; ++e) {
                     if (matrix_row_counts[e] > 0) {
                         ranked.emplace_back(matrix_row_counts[e], e);
+                        if (matrix_row_counts[e] > max_cnt) max_cnt = matrix_row_counts[e];
                     }
                 }
                 std::sort(ranked.begin(), ranked.end(),
@@ -1668,14 +1676,35 @@ void ggml_moe_ssd_prepare_op(
                         s->slice_repacked[sl].store(false, std::memory_order_release);
                     }
                     L.expert_to_slot[e] = i;
-                    L.lfu_freq[e]       = std::sqrt((float) ranked[i].first);
-                    L.last_use[e]       = 0;
+                    if (g_eng.prefill_lfu_mode != 0) {
+                        // v6.1 bounded seed [0.5 .. 2.0] so early decode tokens (+1.0) immediately outrank stale prefill noise!
+                        L.lfu_freq[e] = 0.5f + 1.5f * ((float) ranked[i].first / (float) max_cnt);
+                    } else {
+                        L.lfu_freq[e] = std::sqrt((float) ranked[i].first);
+                    }
+                    L.last_use[e] = 0;
                 }
             } else if (L.token_clock == 0) {
-                // Accumulate prompt-wide LFU weights across multi-ubatch long prefills (4K-32K)!
-                for (int e = 0; e < n_as; ++e) {
-                    if (matrix_row_counts[e] > 0) {
-                        L.lfu_freq[e] += 0.25f * std::sqrt((float) matrix_row_counts[e]);
+                if (g_eng.prefill_lfu_mode != 0) {
+                    // v6.1 recency-weighted bounded warmup across multi-ubatch 4K-32K prefills:
+                    // decay earlier ubatch frequencies so prompt-tail experts dominate decode start!
+                    int64_t max_cnt = 1;
+                    for (int e = 0; e < n_as; ++e) {
+                        if (matrix_row_counts[e] > max_cnt) max_cnt = matrix_row_counts[e];
+                    }
+                    const float inv_max = 1.0f / (float) max_cnt;
+                    for (int e = 0; e < n_as; ++e) {
+                        L.lfu_freq[e] *= 0.65f;
+                        if (matrix_row_counts[e] > 0) {
+                            L.lfu_freq[e] += 0.85f * ((float) matrix_row_counts[e] * inv_max);
+                        }
+                    }
+                } else {
+                    // Legacy v6.0 accumulation
+                    for (int e = 0; e < n_as; ++e) {
+                        if (matrix_row_counts[e] > 0) {
+                            L.lfu_freq[e] += 0.25f * std::sqrt((float) matrix_row_counts[e]);
+                        }
                     }
                 }
             }
@@ -2116,6 +2145,76 @@ float ggml_moe_ssd_get_recent_hit_rate(void) {
     return (float) g_eng.recent_hit_ema_bps.load(std::memory_order_relaxed) / 10000.0f;
 }
 
+void ggml_moe_ssd_query_hot_mask(int layer_idx, const int32_t * ids, int n, uint8_t * is_hot_out) {
+    if (!ids || !is_hot_out || n <= 0) return;
+    if (!g_eng.finalized || layer_idx < 0 || layer_idx >= (int) g_eng.layers.size()) {
+        std::memset(is_hot_out, 1, (size_t) n);
+        return;
+    }
+    const LayerState & L = g_eng.layers[layer_idx];
+    if (L.n_slices == 0 || L.expert_to_slot.empty()) {
+        std::memset(is_hot_out, 1, (size_t) n);
+        return;
+    }
+    std::lock_guard<std::mutex> clk(g_eng.cache_mu);
+    for (int i = 0; i < n; ++i) {
+        int e = (int) ids[i];
+        if (e < 0 || e >= L.n_experts) {
+            is_hot_out[i] = 0;
+            continue;
+        }
+        if (L.expert_to_slot[e] >= 0) {
+            is_hot_out[i] = 1;
+            continue;
+        }
+        uint8_t in_stg = 0;
+        for (int si = 0; si < N_STAGING_SLOTS; ++si) {
+            const Slot * cand = g_eng.staging_slots[si];
+            if (cand && cand->owner_layer == layer_idx && cand->expert_id == e) {
+                in_stg = 1;
+                break;
+            }
+        }
+        is_hot_out[i] = in_stg;
+    }
+}
+
+void ggml_moe_ssd_dispatch_pruned_topk(int layer_idx, const int32_t * pruned_ids, int k, int n_tokens, size_t nb1) {
+    if (!g_eng.finalized || !pruned_ids || k <= 0 || n_tokens < 1 || n_tokens > 8) return;
+    if (layer_idx < 0 || layer_idx >= (int) g_eng.layers.size()) return;
+    LayerState & L = g_eng.layers[layer_idx];
+    if (L.n_slices == 0 || L.pre_dispatched) return;
+
+    const uint8_t * base = (const uint8_t *) pruned_ids;
+    std::vector<int> active_ids;
+    active_ids.reserve((size_t) k * (size_t) n_tokens);
+    for (int t = 0; t < n_tokens; ++t) {
+        const int32_t * row = (const int32_t *) (base + (size_t) t * nb1);
+        for (int i = 0; i < k; ++i) {
+            int e = (int) row[i];
+            if (e >= 0 && e < L.n_experts) {
+                if (std::find(active_ids.begin(), active_ids.end(), e) == active_ids.end()) {
+                    active_ids.push_back(e);
+                }
+            }
+        }
+    }
+    if (active_ids.empty()) return;
+    if (n_tokens > 1 && (int) active_ids.size() > L.cap - 2) return;
+
+    int first_s = L.role_to_slice[GGML_MOE_SSD_ROLE_GATE];
+    if (first_s < 0) first_s = L.role_to_slice[GGML_MOE_SSD_ROLE_GATE_UP];
+    if (first_s < 0) first_s = L.role_to_slice[GGML_MOE_SSD_ROLE_UP];
+    if (first_s < 0) first_s = 0;
+
+    const uint64_t early_t0 = now_ns();
+    g_eng.stat_early_calls.fetch_add(1, std::memory_order_relaxed);
+    L.active_role_mask = 0;
+    g_eng.dispatch_decode_layer_experts(L, active_ids, first_s, nullptr, nullptr, nullptr);
+    L.pre_dispatched = true;
+    g_eng.stat_t_early_ns.fetch_add(now_ns() - early_t0, std::memory_order_relaxed);
+}
+
 } // extern "C"
 
 #else // !_WIN32 stub
@@ -2152,6 +2251,10 @@ void ggml_moe_ssd_maybe_prefetch_next_layer(const struct ggml_tensor *, const st
 void ggml_moe_ssd_maybe_dispatch_exact_topk(const struct ggml_tensor *) {}
 void ggml_moe_ssd_print_stats(void) {}
 float ggml_moe_ssd_get_recent_hit_rate(void) { return 1.0f; }
+void ggml_moe_ssd_query_hot_mask(int, const int32_t *, int n, uint8_t * is_hot_out) {
+    if (is_hot_out && n > 0) std::memset(is_hot_out, 1, (size_t) n);
+}
+void ggml_moe_ssd_dispatch_pruned_topk(int, const int32_t *, int, int, size_t) {}
 }
 
 #endif

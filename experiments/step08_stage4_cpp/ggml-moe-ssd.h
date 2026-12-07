@@ -116,6 +116,13 @@ GGML_API void ggml_moe_ssd_print_stats(void);
 // Used by Hit-Rate-Gated Adaptive MTP to suppress speculative fan-out on cold SSD working sets.
 GGML_API float ggml_moe_ssd_get_recent_hit_rate(void);
 
+// Batch query whether each expert id in `ids[0..n-1]` is currently hot in RAM cache or staging slots.
+// Used by Cache-Aware Runtime Turbo Tail-Skip to keep hot RAM experts while pruning cold SSD tail misses.
+GGML_API void ggml_moe_ssd_query_hot_mask(int layer_idx, const int32_t * ids, int n, uint8_t * is_hot_out);
+
+// Early-dispatch pruned top-K experts (ignoring -1 entries) right after tail-skip, restoring ffn_shexp I/O overlap.
+GGML_API void ggml_moe_ssd_dispatch_pruned_topk(int layer_idx, const int32_t * pruned_ids, int k, int n_tokens, size_t nb1);
+
 #ifdef __cplusplus
 }
 #endif

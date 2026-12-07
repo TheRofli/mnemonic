@@ -111,6 +111,8 @@ struct llama_mneme_kv_state {
     int32_t cofetch = 1;
     int32_t cross_step_pf = 1;
     int32_t kv_quant_mode = MNEME_KV_QUANT_FP16;
+    float   adaptive_top_p = 0.0f;
+    float   min_budget_frac = 0.04f;
     std::string slab_path;
     bool    owns_slab = false;
     uint64_t decode_steps = 0;
@@ -186,16 +188,16 @@ static void llama_mneme_kv_custom_op(struct ggml_tensor * dst, int ith, int nth,
         return;
     }
 
-    // Track prefill vs decode attend time so LIVE line reports pure decode ms/tok
-    if (n_tokens > 1 && ud->dense_layer == st->num_layers - 1) {
+    // Track prefill vs decode attend time so LIVE line reports pure decode ms/tok (MTP verify <= 4 counts as decode!)
+    if (n_tokens > 4 && ud->dense_layer == st->num_layers - 1) {
         mneme_kv_stats_t s{};
         mneme_kv_get_stats(st->handle, &s);
         st->prefill_attend_ms = s.total_attend_ms;
         st->prefill_io_ms     = s.total_io_wait_ms;
     }
 
-    // Emit live telemetry every 32 decode tokens on the last KV layer
-    if (n_tokens == 1 && ud->dense_layer == st->num_layers - 1) {
+    // Emit live telemetry every 32 decode steps on the last KV layer
+    if (n_tokens <= 4 && ud->dense_layer == st->num_layers - 1) {
         st->decode_steps += 1;
         if ((st->decode_steps % 32) == 0) {
             mneme_kv_stats_t s{};
@@ -245,9 +247,13 @@ llama_mneme_kv_bridge::llama_mneme_kv_bridge(
     st->quest_alpha     = env_float("LLAMA_MNEME_KV_ALPHA", 0.25f, 0.01f, 1.0f);
     st->cofetch         = env_int("LLAMA_MNEME_KV_COFETCH", 1, 0, 1);
     st->cross_step_pf   = env_int("LLAMA_MNEME_KV_PREFETCH", 1, 0, 1);
+    st->adaptive_top_p  = env_float("LLAMA_MNEME_KV_ADAPTIVE_TOPP", 0.0f, 0.0f, 0.9995f);
+    st->min_budget_frac = env_float("LLAMA_MNEME_KV_MIN_BUDGET", 0.04f, 0.005f, 1.0f);
     {
         const char * qenv = std::getenv("LLAMA_MNEME_KV_QUANT");
-        if (qenv && (std::strcmp(qenv, "q8_0") == 0 || std::strcmp(qenv, "Q8_0") == 0 || std::strcmp(qenv, "1") == 0)) {
+        if (qenv && (std::strcmp(qenv, "k8v4") == 0 || std::strcmp(qenv, "K8V4") == 0 || std::strcmp(qenv, "q4") == 0 || std::strcmp(qenv, "2") == 0)) {
+            st->kv_quant_mode = ((head_dim % 32) == 0) ? MNEME_KV_QUANT_K8V4 : MNEME_KV_QUANT_FP16;
+        } else if (qenv && (std::strcmp(qenv, "q8_0") == 0 || std::strcmp(qenv, "Q8_0") == 0 || std::strcmp(qenv, "1") == 0)) {
             st->kv_quant_mode = ((head_dim % 32) == 0) ? MNEME_KV_QUANT_Q8_0 : MNEME_KV_QUANT_FP16;
         } else {
             st->kv_quant_mode = MNEME_KV_QUANT_FP16;
@@ -283,6 +289,8 @@ llama_mneme_kv_bridge::llama_mneme_kv_bridge(
     cfg.enable_successor_cofetch   = st->cofetch;
     cfg.enable_cross_step_prefetch = st->cross_step_pf;
     cfg.kv_quant_mode              = st->kv_quant_mode;
+    cfg.adaptive_top_p             = st->adaptive_top_p;
+    cfg.min_budget_frac            = st->min_budget_frac;
 
     if (st->ram_fraction < 0.999f) {
         st->slab_path = build_default_slab_path(st);
@@ -307,18 +315,21 @@ llama_mneme_kv_bridge::llama_mneme_kv_bridge(
     }
 
     const size_t full_kv_bytes = static_cast<size_t>(2) * num_layers * num_kv_heads * head_dim * max_seq_len * 2;
-    const size_t vec_bytes     = (st->kv_quant_mode == MNEME_KV_QUANT_Q8_0) ? static_cast<size_t>((head_dim / 32) * 34) : static_cast<size_t>(head_dim * 2);
-    const size_t raw_chunk     = static_cast<size_t>(2) * hgs * cfg.page_tokens * vec_bytes;
+    const size_t k_vb          = (st->kv_quant_mode == MNEME_KV_QUANT_FP16) ? static_cast<size_t>(head_dim * 2) : static_cast<size_t>((head_dim / 32) * 34);
+    const size_t v_vb          = (st->kv_quant_mode == MNEME_KV_QUANT_K8V4) ? static_cast<size_t>((head_dim / 32) * 18) : k_vb;
+    const size_t raw_chunk     = static_cast<size_t>(hgs) * cfg.page_tokens * (k_vb + v_vb);
     const size_t disk_chunk    = (raw_chunk + 4095ULL) & ~4095ULL;
     const size_t full_q_bytes  = static_cast<size_t>(num_layers) * (num_kv_heads / hgs) * ((max_seq_len + cfg.page_tokens - 1) / cfg.page_tokens) * disk_chunk;
     const size_t ram_kv_bytes  = static_cast<size_t>(full_q_bytes * st->ram_fraction) + (full_kv_bytes / 32);
     const size_t page_kib      = disk_chunk / 1024;
+    const char * qname         = (st->kv_quant_mode == MNEME_KV_QUANT_K8V4) ? "K8V4" : (st->kv_quant_mode == MNEME_KV_QUANT_Q8_0 ? "Q8_0" : "FP16");
 
     std::fprintf(stderr,
-        "[mneme-kv v2] ACTIVE: %dL %dQ/%dKV d=%d ctx=%d quant=%s page=%zuKiB ram=%.0f%% B=%.1f%% alpha=%.2f cofetch=%d pf=%d thr=%d | RAM~%.1fMiB (vs %.1fMiB FP16) | slab=%s\n",
+        "[mneme-kv v2.1] ACTIVE: %dL %dQ/%dKV d=%d ctx=%d quant=%s page=%zuKiB ram=%.0f%% B=%.1f%% adapt=%.2f(min=%.0f%%) alpha=%.2f cofetch=%d pf=%d thr=%d | RAM~%.1fMiB (vs %.1fMiB FP16) | slab=%s\n",
         num_layers, num_q_heads, num_kv_heads, head_dim, max_seq_len,
-        st->kv_quant_mode == MNEME_KV_QUANT_Q8_0 ? "Q8_0" : "FP16",
+        qname,
         page_kib, st->ram_fraction * 100.0f, st->budget_frac * 100.0f,
+        st->adaptive_top_p, st->min_budget_frac * 100.0f,
         st->quest_alpha, st->cofetch, st->cross_step_pf, n_threads,
         ram_kv_bytes / (1024.0 * 1024.0), full_kv_bytes / (1024.0 * 1024.0),
         st->slab_path.empty() ? "PURE-RAM" : st->slab_path.c_str());
