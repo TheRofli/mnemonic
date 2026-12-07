@@ -813,6 +813,7 @@ public sealed class BridgeController : IDisposable
             estimatedTokPerSec = p.EstimatedTokPerSec,
             estimatedLosslessTokPerSec = p.EstimatedLosslessTokPerSec,
             estimatedBalancedTokPerSec = p.EstimatedBalancedTokPerSec,
+            estimatedTurboTokPerSec = p.EstimatedTurboTokPerSec,
             estimatedDdr5TokPerSec = p.EstimatedDdr5TokPerSec,
             isInstalled = p.IsInstalled,
             binaryFound = File.Exists(p.BinaryServerPath),

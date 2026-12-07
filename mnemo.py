@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""mnemo — Zero-Config CLI Launcher & Benchmarker for mnemonic (ggml-moe-ssd v5.4).
+"""mnemo — Zero-Config CLI Launcher & Benchmarker for mnemonic (ggml-moe-ssd v6.1 + mneme-kv v2.1).
 
 Run 15B–80B+ sparse MoE LLMs on regular Windows CPU PCs (4–8 GB RAM, 0% GPU, 0 UI lag)
 with a single command:
 
   mnemo inspect model.gguf
   mnemo run     model.gguf --ram 50%
-  mnemo run     model.gguf --ram 6G --mode balanced -p "Explain NVMe FTL"
-  mnemo serve   model.gguf --ram 6G --port 8080
-  mnemo bench   model.gguf --ram 6G --out friend_r5_5600_bench.json
+  mnemo run     model.gguf --ram 6G --mode turbo -p "Explain NVMe FTL"
+  mnemo serve   model.gguf --ram 6G --port 11435
+  mnemo bench   model.gguf --ram 6G --out bench_report.json
 
 Zero external Python dependencies (100% stdlib: struct + ctypes + subprocess).
 """
@@ -433,7 +433,7 @@ class RunPlan:
             "-ngl", "0",
             "-t", str(self.threads),
             "-c", str(self.ctx_size),
-            "-ub", "128",
+            "-ub", "512" if self.ctx_size >= 16384 else "256",
             "-ctk", "q8_0", "-ctv", "q8_0",
         ]
         if subcmd != "serve":
@@ -460,9 +460,7 @@ class RunPlan:
                 "--spec-draft-p-min", f"{self.draft_p_min:.1f}",
             ]
 
-        if self.mode == "balanced" and self.k_active > 0 and self.k_active < self.info.k_train:
-            cmd += ["--override-kv", f"{self.info.arch}.expert_used_count=int:{self.k_active}"]
-
+        # v6.1 uses per-token Dynamic Tail-Skip (balanced) & Cache-Aware Cold Tail-Skip (turbo) via env vars
         if subcmd == "serve":
             cmd += ["--host", host_bind, "--port", str(port)]
         elif subcmd == "bench":
@@ -548,13 +546,53 @@ def build_plan(
         env_overrides["LLAMA_MOE_SSD_PF_MAX"] = "2"
         env_overrides["LLAMA_MOE_SSD_BG_QD"] = "6"
 
-    # Quality mode: lossless (default) vs balanced (k_active = 0.75 * k_train with k2 = k_train norm!)
+    # Quality mode: lossless (0% loss) | balanced (Dynamic Tail-Skip) | turbo (Cache-Aware Cold Tail-Skip on same Q4!)
     k_active = info.k_train
     k2_norm = 0
-    if mode == "balanced" and info.k_train >= 6:
+    if mode in ("balanced", "turbo") and info.k_train >= 6:
         k_active = max(4, int(round(info.k_train * 0.75)))
         k2_norm = info.k_train
         env_overrides["LLAMA_MOE_NORM_K2"] = str(k2_norm)
+        if mode == "balanced":
+            if info.arch == "qwen4exp":
+                env_overrides["LLAMA_MOE_TAIL_TOPP"] = "0.88"
+                env_overrides["LLAMA_MOE_TAIL_MIN_K"] = "4"
+            elif info.k_train >= 12:
+                env_overrides["LLAMA_MOE_TAIL_TOPP"] = "0.85"
+                env_overrides["LLAMA_MOE_TAIL_MIN_K"] = "8"
+            else:
+                env_overrides["LLAMA_MOE_TAIL_TOPP"] = "0.88"
+                env_overrides["LLAMA_MOE_TAIL_MIN_K"] = str(max(4, info.k_train // 2))
+        else:  # turbo — same Q4 file, prunes cold NVMe tail misses!
+            if info.arch == "qwen4exp":
+                env_overrides["LLAMA_MOE_TAIL_TOPP"] = "0.90"
+                env_overrides["LLAMA_MOE_TAIL_MIN_K"] = "5"
+                env_overrides["LLAMA_MOE_TAIL_COLD_TOPP"] = "0.72"
+                env_overrides["LLAMA_MOE_TAIL_COLD_MIN_K"] = "4"
+            elif info.k_train >= 12:
+                env_overrides["LLAMA_MOE_TAIL_TOPP"] = "0.85"
+                env_overrides["LLAMA_MOE_TAIL_MIN_K"] = "8"
+                env_overrides["LLAMA_MOE_TAIL_COLD_TOPP"] = "0.78"
+                env_overrides["LLAMA_MOE_TAIL_COLD_MIN_K"] = "8"
+            else:
+                min_k = str(max(4, info.k_train // 2))
+                env_overrides["LLAMA_MOE_TAIL_TOPP"] = "0.88"
+                env_overrides["LLAMA_MOE_TAIL_MIN_K"] = min_k
+                env_overrides["LLAMA_MOE_TAIL_COLD_TOPP"] = "0.75"
+                env_overrides["LLAMA_MOE_TAIL_COLD_MIN_K"] = min_k
+
+    # Auto-enable mneme-kv v2.1 K8V4 for long contexts >= 16K
+    if ctx_size >= 16384:
+        env_overrides["LLAMA_MNEME_KV"] = "1"
+        env_overrides["LLAMA_MNEME_KV_QUANT"] = "k8v4"
+        env_overrides["LLAMA_MNEME_KV_ALPHA"] = "0.25"
+        env_overrides["LLAMA_MNEME_KV_RAM_FRAC"] = "0.20"
+        env_overrides["LLAMA_MNEME_KV_BUDGET"] = "0.125"
+        env_overrides["LLAMA_MNEME_KV_DENSE_THRESH"] = "2048"
+        env_overrides["LLAMA_MNEME_KV_THREADS"] = str(threads)
+        if mode == "turbo":
+            env_overrides["LLAMA_MNEME_KV_ADAPTIVE_TOPP"] = "0.75"
+            env_overrides["LLAMA_MNEME_KV_MIN_BUDGET"] = "0.04"
 
     return RunPlan(
         info=info,
@@ -752,14 +790,14 @@ def cmd_bench(plan: RunPlan, n_gen: int, prompt: str, out_json: Path | None) -> 
 def main() -> int:
     parser = argparse.ArgumentParser(
         prog="mnemo",
-        description="mnemo v5.4 — Zero-Config Pure-CPU + NVMe Direct I/O MoE Launcher & Benchmarker",
+        description="mnemo v6.1 — Zero-Config Pure-CPU + NVMe Direct I/O MoE + mneme-kv v2.1 Launcher",
     )
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     def add_common(p: argparse.ArgumentParser) -> None:
         p.add_argument("model", type=Path, help="Path to GGUF model (split-1 if multi-part)")
         p.add_argument("--ram", default="auto", help="Total RAM budget: 'auto' (default), '50%%', '6G', '8G'")
-        p.add_argument("--mode", choices=["lossless", "balanced"], default="lossless", help="lossless (0%% quality loss) or balanced (top-75%% + k2=k_train)")
+        p.add_argument("--mode", choices=["lossless", "balanced", "turbo"], default="lossless", help="lossless (0%% loss), balanced (Dynamic Tail-Skip), or turbo (Cache-Aware Q4 fast)")
         p.add_argument("--ctx", type=int, default=4096, help="Context length (default: 4096)")
         p.add_argument("--draft", default="auto", help="Draft model path, 'auto' (default), or 'none'")
         p.add_argument("-t", "--threads", type=int, default=None, help="Override CPU thread count (default: auto zero-lag)")

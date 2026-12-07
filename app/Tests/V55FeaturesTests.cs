@@ -81,13 +81,13 @@ public sealed class V55FeaturesTests
         Assert.Equal("lossless", lfmPlan.Mode);
         Assert.True(lfmPlan.MnemeKvActive);
 
-        // Qwen4 uses native QSA -> MnemeKvSupported MUST be false
+        // Qwen4 v6.1 + mneme-kv v2.1 supports Native QSA K8V4 offloading at >=16K!
         var qwen = mini with { Arch = "qwen4exp", KTrain = 8, NExperts = 256, NAttnLayers = 10 };
         var qwenPlan = RunPlanCalculator.Compute(qwen, host, 7.9, "balanced", 131072, null, @"D:\engine", mnemeKvEnabled: true);
         Assert.True(qwenPlan.BalancedSupported);
-        Assert.False(qwenPlan.MnemeKvSupported);
-        Assert.False(qwenPlan.MnemeKvActive);
-        Assert.False(qwenPlan.EnvVars.ContainsKey("LLAMA_MNEME_KV"));
+        Assert.True(qwenPlan.MnemeKvSupported);
+        Assert.True(qwenPlan.MnemeKvActive);
+        Assert.Equal("k8v4", qwenPlan.EnvVars["LLAMA_MNEME_KV_QUANT"]);
     }
 
     [Fact]

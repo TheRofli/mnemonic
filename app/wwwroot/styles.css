@@ -1,4 +1,4 @@
-/* Retro-Industrial Dark Theme — mnemonic v5.7.0 */
+/* Retro-Industrial Dark Theme — mnemonic v6.1.0 */
 :root {
   --bg-obsidian: #111015;
   --bg-panel: #18171E;
@@ -645,11 +645,11 @@ input[type="range"]:focus-visible {
 .dot-green { background: var(--arc-green); }
 .dot-dim { background: #4C485E; }
 
-/* Mode Switch */
+/* Mode Switch (3-way: LOSSLESS / BALANCED / TURBO Q4) */
 .mode-row {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 6px;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 5px;
 }
 
 .mode-pill {
@@ -658,7 +658,7 @@ input[type="range"]:focus-visible {
   background: var(--bg-surface);
   border: 1px solid var(--border-hair);
   color: var(--ink-muted);
-  padding: 6px 8px;
+  padding: 6px 7px;
   cursor: pointer;
   display: flex;
   flex-direction: column;
@@ -675,6 +675,13 @@ input[type="range"]:focus-visible {
   border-color: var(--ink-cream);
   background: #252431;
   color: var(--ink-cream);
+}
+.mode-pill.mode-turbo.active {
+  border-color: var(--arc-yellow);
+  background: rgba(255, 184, 0, 0.11);
+}
+.mode-pill.mode-turbo.active .mode-title {
+  color: var(--arc-yellow);
 }
 /* Industrial diagonal amber/orange caution hazard stripes when mode is unavailable for selected model */
 .mode-pill.mode-locked {

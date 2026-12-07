@@ -23,7 +23,7 @@ public sealed class V56FeaturesTests
     [Fact]
     public void AppSettings_V56Defaults_VersionMnemeKvOnAndSetupIncomplete()
     {
-        Assert.Equal("v5.7.0", AppSettings.AppVersion);
+        Assert.Equal("v6.1.0", AppSettings.AppVersion);
 
         var cfg = new AppSettings();
         Assert.True(cfg.MnemeKvEnabled);
@@ -86,15 +86,29 @@ public sealed class V56FeaturesTests
         Assert.True(planPureRam.MnemeKvActive);
         Assert.Equal("1.00", planPureRam.EnvVars["LLAMA_MNEME_KV_RAM_FRAC"]);
 
-        // Qwen4 uses native QSA -> never activates mneme-kv at any context
+        // Qwen4 v2.1 supports Native QSA K8V4 at >=16K AND Dynamic Tail-Skip / Cache-Aware Turbo on Q4!
         var qwen = mini with { Arch = "qwen4exp", KTrain = 8, NExperts = 256, NAttnLayers = 10 };
         var qwen16k = RunPlanCalculator.Compute(qwen, SampleDdr4Host, 7.9, "balanced", 16384, null, @"D:\engine");
         Assert.True(qwen16k.BalancedSupported);
         Assert.Equal(6, qwen16k.KActive);
         Assert.Equal(8, qwen16k.K2Norm);
-        Assert.False(qwen16k.MnemeKvSupported);
-        Assert.False(qwen16k.MnemeKvActive);
-        Assert.False(qwen16k.EnvVars.ContainsKey("LLAMA_MNEME_KV"));
+        Assert.Equal("0.88", qwen16k.EnvVars["LLAMA_MOE_TAIL_TOPP"]);
+        Assert.True(qwen16k.MnemeKvSupported);
+        Assert.True(qwen16k.MnemeKvActive);
+        Assert.Equal("k8v4", qwen16k.EnvVars["LLAMA_MNEME_KV_QUANT"]);
+
+        var qwenTurbo = RunPlanCalculator.Compute(qwen, SampleDdr4Host, 7.9, "turbo", 16384, null, @"D:\engine");
+        Assert.Equal("turbo", qwenTurbo.Mode);
+        Assert.Equal("0.90", qwenTurbo.EnvVars["LLAMA_MOE_TAIL_TOPP"]);
+        Assert.Equal("0.72", qwenTurbo.EnvVars["LLAMA_MOE_TAIL_COLD_TOPP"]);
+        Assert.Equal("4", qwenTurbo.EnvVars["LLAMA_MOE_TAIL_COLD_MIN_K"]);
+        Assert.Equal("0.75", qwenTurbo.EnvVars["LLAMA_MNEME_KV_ADAPTIVE_TOPP"]);
+
+        // Safety invariant: MiniCPM5 Turbo MUST keep cold_min_k >= 8!
+        var miniTurbo = RunPlanCalculator.Compute(mini, SampleDdr4Host, 5.5, "turbo", 16384, null, @"D:\engine");
+        Assert.Equal("turbo", miniTurbo.Mode);
+        Assert.Equal("8", miniTurbo.EnvVars["LLAMA_MOE_TAIL_COLD_MIN_K"]);
+        Assert.True(miniTurbo.EstimatedTurboTokPerSec >= miniTurbo.EstimatedBalancedTokPerSec);
 
         // LFM2.5 locks Balanced (KTrain=4) and auto-activates mneme-kv only at >=16K
         var lfm = mini with { Arch = "lfm2moe", KTrain = 4, NExperts = 64, NAttnLayers = 10, NKvHeads = 8, HeadDim = 64 };
@@ -146,11 +160,11 @@ public sealed class V56FeaturesTests
                 saveJsonDialog: (_, _) => { },
                 copyClipboard: _ => { });
 
-            // Before setup: get_state reports setupCompleted=false and v5.7.0
+            // Before setup: get_state reports setupCompleted=false and v6.1.0
             await bridge.HandleMessageAsync("{\"cmd\":\"get_state\"}");
             using (var before = JsonDocument.Parse(sent[^1]))
             {
-                Assert.Equal("v5.7.0", before.RootElement.GetProperty("version").GetString());
+                Assert.Equal("v6.1.0", before.RootElement.GetProperty("version").GetString());
                 var sEl = before.RootElement.GetProperty("settings");
                 Assert.False(sEl.GetProperty("setupCompleted").GetBoolean());
                 Assert.True(sEl.GetProperty("mnemeKvEnabled").GetBoolean());
@@ -239,9 +253,11 @@ public sealed class V56FeaturesTests
         string js = File.ReadAllText(Path.Combine(wwwroot, "app.js"));
         string css = File.ReadAllText(Path.Combine(wwwroot, "styles.css"));
 
-        // 1. Version bump
-        Assert.Contains("v5.7.0", html);
-        Assert.Contains("v5.7.0", js);
+        // 1. Version bump & 3-way Runtime Mode (LOSSLESS / BALANCED / TURBO Q4)
+        Assert.Contains("v6.1.0", html);
+        Assert.Contains("v6.1.0", js);
+        Assert.Contains("id=\"mode-turbo\"", html);
+        Assert.Contains("estimatedTurboTokPerSec", js);
 
         // 2. Plain-language BALANCED hints + live speed preview (no ΔPPL jargon!)
         Assert.DoesNotContain("ΔPPL", js);

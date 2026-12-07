@@ -1,0 +1,236 @@
+# `mnemonic v6.0–v6.1` + `mneme-kv v2.0–v2.1` — Complete Benchmark & Verification Archive
+
+**Date:** December 7, 2026  
+**Host Hardware:** `AMD Ryzen 7 5800XT` (8C/16T Zen 3) · Dual-Channel **DDR4-3200** (`~40 GB/s` practical CPU bandwidth) · `Samsung 970 EVO Plus` PCIe 3.0 NVMe · Windows 11 · **Pure CPU (`CUDA_VISIBLE_DEVICES=""`, 0% GPU)**  
+**Compiler Toolchain:** Portable `LLVM 23.1.7 clang-cl` + `lld-link` (`AVX2/FMA/F16C/BMI2/LLAMAFILE`) — used identically for `mnemonic`, Stock `llama.cpp`, and `Swap-MoE` builds.
+
+> **Epistemic & Hardware Transparency:**  
+> - Every table below is backed verbatim by raw JSON provenance logs in `docs/benchmarks/`.  
+> - Tight `16 GB PC` scenarios (`4.5 GiB`, `6.5 GiB`, `8.5 GiB` available RAM) were measured on the 80 GB host using `ZeroCommitRAMLimiter` (read-only `MapViewOfFile` + `QUOTA_LIMITS_HARDWS_MIN_ENABLE`, zero pagefile/commit overhead). Physical multi-rig benchmarks on **DDR5-5600/6000** and a **physical 16 GB RAM Intel i5** PC are scheduled next and will replace the `Est.` DDR5 projections once measured.
+
+---
+
+## 1. Head-to-Head: `mnemonic v6.0` vs. Stock `llama.cpp` vs. `Swap-MoE` vs. `PR #25294`
+
+**Raw JSON:** [`benchmarks/h2h_competitors.json`](benchmarks/h2h_competitors.json)
+
+### 1.1 `llama.cpp PR #25294` (`--moe-stream`, commit `1248fd8`) Windows Code Audit
+Direct source inspection of upstream `PR #25294` (`src/llama-moe-stream.cpp:60-72`) shows why it cannot currently match native Win32 Direct I/O on Windows:
+1. **No Windows Direct I/O:** Under `_WIN32`, `O_DIRECT` is ignored (`GGML_UNUSED(direct)`) and all expert reads fall back to buffered `fseek` + `fread` through the OS page cache.
+2. **Global `QD=1` I/O Serialization:** Expert reads are guarded by a global `static std::mutex io_mtx`, collapsing NVMe queue depth to `QD=1`.
+3. **Architecture Coverage:** Commit `1248fd8` predates `qwen4exp` and `minicpm5_moe` architectures.
+
+### 1.2 `Qwen4-35B-A3B` (`32.77 GiB` GGUF, `57B` incl. Engram) — Matched `Swap-MoE` Build Comparison
+`Swap-MoE` (`ek15072809/Swap-MoE`, commit `5dbb8cf` on `llama.cpp dd002b91`) was compiled with the **exact same `LLVM 23.1.7 clang-cl` + OpenMP + AVX2/LLAMAFILE toolchain** (`-t 5`, `KMP_BLOCKTIME=1`, `n_predict=128`), adding only the 5-line upstream `qwen4` pre-tokenizer and 4 merged-tensor loader shims so unmodified `Swap-MoE` streaming (`--expert-streaming`, `--expert-prefetch`, `--expert-cache-size`, `--expert-fixation`) ran on our exact `Qwen4-35B-A3B-UD-Q4_K_M` file.
+
+#### Scenario A: Busy 16 GB PC (`~6.5 GiB` Free RAM Limiter, `mem_load = 91–92%`)
+
+| Engine & Configuration | Decode (`tg`) | Prefill (`pp`) | Wall Clock | Peak WS | Peak Standby | Disk Read (Peak) | Hard Faults/s | UI Max (`>16.6ms` drops) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Stock `llama.cpp` (`dd002b9`, `mmap -nr`) | `5.1 tok/s` | `3.3 t/s` | `57.3 s` | `10.40 GiB` | `8.49 GiB` | `22.12 GiB` (`0.92 GB/s`) | `109,899/s` | `9.9 ms` (`0`) |
+| `Swap-MoE` (`--expert-streaming`) | `3.8 tok/s` | `3.4 t/s` | `63.4 s` | `8.05 GiB` | `5.88 GiB` | `24.09 GiB` (`0.70 GB/s`) | `134,118/s` | `11.3 ms` (`0`) |
+| `Swap-MoE` (`+ --expert-prefetch`) | `3.2 tok/s` | `3.3 t/s` | `70.1 s` | `7.40 GiB` | `5.88 GiB` | `52.63 GiB` (`1.79 GB/s`) | `214,943/s` | `7.7 ms` (`0`) |
+| `Swap-MoE` (`--expert-cache-size 3200 +prefetch`) | `2.4 tok/s` | `3.0 t/s` | `84.5 s` | `7.59 GiB` | `6.24 GiB` | `49.71 GiB` (`1.88 GB/s`) | `167,861/s` | `14.9 ms` (`0`) |
+| `Swap-MoE` (`--expert-fixation 4 +prefetch`)* | `3.0 tok/s` | `1.4 t/s` | `104.3 s` | `8.55 GiB` | `5.93 GiB` | `47.79 GiB` (`0.84 GB/s`) | `136,829/s` | `13.8 ms` (`0`) |
+| **`mnemonic v6.0` (exact same orig file, `3200M`, lossless)** | **`5.9 tok/s`** | **`17.1 t/s`** | **`31.5 s`** | **`6.16 GiB`** | `5.44 GiB` | `33.88 GiB` (**`2.36 GB/s`**) | **`1,168/s`** | `14.2 ms` (**`0`**) |
+| **`mnemonic v6.0` Full-Stack (`V2a + 65k MTP + Tail p=0.88`)** | **`7.0 tok/s`** | **`12.2 t/s`** | **`29.4 s`** | **`6.80 GiB`** | **`2.64 GiB`** | `25.87 GiB` (`1.69 GB/s`) | **`193/s`** | `9.7 ms` (**`0`**) |
+
+> **Key Takeaways (`6.5 GiB` Limiter):**  
+> - On the **exact same unmodified GGUF file** with `NO-SPEC` and `0%` quality loss, `mnemonic v6.0 (3200M)` is **`2.46×` faster decode**, **`5.70×` faster prefill**, **`2.68×` faster wall-clock**, and generates **`144×` fewer hard page faults/s** than `Swap-MoE --expert-cache-size 3200 +prefetch` (`5.9` vs `2.4 tok/s`).  
+> - With the full `mnemonic v6.0` stack (`E5 V2a + FR-Spec 65k + Tail-Skip p=0.88`), decode reaches **`7.0 tok/s` (`2.92×` vs `Swap-MoE 3200M`)** in `29.4 s` wall-clock.  
+> - `*` See Section 2 for why `Swap-MoE --expert-fixation 4` destroys perplexity (`+1,566%` PPL).
+
+#### Scenario B: Clean 16 GB PC (`~8.5 GiB` Free RAM Limiter, `mem_load = 89%`)
+
+| Engine & Configuration | Decode (`tg`) | Prefill (`pp`) | Wall Clock | Peak WS | Peak Standby | Disk Read (Peak) | Hard Faults/s | UI Max (`>16.6ms` drops) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Stock `llama.cpp` (`dd002b9`, `mmap -nr`) | `4.6 tok/s` | `3.7 t/s` | `56.7 s` | `9.42 GiB` | `8.69 GiB` | `21.81 GiB` (`0.90 GB/s`) | `120,588/s` | `11.7 ms` (`0`) |
+| `Swap-MoE` (`--expert-streaming +prefetch`) | `4.4 tok/s` | `3.7 t/s` | `56.9 s` | `9.72 GiB` | `9.20 GiB` | `39.25 GiB` (`1.77 GB/s`) | `199,219/s` | `10.2 ms` (`0`) |
+| `Swap-MoE` (`--expert-cache-size 4500 +prefetch`) | `2.7 tok/s` | `3.5 t/s` | `75.1 s` | `8.97 GiB` | `8.05 GiB` | `43.42 GiB` (`1.61 GB/s`) | `160,577/s` | `8.7 ms` (`0`) |
+| `Swap-MoE` (`--expert-fixation 4 +prefetch`)* | `3.7 tok/s` | `1.4 t/s` | `98.0 s` | `9.82 GiB` | `9.02 GiB` | `43.55 GiB` (`0.86 GB/s`) | `131,288/s` | `11.5 ms` (`0`) |
+| **`mnemonic v6.0` (exact same orig file, `4500M`, lossless)** | **`6.1 tok/s`** | **`16.5 t/s`** | **`32.5 s`** | **`7.47 GiB`** | `7.46 GiB` | `27.52 GiB` (**`2.23 GB/s`**) | **`15,637/s`** | `8.4 ms` (**`0`**) |
+| **`mnemonic v6.0` (`V2a + 65k MTP`, `4250M`, lossless top-8)** | **`7.0 tok/s`** | `10.2 t/s` | `32.5 s` | **`7.40 GiB`** | **`1.14 GiB`** | `26.86 GiB` (`1.63 GB/s`) | **`9,282/s`** | `8.6 ms` (**`0`**) |
+| **`mnemonic v6.0` Balanced (`V2a + 65k + Tail p=0.88`, `4250M`)** | **`7.7 tok/s`** | `11.3 t/s` | `28.6 s` | **`7.82 GiB`** | **`1.13 GiB`** | `22.77 GiB` (`1.69 GB/s`) | **`7,750/s`** | `7.6 ms` (**`0`**) |
+| **`mnemonic v6.0` Turbo-8G (`E6 Q3_K + 65k + Tail p=0.88`, `4450M`)** | **`10.2 tok/s`** | **`14.4 t/s`** | **`22.9 s`** | **`7.63 GiB`** | **`1.07 GiB`** | **`14.41 GiB`** (`1.46 GB/s`) | **`6,571/s`** | `9.1 ms` (**`0`**) |
+
+> **Why `Swap-MoE` Thrashing Happens on Windows:** `Swap-MoE` layers `VirtualUnlock` + `PrefetchVirtualMemory` on top of OS `mmap`. Under tight Windows RAM budgets (`mem_load = 89–92%`), OS eviction fights `PrefetchVirtualMemory`, driving **`160K–215K` hard page-faults/s**, **`39–53 GiB` total SSD reads** (`2×–3×` read amplification), and **`8.0–9.2 GiB` Standby bloat**. `mnemonic v6.0` bypasses the OS page cache completely with Win32 IOCP `FILE_FLAG_NO_BUFFERING`, achieving up to **`3.78×` higher decode (`10.2` vs `2.7 tok/s`), `3.28×` faster wall-clock (`22.9 s` vs `75.1 s`), `3.0×` less SSD read (`14.4` vs `43.4 GiB`), and `8.6×` less Standby RAM (`1.07` vs `9.20 GiB`)**.
+
+### 1.3 `MiniCPM5-15B-A2.5B` (`E5 C2`, `7.96 GiB` GGUF) — Busy 16 GB PC (`4.5 GiB` Limiter, `n=160`)
+
+| Engine & Configuration | Decode (`tg`) | Prefill (`pp`) | Wall Clock | Peak WS | Peak Standby | Hard Faults/s | UI Max (`>16.6ms` drops) | SHA-256 Parity |
+|---|---:|---:|---:|---:|---:|---:|---:|---|
+| Stock `llama.cpp` (`mmap -nr`, `-t 4`) | `8.4 tok/s` | `6.6 t/s` | `34.5 s` | `6.28 GiB` | `6.32 GiB` | `115,469/s` | **`338.1 ms` (`1` FREEZE!)** | `e2b5b8068e425fb7` |
+| **`mnemonic v6.0` (`3100M`, Lossless `top-16`)** | **`11.0 tok/s`** | **`25.0 t/s`** | **`20.4 s`** | **`3.97 GiB`** | `2.35 GiB` | **`3,665/s`** | **`7.9 ms` (`0` drops)** | **`e2b5b8068e425fb7` (EXACT)** |
+| **`mnemonic v6.0` (`3100M` + Dynamic Tail-Skip `p=0.85`)** | **`15.1 tok/s`** | **`30.2 t/s`** | **`15.2 s`** | **`3.97 GiB`** | **`0.96 GiB`** | **`422/s`** | **`6.5 ms` (`0` drops)** | `b80203460f7e24a1` |
+
+> **Result:** In `3.97 GiB` fixed RAM (`-2.31 GiB` less than stock spill), `mnemonic v6.0` delivers **`1.80×` decode**, **`4.58×` prefill (`TTFT`)**, **`2.27×` faster wall-clock**, **`6.6×` less Standby**, and **`52×` lower worst-case Windows UI latency (`6.5 ms` vs `338.1 ms` freeze)**.
+
+---
+
+## 2. 4,096-Token KLD Quality Audit: `Swap-MoE --expert-fixation` vs. `mnemonic v6.0` Dynamic Tail-Skip
+
+**Raw JSONs:** [`benchmarks/h2h_competitors.json`](benchmarks/h2h_competitors.json) & [`benchmarks/v60_prefill_and_kld.json`](benchmarks/v60_prefill_and_kld.json) · Metric: `llama-perplexity --kl-divergence` over `eval_kld_corpus.txt` (`4,096` tokens, English + Code + Russian).
+
+### 2.1 `Qwen4-35B-A3B` (`k_train = 8`, `LLAMA_MOE_NORM_K2 = 8`)
+
+| Method / Variant | Base PPL | Variant PPL | ΔPPL (%) | Mean KLD | 99% KLD | Same Top-1 | Avg `k` |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `Swap-MoE --expert-fixation 2` *(orig)* | `5.7450` | **`95.8851`** | **`+1,569.0%`** | **`3.1716`** | `12.1616` | **`36.47%`** | `8.00` (pinned) |
+| `Swap-MoE --expert-fixation 4` *(orig)* | `5.7450` | **`95.7374`** | **`+1,566.5%`** | **`3.1566`** | `12.0751` | **`35.93%`** | `8.00` (pinned) |
+| `mnemonic` Static `top-6 (k2=8)` *(V2a)* | `5.7178` | `5.8173` | `+1.74%` | `0.0772` | `0.6722` | `87.16%` | `6.00` |
+| **`mnemonic v6.0` Dynamic Tail `top_p=0.92, min=4`** *(V2a)* | `5.7178` | `5.7849` | `+1.17%` | **`0.0291`** | **`0.2855`** | **`91.77%`** | `7.69` |
+| **`mnemonic v6.0` Dynamic Tail `top_p=0.88, min=4`** *(V2a)* | `5.7178` | **`5.7831`** | **`+1.14%`** | **`0.0422`** | **`0.4027`** | **`90.25%`** | `6.95` |
+| **`mnemonic v6.0` Dynamic Tail `top_p=0.85, min=4`** *(V2a)* | `5.7178` | `5.8102` | `+1.62%` | **`0.0490`** | `0.4489` | `88.09%` | `6.81` |
+| `mnemonic v6.0` Relative Threshold `tau=0.35, min=4` *(V2a)* | `5.7178` | `5.8045` | `+1.52%` | `0.0511` | `0.5524` | `88.28%` | `7.06` |
+| `mnemonic v6.0` `E6 Q3_K` (`top-8`, `-6.92 GiB`) | `5.7178` | `5.8787` | `+2.81%` | `0.1120` | `0.9692` | `80.49%` | `8.00` |
+| **`mnemonic v6.0` `E6 Q3_K` + Dynamic Tail `top_p=0.88`** | `5.7178` | `5.9762` | `+4.52%` | **`0.1202`** | **`0.9416`** | **`81.47%`** | `6.95` |
+| `mnemonic v6.0` `E6 Q3_K` + Static `top-6` | `5.7178` | `6.0083` | `+5.08%` | `0.1460` | `1.2013` | `78.97%` | `6.00` |
+
+> **Why `Swap-MoE --expert-fixation` Collapses:** Pinning a batch chunk to token 0's experts forces every subsequent token in a `512`-token prefill/eval block through the wrong experts (`Mean KLD 3.16–3.17`). By contrast, `mnemonic v6.0`'s per-token Dynamic Tail-Skip (`top_p=0.88, k2=8`) delivers **`75×` lower KLD** than `Swap-MoE fixation` and **`-45.4%` lower KLD** than static `top-6` (`0.0422` vs `0.0772`).
+
+### 2.2 `MiniCPM5-15B-A2.5B` (`E5 C2`, `k_train = 16`, `LLAMA_MOE_NORM_K2 = 16`)
+
+| Method / Variant | Base PPL | Variant PPL | ΔPPL (%) | Mean KLD | 99% KLD | Same Top-1 | Avg `k` |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Static `top-12 (k2=16)` | `8.1154` | `8.1841` | `+0.85%` | `0.0740` | `0.6009` | `86.86%` | `12.00` |
+| **`mnemonic v6.0` Dynamic Tail `top_p=0.90, min=8`** | `8.1154` | **`8.1465`** | **`+0.38%`** | **`0.0392`** | **`0.2901`** | **`89.80%`** | `13.15` |
+| **`mnemonic v6.0` Dynamic Tail `top_p=0.88, min=8`** | `8.1154` | `8.1992` | `+1.03%` | `0.0561` | `0.5724` | `88.63%` | `12.59` |
+| **`mnemonic v6.0` Dynamic Tail `top_p=0.85, min=8` (Winner)** | `8.1154` | `8.2109` | `+1.18%` | **`0.0718`** | `0.6370` | **`87.30%`** | **`11.80`** |
+| `mnemonic v6.0` Dynamic Tail `top_p=0.80, min=8` | `8.1154` | `8.6169` | `+6.18%` | `0.1255` | `1.1425` | `84.46%` | `10.57` |
+
+> **Pareto Dominance:** `top_p=0.85, min=8` (`avg_k=11.80`) strictly dominates static `top-12`: **lower KLD (`0.0718` vs `0.0740`)**, **higher Top-1 agreement (`87.30%` vs `86.86%`)**, AND **faster live SSD decode** (`17.5/17.3` vs `16.8/17.1 tok/s` in `5.45 GiB` WS; `15.4` vs `14.3 tok/s` prose in `3.97 GiB` WS).
+
+---
+
+## 3. Phase B1: `mnemonic v6.0` Engine Upgrades
+
+**Raw JSON:** [`benchmarks/v60_prefill_and_kld.json`](benchmarks/v60_prefill_and_kld.json)
+
+### 3.1 4K Long-Prompt Prefill (`QD=6`, `N_PREFILL_RING=12` + `ub=2048`)
+All 3 configs per model produced **100% identical SHA-256 output hashes** (`64d2525ac2d256e3` on `MiniCPM5`; `2078ce10ceb5d617` on `Qwen4`).
+
+| Model (NVMe Tier) | Config | Prefill (`pp`) | Wall Clock | Prefill SSD Read | Prefill I/O Wait | Peak WS | UI Drops |
+|---|---|---:|---:|---:|---:|---:|---:|
+| `MiniCPM5` (`3100M` SSD) | `v5.4` (`QD=2, ub=512`) | `40.8 tok/s` | `151.4 s` | `64.80 GiB` | `462.3 ms` | `4.25 GiB` | `0` |
+| `MiniCPM5` (`3100M` SSD) | `v6.0` (`QD=6, ub=512`) | `44.0 tok/s` | `140.2 s` | `64.80 GiB` | `1.6 ms` (**`289×`↓**) | `4.25 GiB` | `0` |
+| **`MiniCPM5` (`3100M` SSD)** | **`v6.0` (`QD=6, ub=2048`)** | **`48.5 tok/s` (`+18.9%`)** | **`130.9 s`** | **`16.89 GiB` (`3.84×`↓)** | **`0.0 ms`** | `4.66 GiB` | **`0`** |
+| `Qwen4 V2a` (`4250M` SSD) | `v5.4` (`QD=2, ub=512`) | `34.7 tok/s` | `194.4 s` | `161.18 GiB` | `15,824.9 ms` | `6.97 GiB` | `2` |
+| `Qwen4 V2a` (`4250M` SSD) | `v6.0` (`QD=6, ub=512`) | `38.1 tok/s` | `177.4 s` | `161.18 GiB` | `3,460.7 ms` | `6.97 GiB` | `0` |
+| **`Qwen4 V2a` (`4250M` SSD)** | **`v6.0` (`QD=6, ub=2048`)** | **`40.3 tok/s` (`+16.1%`)** | **`167.8 s`** | **`57.97 GiB` (`2.78×`↓)** | **`839.2 ms` (`18.9×`↓)** | `7.29 GiB` | **`0`** |
+
+### 3.2 `Qwen4-35B-A3B` Live Decode & Honest DDR4-3200 Physical Ceiling Analysis (`FR-Spec 65k` MTP, `-t 5 KMP_BLOCKTIME=1`)
+
+| Variant & RAM Tier | Mode | Prose `tg` | Code `tg` | Peak WS | Hit+PF | Decode Wait | UI Drops |
+|---|---|---:|---:|---:|---:|---:|---:|
+| `V2a` Full-RAM (`24.5–25.7 GiB`) | Lossless `top-8` / Static `top-6` | `12.5` / `13.3 tok/s` | `12.8 tok/s` | `25.24 GiB` | — | — | `2` / `0` |
+| `V2a` Full-RAM (`24.5 GiB`) | Dynamic Tail `top_p=0.88` | `13.1 tok/s` | `13.0 tok/s` | `24.55 GiB` | — | — | `0` |
+| `V2a` `8G` Tier (`4250M` SSD) | Lossless `top-8` | `8.7 tok/s` | `8.2 tok/s` | `7.84 GiB` | `79.3%` | `27.0 ms` | **`0`** |
+| `V2a` `8G` Tier (`4250M` SSD) | Dynamic Tail `top_p=0.88` / `0.85` | `9.1` / `9.3 tok/s` | `8.6 tok/s` | `7.84 GiB` | `82.5%` | `21.4 ms` | **`0`** |
+| `E6 Q3_K` Full-RAM (`12.3 GiB`) | `top-8` / Dynamic Tail `top_p=0.88` | `12.0` / `11.8 tok/s` | `12.0` / `11.9 tok/s` | `12.34 GiB` | — | — | `0` |
+| **`E6 Q3_K` `8G` Tier (`4450M` SSD)** | **`top-8` (all 8 experts)** | **`9.8 tok/s`** | **`10.4 tok/s`** | **`7.81 GiB`** | **`85.2–86.9%`** | **`14.4–16.3 ms`** | **`0`** |
+| **`E6 Q3_K` `8G` Tier (`4450M` SSD)** | **Dynamic Tail `top_p=0.88` / `0.85`** | **`10.5` / `11.0 tok/s`** | **`11.0 tok/s`** | **`7.81 GiB`** | **`86.1–87.0%`** | **`13.5–14.6 ms`** | **`0`** |
+
+> **Why `Qwen4-35B` Caps Near `11–13 tok/s` on DDR4-3200:** Even with **100% of weights in RAM**, `Qwen4-35B-A3B` ceilings at `12.0–13.3 tok/s` on Dual-Channel DDR4-3200 (`~40 GB/s`) because each token reads `~3.04 GiB` of active weights (30 DeltaNet layers + `hc_*` + 8 routed experts). Achieving **`10.5–11.0 tok/s` inside `7.81 GiB` RAM** reaches **`87.5%–91.7%` of the physical `E6` Full-RAM DDR4 ceiling** (`12.0 tok/s`). Reaching **`19–21 tok/s`** on `Qwen4-35B` requires DDR5-5600/6000 (`~75–85 GB/s` bandwidth), to be measured on upcoming multi-rig hardware.
+
+### 3.3 Adaptive MTP Gating (`Qwen4 V2a`, Cold `2400M` SSD) & SHA-256 Bit-Exactness
+- **Adaptive MTP (`cold 2400M` SSD):** `NO-SPEC = 5.7 tok/s` (`35.9 s`, `4` UI drops) → `FR-Spec 65k MTP n=1 always-on = 6.8 tok/s (+19.3%, 33.2 s, 0 drops)` → `Adaptive 0.70 = 6.7 tok/s (32.8 s, hit+pf 68.0% → 70.4%, 0 drops)` → `Adaptive 0.60 = 6.8 tok/s (32.8 s, 0 drops)`.
+- **SHA-256 Bit-Exactness (`v6.0` additions — 0 mismatches across 100+ total runs):**
+  - `MiniCPM5` Full-RAM vs `4600M` SSD vs `3100M` SSD: matched bit-for-bit across `lossless_top16` (`3149b6da3539a995`, `d929a14796234ef0`, `bf001716ca1747c9`), `static_top12` (`f09db41ae1961dea`, `5d31ed337204167d`), `tail_topp0.90/0.85/0.80` (`05810351b58d2b21`, `0bc2256e7d250aae`, `d559a5c543112b17`, `64bb88cbf5b2367d`), and 4K prefill (`64d2525ac2d256e3`).
+  - `Qwen4 V2a` (`-nr` kernel parity): Full-RAM vs `4250M` SSD matched bit-for-bit (`7b9e2655896e3ee2`); 4K prefill 3-way match (`2078ce10ceb5d617`). `E6 Q3_K` Full-RAM vs `4450M` SSD matched bit-for-bit (`ed611aa7747706a2`, `f378fab76520c44f`, `b30570a444106158`, `55cfb94f1576250a`).
+
+---
+
+## 4. Phase B2 & C: `mneme-kv v2.0` Live `16K–32K` Speed & Real End-to-End RULER
+
+**Raw JSONs:** [`benchmarks/v20_live_kv.json`](benchmarks/v20_live_kv.json) · [`benchmarks/v20_ruler_eval.json`](benchmarks/v20_ruler_eval.json)  
+**Engine Upgrades (`mneme-kv v2.0`):** `Quest alpha=0.25` + `(b+1)` co-fetch · Group-32 `Q8_0` KV + `Sparse-V` skip (`1.88×` smaller RAM/NVMe) · Cross-step 1-hop `(p+1, p-1)` async neighbor prefetch · Density-ranked Native QSA paging for `Qwen4-35B-A3B` (`12/12` C++ unit tests PASS).
+
+### 4.1 Live `llama.cpp` Speed & Memory (`MiniCPM5` & `Qwen4-35B` Native QSA)
+
+| Model & Context | Configuration | Prefill (`pp`) | Decode (`tg`) | Peak WS | RAM Hit | Prefetch / Sync Reads | SSD Rd / Wr | `io_wait` | NIAH |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---|
+| `MiniCPM5 16K` | Stock `llama.cpp` FP16 | `66.8 t/s` | `5.7 tok/s` | `8.28 GiB` | — | — | `0` | — | PASS |
+| `MiniCPM5 16K` | Stock `llama.cpp` Q8_0 `-fa on` | `20.6 t/s` | `4.4 tok/s` | `8.08 GiB` | — | — (`130` UI drops!) | `0` | — | PASS |
+| `MiniCPM5 16K` | **`mneme-kv v2.0` FP16** | **`77.9 t/s`** | **`11.2 tok/s` (`1.96×`)** | `7.93 GiB` | `87.4%` | `1,044` / `3,784` | `150.9 / 314.8 MiB` | `225.1 ms` | **PASS** |
+| **`MiniCPM5 16K`** | **`mneme-kv v2.0` Q8_0 Sparse-V** | **`77.4 t/s`** | **`11.5 tok/s` (`2.02×` / `2.61×` vs Q8)** | **`7.90 GiB`** | **`87.8%`** | **`1,059` / `3,674`** | **`92.4 / 196.4 MiB`** | `237.1 ms` | **PASS** |
+| `MiniCPM5 32K` | Stock `llama.cpp` FP16 | `42.7 t/s` | `3.1 tok/s` | `8.73 GiB` | — | — | `0` | — | PASS |
+| `MiniCPM5 32K` | **`mneme-kv v2.0` FP16** | **`56.7 t/s`** | **`8.6 tok/s` (`2.77×`)** | `8.04 GiB` | `84.5%` | `1,132` / `14,451` | `487.0 / 632.1 MiB` | `709.1 ms` | **PASS** |
+| **`MiniCPM5 32K`** | **`mneme-kv v2.0` Q8_0 Sparse-V** | **`56.1 t/s`** | **`9.1 tok/s` (`2.94×`)** | **`7.98 GiB`** | **`84.6%`** | **`1,129` / `14,343`** | **`302.2 / 394.4 MiB`** | `673.2 ms` | **PASS** |
+| **`MiniCPM5 32K`** | **`mnemonic 4600M` + `mneme-kv v2.0 Q8_0`** | `47.5 t/s` | **`6.1 tok/s` (`1.97×` vs Full-RAM!)** | **`5.65 GiB` (`-3.08 GiB`!)** | **`84.6%`** | `1,129` / `14,343` | `302.2 / 394.4 MiB` | `719.7 ms` | **PASS** |
+| `Qwen4 16K` (`4250M` MoE) | Stock Native QSA FP16 | `44.6 t/s` | `5.0 tok/s` | `7.10 GiB` | — | — | `0` KV | — | PASS |
+| `Qwen4 16K` (`4250M` MoE) | **`mneme-kv v2.0` Native QSA FP16** | `43.1 t/s` | **`5.4 tok/s` (`+8.0%`)** | `6.88 GiB` | **`94.9%`** | `540` / `1,190` | `108.1 / 238.2 MiB` | **`94.9 ms`** | **PASS** |
+| **`Qwen4 16K` (`4250M` MoE)** | **`mneme-kv v2.0` Native QSA Q8_0** | `41.7 t/s` | **`5.5 tok/s` (`+10.0%`)** | **`6.84 GiB`** | **`95.0%`** | `540` / `1,173` | **`60.2 / 134.0 MiB`** | **`100.8 ms`** | **PASS** |
+| `Qwen4 32K` (`4250M` MoE) | Stock Native QSA FP16 | `42.2 t/s` | `6.0 tok/s` | `7.51 GiB` | — | — | `0` KV | — | PASS |
+| `Qwen4 32K` (`4250M` MoE) | `mneme-kv v2.0` Native QSA Q8_0 | `41.3 t/s` | `5.5 tok/s` | **`6.98 GiB` (`-0.53 GiB`)** | **`92.7%`** | `1,620` / `5,165` | `238.5 / 281.6 MiB` | `320.1 ms` | *(`n=32` verbose cutoff)* |
+
+> **Notes:**  
+> 1. Stock `llama.cpp` CPU Q8_0 KV (`-fa on -ctk q8_0 -ctv q8_0`) suffered a severe `-3.2×` prefill regression (`66.8 → 20.6 t/s`) and `130` UI drops, while `mneme-kv v2.0 Q8_0` achieved `77.4 t/s` prefill and `11.5 tok/s` decode (`2.61×` faster).  
+> 2. On `Qwen4-35B` Native QSA, density-ranked page selection cut sync NVMe reads **`55.6×`** (`66,148 → 1,190`) and `io_wait` **`52×`** (`4,932 ms → 94.9 ms`). In the `32K` quick smoke run (`n_predict=32`), `q4_32k_mneme_qsa_q8` produced a verbose preamble that hit the 32-token cap before printing the catalog ID; see Section 4.2 for the full 4-family RULER accuracy proof.
+
+### 4.2 Real End-to-End `16K–32K` RULER Evaluation (4 Task Families, `n_predict=64`)
+Tasks: **S-NIAH** (single needle @ 50% depth), **MK-NIAH** (2 needles @ 22% & 78% depth among 4 distractors), **VT-4hop** (4-hop variable tracking `ALPHA → BETA → GAMMA → OMEGA` across 15%/40%/65%/85% depth), **CWE-top5** (top-5 most frequent tag words dispersed uniformly across the full context).
+
+| Model & Context | Engine | S-NIAH | MK-NIAH | VT-4hop | CWE-top5 | **Mean RULER** | Decode (`tg`) |
+|---|---|---:|---:|---:|---:|---:|---:|
+| `MiniCPM5 16K` | Stock Dense FP16 | `1.00` | `1.00` | `1.00` | `1.00` | `100.0%` | `7.4–7.7 tok/s` |
+| `MiniCPM5 16K` | `mneme-kv v1.x` (`alpha=1.0`, no co-fetch) | `1.00` | **`0.00` (FAIL!)** | `1.00`* | `1.00` | **`75.0%`** | `14.8–15.3 tok/s` |
+| `MiniCPM5 16K` | **`mneme-kv v2.0` FP16 (`alpha=0.25 + b+1`)** | **`1.00`** | **`1.00`** | **`1.00`** | **`1.00`** | **`100.0%`** | **`12.0–13.8 tok/s`** |
+| **`MiniCPM5 16K`** | **`mneme-kv v2.0` Q8_0 Sparse-V** | **`1.00`** | **`1.00`** | **`1.00`** | **`1.00`** | **`100.0%`** | **`8.6–13.4 tok/s`** |
+| `Qwen4-35B 16K` | Stock Native QSA FP16 (`4250M` MoE) | `1.00` | `1.00` | `1.00` | `1.00` | `100.0%` | `5.9–6.8 tok/s` |
+| **`Qwen4-35B 16K`** | **`mneme-kv v2.0` Native QSA Q8_0 (25/75 NVMe)** | **`1.00`** | **`1.00`** | **`1.00`** | **`1.00`** | **`100.0%`** | **`6.4–6.9 tok/s`** |
+| `MiniCPM5 32K` | Stock Dense FP16 | — | `1.00` | `1.00` | `1.00` | `100.0%` | `4.7 tok/s` (`307–328 s`) |
+| `MiniCPM5 32K` | `mneme-kv v1.x` (`alpha=1.0`, no co-fetch) | — | `1.00` | `1.00`* | **`0.40` (COLLAPSE!)** | **`80.0%`** | `12.1–13.0 tok/s` |
+| **`MiniCPM5 32K`** | **`mneme-kv v2.0` Q8_0 Sparse-V** | *(PASS in §4.1)* | **`1.00`** | **`1.00`** | **`1.00`** | **`100.0%`** | **`10.6–10.9 tok/s` (`278–292 s`)** |
+
+> `*` Note: On `VT-4hop`, `v1.x` skipped `VAR_GAMMA` in its reasoning chain (`VAR_OMEGA = VAR_BETA = VAR_ALPHA`), whereas `mneme-kv v2.0` traced all 4 hops identically to Dense FP16 (`VAR_OMEGA = VAR_GAMMA = VAR_BETA = VAR_ALPHA = 73915`) and solved `16K MK-NIAH` (`0% → 100%`) and `32K CWE-top5` (`40% → 100%`) cleanly while running **`2.3×` faster decode** and **faster total wall-clock** (`278–292 s` vs `307–328 s`) than Dense FP16!
+
+---
+
+## 5. `mnemonic v6.1` + `mneme-kv v2.1`: Runtime Turbo on Q4, Steady `4K` Context & `18/18` RULER
+
+**Raw JSON:** [`benchmarks/v61_turbo_kv21.json`](benchmarks/v61_turbo_kv21.json)
+
+> **Product Principle — Runtime Modes vs. Model Quantization:**  
+> In `v6.1`, **Runtime Turbo** (`Cache-Aware Cold Tail-Skip` + early NVMe dispatch + `mneme-kv v2.1 K8V4/Adaptive`) operates strictly on the **EXACT SAME Q4 GGUF file** (`Qwen4 V2a`, `MiniCPM5 C2`) — zero model re-quantization required. Switching base weights to `Q3_K` (`E6` / `C3`) remains a separate model-quant choice.
+
+### 5.1 Runtime Turbo Mode on the Exact Same Q4 Model (`64–128` Context + `4,096`-Token KLD Audit)
+
+| Model & Tier (Exact Same Q4 File) | Runtime Mode | Prose / Code `tg` | Peak WS | `hit+pf` | `decode_wait` | Avg `k` | UI Drops | `4K` Cold-SSD KLD Audit |
+|---|---|---:|---:|---:|---:|---:|---:|---|
+| `Qwen4 V2a + 65k MTP` (`4250M`) | `Lossless top-8` | `7.9 / 8.0 tok/s` | `7.84 GiB` | `77.2–79.3%` | `32.1–35.2 ms` | `8.00` | **`0`** | `PPL 5.7444` *(base)* |
+| `Qwen4 V2a + 65k MTP` (`4250M`) | `Balanced` (`p=0.88, min=4`) | `9.0 / 8.4 tok/s` | `7.84 GiB` | `79.8–82.5%` | `23.7–26.0 ms` | `6.93` | **`0`** | `ΔPPL +1.14%, KLD 0.0422` *(§2.1)* |
+| **`Qwen4 V2a + 65k MTP` (`4250M`)** | **`Turbo-A` Cache-Aware** (`hot 0.90/5, cold 0.72/4`) | **`9.5 / 9.4 tok/s`** | **`7.84 GiB`** | **`84.0–85.1%`** | **`18.7–18.8 ms`** | `6.87–6.91` | **`0`** | **`PPL 5.7998 (+0.96%!), KLD 0.0962, Top1 84.85%`** |
+| **`Qwen4 V2a + 65k MTP` (`4250M`)** | **`Turbo-B` Cache-Aware** (`hot 0.84/4, cold 0.62/3`) | **`9.8 / 10.0 tok/s`** | **`7.84 GiB`** | **`86.7–86.8%`** | **`15.7–15.8 ms`** | `6.45–6.46` | **`0`** | `PPL 5.9826 (+4.15%), KLD 0.1504, Top1 82.01%` |
+| `MiniCPM5 C2` (`4600M`, `-t 4 -nr`) | `Lossless` / `Balanced` (`p=0.85`) | `11.3–11.6` / `16.7–17.0` | `5.50 GiB` | `92.9–94.9%` | `20.4–22.5` / `8.5 ms` | `16` / `11.9` | `1` / **`0`** | `Balanced: ΔPPL +1.18%, KLD 0.0718` |
+| `MiniCPM5 C2` (`4600M`, `-t 4 -nr`) | **`Turbo-A`** / **`Turbo-B`** Cache-Aware | **`18.0 / 15.8`** / **`17.7 / 18.2`** | `5.50 GiB` | **`96.7–96.9%`** | **`5.2–6.3 ms`** | `12.5` / `11.1` | **`0`** / `1` | *See MiniCPM5 `cold_min_k >= 8` rule below* |
+| `MiniCPM5 C2` (`3100M`, `-t 4 -nr`) | `Lossless` / `Balanced` (`p=0.85`) | `11.5–11.6` / `14.4–13.1` | `4.02 GiB` | `86.0–90.9%` | `19.0–21.5` / `14.3–15.5 ms` | `16` / `11.9` | **`0`** | — |
+| `MiniCPM5 C2` (`3100M`, `-t 4 -nr`) | **`Turbo-A`** / **`Turbo-B`** Cache-Aware | **`15.3 / 14.6`** / **`14.8 / 15.9`** | `4.02 GiB` | **`94.4–95.1%`** | **`7.9–10.4 ms`** | `12.5` / `11.2` | **`0`** | *Full-RAM `p=0.82, min=8`: `ΔPPL +3.49%, KLD 0.1003`* |
+
+> **Critical KLD Safety Finding (`MiniCPM5`):** On `Qwen4-35B`, `Turbo-A` achieves **`9.4–9.5 tok/s` on Q4** with only **`+0.96%` ΔPPL (`KLD 0.0962`)** even on a cold SSD cache, and `Turbo-B` hits **`10.0 tok/s` on Q4 inside `7.84 GiB` RAM**. On `MiniCPM5` (`k_train = 16`), setting `cold_min_k < 8` (`6` or `5`) caused cold-start KLD spikes (`+14.93%` at `avg_k=9.79`, `+28.80%` at `avg_k=8.41`), whereas keeping **`min_k >= 8`** (`p=0.82, min=8`, `avg_k=11.05`) holds clean **`ΔPPL +3.49%, KLD 0.1003, Top1 84.85%`**. Safe production `MiniCPM5` Turbo therefore enforces **`cold_min_k >= 8`**.
+
+### 5.2 True Steady-State `4,000`-Token Context (`n_gen=128`, `0` UI Drops Across All 14 Runs)
+
+| Model & Tier | Configuration (Stock KV vs `mneme-kv v2.1 K8V4`) | Prefill (`pp`) | Decode (`tg`) | Peak WS | `hit+pf` / `decode_wait` | UI Drops |
+|---|---|---:|---:|---:|---|---:|
+| `MiniCPM5` (`3100M` SSD) | `Lossless` (`v6.0` LFU → **`v6.1` Prefill-LFU**) | `58.0 → 59.2 t/s` | `8.8 → 8.9 tok/s` | `4.65 GiB` | `85.6%` · `26.50 → 24.45 ms` | **`0`** |
+| `MiniCPM5` (`3100M` SSD) | `Balanced` / `Turbo-A` (Stock FP16 KV) | `63.1 / 62.0 t/s` | **`10.1 / 10.1 tok/s`** | `4.65 GiB` | `93.0%` · **`13.17 ms`** | **`0`** |
+| `MiniCPM5` (`4600M` SSD) | `Lossless` / `Turbo-A` (Stock FP16 KV) | `57.4 / 61.0 t/s` | `9.9 / 10.9 tok/s` | `6.13 GiB` | `95.6%` · `10.11 ms` | **`0`** |
+| **`MiniCPM5` (`4600M` SSD)** | **`Turbo-A + mneme-kv v2.1 K8V4`** | **`66.1 t/s`** | **`14.1 tok/s` (`+29.4%`!)** | **`5.62 GiB` (`-0.51 GiB`)** | `KV RAM hit 100.0%, io 0.0 ms` | **`0`** |
+| `MiniCPM5` (Full-RAM) | `Lossless` / `Balanced` (Stock FP16 KV) | `62.6 / 68.3 t/s` | `11.9 / 13.0 tok/s` | `8.54 GiB` | — | **`0`** |
+| **`MiniCPM5` (Full-RAM)** | **`Lossless + mneme-kv v2.1 K8V4`** | **`75.6 t/s`** | **`16.9 tok/s` (`+42.0%`!)** | **`8.02 GiB` (`-0.52 GiB`)** | `KV RAM hit 100.0%, io 0.0 ms` | **`0`** |
+| `Qwen4 V2a + 65k` (`4250M`) | `Lossless` (`v6.0` LFU → **`v6.1` Prefill-LFU**) | `42.7 → 44.4 t/s` | **`7.7 → 8.1 tok/s` (`+5.2%` free!)** | `8.96 GiB` | `76.9%` · `35.36 → 31.89 ms` | **`0`** |
+| **`Qwen4 V2a + 65k` (`4250M`)** | `Balanced` / **`Turbo-A`** (`ub=2048`) | `45.6 / 40.6 t/s` | `8.5` / **`9.0 tok/s`** | `8.96 GiB` | `80.6%` · **`24.30 ms`** | **`0`** |
+
+### 5.3 `mneme-kv v2.1` Live `16K–32K` Speed & `18/18` (`100.0%`) Real End-to-End RULER
+
+**Engine Upgrades (`mneme-kv v2.1`, `15/15` C++ unit tests PASS):** GQA+Token-Tiled Multi-Query AVX2 Attention + 1-to-1 parallel `SpinThreadPool` + Parallel GQA-Tiled `QuestIndex` (`2.02×` faster 32K microbench: `1,197.7 → 592.5 µs`, `14.88×` vs `v2.0` Dense) · Asymmetric `K8V4` (`28 KiB` pages, `2.29×` smaller than FP16) · Score-Adaptive per-layer budget (`top_p=0.75`) · Speculative MTP (`n<=4`) cross-step prefetch & rollback.
+
+| Model & Context | Configuration | Prefill (`pp`) | Decode (`tg`) | Peak WS | Real RULER (`18/18` = `100.0%` PASS) |
+|---|---|---:|---:|---:|---|
+| `MiniCPM5 16K` | **`mneme-kv v2.1 K8V4`** (`4T`) | `68.0 t/s` | **`12.2 tok/s`** (`0` UI drops) | `7.88 GiB` | **`4/4` (`100%`)**: `S 13.0, MK 10.4, VT 12.1, CWE 11.7` |
+| **`MiniCPM5 16K`** | **`mneme-kv v2.1 K8V4 + Adaptive 0.75`** | `68.9–80.6 t/s` | **`11.5–16.1 tok/s` (`2.1×` vs Dense)** | `7.88 GiB` | **`4/4` (`100%`)**: `S 11.5,` **`MK 16.1, VT 15.9, CWE 13.3`** |
+| `MiniCPM5 16K` | **`mnemonic 4600M + Turbo + v2.1 K8V4`** | `57.3 t/s` | **`8.7 tok/s` (`1.53×` vs Stock Full-RAM)** | **`5.56 GiB`** | `hit 85.0%, 101.6/178.1 MiB rd/wr` |
+| **`MiniCPM5 32K`** | **`mneme-kv v2.1 K8V4`** (`+ Adaptive 0.75`) | `52.2–63.6 t/s` | **`9.5–11.9 tok/s` (`3.06×` vs Stock `3.1`)** | `7.96 GiB` | **`6/6` (`100%`)**: `MK 11.4/11.3, VT 10.1/11.4, CWE 11.9/10.3` |
+| `MiniCPM5 32K` | **`mnemonic 4600M + Turbo + v2.1 K8V4`** | `50.6 t/s` | **`7.5 tok/s` (`+23%` vs v2.0 `6.1`, `2.42×` vs Stock)** | **`5.63 GiB`** | `hit 81.9%, io 836 ms, 5 drops` |
+| **`Qwen4-35B 16K`** | **`v2.1 Native QSA K8V4 + 65k MTP + Turbo-A`** | `39.7–43.7 t/s` | **`7.1–8.0 tok/s` (`+44%` vs Stock `5.0`)** | `8.19 GiB` | **`4/4` (`100%`)**: `S 7.1,` **`MK 8.0, VT 7.4, CWE 7.7`** (`0` drops on MTP) |
+| **`Qwen4-35B 32K`** | **`v2.1 Native QSA K8V4 + 65k MTP + Turbo-A`** | `39.1 t/s` | **`7.7 tok/s` (`+28.3%` vs Stock `6.0`, `+40%` vs v2.0)** | `8.36 GiB` | `wall 629.8 s` (beats Stock `648.6 s`!), `hit 91.8%` |

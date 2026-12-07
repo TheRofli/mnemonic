@@ -1,4 +1,4 @@
-// mnemonic v5.7.0 — WebView2 Frontend Controller (zero external deps, safe DOM rendering)
+// mnemonic v6.1.0 — WebView2 Frontend Controller (zero external deps, safe DOM rendering)
 
 const post = (payload) => {
   if (window.chrome?.webview) {
@@ -482,6 +482,7 @@ function renderSettingsTab() {
   $("cfg-kv-tier-row").classList.toggle("cfg-hazard", !kvSupported);
 
   const kvBadge = $("cfg-kv-badge");
+  const isQsa = p && p.arch === "qwen4exp";
   if (!kvSupported) {
     kvBadge.className = "pill pill-yellow";
     kvBadge.textContent = "NATIVE QSA";
@@ -496,20 +497,20 @@ function renderSettingsTab() {
       : `${ctxK}K Stock llama.cpp Q8_0 KV (mneme-kv Off)`;
   } else if (ctx < 16384) {
     kvBadge.className = "pill pill-cyan";
-    kvBadge.textContent = "AUTO >=16K";
-    $("cfg-kv-savings").textContent = `${ctxK}K uses compact RAM KV · mneme-kv ${tierShort} auto-activates at >=16K`;
+    kvBadge.textContent = isQsa ? "QSA AUTO >=16K" : "AUTO >=16K";
+    $("cfg-kv-savings").textContent = `${ctxK}K uses compact RAM KV · mneme-kv v2.1 K8V4 (${tierShort}) auto-activates at >=16K`;
   } else {
     kvBadge.className = "pill pill-green";
-    kvBadge.textContent = tierVal === "1.00" ? "ACTIVE RAM" : `ACTIVE ${tierShort}`;
+    kvBadge.textContent = isQsa ? `QSA K8V4 ${tierShort}` : (tierVal === "1.00" ? "K8V4 RAM" : `K8V4 ${tierShort}`);
     if (p && p.mnemeKvActive) {
       if (tierVal === "1.00") {
-        $("cfg-kv-savings").textContent = `${ctxK}K Pure-RAM Sparse: ${p.kvBytesGib.toFixed(2)} GiB (stock Q8_0: ${p.stockKvBytesGib.toFixed(2)} GiB · 0 SSD I/O)`;
+        $("cfg-kv-savings").textContent = `${ctxK}K Pure-RAM K8V4 Sparse: ${p.kvBytesGib.toFixed(2)} GiB (stock Q8_0: ${p.stockKvBytesGib.toFixed(2)} GiB · 0 SSD I/O)`;
       } else {
         const saved = Math.max(0, p.stockKvBytesGib - p.kvBytesGib);
-        $("cfg-kv-savings").textContent = `${ctxK}K KV RAM: ${p.kvBytesGib.toFixed(2)} GiB vs stock Q8_0 ${p.stockKvBytesGib.toFixed(2)} GiB (saved ${saved.toFixed(2)} GiB · ${tierShort} NVMe)`;
+        $("cfg-kv-savings").textContent = `${ctxK}K K8V4 KV RAM: ${p.kvBytesGib.toFixed(2)} GiB vs stock Q8_0 ${p.stockKvBytesGib.toFixed(2)} GiB (saved ${saved.toFixed(2)} GiB · ${tierShort} NVMe)`;
       }
     } else {
-      $("cfg-kv-savings").textContent = `${ctxK}K: mneme-kv ${tierShort} active (Quest top-12.5% · up to 5x less KV RAM at 32K–256K)`;
+      $("cfg-kv-savings").textContent = `${ctxK}K: mneme-kv v2.1 K8V4 ${tierShort} active (Quest alpha=0.25 · 100% 16K–32K RULER)`;
     }
   }
 
@@ -663,9 +664,12 @@ function updateModeButtons(mode, plan) {
   const llSub = $("mode-lossless-sub");
   const balBtn = $("mode-balanced");
   const balSub = $("mode-balanced-sub");
+  const turBtn = $("mode-turbo");
+  const turSub = $("mode-turbo-sub");
 
-  const llTps = plan && plan.estimatedLosslessTokPerSec > 0 ? ` · ~${plan.estimatedLosslessTokPerSec.toFixed(1)} tok/s` : "";
-  const balTps = plan && plan.estimatedBalancedTokPerSec > 0 ? ` · ~${plan.estimatedBalancedTokPerSec.toFixed(1)} tok/s` : "";
+  const llTps = plan && plan.estimatedLosslessTokPerSec > 0 ? ` · ~${plan.estimatedLosslessTokPerSec.toFixed(1)}` : "";
+  const balTps = plan && plan.estimatedBalancedTokPerSec > 0 ? ` · ~${plan.estimatedBalancedTokPerSec.toFixed(1)}` : "";
+  const turTps = plan && plan.estimatedTurboTokPerSec > 0 ? ` · ~${plan.estimatedTurboTokPerSec.toFixed(1)}` : "";
 
   llSub.textContent = `0% quality loss${llTps}`;
 
@@ -673,17 +677,26 @@ function updateModeButtons(mode, plan) {
   balBtn.setAttribute("aria-disabled", String(!canBal));
   balBtn.classList.toggle("mode-locked", !canBal);
 
+  turBtn.disabled = !canBal;
+  turBtn.setAttribute("aria-disabled", String(!canBal));
+  turBtn.classList.toggle("mode-locked", !canBal);
+
   if (!canBal) {
     $("mode-lossless").classList.add("active");
     balBtn.classList.remove("active");
+    turBtn.classList.remove("active");
     balSub.textContent = "LOCKED · LOSSLESS ONLY";
+    turSub.textContent = "LOCKED · LOSSLESS ONLY";
   } else {
-    $("mode-lossless").classList.toggle("active", mode !== "balanced");
+    $("mode-lossless").classList.toggle("active", mode !== "balanced" && mode !== "turbo");
     balBtn.classList.toggle("active", mode === "balanced");
+    turBtn.classList.toggle("active", mode === "turbo");
     if (plan && plan.arch === "qwen4exp") {
       balSub.textContent = `<1% quality loss${balTps || " · +16%"}`;
+      turSub.textContent = `Q4 fast (~1% loss)${turTps}`;
     } else {
       balSub.textContent = `~1% quality loss${balTps || " · +18%"}`;
+      turSub.textContent = `Q4 fast (~3% loss)${turTps}`;
     }
   }
 }

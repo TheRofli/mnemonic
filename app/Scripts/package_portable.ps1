@@ -1,9 +1,9 @@
 ﻿# Package portable Windows x64 distribution + GUI Setup .exe -> dist/mnemonic-win64/ + zip + setup.exe + SHA256SUMS.txt
-# Includes self-contained .NET 9 mnemonic.exe, all 5 patched v5.6.0 engine binaries (with mneme-kv),
+# Includes self-contained .NET 9 mnemonic.exe, all 5 patched v6.1.0 engine binaries (with mneme-kv v2.1),
 # and all 4 verified VC++/OpenMP runtime DLLs (checked via llvm-objdump -p!).
 $ErrorActionPreference = "Stop"
 
-$Version         = "v5.7.0"
+$Version         = "v6.1.0"
 $RepoRoot        = Resolve-Path (Join-Path $PSScriptRoot "..\..")
 $OutDir          = Join-Path $RepoRoot "dist\mnemonic-win64"
 $ZipPath         = Join-Path $RepoRoot "dist\mnemonic-win64-$Version.zip"

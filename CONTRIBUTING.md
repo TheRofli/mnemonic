@@ -16,7 +16,7 @@ Third-party attributions (including `llama.cpp` / `ggml` MIT license notices) ar
 
 1. **Hardware Benchmarks (High Impact):** Run the 1-click **`BENCH`** tab inside the `mnemonic` desktop app (or `.\mnemo.cmd bench <model.gguf> --ram 6G`) on your CPU / DDR4 / DDR5 / NVMe setup and submit a [Hardware Benchmark issue](.github/ISSUE_TEMPLATE/hardware_benchmark.md).
 2. **Bug Reports & Windows Edge Cases:** Report crashes, Unicode path issues, NVMe driver quirks, or UI regressions using the [Bug Report template](.github/ISSUE_TEMPLATE/bug_report.md).
-3. **Engine & Architecture Support (`experiments/step08_stage4_cpp/`):** Add new MoE architecture hooks, improve prefetch heuristics, or optimize AVX2/AVX-512 Direct I/O pipelines.
+3. **Engine & Architecture Support (`engine/`):** Add new MoE architecture hooks, improve prefetch heuristics, or optimize AVX2/AVX-512 Direct I/O pipelines.
 4. **Desktop App (`app/`):** Improve UX, accessibility, telemetry, or GGUF inspection in the `.NET 9` + `WebView2` tray launcher.
 
 ---
@@ -32,11 +32,12 @@ Third-party attributions (including `llama.cpp` / `ggml` MIT license notices) ar
 
 **Setup & Patch:**
 1. Clone `llama.cpp` at commit `b12499` into `third_party/llama.cpp`.
-2. Apply the core patch [`experiments/step08_stage4_cpp/moe_ssd_llama_b12499.patch`](experiments/step08_stage4_cpp/moe_ssd_llama_b12499.patch).
+2. Apply the core patch [`engine/moe_ssd_llama_b12499.patch`](engine/moe_ssd_llama_b12499.patch).
 3. Copy engine sources into `third_party/llama.cpp`:
-   - `experiments/step08_stage4_cpp/ggml-moe-ssd.h` & `ggml-moe-ssd.cpp` -> `ggml/src/ggml-cpu/`
-   - `experiments/step08_stage4_cpp/minicpm5-moe.cpp` -> `src/models/`
-   - `experiments/step08_stage4_cpp/llama-mneme-kv.h`, `llama-mneme-kv.cpp`, & `mneme_kv/` -> `src/`
+   - `engine/ggml-moe-ssd.h` -> `ggml/include/` and `ggml/src/ggml-cpu/`
+   - `engine/ggml-moe-ssd.cpp` -> `ggml/src/ggml-cpu/`
+   - `engine/minicpm5-moe.cpp` -> `src/models/`
+   - `engine/llama-mneme-kv.h`, `llama-mneme-kv.cpp`, & `mneme_kv/` -> `src/`
 4. Compile both performance profiles with `clang-cl` + `Ninja`:
    - **`build-mnemo-noomp`** (`-DGGML_OPENMP=OFF`): fastest on narrow-expert models such as `MiniCPM5-15B-A2.5B`.
    - **`build-mnemo-clang`** (`-DGGML_OPENMP=ON`, run with `KMP_BLOCKTIME=1`): fastest on speculative / wide-dense models such as `LFM2.5-24B-A2B` and `Qwen4-35B-A3B`.
@@ -52,15 +53,9 @@ dotnet build app\Mnemonic.App.csproj
 # Run the xUnit test suite (must pass 100% with 0 warnings)
 dotnet test app\Tests\Mnemonic.Tests.csproj
 
-# Assemble the self-contained portable release folder + ZIP + SHA256SUMS.txt
+# Assemble the self-contained portable release folder + ZIP + GUI installer + SHA256SUMS.txt
 # (requires compiled C++ engine binaries in third_party/llama.cpp/build-mnemo-*)
 powershell -ExecutionPolicy Bypass -File app\Scripts\package_portable.ps1
-```
-
-### 3. Python Simulator Tests
-
-```powershell
-pytest experiments\step0\test_step0_sim.py experiments\step05\test_step05_sim.py experiments\step05\test_step05_v2_sim.py
 ```
 
 ---

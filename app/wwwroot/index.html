@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>mnemonic v5.7.0</title>
+  <title>mnemonic v6.1.0</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
@@ -13,7 +13,7 @@
       <div class="brand" id="drag-zone" title="Drag panel">
         <div class="brand-text">
           <span class="brand-name">mnemonic</span>
-          <span class="brand-ver" id="app-ver">v5.7.0</span>
+          <span class="brand-ver" id="app-ver">v6.1.0</span>
         </div>
       </div>
 
@@ -190,7 +190,7 @@
           <span><i class="dot dot-dim"></i>Win Free <b id="leg-free">10.5G</b></span>
         </div>
 
-        <!-- Quality Mode Toggle -->
+        <!-- Quality Mode Toggle (Same Q4 Model: Lossless / Balanced / Cache-Aware Turbo) -->
         <div class="mode-row">
           <button class="mode-pill active" data-mode="lossless" id="mode-lossless">
             <span class="mode-title">LOSSLESS</span>
@@ -198,7 +198,11 @@
           </button>
           <button class="mode-pill" data-mode="balanced" id="mode-balanced">
             <span class="mode-title">BALANCED</span>
-            <span class="mode-sub" id="mode-balanced-sub">~1% quality loss · +18%</span>
+            <span class="mode-sub" id="mode-balanced-sub">~1% quality loss</span>
+          </button>
+          <button class="mode-pill mode-turbo" data-mode="turbo" id="mode-turbo">
+            <span class="mode-title">TURBO</span>
+            <span class="mode-sub" id="mode-turbo-sub">Q4 fast · ~1–3%</span>
           </button>
         </div>
 
@@ -407,7 +411,7 @@
       <section class="card">
         <div class="card-head">
           <span class="section-label">APP UPDATES (GITHUB RELEASES)</span>
-          <span class="mono cfg-free" id="cfg-cur-ver">v5.7.0</span>
+          <span class="mono cfg-free" id="cfg-cur-ver">v6.1.0</span>
         </div>
         <div class="cfg-update-status mono" id="cfg-update-status">
           Click CHECK UPDATES to query github.com/TheRofli/mnemonic/releases.

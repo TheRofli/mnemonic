@@ -36,7 +36,8 @@ public sealed record EngineRunPlan(
     IReadOnlyDictionary<string, string> EnvVars,
     double EstimatedLosslessTokPerSec = 0.0,
     double EstimatedBalancedTokPerSec = 0.0,
-    bool IsInstalled = true
+    bool IsInstalled = true,
+    double EstimatedTurboTokPerSec = 0.0
 )
 {
     public IReadOnlyList<string> BuildServerArgs(string hostBind, int port)
@@ -75,7 +76,7 @@ public sealed record EngineRunPlan(
             "-ngl", "0",
             "-t", Threads.ToString(),
             "-c", ContextSize.ToString(),
-            "-ub", ContextSize >= 16384 ? "256" : "128",
+            "-ub", ContextSize >= 16384 ? "512" : "256",
             "-ctk", "q8_0",
             "-ctv", "q8_0",
         };
@@ -126,11 +127,8 @@ public sealed record EngineRunPlan(
             args.Add("--spec-draft-p-min");
             args.Add(DraftPMin.ToString("F1", CultureInfo.InvariantCulture));
         }
-        if (Mode == "balanced" && KActive > 0 && KActive < Info.KTrain)
-        {
-            args.Add("--override-kv");
-            args.Add($"{Info.Arch}.expert_used_count=int:{KActive}");
-        }
+        // v6.1 uses per-token Dynamic Tail-Skip (BALANCED) and Cache-Aware Cold Tail-Skip (TURBO) via env vars
+        // on the exact same Q4 model (preserving full k_train when tokens need high expert diversity).
         return args;
     }
 }
@@ -254,20 +252,73 @@ public static class RunPlanCalculator
 
         int kActive = info.KTrain;
         int k2Norm = 0;
-        if (mode == "balanced" && balancedSupported)
+        if ((mode == "balanced" || mode == "turbo") && balancedSupported)
         {
             kActive = Math.Max(4, (int)Math.Round(info.KTrain * 0.75));
             k2Norm = info.KTrain;
             env["LLAMA_MOE_NORM_K2"] = k2Norm.ToString();
+
+            if (mode == "balanced")
+            {
+                if (info.Arch == "qwen4exp")
+                {
+                    env["LLAMA_MOE_TAIL_TOPP"] = "0.88";
+                    env["LLAMA_MOE_TAIL_MIN_K"] = "4";
+                }
+                else if (info.KTrain >= 12)
+                {
+                    env["LLAMA_MOE_TAIL_TOPP"] = "0.85";
+                    env["LLAMA_MOE_TAIL_MIN_K"] = "8";
+                }
+                else
+                {
+                    env["LLAMA_MOE_TAIL_TOPP"] = "0.88";
+                    env["LLAMA_MOE_TAIL_MIN_K"] = Math.Max(4, info.KTrain / 2).ToString();
+                }
+            }
+            else // "turbo" — Cache-Aware Cold Tail-Skip on the EXACT SAME Q4 model!
+            {
+                if (info.Arch == "qwen4exp")
+                {
+                    // Verified Turbo-A: 9.4-9.5 tok/s on Q4 inside 7.84 GiB RAM, cold-cache ΔPPL only +0.96%!
+                    env["LLAMA_MOE_TAIL_TOPP"] = "0.90";
+                    env["LLAMA_MOE_TAIL_MIN_K"] = "5";
+                    env["LLAMA_MOE_TAIL_COLD_TOPP"] = "0.72";
+                    env["LLAMA_MOE_TAIL_COLD_MIN_K"] = "4";
+                }
+                else if (info.KTrain >= 12)
+                {
+                    // Safety invariant: keep cold_min_k >= 8 on MiniCPM5 (k_train=16) to preserve clean KLD
+                    env["LLAMA_MOE_TAIL_TOPP"] = "0.85";
+                    env["LLAMA_MOE_TAIL_MIN_K"] = "8";
+                    env["LLAMA_MOE_TAIL_COLD_TOPP"] = "0.78";
+                    env["LLAMA_MOE_TAIL_COLD_MIN_K"] = "8";
+                }
+                else
+                {
+                    int minK = Math.Max(4, info.KTrain / 2);
+                    env["LLAMA_MOE_TAIL_TOPP"] = "0.88";
+                    env["LLAMA_MOE_TAIL_MIN_K"] = minK.ToString();
+                    env["LLAMA_MOE_TAIL_COLD_TOPP"] = "0.75";
+                    env["LLAMA_MOE_TAIL_COLD_MIN_K"] = minK.ToString();
+                }
+            }
         }
 
         if (mnemeKvActive)
         {
             env["LLAMA_MNEME_KV"] = "1";
+            env["LLAMA_MNEME_KV_QUANT"] = "k8v4";
+            env["LLAMA_MNEME_KV_ALPHA"] = "0.25";
             env["LLAMA_MNEME_KV_RAM_FRAC"] = mnemeKvRamFrac.ToString("F2", CultureInfo.InvariantCulture);
             env["LLAMA_MNEME_KV_BUDGET"] = "0.125";
             env["LLAMA_MNEME_KV_DENSE_THRESH"] = "2048";
             env["LLAMA_MNEME_KV_THREADS"] = threads.ToString();
+            if (mode == "turbo")
+            {
+                env["LLAMA_MNEME_KV_ADAPTIVE_TOPP"] = "0.75";
+                env["LLAMA_MNEME_KV_MIN_BUDGET"] = "0.04";
+            }
             if (!string.IsNullOrWhiteSpace(mnemeKvDir))
             {
                 env["LLAMA_MNEME_KV_DIR"] = mnemeKvDir;
@@ -289,15 +340,20 @@ public static class RunPlanCalculator
         };
 
         (double estLosslessHost, double estLosslessTurbo) = PredictSpeed(
-            info, poolMb, cachePct, info.KTrain, hostBwGbs, turboBwGbs, archEff);
+            info, poolMb, cachePct, info.KTrain, hostBwGbs, turboBwGbs, archEff, coldWaitScale: 1.0);
 
         int kBal = balancedSupported ? Math.Max(4, (int)Math.Round(info.KTrain * 0.75)) : info.KTrain;
         (double estBalancedHost, double estBalancedTurbo) = balancedSupported
-            ? PredictSpeed(info, poolMb, cachePct, kBal, hostBwGbs, turboBwGbs, archEff)
+            ? PredictSpeed(info, poolMb, cachePct, kBal, hostBwGbs, turboBwGbs, archEff, coldWaitScale: 0.92)
             : (estLosslessHost, estLosslessTurbo);
 
-        double estHost = mode == "balanced" ? estBalancedHost : estLosslessHost;
-        double estTurbo = mode == "balanced" ? estBalancedTurbo : estLosslessTurbo;
+        int kTurbo = balancedSupported ? Math.Max(4, (int)Math.Round(info.KTrain * 0.70)) : info.KTrain;
+        (double estTurboHost, double estTurboDdr5) = balancedSupported
+            ? PredictSpeed(info, poolMb, cachePct, kTurbo, hostBwGbs, turboBwGbs, archEff, coldWaitScale: 0.62)
+            : (estLosslessHost, estLosslessTurbo);
+
+        double estHost = mode == "turbo" ? estTurboHost : (mode == "balanced" ? estBalancedHost : estLosslessHost);
+        double estTurbo = mode == "turbo" ? estTurboDdr5 : (mode == "balanced" ? estBalancedTurbo : estLosslessTurbo);
 
         return new EngineRunPlan(
             Info: info,
@@ -333,7 +389,8 @@ public static class RunPlanCalculator
             EnvVars: env,
             EstimatedLosslessTokPerSec: estLosslessHost,
             EstimatedBalancedTokPerSec: estBalancedHost,
-            IsInstalled: isInstalled
+            IsInstalled: isInstalled,
+            EstimatedTurboTokPerSec: estTurboHost
         );
     }
 
@@ -344,7 +401,8 @@ public static class RunPlanCalculator
         int kEval,
         double hostBwGbs,
         double turboBwGbs,
-        double archEff)
+        double archEff,
+        double coldWaitScale = 1.0)
     {
         double effectiveActiveGib = Math.Max(0.35, info.ActiveBytesPerTok / (1024.0 * 1024 * 1024));
         if (info.KTrain > 0 && kEval < info.KTrain)
@@ -364,7 +422,7 @@ public static class RunPlanCalculator
             double frac = Math.Clamp(cachePct / 100.0, 0.02, 0.99);
             // Empirical hot-set Zipf law: 60% cache -> ~11 ms on MiniCPM5, 39% -> ~22 ms
             double missFactor = info.Arch == "qwen4exp" ? 0.28 : 0.42;
-            double missRate = Math.Pow(1.0 - frac, 1.85) * missFactor;
+            double missRate = Math.Pow(1.0 - frac, 1.85) * missFactor * coldWaitScale;
             ssdWaitMs = (activeRoutedGib * missRate / 3.0) * 1000.0;
         }
 

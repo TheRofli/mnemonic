@@ -4,7 +4,7 @@ namespace Mnemonic.App.Core;
 
 public sealed class AppSettings
 {
-    public const string AppVersion = "v5.7.0";
+    public const string AppVersion = "v6.1.0";
     public const string GitHubRepo = "TheRofli/mnemonic";
     public const int DefaultApiPort = 11435;
     public const int DefaultContextSize = 4096;
@@ -12,7 +12,7 @@ public sealed class AppSettings
     public string ModelsDir { get; set; } = "";
     public string SelectedModelId { get; set; } = "minicpm5";
     public double RamTargetGib { get; set; } = 0.0; // 0 = auto
-    public string Mode { get; set; } = "lossless"; // "lossless" | "balanced"
+    public string Mode { get; set; } = "lossless"; // "lossless" | "balanced" | "turbo"
     public int ContextSize { get; set; } = DefaultContextSize;
     public int ApiPort { get; set; } = DefaultApiPort;
     public bool AutoE5 { get; set; } = true;
@@ -34,7 +34,8 @@ public sealed class AppSettings
         (port >= 1024 && port <= 65535) ? port : DefaultApiPort;
 
     public static string ValidateMode(string? mode) =>
-        string.Equals(mode, "balanced", StringComparison.OrdinalIgnoreCase) ? "balanced" : "lossless";
+        string.Equals(mode, "turbo", StringComparison.OrdinalIgnoreCase) ? "turbo"
+        : (string.Equals(mode, "balanced", StringComparison.OrdinalIgnoreCase) ? "balanced" : "lossless");
 
     public static int ValidateContextSize(int ctx) =>
         (ctx >= 512 && ctx <= 262144) ? ctx : DefaultContextSize;

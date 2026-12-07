@@ -33,7 +33,7 @@ public sealed record GgufModelInfo(
     public bool IsNarrowExperts => FfnExpDim > 0 && FfnExpDim <= 512;
     public bool SupportsBalanced => IsMoe && KTrain >= 6;
     public int EffectiveAttnLayers => NAttnLayers > 0 ? NAttnLayers : Math.Max(1, NLayer);
-    public bool SupportsMnemeKv => EffectiveAttnLayers >= 6 && !string.Equals(Arch, "qwen4exp", StringComparison.OrdinalIgnoreCase);
+    public bool SupportsMnemeKv => EffectiveAttnLayers >= 6;
 
     public long ComputeKvBytes(int ctxSize, bool useMnemeKv, double mnemeKvRamFrac)
     {
@@ -42,8 +42,8 @@ public sealed record GgufModelInfo(
         if (useMnemeKv && SupportsMnemeKv)
         {
             double frac = Math.Clamp(mnemeKvRamFrac, 0.10, 1.0);
-            // RAM pool (frac of FP16) + Quest min/max bounding-box index (~3.1%) + tail buffers
-            double mnemeBytes = fp16Bytes * (frac + 0.035) + 16.0 * 1024 * 1024;
+            // v2.1 K8V4 pages are 2.29x smaller than FP16 (~0.44x) + Quest min/max index (~3.1%)
+            double mnemeBytes = fp16Bytes * (frac * 0.44 + 0.035) + 16.0 * 1024 * 1024;
             return (long)Math.Max(24.0 * 1024 * 1024, mnemeBytes);
         }
         // Stock -ctk q8_0 -ctv q8_0 (~0.531x FP16)

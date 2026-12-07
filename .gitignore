@@ -1,10 +1,12 @@
-# Large binary artifacts, models, toolchains, and upstream checkout
-models/
-tools/
-third_party/
-dist/
-.superpowers/
-AGENTS.md
+# Large binary artifacts, models, toolchains, upstream checkout, & local research scratchpad
+/models/
+/tools/
+/third_party/
+/dist/
+/experiments/
+/REPORT.md
+/.superpowers/
+/AGENTS.md
 app/bin/
 app/obj/
 app/Tests/bin/
