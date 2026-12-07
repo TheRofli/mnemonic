@@ -47,6 +47,23 @@ public static class HardwareProbe
         return Math.Min(Math.Max(2, physicalCores - 2), cap);
     }
 
+    public static nint ComputeBackgroundAffinityMask(int physicalCores, int logicalCores, int llmThreads)
+    {
+        if (logicalCores <= 4 || logicalCores > 64) return 0;
+        int effPhys = Math.Clamp(physicalCores > 0 ? physicalCores : logicalCores / 2, 2, logicalCores);
+        int tpc = Math.Max(1, logicalCores / effPhys);
+        // Reserve lower physical cores (Core 0+) exclusively for Windows DWM, mouse, audio & desktop UI,
+        // while keeping >= (llmThreads + 1) physical cores available for compute + IOCP + mneme-kv!
+        int llmPhysBudget = Math.Max(llmThreads + 1, effPhys / 2);
+        int reservePhys = Math.Clamp(effPhys - llmPhysBudget, 1, Math.Max(1, effPhys - 2));
+        int reserveLogical = Math.Clamp(reservePhys * tpc, 2, Math.Max(2, logicalCores - Math.Max(2, llmThreads)));
+        if (reserveLogical >= logicalCores) return 0;
+        ulong allMask = logicalCores == 64 ? ulong.MaxValue : ((1UL << logicalCores) - 1UL);
+        ulong reserveMask = (1UL << reserveLogical) - 1UL;
+        ulong affinity = allMask & ~reserveMask;
+        return affinity == 0 ? 0 : unchecked((nint)affinity);
+    }
+
     public static HardwareInfo Probe(string? modelsDrivePath = null)
     {
         int logicalCores = Math.Max(2, Environment.ProcessorCount);

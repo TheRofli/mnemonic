@@ -796,6 +796,7 @@ struct Engine {
     }
 
     void worker_loop() {
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
         while (true) {
             DWORD        nbytes = 0;
             ULONG_PTR    key    = 0;

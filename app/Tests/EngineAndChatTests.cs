@@ -70,7 +70,7 @@ public sealed class EngineAndChatTests
         var lines = new[]
         {
             "",
-            "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"plan \"}}]}",
+            "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"plan \"}}],\"timings\":{\"predicted_per_second\":18.42}}",
             "data: {broken json",
             "data: {\"choices\":[{\"delta\":{\"content\":\"Hello\"}}]}",
             "data: {\"choices\":[{\"delta\":{\"content\":\" world\"}}]}",
@@ -80,6 +80,7 @@ public sealed class EngineAndChatTests
         var parsed = ChatSessionService.ParseSseLines(lines).ToList();
         Assert.Equal(4, parsed.Count);
         Assert.Equal("plan ", parsed[0].Reasoning);
+        Assert.Equal(18.4, parsed[0].ServerTps);
         Assert.Null(parsed[0].Content);
         Assert.Equal("Hello", parsed[1].Content);
         Assert.Equal(" world", parsed[2].Content);

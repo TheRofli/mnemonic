@@ -37,12 +37,16 @@ public sealed record EngineRunPlan(
     double EstimatedLosslessTokPerSec = 0.0,
     double EstimatedBalancedTokPerSec = 0.0,
     bool IsInstalled = true,
-    double EstimatedTurboTokPerSec = 0.0
+    double EstimatedTurboTokPerSec = 0.0,
+    double EstimatedBaseTokPerSec = 0.0,
+    double EstimatedKvPenaltyTokPerSec = 0.0
 )
 {
     public IReadOnlyList<string> BuildServerArgs(string hostBind, int port)
     {
         var args = BuildBaseArgs();
+        args.Add("-np");
+        args.Add("1");
         args.Add("--no-webui");
         args.Add("--host");
         args.Add(hostBind);
@@ -75,17 +79,23 @@ public sealed record EngineRunPlan(
             "-m", Info.Path,
             "-ngl", "0",
             "-t", Threads.ToString(),
+            "-tb", Threads.ToString(),
             "-c", ContextSize.ToString(),
             "-ub", ContextSize >= 16384 ? "512" : "256",
-            "-ctk", "q8_0",
-            "-ctv", "q8_0",
+            "--prio", "-1",
         };
+        if (!MnemeKvActive)
+        {
+            args.Add("-ctk");
+            args.Add("q8_0");
+            args.Add("-ctv");
+            args.Add("q8_0");
+        }
         if (UseNoomp)
         {
-            args.Add("--prio");
-            args.Add("-1");
+            // --poll 0 eliminates busy-spin DWM stutter AND is faster on Direct I/O MoE!
             args.Add("--poll");
-            args.Add("50");
+            args.Add("0");
         }
         if (UseNr)
         {
@@ -339,21 +349,30 @@ public static class RunPlanCalculator
             _ => resolvedDraft != null ? 1.12 : 1.0,
         };
 
-        (double estLosslessHost, double estLosslessTurbo) = PredictSpeed(
-            info, poolMb, cachePct, info.KTrain, hostBwGbs, turboBwGbs, archEff, coldWaitScale: 1.0);
+        // Effective average experts evaluated per token under Dynamic Tail-Skip (BALANCED) and Cache-Aware Cold Tail-Skip (TURBO)
+        double kBalEff = balancedSupported
+            ? (info.Arch == "qwen4exp" ? info.KTrain * 0.80 : (info.KTrain >= 12 ? info.KTrain * 0.74 : info.KTrain * 0.78))
+            : info.KTrain;
+        double kTurboEff = balancedSupported
+            ? (info.Arch == "qwen4exp" ? info.KTrain * 0.70 : (info.KTrain >= 12 ? info.KTrain * 0.64 : info.KTrain * 0.68))
+            : info.KTrain;
+        double turboExtraEff = balancedSupported && info.Arch == "qwen4exp" ? 1.03 : 1.0;
 
-        int kBal = balancedSupported ? Math.Max(4, (int)Math.Round(info.KTrain * 0.75)) : info.KTrain;
-        (double estBalancedHost, double estBalancedTurbo) = balancedSupported
-            ? PredictSpeed(info, poolMb, cachePct, kBal, hostBwGbs, turboBwGbs, archEff, coldWaitScale: 0.92)
-            : (estLosslessHost, estLosslessTurbo);
+        double kvMsStd = EstimateKvOverheadMs(info, ctxSize, mnemeKvActive, mnemeKvRamFrac, isTurbo: false, hostBwGbs);
+        double kvMsTurbo = EstimateKvOverheadMs(info, ctxSize, mnemeKvActive, mnemeKvRamFrac, isTurbo: true, hostBwGbs);
 
-        int kTurbo = balancedSupported ? Math.Max(4, (int)Math.Round(info.KTrain * 0.70)) : info.KTrain;
-        (double estTurboHost, double estTurboDdr5) = balancedSupported
-            ? PredictSpeed(info, poolMb, cachePct, kTurbo, hostBwGbs, turboBwGbs, archEff, coldWaitScale: 0.62)
-            : (estLosslessHost, estLosslessTurbo);
+        var predLossless = PredictSpeed(
+            info, poolMb, cachePct, info.KTrain, hostBwGbs, turboBwGbs, archEff, coldWaitScale: 1.0, kvOverheadMs: kvMsStd);
 
-        double estHost = mode == "turbo" ? estTurboHost : (mode == "balanced" ? estBalancedHost : estLosslessHost);
-        double estTurbo = mode == "turbo" ? estTurboDdr5 : (mode == "balanced" ? estBalancedTurbo : estLosslessTurbo);
+        var predBalanced = balancedSupported
+            ? PredictSpeed(info, poolMb, cachePct, kBalEff, hostBwGbs, turboBwGbs, archEff, coldWaitScale: 0.88, kvOverheadMs: kvMsStd)
+            : predLossless;
+
+        var predTurbo = balancedSupported
+            ? PredictSpeed(info, poolMb, cachePct, kTurboEff, hostBwGbs, turboBwGbs, archEff * turboExtraEff, coldWaitScale: 0.56, kvOverheadMs: kvMsTurbo)
+            : predLossless;
+
+        var activePred = mode == "turbo" ? predTurbo : (mode == "balanced" ? predBalanced : predLossless);
 
         return new EngineRunPlan(
             Info: info,
@@ -384,31 +403,79 @@ public static class RunPlanCalculator
             MnemeKvActive: mnemeKvActive,
             MnemeKvSupported: mnemeKvSupported,
             MnemeKvRamFraction: mnemeKvRamFrac,
-            EstimatedTokPerSec: estHost,
-            EstimatedDdr5TokPerSec: estTurbo,
+            EstimatedTokPerSec: activePred.NetHostTps,
+            EstimatedDdr5TokPerSec: activePred.NetTurboTps,
             EnvVars: env,
-            EstimatedLosslessTokPerSec: estLosslessHost,
-            EstimatedBalancedTokPerSec: estBalancedHost,
+            EstimatedLosslessTokPerSec: predLossless.NetHostTps,
+            EstimatedBalancedTokPerSec: predBalanced.NetHostTps,
             IsInstalled: isInstalled,
-            EstimatedTurboTokPerSec: estTurboHost
+            EstimatedTurboTokPerSec: predTurbo.NetHostTps,
+            EstimatedBaseTokPerSec: activePred.BaseHostTps,
+            EstimatedKvPenaltyTokPerSec: activePred.KvPenaltyHostTps
         );
     }
 
-    private static (double HostTps, double TurboTps) PredictSpeed(
+    private static double EstimateKvOverheadMs(
+        GgufModelInfo info,
+        int ctxSize,
+        bool mnemeKvActive,
+        double mnemeKvRamFrac,
+        bool isTurbo,
+        double hostBwGbs)
+    {
+        double bwRatio = Math.Clamp(30.5 / Math.Max(16.0, hostBwGbs), 0.35, 2.0);
+        double kvBytesPerTokFp16 = 2.0 * info.EffectiveAttnLayers * Math.Max(1, info.NKvHeads) * Math.Max(64, info.HeadDim) * 2.0;
+        double layerScale = info.EffectiveAttnLayers / 28.0;
+        double ctxScale32k = ctxSize / 32768.0;
+
+        if (!mnemeKvActive)
+        {
+            // Stock llama.cpp Q8_0 dense KV scan (linear in ctxSize; Qwen4 Native QSA caps active cells to ~2048)
+            double effToks = info.Arch == "qwen4exp" ? Math.Min(ctxSize, 2048.0) + 0.04 * ctxSize : ctxSize;
+            double scanGib = (effToks * kvBytesPerTokFp16 * 0.54) / (1024.0 * 1024.0 * 1024.0);
+            double computeMs = (scanGib / (hostBwGbs * 0.34)) * 1000.0;
+            // Additional soft-attn & cache-miss pressure at large dense contexts (matches MiniCPM5 32K stock ~3.1 tok/s)
+            double densePenalty = info.Arch == "qwen4exp"
+                ? 4.0 * ctxScale32k * bwRatio
+                : 155.0 * ctxScale32k * layerScale * bwRatio;
+            return Math.Max(1.0, computeMs + densePenalty);
+        }
+
+        // mneme-kv v2.1 K8V4 sparse attention + Quest index + optional NVMe paging (calibrated to 16K/32K measurements)
+        double ramFrac = Math.Clamp(mnemeKvRamFrac, 0.10, 1.0);
+        if (info.Arch == "qwen4exp")
+        {
+            // Native QSA fixed cell budget + K8V4 NVMe tier: ~17 ms @ 16K, ~24 ms @ 32K on DDR4-3200
+            double qsaAttnMs = (12.0 + 7.5 * Math.Sqrt(Math.Max(0.25, ctxScale32k))) * bwRatio;
+            double qsaNvmeMs = ramFrac >= 0.99 ? 0.0 : (1.0 - ramFrac) * 6.5 * Math.Min(2.5, Math.Sqrt(Math.Max(0.25, ctxScale32k)));
+            return Math.Max(3.0, (qsaAttnMs + qsaNvmeMs) * (isTurbo ? 0.92 : 1.0));
+        }
+
+        // GQA Quest sparse (MiniCPM5 28L, LFM2.5 10L): ~26-34 ms @ 16K, ~45-58 ms @ 32K on DDR4-3200
+        double adaptiveScale = isTurbo ? 0.80 : 1.0;
+        double questComputeMs = (36.0 * Math.Pow(Math.Max(0.25, ctxScale32k), 0.78) + 6.0) * layerScale * adaptiveScale * bwRatio;
+        double nvmeWaitMs = ramFrac >= 0.99
+            ? 0.0
+            : (1.0 - ramFrac) * 18.0 * Math.Pow(Math.Max(0.25, ctxScale32k), 0.85) * Math.Max(0.45, layerScale) * adaptiveScale;
+        return Math.Max(4.0, questComputeMs + nvmeWaitMs);
+    }
+
+    private static (double BaseHostTps, double NetHostTps, double KvPenaltyHostTps, double NetTurboTps) PredictSpeed(
         GgufModelInfo info,
         int poolMb,
         double cachePct,
-        int kEval,
+        double kEval,
         double hostBwGbs,
         double turboBwGbs,
         double archEff,
-        double coldWaitScale = 1.0)
+        double coldWaitScale = 1.0,
+        double kvOverheadMs = 0.0)
     {
         double effectiveActiveGib = Math.Max(0.35, info.ActiveBytesPerTok / (1024.0 * 1024 * 1024));
         if (info.KTrain > 0 && kEval < info.KTrain)
         {
             double routedActive = info.RoutedBytes * ((double)info.KTrain / Math.Max(1, info.NExperts));
-            double saved = routedActive * (1.0 - (double)kEval / info.KTrain);
+            double saved = routedActive * (1.0 - kEval / info.KTrain);
             effectiveActiveGib = Math.Max(0.35, (info.ActiveBytesPerTok - saved) / (1024.0 * 1024 * 1024));
         }
 
@@ -418,7 +485,7 @@ public static class RunPlanCalculator
         double ssdWaitMs = 0.0;
         if (poolMb > 0 && info.IsMoe)
         {
-            double activeRoutedGib = (info.RoutedBytes * ((double)kEval / Math.Max(1, info.NExperts))) / (1024.0 * 1024 * 1024);
+            double activeRoutedGib = (info.RoutedBytes * (kEval / Math.Max(1, info.NExperts))) / (1024.0 * 1024 * 1024);
             double frac = Math.Clamp(cachePct / 100.0, 0.02, 0.99);
             // Empirical hot-set Zipf law: 60% cache -> ~11 ms on MiniCPM5, 39% -> ~22 ms
             double missFactor = info.Arch == "qwen4exp" ? 0.28 : 0.42;
@@ -426,9 +493,12 @@ public static class RunPlanCalculator
             ssdWaitMs = (activeRoutedGib * missRate / 3.0) * 1000.0;
         }
 
-        double estHost = Math.Round(1000.0 / Math.Max(4.0, computeMsHost + ssdWaitMs), 1);
-        double estTurbo = Math.Round(1000.0 / Math.Max(3.5, computeMsTurbo + ssdWaitMs * 0.65), 1);
-        return (estHost, estTurbo);
+        double baseMsHost = Math.Max(4.0, computeMsHost + ssdWaitMs);
+        double baseHostTps = Math.Round(1000.0 / baseMsHost, 1);
+        double netHostTps = Math.Round(1000.0 / Math.Max(4.0, baseMsHost + kvOverheadMs), 1);
+        double kvPenaltyHostTps = Math.Round(Math.Max(0.0, baseHostTps - netHostTps), 1);
+        double netTurboTps = Math.Round(1000.0 / Math.Max(3.5, computeMsTurbo + ssdWaitMs * 0.65 + kvOverheadMs * 0.60), 1);
+        return (baseHostTps, netHostTps, kvPenaltyHostTps, netTurboTps);
     }
 
     private static double EstimateBandwidthGbs(string ddrGen, int mhz)

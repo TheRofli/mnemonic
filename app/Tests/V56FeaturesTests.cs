@@ -23,7 +23,7 @@ public sealed class V56FeaturesTests
     [Fact]
     public void AppSettings_V56Defaults_VersionMnemeKvOnAndSetupIncomplete()
     {
-        Assert.Equal("v6.1.0", AppSettings.AppVersion);
+        Assert.Equal("v6.1.1", AppSettings.AppVersion);
 
         var cfg = new AppSettings();
         Assert.True(cfg.MnemeKvEnabled);
@@ -103,12 +103,28 @@ public sealed class V56FeaturesTests
         Assert.Equal("0.72", qwenTurbo.EnvVars["LLAMA_MOE_TAIL_COLD_TOPP"]);
         Assert.Equal("4", qwenTurbo.EnvVars["LLAMA_MOE_TAIL_COLD_MIN_K"]);
         Assert.Equal("0.75", qwenTurbo.EnvVars["LLAMA_MNEME_KV_ADAPTIVE_TOPP"]);
+        // Qwen4 Turbo MUST exceed Balanced in BOTH SSD and Full-RAM!
+        Assert.True(qwenTurbo.EstimatedTurboTokPerSec > qwenTurbo.EstimatedBalancedTokPerSec);
+        var qwenFullRam = RunPlanCalculator.Compute(qwen, SampleDdr4Host, 24.0, "turbo", 32768, null, @"D:\engine");
+        Assert.True(qwenFullRam.EstimatedTurboTokPerSec > qwenFullRam.EstimatedBalancedTokPerSec);
+        Assert.True(qwenFullRam.EstimatedBalancedTokPerSec > qwenFullRam.EstimatedLosslessTokPerSec);
+        // Zero-lag server args: -np 1, -tb, --prio -1, no -ctk q8_0 when mneme-kv handles K8V4
+        var qwenSrvArgs = qwenTurbo.BuildServerArgs("127.0.0.1", 11435);
+        Assert.Contains("-np", qwenSrvArgs);
+        Assert.Contains("-tb", qwenSrvArgs);
+        Assert.Contains("--prio", qwenSrvArgs);
+        Assert.DoesNotContain("-ctk", qwenSrvArgs);
 
-        // Safety invariant: MiniCPM5 Turbo MUST keep cold_min_k >= 8!
-        var miniTurbo = RunPlanCalculator.Compute(mini, SampleDdr4Host, 5.5, "turbo", 16384, null, @"D:\engine");
+        // Safety invariant: MiniCPM5 Turbo MUST keep cold_min_k >= 8 and use --poll 0!
+        var miniTurbo = RunPlanCalculator.Compute(mini, SampleDdr4Host, 5.5, "turbo", 32768, null, @"D:\engine");
         Assert.Equal("turbo", miniTurbo.Mode);
         Assert.Equal("8", miniTurbo.EnvVars["LLAMA_MOE_TAIL_COLD_MIN_K"]);
-        Assert.True(miniTurbo.EstimatedTurboTokPerSec >= miniTurbo.EstimatedBalancedTokPerSec);
+        Assert.True(miniTurbo.EstimatedTurboTokPerSec > miniTurbo.EstimatedBalancedTokPerSec);
+        Assert.True(miniTurbo.EstimatedBaseTokPerSec > miniTurbo.EstimatedTokPerSec);
+        Assert.True(miniTurbo.EstimatedKvPenaltyTokPerSec > 0.5);
+        var miniSrvArgs = miniTurbo.BuildServerArgs("127.0.0.1", 11435);
+        int pollIdx = miniSrvArgs.ToList().IndexOf("--poll");
+        Assert.True(pollIdx >= 0 && miniSrvArgs[pollIdx + 1] == "0");
 
         // LFM2.5 locks Balanced (KTrain=4) and auto-activates mneme-kv only at >=16K
         var lfm = mini with { Arch = "lfm2moe", KTrain = 4, NExperts = 64, NAttnLayers = 10, NKvHeads = 8, HeadDim = 64 };
@@ -131,6 +147,15 @@ public sealed class V56FeaturesTests
         Assert.Equal(5, HardwareProbe.ComputeRecommendedThreads(8, narrowExperts: false));
         Assert.Equal(4, HardwareProbe.ComputeRecommendedThreads(16, narrowExperts: true));
         Assert.Equal(5, HardwareProbe.ComputeRecommendedThreads(16, narrowExperts: false));
+
+        // Background CPU affinity mask reserves lower cores (Core 0+) exclusively for Windows/DWM/UI!
+        nint mask8cMini = HardwareProbe.ComputeBackgroundAffinityMask(8, 16, 4);
+        Assert.Equal((nint)0xFFC0, mask8cMini);
+        nint mask8cQwen = HardwareProbe.ComputeBackgroundAffinityMask(8, 16, 5);
+        Assert.Equal((nint)0xFFF0, mask8cQwen);
+        nint mask6c = HardwareProbe.ComputeBackgroundAffinityMask(6, 12, 4);
+        Assert.Equal((nint)0x0FFC, mask6c);
+        Assert.Equal((nint)0, HardwareProbe.ComputeBackgroundAffinityMask(2, 4, 2));
     }
 
     [Fact]
@@ -164,7 +189,7 @@ public sealed class V56FeaturesTests
             await bridge.HandleMessageAsync("{\"cmd\":\"get_state\"}");
             using (var before = JsonDocument.Parse(sent[^1]))
             {
-                Assert.Equal("v6.1.0", before.RootElement.GetProperty("version").GetString());
+                Assert.Equal("v6.1.1", before.RootElement.GetProperty("version").GetString());
                 var sEl = before.RootElement.GetProperty("settings");
                 Assert.False(sEl.GetProperty("setupCompleted").GetBoolean());
                 Assert.True(sEl.GetProperty("mnemeKvEnabled").GetBoolean());
@@ -253,11 +278,18 @@ public sealed class V56FeaturesTests
         string js = File.ReadAllText(Path.Combine(wwwroot, "app.js"));
         string css = File.ReadAllText(Path.Combine(wwwroot, "styles.css"));
 
-        // 1. Version bump & 3-way Runtime Mode (LOSSLESS / BALANCED / TURBO Q4)
-        Assert.Contains("v6.1.0", html);
-        Assert.Contains("v6.1.0", js);
+        // 1. Version bump & 3-way Runtime Mode + Base - KV = Net formula + live Thinking Trace toggle
+        Assert.Contains("v6.1.1", html);
+        Assert.Contains("v6.1.1", js);
         Assert.Contains("id=\"mode-turbo\"", html);
+        Assert.Contains("id=\"base-tps\"", html);
+        Assert.Contains("id=\"kv-cost-tps\"", html);
+        Assert.DoesNotContain("DDR5-5600+", html);
         Assert.Contains("estimatedTurboTokPerSec", js);
+        Assert.Contains("estimatedBaseTokPerSec", js);
+        Assert.Contains("estimatedKvPenaltyTokPerSec", js);
+        Assert.Contains("updateMessageNodeInPlace", js);
+        Assert.Contains("openThinkingIds", js);
 
         // 2. Plain-language BALANCED hints + live speed preview (no ΔPPL jargon!)
         Assert.DoesNotContain("ΔPPL", js);

@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>mnemonic v6.1.0</title>
+  <title>mnemonic v6.1.1</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
@@ -13,7 +13,7 @@
       <div class="brand" id="drag-zone" title="Drag panel">
         <div class="brand-text">
           <span class="brand-name">mnemonic</span>
-          <span class="brand-ver" id="app-ver">v6.1.0</span>
+          <span class="brand-ver" id="app-ver">v6.1.1</span>
         </div>
       </div>
 
@@ -206,15 +206,19 @@
           </button>
         </div>
 
-        <!-- Speed & Hardware Readout (Clean — no EST/MEASURED clutter) -->
-        <div class="forecast-grid mono">
+        <!-- Speed Formula Readout: Base (host DDR) − KV cost = Final speed + UI Lag -->
+        <div class="forecast-grid forecast-eq mono">
           <div class="f-box">
-            <span class="f-key" id="host-ddr-key">DDR4-3200</span>
-            <span class="f-val accent-cyan" id="host-tps">~17.5 tok/s</span>
+            <span class="f-key" id="host-ddr-key">DDR4-3200 BASE</span>
+            <span class="f-val" id="base-tps">~18.4</span>
           </div>
           <div class="f-box">
-            <span class="f-key" id="turbo-ddr-key">DDR5-5600+</span>
-            <span class="f-val" id="turbo-tps">~31.0 tok/s</span>
+            <span class="f-key" id="kv-cost-key">&minus; KV (4K)</span>
+            <span class="f-val accent-amber" id="kv-cost-tps">-1.8</span>
+          </div>
+          <div class="f-box">
+            <span class="f-key">= NET SPEED</span>
+            <span class="f-val accent-cyan" id="host-tps">~16.6 tok/s</span>
           </div>
           <div class="f-box">
             <span class="f-key">UI LAG</span>

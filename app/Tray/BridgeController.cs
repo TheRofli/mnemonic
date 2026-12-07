@@ -811,6 +811,8 @@ public sealed class BridgeController : IDisposable
             mnemeKvSupported = p.MnemeKvSupported,
             mnemeKvRamFraction = p.MnemeKvRamFraction,
             estimatedTokPerSec = p.EstimatedTokPerSec,
+            estimatedBaseTokPerSec = p.EstimatedBaseTokPerSec,
+            estimatedKvPenaltyTokPerSec = p.EstimatedKvPenaltyTokPerSec,
             estimatedLosslessTokPerSec = p.EstimatedLosslessTokPerSec,
             estimatedBalancedTokPerSec = p.EstimatedBalancedTokPerSec,
             estimatedTurboTokPerSec = p.EstimatedTurboTokPerSec,

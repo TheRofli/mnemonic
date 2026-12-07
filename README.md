@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/TheRofli/mnemonic/releases/latest"><img src="https://img.shields.io/badge/DOWNLOAD-v6.1.0-2EE6C5?style=for-the-badge&labelColor=111015" alt="Download v6.1.0" /></a>
+  <a href="https://github.com/TheRofli/mnemonic/releases/latest"><img src="https://img.shields.io/badge/DOWNLOAD-v6.1.1-2EE6C5?style=for-the-badge&labelColor=111015" alt="Download v6.1.1" /></a>
   <img src="https://img.shields.io/badge/16K--32K%20RULER-100%25%20(18%2F18)-FFB800?style=for-the-badge&labelColor=111015" alt="100% RULER" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/LICENSE-MIT-18D860?style=for-the-badge&labelColor=111015" alt="MIT License" /></a>
 </p>
@@ -108,11 +108,11 @@ More models (`80B`, hybrid GPU): [Models Guide](docs/MODELS.md).
 
 ### Desktop App
 
-**[Download mnemonic v6.1.0 for Windows →](https://github.com/TheRofli/mnemonic/releases/latest)**
+**[Download mnemonic v6.1.1 for Windows →](https://github.com/TheRofli/mnemonic/releases/latest)**
 
 1-click installer, zero Python, zero GPU. Includes first-run hardware scan, RAM slider, `Lossless / Balanced / Turbo` toggle, built-in chat, 1-click benchmark, and auto `mneme-kv v2.1`.
 
-<sub>Files: `mnemonic-setup-v6.1.0.exe` · `mnemonic-win64-v6.1.0.zip` · `SHA256SUMS.txt`</sub>
+<sub>Files: `mnemonic-setup-v6.1.1.exe` · `mnemonic-win64-v6.1.1.zip` · `SHA256SUMS.txt`</sub>
 
 ### Terminal CLI
 

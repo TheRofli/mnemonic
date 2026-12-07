@@ -1,4 +1,4 @@
-// mnemonic v6.1.0 — WebView2 Frontend Controller (zero external deps, safe DOM rendering)
+// mnemonic v6.1.1 — WebView2 Frontend Controller (zero external deps, safe DOM rendering)
 
 const post = (payload) => {
   if (window.chrome?.webview) {
@@ -28,6 +28,7 @@ const state = {
   toastTimer: null,
   wizardHydrated: false,
   wizardDismissing: false,
+  openThinkingIds: new Set(),
 };
 
 // -------------------- Window Chrome & Tabs --------------------
@@ -447,10 +448,7 @@ function renderHardware() {
   const ddrStr = hw.ddrSpeedMhz > 0 ? `${hw.ddrGeneration}-${hw.ddrSpeedMhz}` : hw.ddrGeneration;
   $("hw-ram").textContent = `${hw.availRamGib.toFixed(1)} / ${hw.totalRamGib.toFixed(1)} GiB · ${ddrStr}`;
   $("c-drive-warn").classList.toggle("hidden", !hw.isSystemDriveLowSpace);
-  $("host-ddr-key").textContent = ddrStr;
-  $("turbo-ddr-key").textContent = hw.ddrGeneration.toUpperCase().includes("DDR5")
-    ? "DDR5-6800 OC"
-    : "DDR5-5600+";
+  $("host-ddr-key").textContent = `${ddrStr} BASE`;
 }
 
 function renderSettingsTab() {
@@ -707,8 +705,10 @@ function renderPlan() {
   const slider = $("ram-slider");
   if (!p || !hw) {
     $("ram-readout").textContent = "Select a model";
+    $("base-tps").textContent = "--";
+    $("kv-cost-key").textContent = "\u2212 KV";
+    $("kv-cost-tps").textContent = "--";
     $("host-tps").textContent = "--";
-    $("turbo-tps").textContent = "--";
     $("kv-active-pill").classList.add("hidden");
     $("plan-preview-pill").classList.add("hidden");
     updateModeButtons("lossless", null);
@@ -747,8 +747,17 @@ function renderPlan() {
   $("leg-free").textContent = `${freeG.toFixed(1)}G`;
 
   updateModeButtons(p.mode, p);
+  const baseTps = p.estimatedBaseTokPerSec > 0 ? p.estimatedBaseTokPerSec : p.estimatedTokPerSec;
+  const kvPen = Math.max(0, p.estimatedKvPenaltyTokPerSec || 0);
+  const ctxK = Math.round((p.contextSize || 4096) / 1024);
+  const kvTag = p.mnemeKvActive ? `${ctxK}K` : (ctxK >= 16 ? `${ctxK}K STK` : `${ctxK}K`);
+  $("base-tps").textContent = `~${baseTps.toFixed(1)}`;
+  $("kv-cost-key").textContent = `\u2212 KV (${kvTag})`;
+  const kvEl = $("kv-cost-tps");
+  kvEl.textContent = kvPen > 0.05 ? `-${kvPen.toFixed(1)}` : "0.0";
+  kvEl.classList.remove("accent-amber", "accent-red");
+  kvEl.classList.add(!p.mnemeKvActive && ctxK >= 16 ? "accent-red" : "accent-amber");
   $("host-tps").textContent = `~${p.estimatedTokPerSec.toFixed(1)} tok/s`;
-  $("turbo-tps").textContent = `~${p.estimatedDdr5TokPerSec.toFixed(1)} tok/s`;
   $("sel-ctx").value = String(state.settings?.contextSize || 4096);
   $("cfg-sel-ctx").value = String(state.settings?.contextSize || 4096);
 }
@@ -1030,6 +1039,11 @@ function createMessageNode(m) {
   if (m.reasoning) {
     const det = document.createElement("details");
     det.className = "msg-reasoning";
+    det.open = state.openThinkingIds.has(m.id);
+    det.addEventListener("toggle", () => {
+      if (det.open) state.openThinkingIds.add(m.id);
+      else state.openThinkingIds.delete(m.id);
+    });
     const sum = document.createElement("summary");
     sum.textContent = "THINKING TRACE";
     const rBody = document.createElement("div");
@@ -1053,12 +1067,63 @@ function createMessageNode(m) {
   return el;
 }
 
+function updateMessageNodeInPlace(el, m) {
+  const speedLbl = el.querySelector(".msg-tps");
+  if (speedLbl) {
+    speedLbl.textContent = m.tokPerSec > 0 ? `${m.tokPerSec.toFixed(1)} tok/s` : (m.isStreaming ? "streaming..." : "");
+  }
+
+  const body = el.querySelector(".msg-body");
+  if (m.reasoning) {
+    let det = el.querySelector("details.msg-reasoning");
+    if (!det) {
+      det = document.createElement("details");
+      det.className = "msg-reasoning";
+      det.open = state.openThinkingIds.has(m.id);
+      det.addEventListener("toggle", () => {
+        if (det.open) state.openThinkingIds.add(m.id);
+        else state.openThinkingIds.delete(m.id);
+      });
+      const sum = document.createElement("summary");
+      sum.textContent = "THINKING TRACE";
+      const rBody = document.createElement("div");
+      rBody.className = "msg-reasoning-body";
+      det.append(sum, rBody);
+      el.insertBefore(det, body || null);
+    }
+    const rBody = det.querySelector(".msg-reasoning-body");
+    if (rBody && rBody.textContent !== m.reasoning) {
+      rBody.textContent = m.reasoning;
+    }
+  }
+
+  if (body) {
+    body.replaceChildren();
+    buildSafeRichContent(body, m.content);
+  }
+
+  let err = el.querySelector(".msg-err");
+  if (m.error) {
+    if (!err) {
+      err = document.createElement("div");
+      err.className = "msg-err";
+      el.appendChild(err);
+    }
+    err.textContent = `Error: ${m.error}`;
+  } else if (err) {
+    err.remove();
+  }
+}
+
 function applyChatDelta(d) {
   let msg = state.messages.find((m) => m.id === d.messageId);
   if (!msg) {
     post({ cmd: "get_state" });
     return;
   }
+  const box = $("chat-messages");
+  const nearBottom = (box.scrollHeight - box.scrollTop - box.clientHeight) < 96;
+
   if (d.deltaText) msg.content += d.deltaText;
   if (d.reasoningDelta) msg.reasoning += d.reasoningDelta;
   if (d.tokPerSec > 0) msg.tokPerSec = d.tokPerSec;
@@ -1068,7 +1133,8 @@ function applyChatDelta(d) {
 
   const existing = document.querySelector(`.msg[data-id="${d.messageId}"]`);
   if (existing) {
-    existing.replaceWith(createMessageNode(msg));
+    // Update in place so <details class="msg-reasoning"> stays smoothly open while streaming!
+    updateMessageNodeInPlace(existing, msg);
   } else {
     renderChatMessages();
   }
@@ -1078,7 +1144,9 @@ function applyChatDelta(d) {
   $("chat-metrics").textContent = d.done
     ? `Done · ${msg.tokPerSec.toFixed(1)} tok/s${ws}`
     : `Streaming · ${msg.tokPerSec.toFixed(1)} tok/s${ws}`;
-  scrollChatToBottom();
+  if (nearBottom) {
+    scrollChatToBottom();
+  }
 }
 
 function scrollChatToBottom() {

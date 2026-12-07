@@ -56,6 +56,7 @@ public sealed class EngineManager : IDisposable
     private Process? _serverProc;
     private CancellationTokenSource? _monitorCts;
     private string _lastStderrLine = "";
+    private string? _lastMnemeKvDir;
     private EngineTelemetry _current = new("stopped", AppSettings.DefaultApiPort, "", "", 0, 0, 0, 0, 0, "Engine idle");
 
     public EngineTelemetry Current
@@ -120,12 +121,21 @@ public sealed class EngineManager : IDisposable
                 throw new IOException($"Port 127.0.0.1:{port} is already in use. Pick another port in settings.");
             }
 
-            lock (_lock) _lastStderrLine = "";
+            lock (_lock)
+            {
+                _lastStderrLine = "";
+                if (plan.EnvVars.TryGetValue("LLAMA_MNEME_KV_DIR", out var kvDir) && !string.IsNullOrWhiteSpace(kvDir))
+                {
+                    _lastMnemeKvDir = kvDir;
+                }
+            }
+            CleanupStaleKvSlabs(_lastMnemeKvDir);
             UpdateTelemetry(new EngineTelemetry("loading", port, modelId, plan.Info.Name, 0, 0, 0, 0, 0, $"Launching {Path.GetFileName(plan.BinaryServerPath)}..."));
 
             var job = new Win32JobObject();
             var psi = CreateCleanProcessStartInfo(plan.BinaryServerPath, plan.BuildServerArgs("127.0.0.1", port), plan.EnvVars);
             var proc = Process.Start(psi) ?? throw new InvalidOperationException("Failed to start llama-server process.");
+            ApplyZeroLagProcessPolicy(proc, plan);
             job.AssignProcess(proc);
 
             var monCts = new CancellationTokenSource();
@@ -236,6 +246,7 @@ public sealed class EngineManager : IDisposable
         catch { }
         try { proc?.Dispose(); } catch { }
         try { job?.Dispose(); } catch { }
+        CleanupStaleKvSlabs(_lastMnemeKvDir);
 
         UpdateTelemetry(new EngineTelemetry("stopped", Current.Port, Current.ModelId, Current.ModelName, 0, 0, 0, 0, 0, "Engine stopped"));
     }
@@ -274,6 +285,7 @@ public sealed class EngineManager : IDisposable
         var sw = Stopwatch.StartNew();
 
         using var proc = Process.Start(psi) ?? throw new InvalidOperationException("Failed to start llama-cli benchmark.");
+        ApplyZeroLagProcessPolicy(proc, plan);
         job.AssignProcess(proc);
 
         proc.OutputDataReceived += (_, e) =>
@@ -478,6 +490,49 @@ public sealed class EngineManager : IDisposable
 
         foreach (var kv in envOverrides) psi.Environment[kv.Key] = kv.Value;
         return psi;
+    }
+
+    private static void ApplyZeroLagProcessPolicy(Process proc, EngineRunPlan plan)
+    {
+        try
+        {
+            proc.PriorityClass = ProcessPriorityClass.BelowNormal;
+        }
+        catch { }
+
+        try
+        {
+            nint mask = HardwareProbe.ComputeBackgroundAffinityMask(plan.Host.PhysicalCores, plan.Host.LogicalCores, plan.Threads);
+            if (mask != 0)
+            {
+                proc.ProcessorAffinity = mask;
+            }
+        }
+        catch { }
+    }
+
+    public static void CleanupStaleKvSlabs(string? extraDir)
+    {
+        var dirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (!string.IsNullOrWhiteSpace(extraDir) && Directory.Exists(extraDir)) dirs.Add(extraDir);
+        try
+        {
+            string tmp = Path.GetTempPath();
+            if (!string.IsNullOrWhiteSpace(tmp) && Directory.Exists(tmp)) dirs.Add(tmp);
+        }
+        catch { }
+
+        foreach (string dir in dirs)
+        {
+            try
+            {
+                foreach (string f in Directory.EnumerateFiles(dir, "mneme_kv_slab_*.bin"))
+                {
+                    try { File.Delete(f); } catch { /* Active process still holds handle — safely skip */ }
+                }
+            }
+            catch { }
+        }
     }
 
     public void Dispose()

@@ -21,6 +21,8 @@ public sealed class OverlayWindow : Form
     private bool _isCompact = true;
     private bool _positionedOnce;
     private uint _wakeMessageId;
+    private bool _isDraggingWindow;
+    private readonly List<string> _dragDeferredMessages = new();
 
     public OverlayWindow(string wwwrootDir, uint wakeMessageId)
     {
@@ -130,8 +132,17 @@ public sealed class OverlayWindow : Form
             BeginInvoke(BeginWindowDrag);
             return;
         }
-        ReleaseCapture();
-        SendMessage(Handle, WM_NCLBUTTONDOWN, (IntPtr)HTCAPTION, IntPtr.Zero);
+        _isDraggingWindow = true;
+        try
+        {
+            ReleaseCapture();
+            SendMessage(Handle, WM_NCLBUTTONDOWN, (IntPtr)HTCAPTION, IntPtr.Zero);
+        }
+        finally
+        {
+            _isDraggingWindow = false;
+            FlushDragDeferredMessages();
+        }
     }
 
     public void PostJson(string json)
@@ -142,9 +153,33 @@ public sealed class OverlayWindow : Form
             try { BeginInvoke(() => PostJson(json)); } catch { }
             return;
         }
+        if (_isDraggingWindow)
+        {
+            // Keep Win32 modal window drag 100% stutter-free: defer WebView2 COM pushes until mouse release
+            if (_dragDeferredMessages.Count < 256)
+            {
+                _dragDeferredMessages.Add(json);
+            }
+            return;
+        }
         if (_webViewReady && _webView?.CoreWebView2 != null)
         {
             try { _webView.CoreWebView2.PostWebMessageAsString(json); } catch { }
+        }
+    }
+
+    private void FlushDragDeferredMessages()
+    {
+        if (_dragDeferredMessages.Count == 0 || IsDisposed || !_webViewReady || _webView?.CoreWebView2 == null)
+        {
+            _dragDeferredMessages.Clear();
+            return;
+        }
+        var batch = _dragDeferredMessages.ToArray();
+        _dragDeferredMessages.Clear();
+        foreach (string msg in batch)
+        {
+            try { _webView.CoreWebView2.PostWebMessageAsString(msg); } catch { }
         }
     }
 

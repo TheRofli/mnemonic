@@ -717,7 +717,7 @@ input[type="range"]:focus-visible {
 }
 .mode-sub { font-size: 10px; color: var(--ink-muted); }
 
-/* Forecast Grid */
+/* Forecast Grid (Base - KV = Net Speed + UI Lag) */
 .forecast-grid {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
@@ -725,9 +725,14 @@ input[type="range"]:focus-visible {
   border-top: 1px solid var(--border-hair);
   padding-top: 7px;
 }
-.f-box { display: flex; flex-direction: column; gap: 2px; }
-.f-key { font-size: 9px; color: var(--ink-dim); letter-spacing: 0.06em; }
-.f-val { font-size: 12px; font-weight: 700; }
+.forecast-grid.forecast-eq {
+  grid-template-columns: 1.05fr 0.85fr 1.15fr 0.78fr;
+}
+.f-box { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.f-key { font-size: 9px; color: var(--ink-dim); letter-spacing: 0.05em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.f-val { font-size: 12px; font-weight: 700; white-space: nowrap; }
+.accent-amber { color: var(--arc-yellow); }
+.accent-red { color: var(--arc-red); }
 
 /* Live Server Stats */
 .live-strip {
