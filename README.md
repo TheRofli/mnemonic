@@ -19,7 +19,7 @@
 
 ## Models
 
-`Lossless`, `Balanced`, and `Turbo` run on the same `Q4` model file.
+`Lossless`, `Balanced`, and `Turbo` run on the same `Q4` model file. Long-context (`4K–32K`) uses integrated `mneme-kv v2.1`.
 
 <details>
 <summary><img src="assets/models/openbmb.png" width="22" alt="" align="middle"> &nbsp;<b>MiniCPM5-15B-A2.5B</b></summary>
@@ -28,17 +28,19 @@
 
 **DDR4-3200 (Measured)**
 
-| RAM | Short (Lossless / Balanced / Turbo) | 4K | 16K | 32K |
+| Engine & RAM | Short *(Lossless / Balanced / Turbo)* | 4K | 16K | 32K |
 | --- | ---: | ---: | ---: | ---: |
-| **5.5 GiB** (SSD) | 11.6 / 17.0 / **18.2 tok/s** | **14.1 tok/s** | **8.7 tok/s** | **7.5 tok/s** |
-| **8.0 GiB** (Full-RAM) | 20.1 / 22.2 / **25.7 tok/s** | **16.9 tok/s** | **12.2–16.1 tok/s** | **9.5–11.9 tok/s** |
+| Stock `llama.cpp` *(mmap)* | 8.4 *(SSD, 338ms freeze)* · 20.1 *(RAM)* | 11.9 tok/s | 5.7 tok/s | 3.1 tok/s |
+| **`mnemonic` · 5.5 GiB** *(SSD)* | 11.6 / 17.0 / **18.2 tok/s** | **14.1 tok/s** | **8.7 tok/s** | **7.5 tok/s** |
+| **`mnemonic` · 8.0 GiB** *(Full-RAM)* | 20.1 / 22.2 / **25.7 tok/s** | **16.9 tok/s** | **12.2–16.1 tok/s** | **9.5–11.9 tok/s** |
 
 **DDR5-5600+ *(Estimated — not yet tested)***
 
-| RAM | Short (Lossless / Balanced / Turbo) | 4K | 16K | 32K |
+| Engine & RAM | Short *(Lossless / Balanced / Turbo)* | 4K | 16K | 32K |
 | --- | ---: | ---: | ---: | ---: |
-| **5.5 GiB** (SSD) | ~21 / ~30 / **~32–36 tok/s** | ~24–26 tok/s | ~15–16 tok/s | ~12–14 tok/s |
-| **8.0 GiB** (Full-RAM) | ~35 / ~39 / **~45–46 tok/s** | ~29–31 tok/s | ~21–28 tok/s | ~16–20 tok/s |
+| Stock `llama.cpp` *(mmap)* | ~11–13 *(SSD)* · ~35 *(RAM)* | ~21 tok/s | ~10 tok/s | ~5.5 tok/s |
+| **`mnemonic` · 5.5 GiB** *(SSD)* | ~21 / ~30 / **~32–36 tok/s** | ~24–26 tok/s | ~15–16 tok/s | ~12–14 tok/s |
+| **`mnemonic` · 8.0 GiB** *(Full-RAM)* | ~35 / ~39 / **~45–46 tok/s** | ~29–31 tok/s | ~21–28 tok/s | ~16–20 tok/s |
 
 [openbmb/MiniCPM5-15B-A2.5B-GGUF](https://huggingface.co/openbmb/MiniCPM5-15B-A2.5B-GGUF)
 
@@ -51,19 +53,23 @@
 
 **DDR4-3200 (Measured)**
 
-| RAM & File | Short (Lossless / Balanced / Turbo) | 4K | 16K | 32K |
+| Engine & RAM | Short *(Lossless / Balanced / Turbo)* | 4K | 16K | 32K |
 | --- | ---: | ---: | ---: | ---: |
-| **7.8 GiB** (Q4) | 8.0 / 9.0 / **9.5–10.0 tok/s** | **9.0 tok/s** | **7.1–8.0 tok/s** | **7.7 tok/s** |
-| **7.8 GiB** (Q3_K) | 9.8–10.4 / **10.5–11.0 tok/s** | — | — | — |
-| **24.5 GiB** (Full-RAM) | 12.5 / **13.1–13.3 tok/s** | — | — | — |
+| `Swap-MoE` *(8.5 GiB lim.)* | 2.7–4.4 tok/s *(161K faults/s)* | — | — | — |
+| Stock `llama.cpp` *(mmap, 8.5 GiB)* | 4.6 tok/s *(8.7G Standby)* | — | 5.0 tok/s | 6.0 tok/s |
+| **`mnemonic` · 7.8 GiB** *(Q4)* | 8.0 / 9.0 / **9.5–10.0 tok/s** | **9.0 tok/s** | **7.1–8.0 tok/s** | **7.7 tok/s** |
+| **`mnemonic` · 7.8 GiB** *(Q3_K)* | 9.8–10.4 / **10.5–11.0 tok/s** | — | — | — |
+| **`mnemonic` · 24.5 GiB** *(Full-RAM)* | 12.5 / **13.1–13.3 tok/s** | — | — | — |
 
 **DDR5-5600+ *(Estimated — not yet tested)***
 
-| RAM & File | Short (Lossless / Balanced / Turbo) | 4K | 16K | 32K |
+| Engine & RAM | Short *(Lossless / Balanced / Turbo)* | 4K | 16K | 32K |
 | --- | ---: | ---: | ---: | ---: |
-| **7.8 GiB** (Q4) | ~14 / ~16 / **~17–19 tok/s** | ~15–16 tok/s | ~12–14 tok/s | ~13–14 tok/s |
-| **7.8 GiB** (Q3_K) | ~17–18 / **~19–21 tok/s** | — | — | — |
-| **24.5 GiB** (Full-RAM) | ~22 / **~23–25 tok/s** | — | — | — |
+| `Swap-MoE` *(8.5 GiB lim.)* | ~4–6 tok/s | — | — | — |
+| Stock `llama.cpp` *(mmap, 8.5 GiB)* | ~6–7 tok/s | — | ~8–9 tok/s | ~9–10 tok/s |
+| **`mnemonic` · 7.8 GiB** *(Q4)* | ~14 / ~16 / **~17–19 tok/s** | ~15–16 tok/s | ~12–14 tok/s | ~13–14 tok/s |
+| **`mnemonic` · 7.8 GiB** *(Q3_K)* | ~17–18 / **~19–21 tok/s** | — | — | — |
+| **`mnemonic` · 24.5 GiB** *(Full-RAM)* | ~22 / **~23–25 tok/s** | — | — | — |
 
 [unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF)
 
@@ -76,19 +82,21 @@
 
 **DDR4-3200 (Measured · 100% Lossless)**
 
-| RAM | Speed |
+| Engine & RAM | Speed |
 | --- | ---: |
-| **6.9 GiB** (SSD) | **11.9 tok/s** |
-| **8.9 GiB** (SSD) | **14.7 tok/s** |
-| **14.0 GiB** (Full-RAM) | **21.6 tok/s** |
+| Stock `llama.cpp` *(mmap, 16 GB PC)* | 3.8 tok/s *(25.3s TTFT)* |
+| **`mnemonic` · 6.9 GiB** *(SSD)* | **11.9 tok/s** *(3.2× TTFT)* |
+| **`mnemonic` · 8.9 GiB** *(SSD)* | **14.7 tok/s** |
+| **`mnemonic` · 14.0 GiB** *(Full-RAM)* | **21.6 tok/s** |
 
 **DDR5-5600+ *(Estimated — not yet tested)***
 
-| RAM | Speed |
+| Engine & RAM | Speed |
 | --- | ---: |
-| **6.9 GiB** (SSD) | ~19–22 tok/s |
-| **8.9 GiB** (SSD) | ~24–27 tok/s |
-| **14.0 GiB** (Full-RAM) | ~37–40 tok/s |
+| Stock `llama.cpp` *(mmap, 16 GB PC)* | ~5–6 tok/s |
+| **`mnemonic` · 6.9 GiB** *(SSD)* | ~19–22 tok/s |
+| **`mnemonic` · 8.9 GiB** *(SSD)* | ~24–27 tok/s |
+| **`mnemonic` · 14.0 GiB** *(Full-RAM)* | ~37–40 tok/s |
 
 [LiquidAI/LFM2.5-24B-A2B-GGUF](https://huggingface.co/LiquidAI/LFM2.5-24B-A2B-GGUF)
 

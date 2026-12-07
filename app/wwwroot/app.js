@@ -802,23 +802,123 @@ function renderEngineStatus() {
   }
 }
 
+function appendReleaseInline(parent, text) {
+  // Safe inline renderer for **bold**, `code`, and [label](url) — strictly safe DOM APIs
+  const tokenRe = /(\*\*[^*]+\*\*|`[^`]+`|\[[^\]]+\]\([^)]+\))/g;
+  let last = 0;
+  let m;
+  while ((m = tokenRe.exec(text)) !== null) {
+    if (m.index > last) {
+      parent.appendChild(document.createTextNode(text.slice(last, m.index)));
+    }
+    const tok = m[0];
+    if (tok.startsWith("**") && tok.endsWith("**")) {
+      const strong = document.createElement("strong");
+      strong.className = "upd-bold";
+      strong.textContent = tok.slice(2, -2).replace(/`/g, "");
+      parent.appendChild(strong);
+    } else if (tok.startsWith("`") && tok.endsWith("`")) {
+      const code = document.createElement("code");
+      code.className = "upd-code";
+      code.textContent = tok.slice(1, -1);
+      parent.appendChild(code);
+    } else if (tok.startsWith("[")) {
+      const closeBracket = tok.indexOf("]");
+      const label = closeBracket > 1 ? tok.slice(1, closeBracket) : tok;
+      parent.appendChild(document.createTextNode(label));
+    }
+    last = m.index + tok.length;
+  }
+  if (last < text.length) {
+    parent.appendChild(document.createTextNode(text.slice(last)));
+  }
+}
+
+function renderReleaseNotesCard(box, titleText, notes) {
+  box.replaceChildren();
+  const head = document.createElement("div");
+  head.className = "upd-head";
+  head.textContent = titleText;
+  box.appendChild(head);
+
+  const lines = (notes || "").replace(/\r\n/g, "\n").split("\n");
+  let inCode = false;
+  let ul = null;
+  const flushList = () => {
+    if (ul) {
+      box.appendChild(ul);
+      ul = null;
+    }
+  };
+
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (line.startsWith("```")) {
+      inCode = !inCode;
+      continue;
+    }
+    if (inCode || !line) {
+      flushList();
+      continue;
+    }
+    // Skip raw markdown tables & top H1 duplicate title & SHA checksum header in compact card
+    if (line.startsWith("|") || /^#\s+/.test(line)) {
+      flushList();
+      continue;
+    }
+    if (/^#{2,3}\s+/.test(line)) {
+      const heading = line.replace(/^#{2,3}\s+/, "").replace(/`/g, "");
+      if (/which file|sha-?256|checksum/i.test(heading)) {
+        flushList();
+        continue;
+      }
+      flushList();
+      const sec = document.createElement("div");
+      sec.className = "upd-sec";
+      sec.textContent = heading.toUpperCase();
+      box.appendChild(sec);
+      continue;
+    }
+    if (/^[-*]\s+/.test(line)) {
+      if (!ul) {
+        ul = document.createElement("ul");
+        ul.className = "upd-list";
+      }
+      const li = document.createElement("li");
+      li.className = "upd-li";
+      appendReleaseInline(li, line.replace(/^[-*]\s+/, ""));
+      ul.appendChild(li);
+      continue;
+    }
+    flushList();
+    const p = document.createElement("div");
+    p.className = "upd-p";
+    appendReleaseInline(p, line);
+    box.appendChild(p);
+  }
+  flushList();
+}
+
 function renderUpdateStatus(u) {
   $("btn-check-updates").disabled = false;
   if (!u) return;
+  const box = $("cfg-update-status");
   if (u.error) {
-    $("cfg-update-status").textContent = `Check failed: ${u.error}`;
+    box.replaceChildren();
+    box.textContent = `Check failed: ${u.error}`;
     $("btn-install-update").classList.add("hidden");
     $("btn-open-release").classList.remove("hidden");
     return;
   }
   if (u.updateAvailable) {
     const sizeMb = u.assetBytes > 0 ? ` (${(u.assetBytes / (1024 * 1024)).toFixed(1)} MB)` : "";
-    $("cfg-update-status").textContent = `Update ready: ${u.currentVersion} -> ${u.latestVersion}${sizeMb}\n${u.releaseNotes || ""}`;
+    renderReleaseNotesCard(box, `UPDATE READY: ${u.currentVersion} \u2192 ${u.latestVersion}${sizeMb}`, u.releaseNotes || "");
     $("btn-install-update").classList.toggle("hidden", !u.assetUrl);
     $("btn-install-update").disabled = false;
     $("btn-open-release").classList.remove("hidden");
   } else {
-    $("cfg-update-status").textContent = `Up to date (${u.currentVersion} == latest ${u.latestVersion}).`;
+    box.replaceChildren();
+    box.textContent = `Up to date (${u.currentVersion} == latest ${u.latestVersion}).`;
     $("btn-install-update").classList.add("hidden");
     $("btn-open-release").classList.remove("hidden");
   }

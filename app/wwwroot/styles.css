@@ -1217,11 +1217,57 @@ button:focus-visible {
 .cfg-update-status {
   background: var(--bg-obsidian);
   border: 1px solid var(--border-hair);
-  padding: 7px 8px;
-  font-size: 10.5px;
+  padding: 8px 10px;
+  font-family: var(--font-display);
+  font-size: 11.5px;
   color: var(--ink-muted);
   line-height: 1.45;
-  white-space: pre-wrap;
+  max-height: 210px;
+  overflow-y: auto;
+  scrollbar-color: #5D586F #18171E;
+  scrollbar-width: thin;
+}
+.upd-head {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--arc-cyan);
+  padding-bottom: 6px;
+  margin-bottom: 6px;
+  border-bottom: 1px solid var(--border-hair);
+}
+.upd-sec {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--arc-yellow);
+  margin: 8px 0 4px;
+}
+.upd-p {
+  margin: 3px 0 5px;
+  color: var(--ink-muted);
+}
+.upd-list {
+  margin: 2px 0 6px;
+  padding-left: 15px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.upd-li {
+  color: var(--ink-cream);
+}
+.upd-bold {
+  color: var(--ink-cream);
+  font-weight: 700;
+}
+.upd-code {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--arc-cyan);
+  background: var(--bg-surface);
+  padding: 1px 4px;
 }
 
 /* ==================== FIRST-RUN SETUP OVERLAY (CENTERED HARDWARE INIT) ==================== */

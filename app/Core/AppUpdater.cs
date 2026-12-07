@@ -141,7 +141,7 @@ public sealed class AppUpdater
             LatestVersion: tag,
             UpdateAvailable: newer,
             ReleaseUrl: htmlUrl,
-            ReleaseNotes: body.Length > 800 ? body[..800] + "..." : body,
+            ReleaseNotes: body.Length > 2400 ? body[..2400] + "..." : body,
             AssetName: zipName,
             AssetUrl: zipUrl,
             AssetBytes: zipBytes,
