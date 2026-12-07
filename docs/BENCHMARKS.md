@@ -1,6 +1,6 @@
-# `mnemonic v6.0–v6.2` + `mneme-kv v2.0–v3.0` — Complete Benchmark & Verification Archive
+# `mnemonic v6.0–v6.3` + `mneme-kv v2.0–v4.0` — Complete Benchmark & Verification Archive
 
-**Date:** December 7, 2026  
+**Date:** December 8, 2026  
 **Host Hardware:** `AMD Ryzen 7 5800XT` (8C/16T Zen 3) · Dual-Channel **DDR4-3200** (`~40 GB/s` practical CPU bandwidth) · `Samsung 970 EVO Plus` PCIe 3.0 NVMe · Windows 11 · **Pure CPU (`CUDA_VISIBLE_DEVICES=""`, 0% GPU)**  
 **Compiler Toolchain:** Portable `LLVM 23.1.7 clang-cl` + `lld-link` (`AVX2/FMA/F16C/BMI2/LLAMAFILE`) — used identically for `mnemonic`, Stock `llama.cpp`, and `Swap-MoE` builds.
 
@@ -279,3 +279,40 @@ Concurrent probe running `DwmFlush` (165 Hz = `6.06 ms` target) + 12 MB strided 
 | **`MiniCPM5` `v6.2.0` (`-t 3`, `IDLE + EcoQoS`, `0xFF00`)** | `12.58 tok/s` | **`7.29` / `17.83 ms`** | **`0.09` / `0.29 ms`** | **`0.53 ms` (`-40%`)** | `IDLE + EcoQoS + MEM_VERY_LOW + 60µs barrier` |
 | `Qwen4` `clang -t 5` (`IDLE + EcoQoS`, `0xFF00` — SMT oversub) | `4.31 tok/s` | `11.99` / `26.11 ms` | `0.12` / `0.26 ms` | `22.71 ms` | 5T on 4 physical cores (NO-GO) |
 | **`Qwen4` `v6.2.0` (`clang -t 4`, `IDLE + EcoQoS`, `0xFF00`)** | **`7.22 tok/s`** | **`7.54` / `29.13 ms`** | **`0.11` / `0.33 ms`** | **`1.10 ms` (`20×`↓)** | 1T/core + `KMP_BLOCKTIME=1` + `EcoQoS` |
+
+---
+
+## 7. `mnemonic v6.3.0` + `mneme-kv v4.0.0`: Sub-Linear `64K–256K` KV (`16.0 tok/s` @ `128K`), `Flint v1.1` 40B, `LFM2.5` E5 & `Qwen4` Turbo-3%
+
+**Raw JSONs:** [`benchmarks/v63_kv40_ultralong_ruler.json`](benchmarks/v63_kv40_ultralong_ruler.json) · [`benchmarks/v63_flint_orig_calibration.json`](benchmarks/v63_flint_orig_calibration.json) · [`benchmarks/v63_lfm25_e5_and_flint_ablation.json`](benchmarks/v63_lfm25_e5_and_flint_ablation.json) · [`benchmarks/v63_qwen4_turbo3.json`](benchmarks/v63_qwen4_turbo3.json)
+
+### 7.1 `mneme-kv v4.0.0` Live `32K / 64K / 128K / 256K` Speed & Real RULER (`0` UI Drops Across All Runs)
+**Upgrades (`20/20` C++ Tests PASS, 0 Warnings):** 2-level Hierarchical Quest (`SUPER_PAGES=8` super-page bounding boxes) · Constant-budget cap (`max_budget_pages = 64` Turbo / `96` Balanced) + `min_budget_pages` retrieval floor · `HiSparse` `max_ram_pages = 256` constant RAM cap · `FreeKV` cosine-guarded `step_reuse_interval = 6` (`cos = 0.85`) · Native `attn_sinks` softmax (`mneme_kv_step_batch_sinks_mt_fp32`) for `Flint v1.1` ISWA.
+
+| Model & Context | Configuration (`mneme-kv v4.0` `20/80` NVMe) | Prompt Toks | Prefill (`pp`) | Steady Decode (`tg`) | Peak WS | `kv_attn` / `kv_io` | `ram_hit` | UI Drops | Live RULER Breakdown |
+|---|---|---:|---:|---:|---:|---|---:|---:|---|
+| `MiniCPM5 32K` | `v3.0` baseline (`4600M` SSD, `-t 3`) | `22,955` | `60.8 t/s` | `13.82 tok/s` | `6.04 GiB` | `4.53` / `0.46 ms/t` | `97.6%` | `0` | `S 1/1, MK 2/2, VT 1/1` *(CWE raw-prompt cont.)* |
+| **`MiniCPM5 32K`** | **`v4.0` (`4600M` SSD, `-t 3`, `maxP=64`)** | `22,955` | **`68.8 t/s`** | **`14.71 tok/s`** | `6.04 GiB` | **`2.89` / `0.53 ms/t`** | `97.4%` | **`0`** | **`S 1/1, MK 2/2, VT 1/1`** *(100% parity w/ v3.0)* |
+| **`MiniCPM5 64K`** | **`v4.0` (`4600M` SSD, `-t 3`, `maxP=64`)** | **`46,686`** | **`65.4 t/s`** | **`15.07 tok/s`** | **`6.12 GiB`** | **`3.40` / `0.71 ms/t`** | **`95.8%`** | **`0`** | **`S 1/1, MK 2/2, VT 1/1` (`100%`!)** |
+| **`MiniCPM5 128K`** | **`v4.0` (`4600M` SSD, `-t 3`, `maxP=64`)** | **`94,070`** | **`68.4 t/s`** | **`16.00 tok/s`!** | **`6.23 GiB`** | **`2.78` / `0.96 ms/t`** | **`92.6%`** | **`0`** | **`S-NIAH 1/1, CWE-top5 5/5` (`100%`)** *(`MK/VT` need `maxP=96` Balanced)* |
+| **`Flint v1.1 32K`** | **`v4.0` ISWA `14L+sinks` (`6500M` SSD, `-t 4`)** | **`22,562`** | **`63.9 t/s`** | **`8.79 tok/s`** | **`8.99 GiB`** | **`1.32` / `0.86 ms/t`** | **`96.0%`** | **`0`** | **`S 1/1, MK 2/2, VT 1/1` (`100%`!)** |
+| **`Flint v1.1 256K`** | **`v4.0` `262,144` ctx smoke (`6500M` SSD, `-t 4`)** | `4,387` | `62.8 t/s` | **`9.63 tok/s`** | **`9.32 GiB`** | **`0.65` / `0.00 ms/t`** | `100.0%` | **`0`** | `KV RAM = 322 MiB` *(vs `7,168 MiB` FP16 = **`22.3×` smaller**!)* |
+| **`Qwen4-35B 32K`** | **`v4.0` QSA + `65k` MTP + Turbo-3% (`4250M`, `-t 4`)** | **`26,053`** | **`55.8 t/s`** | **`8.92 tok/s` (`+48.7%`)** | **`9.24 GiB`** | **`1.71` / `1.81 ms/t`** | **`92.6%`** | **`0`** | **`S-NIAH 1/1, MK-NIAH 2/2` (`3/3 = 100%`)** |
+| `LFM2.5 32K` | `v4.0` `10L` + `DSpark-Q4` (`6000M` SSD, `-t 4`) | `25,859` | **`104.2 t/s`** | `6.40 tok/s`* | `7.79 GiB` | **`0.22` / `0.22 ms/t`** | **`95.0%`** | **`0`** | *`DSpark` draft uses dense 26K KV (`LFM` KV itself is `0.22 ms/t`)* |
+
+> **C++ Bare-Metal `64K / 128K / 256K` Scaling (`bench_mneme_kv.exe --v40-only`, real DDR4-3200 + NVMe `20/80`):**  
+> - `MiniCPM5 (28L, -t 3)`: `32K` `15.08 → 7.94 ms/t` (`1.90×`), `64K` `30.20 → 7.66 ms` (`3.94×`), `128K` `60.30 → 8.76 ms` RAM (`6.89×`) / `13.22 ms` NVMe (`io=0.37ms`), **`256K` `179.83 → 13.69 ms` RAM (`13.14×`) / `14.19 ms` NVMe (`io=0.30ms`)**.  
+> - `Flint v1.1 (14L+sinks, -t 4)`: `128K` `50.09 → 8.00 ms` (`6.26×`) / `9.48 ms` NVMe, **`256K` `98.55 → 7.46 ms` (`13.21×`) / `11.96 ms` NVMe**.  
+> - `LFM2.5 (10L)` & `Qwen4 (10L)`: **`< 5 ms/tok` at `128K`** (`4.61 ms` & `4.46 ms`), **`4.19–5.20 ms` at `256K`** (`12.8×–14.9×` vs v3.0).
+
+### 7.2 `Flint v1.1 (40B-A2.5B)`, `LFM2.5-24B` Auto-E5 C2 & `Qwen4-35B` SSD Turbo-3% (`Q4` Exact Same File)
+
+| Model & Optimization | RAM Tier | Mode | Prefill (`pp`) | Decode (`tg`) | Peak WS | `hit+pf` / `decode_wait` | UI Drops | Quality / Parity Audit |
+|---|---|---|---:|---:|---:|---|---:|---|
+| **`Flint v1.1`** (`AMAX_SKIP=0 → 1`) | Full-RAM | `Lossless` (`-t 4 -nr`) | `33.0 → 36.2 t/s` | `11.6 → 12.8 tok/s` | `22.05 GiB` | — | **`0`** | **`Mean KLD = 0.000000`, `Top-1 = 100.000%`, SHA `6811d673`** |
+| **`Flint v1.1`** (`+ Naive1L k=4,m=2`) | Full-RAM | `Balanced` / `Turbo` | `47.9 / 50.6 t/s` | **`13.4` / `13.3 tok/s`** | `22.05 GiB` | — | **`0`** | Dense `Q8_0` preserved (`SupportsE5 = false`) |
+| **`Flint v1.1`** (`6500M` SSD) | `8.5 GiB` | `Lossless` / `Bal` / **`Turbo`** | `14.4 / 14.9 / 17.1` | `8.6` / `8.9` / **`9.4 tok/s`** | **`8.50 GiB`** | **`89.4%` · `15.8 ms`** | **`0`** | Lossless SHA `6811d673` (100% bit-exact w/ Full-RAM) |
+| **`Flint v1.1`** (`4500M` SSD) | `6.5 GiB` | `Lossless` / **`Turbo`** | `13.7 / 16.9 t/s` | `7.4` / **`8.6 tok/s`** | **`6.55 GiB`** | `86.6%` · `19.5 ms` | **`0`** | Lossless SHA `6811d673` |
+| **`LFM2.5-24B`** (`Orig → Auto-E5 C2`) | Full-RAM | `Lossless + DSpark-Q4` | `45.5 → 60.8 t/s` | `16.3 →` **`18.2 tok/s` (`+11.7%`)** | **`13.15 GiB`** | `-891 MiB` on disk | **`0`** | **`PPL -0.49%` (`11.97 vs 12.03`), `KLD 0.0553`, `Top1 89.95%`** |
+| **`LFM2.5-24B`** (`Orig → Auto-E5 C2`) | `6000M` SSD | `Lossless + DSpark-Q4` | `18.3 / 17.5 t/s` | `9.5 →` **`11.5 tok/s` (`+21.1%`!)** | **`6.97 GiB`** | `81.5%` · `30.3 → 23.8 ms` | **`0`** | `100%` lossless routing (`k_train = 4`) |
+| **`Qwen4-35B V2a`** (`4250M` SSD, `Q4`) | `7.8 GiB` | `Lossless` → **`Turbo-3%`** | `14.4 → 18.5 t/s` | `7.9 →` **`10.0 tok/s` (`+26.6%`)** | **`7.84 GiB`** | **`85.5%` · `30.7 → 16.6 ms`** | **`0`** | **`ΔPPL +2.85%`, `KLD 0.1183`, `Top1 83.53%`** (`0.84/4`, cold `0.68/4`) |

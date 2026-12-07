@@ -60,13 +60,13 @@ public static class ModelCatalog
             Id: "lfm25",
             DisplayName: "LFM2.5-24B-A2B",
             Badge: "100% LOSSLESS · 24B / 2.3B ACTIVE",
-            Subtitle: "Zero-loss Q4_K_M + DSpark speculative draft · 11.9–14.7 tok/s",
+            Subtitle: "E5 Q4 + DSpark draft · 11.5–18.2 tok/s · <5 ms 128K KV",
             Arch: "lfm2moe",
             DownloadGib: 14.15,
-            FinalDiskGib: 13.72,
-            PeakDiskGib: 14.8,
+            FinalDiskGib: 12.84,
+            PeakDiskGib: 26.8,
             SupportsE5: true,
-            E5Description: "Auto-quantize DSpark F16 -> Q4_K_M (618 MiB -> 190 MiB, 0% target loss)",
+            E5Description: "E5 C2: 18 ffn_down_exps -> Q4_K (-891 MiB, PPL -0.49%, +21% SSD) + DSpark Q4",
             Files: new[]
             {
                 new CatalogModelFile(
@@ -84,10 +84,31 @@ public static class ModelCatalog
             }
         ),
         new CatalogModelSpec(
+            Id: "flint11",
+            DisplayName: "Flint v1.1 (40B-A2.5B)",
+            Badge: "256K CODING MoE · 6–8 GB RAM",
+            Subtitle: "Recursive 40B/2.5B · 35 SWA + 14 NoPE · 256K native · Apache 2.0",
+            Arch: "flint",
+            DownloadGib: 21.78,
+            FinalDiskGib: 21.78,
+            PeakDiskGib: 21.8,
+            SupportsE5: false,
+            E5Description: "AMAX_SKIP + Naive1L built-in (+19% free lossless speedup, dense Q8_0 preserved)",
+            Files: new[]
+            {
+                new CatalogModelFile(
+                    Role: "main",
+                    FileName: "Flint-v1.1-Q4_K_M.gguf",
+                    Url: "https://huggingface.co/ggml-org/Flint-v1.1-GGUF/resolve/main/Flint-v1.1-Q4_K_M.gguf",
+                    ExpectedBytes: 23_386_000_000L
+                ),
+            }
+        ),
+        new CatalogModelSpec(
             Id: "qwen4",
             DisplayName: "Qwen4-35B-A3B (57B)",
             Badge: "FLAGSHIP 57B · FITS IN 8 GB RAM",
-            Subtitle: "35B MoE + 20B Engram + native MTP · ~9.5–11 tok/s DDR4 (~20+ DDR5)",
+            Subtitle: "35B MoE + 20B Engram + native MTP · up to 10.0 tok/s Turbo Q4 · 5 ms 128K KV",
             Arch: "qwen4exp",
             DownloadGib: 34.64,
             FinalDiskGib: 33.1,
@@ -163,23 +184,49 @@ public static class ModelCatalog
                     Name: spec.DisplayName,
                     NLayer: 40,
                     NEmbd: 2048,
-                    NExperts: 32,
+                    NExperts: 64,
                     KTrain: 4,
                     FfnExpDim: 1536,
                     NKvHeads: 8,
                     HeadDim: 64,
-                    TotalBytes: 14_527_000_000L,
-                    RoutedBytes: 12_550_000_000L,
-                    DenseBytes: 1_977_000_000L,
+                    TotalBytes: assumeE5 ? 13_590_000_000L : 14_527_000_000L,
+                    RoutedBytes: assumeE5 ? 12_915_000_000L : 13_850_000_000L,
+                    DenseBytes: 675_000_000L,
                     LazyBytes: 0L,
                     BlkNextnBytes: 0L,
-                    ActiveBytesPerTok: 1_650_000_000L,
+                    ActiveBytesPerTok: assumeE5 ? 1_450_000_000L : 1_650_000_000L,
                     HasRouterBias: true,
                     HasAttnNorm: true,
                     KvQ84kBytes: 64_000_000L,
                     NAttnLayers: 10,
                     MaxContext: 131072),
                 assumeE5 ? "LFM2.5-24B-A2B-DSpark-Q4_K_M.gguf" : "LFM2.5-24B-A2B-DSpark-F16.gguf"
+            ),
+            "flint11" => (
+                new GgufModelInfo(
+                    Path: "",
+                    SplitFiles: Array.Empty<string>(),
+                    Arch: "flint",
+                    Name: spec.DisplayName,
+                    NLayer: 49,
+                    NEmbd: 2048,
+                    NExperts: 256,
+                    KTrain: 6,
+                    FfnExpDim: 512,
+                    NKvHeads: 4,
+                    HeadDim: 128,
+                    TotalBytes: 23_386_000_000L,
+                    RoutedBytes: 21_292_000_000L,
+                    DenseBytes: 2_094_000_000L,
+                    LazyBytes: 0L,
+                    BlkNextnBytes: 0L,
+                    ActiveBytesPerTok: 2_250_000_000L,
+                    HasRouterBias: false,
+                    HasAttnNorm: true,
+                    KvQ84kBytes: 64_000_000L,
+                    NAttnLayers: 14,
+                    MaxContext: 262144),
+                null
             ),
             "qwen4" => (
                 new GgufModelInfo(
@@ -289,24 +336,35 @@ public static class ModelCatalog
             }
             else if (spec.Id == "lfm25")
             {
-                var main = FirstExisting(Path.Combine(sub, "LFM2.5-24B-A2B-Q4_K_M.gguf"));
+                var e5 = FirstExisting(Path.Combine(sub, "LFM2.5-24B-A2B-Q4_K_E5.gguf"));
+                var main = e5 ?? FirstExisting(Path.Combine(sub, "LFM2.5-24B-A2B-Q4_K_M.gguf"));
                 if (main != null)
                 {
                     installedMain = main;
                     installedDraft = FirstExisting(
                         Path.Combine(sub, "LFM2.5-24B-A2B-DSpark-Q4_K_M.gguf"),
                         Path.Combine(sub, "LFM2.5-24B-A2B-DSpark-F16.gguf"));
-                    isE5 = installedDraft != null && installedDraft.Contains("Q4_K_M", StringComparison.OrdinalIgnoreCase);
+                    isE5 = e5 != null || (installedDraft != null && installedDraft.Contains("Q4_K_M", StringComparison.OrdinalIgnoreCase));
+                    break;
+                }
+            }
+            else if (spec.Id == "flint11")
+            {
+                var main = FirstExisting(Path.Combine(sub, "Flint-v1.1-Q4_K_M.gguf"));
+                if (main != null)
+                {
+                    installedMain = main;
                     break;
                 }
             }
             else if (spec.Id == "qwen4")
             {
                 var e5s1 = FirstExisting(
+                    Path.Combine(sub, "qwen4_e5_v2a-00001-of-00002.gguf"),
                     Path.Combine(sub, "qwen4_e5-00001-of-00002.gguf"),
                     Path.Combine(sub, "E5_work", "qwen4_e5-00001-of-00002.gguf"));
                 var e5s2 = e5s1 != null
-                    ? Path.Combine(Path.GetDirectoryName(e5s1)!, "qwen4_e5-00002-of-00002.gguf")
+                    ? Path.Combine(Path.GetDirectoryName(e5s1)!, Path.GetFileName(e5s1).Replace("-00001-of-00002", "-00002-of-00002"))
                     : null;
                 if (e5s1 != null && e5s2 != null && File.Exists(e5s2))
                 {

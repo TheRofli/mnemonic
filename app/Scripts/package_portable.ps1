@@ -1,9 +1,9 @@
 ﻿# Package portable Windows x64 distribution + GUI Setup .exe -> dist/mnemonic-win64/ + zip + setup.exe + SHA256SUMS.txt
-# Includes self-contained .NET 9 mnemonic.exe, all 5 patched v6.2.0 engine binaries (with mneme-kv v3.0),
+# Includes self-contained .NET 9 mnemonic.exe, all 5 patched v6.3.0 engine binaries (with mneme-kv v4.0),
 # and all 4 verified VC++/OpenMP runtime DLLs (checked via llvm-objdump -p!).
 $ErrorActionPreference = "Stop"
 
-$Version         = "v6.2.0"
+$Version         = "v6.3.0"
 $RepoRoot        = Resolve-Path (Join-Path $PSScriptRoot "..\..")
 $OutDir          = Join-Path $RepoRoot "dist\mnemonic-win64"
 $ZipPath         = Join-Path $RepoRoot "dist\mnemonic-win64-$Version.zip"
@@ -80,7 +80,7 @@ mnemonic $Version — Portable Pure-CPU + NVMe Direct I/O MoE + mneme-kv Launche
    - Detects your CPU, RAM, DDR4/DDR5 clock speed, and recommended zero-lag threads.
    - Confirms your NVMe Models & Cache folder (defaults to D:\mnemonic-models when D: exists).
    - Enables 20/80 NVMe mneme-kv automatically at >=16K context (compact RAM KV at 4K) and Auto E5 compression.
-3. Click INITIALIZE mnemonic, pick one of the 3 curated MoE models (MiniCPM5-15B is recommended for 16 GB PCs -> 20+ tok/s!),
+3. Click INITIALIZE mnemonic, pick one of the 4 curated MoE models (MiniCPM5-15B, LFM2.5-24B, Flint v1.1 40B, or Qwen4 57B),
    adjust the RAM slider, and click LAUNCH ENGINE.
 4. After first-run setup, mnemonic starts cleanly in the system tray at low idle RAM (0 background WebView2 processes).
    Double-click the 'm' tray icon to open CTRL, CHAT, BENCH (1-click hardware report), or CFG (KV Cache Tier, API port, GitHub Auto-Updates).

@@ -114,6 +114,11 @@ struct llama_mneme_kv_state {
     float   adaptive_top_p = 0.0f;
     float   min_budget_frac = 0.04f;
     int32_t step_reuse = 1;
+    int32_t max_budget_pages = 0;
+    int32_t min_budget_pages = 0;
+    int32_t max_ram_pages = 0;
+    int32_t hier_quest = 1;
+    float   reuse_cos = 0.0f;
     std::string slab_path;
     bool    owns_slab = false;
     uint64_t decode_steps = 0;
@@ -146,11 +151,11 @@ static void llama_mneme_kv_custom_op(struct ggml_tensor * dst, int ith, int nth,
     const float * v_ptr = static_cast<const float *>(v_t->data);
     float * out_ptr     = static_cast<float *>(dst->data);
 
-    const ggml_tensor * sel_t = dst->src[4];
+    const ggml_tensor * aux_t = dst->src[4];
     int rc = 0;
-    if (sel_t && sel_t->data && sel_t->type == GGML_TYPE_I32) {
-        const int32_t * sel_ptr = static_cast<const int32_t *>(sel_t->data);
-        const int32_t n_sel_per_tok = static_cast<int32_t>(sel_t->ne[0]);
+    if (aux_t && aux_t->data && aux_t->type == GGML_TYPE_I32) {
+        const int32_t * sel_ptr = static_cast<const int32_t *>(aux_t->data);
+        const int32_t n_sel_per_tok = static_cast<int32_t>(aux_t->ne[0]);
         rc = mneme_kv_step_batch_qsa_mt_fp32(
             st->handle,
             ud->dense_layer,
@@ -164,6 +169,23 @@ static void llama_mneme_kv_custom_op(struct ggml_tensor * dst, int ith, int nth,
             st->dense_threshold,
             sel_ptr,
             n_sel_per_tok,
+            ith,
+            nth
+        );
+    } else if (aux_t && aux_t->data && aux_t->type == GGML_TYPE_F32) {
+        const float * sinks_ptr = static_cast<const float *>(aux_t->data);
+        rc = mneme_kv_step_batch_sinks_mt_fp32(
+            st->handle,
+            ud->dense_layer,
+            pos0,
+            n_tokens,
+            q_ptr,
+            k_ptr,
+            v_ptr,
+            out_ptr,
+            ud->kq_scale,
+            st->dense_threshold,
+            sinks_ptr,
             ith,
             nth
         );
@@ -250,9 +272,14 @@ llama_mneme_kv_bridge::llama_mneme_kv_bridge(
     st->quest_alpha     = env_float("LLAMA_MNEME_KV_ALPHA", 0.25f, 0.01f, 1.0f);
     st->cofetch         = env_int("LLAMA_MNEME_KV_COFETCH", 1, 0, 1);
     st->cross_step_pf   = env_int("LLAMA_MNEME_KV_PREFETCH", 1, 0, 1);
-    st->adaptive_top_p  = env_float("LLAMA_MNEME_KV_ADAPTIVE_TOPP", 0.0f, 0.0f, 0.9995f);
-    st->min_budget_frac = env_float("LLAMA_MNEME_KV_MIN_BUDGET", 0.04f, 0.005f, 1.0f);
-    st->step_reuse      = env_int("LLAMA_MNEME_KV_STEP_REUSE", 4, 1, 16);
+    st->adaptive_top_p   = env_float("LLAMA_MNEME_KV_ADAPTIVE_TOPP", 0.0f, 0.0f, 0.9995f);
+    st->min_budget_frac  = env_float("LLAMA_MNEME_KV_MIN_BUDGET", 0.04f, 0.005f, 1.0f);
+    st->step_reuse       = env_int("LLAMA_MNEME_KV_STEP_REUSE", 4, 1, 16);
+    st->max_budget_pages = env_int("LLAMA_MNEME_KV_MAX_PAGES", 0, 0, 16384);
+    st->min_budget_pages = env_int("LLAMA_MNEME_KV_MIN_PAGES", 0, 0, 4096);
+    st->max_ram_pages    = env_int("LLAMA_MNEME_KV_MAX_RAM_PAGES", 0, 0, 16384);
+    st->hier_quest       = env_int("LLAMA_MNEME_KV_HIER", 1, 0, 1);
+    st->reuse_cos        = env_float("LLAMA_MNEME_KV_REUSE_COS", st->step_reuse > 1 ? 0.85f : 0.0f, 0.0f, 0.995f);
     {
         const char * qenv = std::getenv("LLAMA_MNEME_KV_QUANT");
         if (qenv && (std::strcmp(qenv, "k8v4") == 0 || std::strcmp(qenv, "K8V4") == 0 || std::strcmp(qenv, "q4") == 0 || std::strcmp(qenv, "2") == 0)) {
@@ -294,6 +321,11 @@ llama_mneme_kv_bridge::llama_mneme_kv_bridge(
     cfg.adaptive_top_p             = st->adaptive_top_p;
     cfg.min_budget_frac            = st->min_budget_frac;
     cfg.step_reuse_interval        = st->step_reuse;
+    cfg.max_budget_pages           = st->max_budget_pages;
+    cfg.min_budget_pages           = st->min_budget_pages;
+    cfg.max_ram_pages              = st->max_ram_pages;
+    cfg.enable_hierarchical_quest  = st->hier_quest;
+    cfg.reuse_cosine_thresh        = st->reuse_cos;
 
     if (st->ram_fraction < 0.999f) {
         st->slab_path = build_default_slab_path(st);
@@ -322,18 +354,25 @@ llama_mneme_kv_bridge::llama_mneme_kv_bridge(
     const size_t v_vb          = (st->kv_quant_mode == MNEME_KV_QUANT_K8V4) ? static_cast<size_t>((head_dim / 32) * 18) : k_vb;
     const size_t raw_chunk     = static_cast<size_t>(hgs) * cfg.page_tokens * (k_vb + v_vb);
     const size_t disk_chunk    = (raw_chunk + 4095ULL) & ~4095ULL;
-    const size_t full_q_bytes  = static_cast<size_t>(num_layers) * (num_kv_heads / hgs) * ((max_seq_len + cfg.page_tokens - 1) / cfg.page_tokens) * disk_chunk;
-    const size_t ram_kv_bytes  = static_cast<size_t>(full_q_bytes * st->ram_fraction) + (full_kv_bytes / 32);
+    const int32_t total_pages = (max_seq_len + cfg.page_tokens - 1) / cfg.page_tokens;
+    int32_t est_ram_pages = total_pages;
+    if (st->ram_fraction < 0.999f) {
+        int32_t desired = static_cast<int32_t>(std::lround(total_pages * st->ram_fraction));
+        if (st->max_ram_pages > 0) desired = std::min(desired, st->max_ram_pages);
+        est_ram_pages = std::clamp(desired, cfg.sink_pages + cfg.recent_pages + 2, total_pages);
+    }
+    const size_t ram_kv_bytes  = static_cast<size_t>(num_layers) * (num_kv_heads / hgs) * est_ram_pages * disk_chunk + (full_kv_bytes / 32);
     const size_t page_kib      = disk_chunk / 1024;
     const char * qname         = (st->kv_quant_mode == MNEME_KV_QUANT_K8V4) ? "K8V4" : (st->kv_quant_mode == MNEME_KV_QUANT_Q8_0 ? "Q8_0" : "FP16");
 
     std::fprintf(stderr,
-        "[mneme-kv v3.0] ACTIVE: %dL %dQ/%dKV d=%d ctx=%d quant=%s page=%zuKiB ram=%.0f%% B=%.1f%% adapt=%.2f(min=%.0f%%) reuse=%d alpha=%.2f cofetch=%d pf=%d ggml_mt=1 | RAM~%.1fMiB (vs %.1fMiB FP16) | slab=%s\n",
+        "[mneme-kv v4.0] ACTIVE: %dL %dQ/%dKV d=%d ctx=%d quant=%s page=%zuKiB ram=%.0f%%(cap=%d) B=%.1f%%(maxP=%d,minP=%d) adapt=%.2f hier=%d reuse=%d(cos=%.2f) alpha=%.2f | RAM~%.1fMiB (vs %.1fMiB FP16) | slab=%s\n",
         num_layers, num_q_heads, num_kv_heads, head_dim, max_seq_len,
         qname,
-        page_kib, st->ram_fraction * 100.0f, st->budget_frac * 100.0f,
-        st->adaptive_top_p, st->min_budget_frac * 100.0f, st->step_reuse,
-        st->quest_alpha, st->cofetch, st->cross_step_pf,
+        page_kib, st->ram_fraction * 100.0f, st->max_ram_pages,
+        st->budget_frac * 100.0f, st->max_budget_pages, st->min_budget_pages,
+        st->adaptive_top_p, st->hier_quest, st->step_reuse, st->reuse_cos,
+        st->quest_alpha,
         ram_kv_bytes / (1024.0 * 1024.0), full_kv_bytes / (1024.0 * 1024.0),
         st->slab_path.empty() ? "PURE-RAM" : st->slab_path.c_str());
     std::fflush(stderr);
@@ -395,7 +434,8 @@ ggml_tensor * llama_mneme_kv_bridge::build_attn_op(
     ggml_tensor  * v_cur,
     ggml_tensor  * pos_meta,
     float          kq_scale,
-    int32_t        dense_layer_idx
+    int32_t        dense_layer_idx,
+    ggml_tensor  * sinks
 ) {
     if (!state_ || !state_->handle || dense_layer_idx < 0 || dense_layer_idx >= state_->num_layers) {
         return nullptr;
@@ -409,6 +449,20 @@ ggml_tensor * llama_mneme_kv_bridge::build_attn_op(
 
     const int64_t n_tokens = q_c->ne[2];
     const int64_t out_dim  = static_cast<int64_t>(state_->num_q_heads) * state_->head_dim;
+
+    if (sinks != nullptr) {
+        ggml_tensor * s_c = (sinks->type == GGML_TYPE_F32 && ggml_is_contiguous(sinks)) ? sinks : ggml_cont(ctx, sinks);
+        ggml_tensor * args[5] = { q_c, k_c, v_c, pos_meta, s_c };
+        return ggml_custom_4d(
+            ctx,
+            GGML_TYPE_F32,
+            out_dim, n_tokens, 1, 1,
+            args, 5,
+            llama_mneme_kv_custom_op,
+            /*n_tasks=*/GGML_N_TASKS_MAX,
+            &ud
+        );
+    }
 
     ggml_tensor * args[4] = { q_c, k_c, v_c, pos_meta };
     ggml_tensor * out = ggml_custom_4d(

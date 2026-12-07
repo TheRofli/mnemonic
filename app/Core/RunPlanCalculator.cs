@@ -205,8 +205,9 @@ public static class RunPlanCalculator
         }
 
         long residentDense = info.DenseBytes + (resolvedDraft != null ? 0L : info.BlkNextnBytes);
-        long stockKvBytes = info.ComputeKvBytes(ctxSize, useMnemeKv: false, effectiveKvRamFrac);
-        long kvBytes = info.ComputeKvBytes(ctxSize, useMnemeKv: mnemeKvActive, effectiveKvRamFrac);
+        int kvMaxRamPages = effectiveKvRamFrac < 0.999 ? 256 : 0;
+        long stockKvBytes = info.ComputeKvBytes(ctxSize, useMnemeKv: false, effectiveKvRamFrac, maxRamPages: 0);
+        long kvBytes = info.ComputeKvBytes(ctxSize, useMnemeKv: mnemeKvActive, effectiveKvRamFrac, maxRamPages: kvMaxRamPages);
         long extraCtx = (info.Arch == "qwen4exp" && resolvedDraft != null)
             ? 520L * 1024 * 1024
             : (resolvedDraft != null ? 200L * 1024 * 1024 : 0L);
@@ -235,12 +236,13 @@ public static class RunPlanCalculator
             }
         }
 
-        // Golden Rule #3: narrow <=512-row experts with small dense (<1.2 GiB) win with noomp + -nr + -t 4
-        bool preferNoomp = info.IsNarrowExperts && (info.DenseBytes < 1300L * 1024 * 1024);
+        // Golden Rule #3: narrow <=512-row experts with small dense (<1.2 GiB) OR Flint v1.1 (512-row + AMAX_SKIP + Naive1L) win with noomp + -nr
+        bool preferNoomp = info.Arch == "flint" || (info.IsNarrowExperts && (info.DenseBytes < 1300L * 1024 * 1024));
         bool useNr = preferNoomp;
+        bool narrowThreadCap = preferNoomp && info.Arch != "flint";
         int threads = threadsOverride is > 0
             ? Math.Clamp(threadsOverride.Value, 1, Math.Max(1, host.LogicalCores - 1))
-            : HardwareProbe.ComputeRecommendedThreads(host.PhysicalCores, preferNoomp);
+            : HardwareProbe.ComputeRecommendedThreads(host.PhysicalCores, narrowThreadCap);
 
         string suffix = preferNoomp ? "noomp" : "clang";
         string srvBin = ResolveBinary(engineDir, $"llama-server-{suffix}.exe", preferNoomp);
@@ -268,6 +270,15 @@ public static class RunPlanCalculator
             env["LLAMA_MOE_SSD_PF_MAX"] = "2";
             env["LLAMA_MOE_SSD_BG_QD"] = "6";
         }
+        else if (info.Arch == "flint")
+        {
+            // v6.3: AMAX_SKIP (+7.8% decode / +9.7% prefill, KLD=0.0000) + Naive1L (+11.4% SSD, bit-exact)
+            env["LLAMA_MOE_AMAX_SKIP"] = "1";
+            prefetchMode = "on";
+            env["LLAMA_MOE_SSD_PF_1L"] = "1";
+            env["LLAMA_MOE_SSD_PF_K"] = "4";
+            env["LLAMA_MOE_SSD_PF_MAX"] = "2";
+        }
 
         int kActive = info.KTrain;
         int k2Norm = 0;
@@ -280,6 +291,11 @@ public static class RunPlanCalculator
             if (mode == "balanced")
             {
                 if (info.Arch == "qwen4exp")
+                {
+                    env["LLAMA_MOE_TAIL_TOPP"] = "0.88";
+                    env["LLAMA_MOE_TAIL_MIN_K"] = "4";
+                }
+                else if (info.Arch == "flint")
                 {
                     env["LLAMA_MOE_TAIL_TOPP"] = "0.88";
                     env["LLAMA_MOE_TAIL_MIN_K"] = "4";
@@ -299,11 +315,30 @@ public static class RunPlanCalculator
             {
                 if (info.Arch == "qwen4exp")
                 {
-                    // Verified Turbo-A: 9.4-9.5 tok/s on Q4 inside 7.84 GiB RAM, cold-cache ΔPPL only +0.96%!
-                    env["LLAMA_MOE_TAIL_TOPP"] = "0.90";
-                    env["LLAMA_MOE_TAIL_MIN_K"] = "5";
-                    env["LLAMA_MOE_TAIL_COLD_TOPP"] = "0.72";
-                    env["LLAMA_MOE_TAIL_COLD_MIN_K"] = "4";
+                    if (poolMb > 0)
+                    {
+                        // v6.3 Verified SSD Turbo-3%: 10.0 tok/s on Q4 inside 7.84 GiB RAM (8.92 tok/s @ 32K), ΔPPL +2.85%
+                        env["LLAMA_MOE_TAIL_TOPP"] = "0.84";
+                        env["LLAMA_MOE_TAIL_MIN_K"] = "4";
+                        env["LLAMA_MOE_TAIL_COLD_TOPP"] = "0.68";
+                        env["LLAMA_MOE_TAIL_COLD_MIN_K"] = "4";
+                    }
+                    else
+                    {
+                        // Full-RAM keeps gentler hot-set pruning to preserve high MTP draft acceptance
+                        env["LLAMA_MOE_TAIL_TOPP"] = "0.90";
+                        env["LLAMA_MOE_TAIL_MIN_K"] = "5";
+                        env["LLAMA_MOE_TAIL_COLD_TOPP"] = "0.72";
+                        env["LLAMA_MOE_TAIL_COLD_MIN_K"] = "4";
+                    }
+                }
+                else if (info.Arch == "flint")
+                {
+                    // v6.3 Flint v1.1 Turbo Q4: 9.4 tok/s @ 8.5 GiB SSD, 8.8 tok/s @ 32K (100% RULER)
+                    env["LLAMA_MOE_TAIL_TOPP"] = "0.84";
+                    env["LLAMA_MOE_TAIL_MIN_K"] = "4";
+                    env["LLAMA_MOE_TAIL_COLD_TOPP"] = "0.68";
+                    env["LLAMA_MOE_TAIL_COLD_MIN_K"] = "3";
                 }
                 else if (info.KTrain >= 12)
                 {
@@ -326,13 +361,18 @@ public static class RunPlanCalculator
 
         if (mnemeKvActive)
         {
+            // mneme-kv v4.0: 2-level Hierarchical Quest + Constant-Budget Cap + HiSparse 256-page RAM Cap + FreeKV Cosine Reuse
             env["LLAMA_MNEME_KV"] = "1";
             env["LLAMA_MNEME_KV_QUANT"] = "k8v4";
             env["LLAMA_MNEME_KV_ALPHA"] = "0.25";
             env["LLAMA_MNEME_KV_RAM_FRAC"] = effectiveKvRamFrac.ToString("F2", CultureInfo.InvariantCulture);
             env["LLAMA_MNEME_KV_BUDGET"] = ctxSize < MnemeKvAutoThreshold ? "0.25" : "0.125";
             env["LLAMA_MNEME_KV_DENSE_THRESH"] = "2048";
-            env["LLAMA_MNEME_KV_STEP_REUSE"] = "4";
+            env["LLAMA_MNEME_KV_HIER"] = "1";
+            env["LLAMA_MNEME_KV_STEP_REUSE"] = "6";
+            env["LLAMA_MNEME_KV_REUSE_COS"] = "0.85";
+            env["LLAMA_MNEME_KV_MAX_PAGES"] = mode == "turbo" ? "64" : "96";
+            env["LLAMA_MNEME_KV_MIN_PAGES"] = mode == "turbo" ? "12" : "16";
             if (mode == "turbo")
             {
                 env["LLAMA_MNEME_KV_ADAPTIVE_TOPP"] = "0.75";
@@ -343,13 +383,17 @@ public static class RunPlanCalculator
                 env["LLAMA_MNEME_KV_ADAPTIVE_TOPP"] = "0.85";
                 env["LLAMA_MNEME_KV_MIN_BUDGET"] = "0.05";
             }
-            if (effectiveKvRamFrac < 0.999 && !string.IsNullOrWhiteSpace(mnemeKvDir))
+            if (effectiveKvRamFrac < 0.999)
             {
-                env["LLAMA_MNEME_KV_DIR"] = mnemeKvDir;
+                env["LLAMA_MNEME_KV_MAX_RAM_PAGES"] = "256";
+                if (!string.IsNullOrWhiteSpace(mnemeKvDir))
+                {
+                    env["LLAMA_MNEME_KV_DIR"] = mnemeKvDir;
+                }
             }
         }
 
-        // Calibrated DDR4-3200 / DDR5-5600+ bandwidth + NVMe wait predictor (anchored to live Zen 3 measurements)
+        // Calibrated DDR4-3200 / DDR5-5600+ bandwidth + NVMe wait predictor (anchored to live Zen 3 v6.3 measurements)
         double hostBwGbs = EstimateBandwidthGbs(host.DdrGeneration, host.DdrSpeedMhz);
         double turboBwGbs = host.DdrGeneration.Contains("DDR5", StringComparison.OrdinalIgnoreCase)
             ? Math.Max(hostBwGbs * 1.18, 66.0)
@@ -358,19 +402,24 @@ public static class RunPlanCalculator
         double archEff = info.Arch switch
         {
             "minicpm5_moe" => 1.03, // Narrow 512-row -nr noomp achieves ~22.2 / 25.7 tok/s @ DDR4-3200
-            "lfm2moe" => resolvedDraft != null ? 1.08 : 0.85,
+            "lfm2moe" => resolvedDraft != null ? 0.92 : 0.74, // Auto-E5 C2 + DSpark-Q4: 18.2 Full-RAM / 11.5 SSD
+            "flint" => 0.95, // AMAX_SKIP + Naive1L -nr noomp -t 4: 12.8-13.4 Full-RAM / 8.6-9.4 SSD
             "qwen4exp" => resolvedDraft != null ? 1.16 : 0.90,
             _ => resolvedDraft != null ? 1.12 : 1.0,
         };
 
         // Effective average experts evaluated per token under Dynamic Tail-Skip (BALANCED) and Cache-Aware Cold Tail-Skip (TURBO)
         double kBalEff = balancedSupported
-            ? (info.Arch == "qwen4exp" ? info.KTrain * 0.80 : (info.KTrain >= 12 ? info.KTrain * 0.74 : info.KTrain * 0.78))
+            ? (info.Arch == "qwen4exp" ? info.KTrain * 0.80
+                : info.Arch == "flint" ? info.KTrain * 0.80
+                : (info.KTrain >= 12 ? info.KTrain * 0.74 : info.KTrain * 0.78))
             : info.KTrain;
         double kTurboEff = balancedSupported
-            ? (info.Arch == "qwen4exp" ? info.KTrain * 0.70 : (info.KTrain >= 12 ? info.KTrain * 0.64 : info.KTrain * 0.68))
+            ? (info.Arch == "qwen4exp" ? info.KTrain * 0.66
+                : info.Arch == "flint" ? info.KTrain * 0.72
+                : (info.KTrain >= 12 ? info.KTrain * 0.64 : info.KTrain * 0.68))
             : info.KTrain;
-        double turboExtraEff = balancedSupported && info.Arch == "qwen4exp" ? 1.03 : 1.0;
+        double turboExtraEff = balancedSupported && info.Arch == "qwen4exp" ? 1.04 : 1.0;
 
         double kvMsLossless = EstimateKvOverheadMs(info, ctxSize, mnemeKvActive, effectiveKvRamFrac, adaptiveScale: 1.0, hostBwGbs);
         double kvMsBalanced = EstimateKvOverheadMs(info, ctxSize, mnemeKvActive, effectiveKvRamFrac, adaptiveScale: 0.88, hostBwGbs);
@@ -384,7 +433,7 @@ public static class RunPlanCalculator
             : predLossless;
 
         var predTurbo = balancedSupported
-            ? PredictSpeed(info, poolMb, cachePct, kTurboEff, hostBwGbs, turboBwGbs, archEff * turboExtraEff, coldWaitScale: 0.56, kvOverheadMs: kvMsTurbo)
+            ? PredictSpeed(info, poolMb, cachePct, kTurboEff, hostBwGbs, turboBwGbs, archEff * turboExtraEff, coldWaitScale: 0.50, kvOverheadMs: kvMsTurbo)
             : predLossless;
 
         var activePred = mode == "turbo" ? predTurbo : (mode == "balanced" ? predBalanced : predLossless);
@@ -459,24 +508,33 @@ public static class RunPlanCalculator
             return Math.Max(1.5, computeMs + densePenalty);
         }
 
-        // mneme-kv v3.0 K8V4 (Offset-Binary Q7 + Cooperative ggml-MT + LServe StepReuse=4):
-        // Calibrated directly to live DDR4-3200 measurements (step22):
-        //   MiniCPM5 (-t 3): 4K=2.3-3.4ms, 16K=8.0-9.3ms (14.5-17.0 tok/s), 32K=12.7-17.6ms (14.1-17.8 tok/s)
-        //   Qwen4 QSA (-t 4): 16K=9.3ms (9.1 tok/s), 32K=16.4ms (7.5 tok/s)
+        // mneme-kv v4.0 K8V4 (2-level Hierarchical Quest + Constant-Budget Cap + HiSparse 256-page Cap + FreeKV StepReuse=6):
+        // Calibrated directly to live DDR4-3200 measurements (step23):
+        //   MiniCPM5 (-t 3): 4K~2.0ms, 32K=3.42ms (14.71 tok/s), 64K=4.11ms (15.07 tok/s), 128K=3.74ms (16.00 tok/s!)
+        //   Flint v1.1 (14L+sinks, -t 4): 32K=2.18ms (8.79 tok/s), 64K~2.4ms, 128K~2.6ms, 256K~3.0ms
+        //   Qwen4 QSA (10L, -t 4): 32K=3.52ms (8.92 tok/s), 128K~4.5ms
+        //   LFM2.5 (10L, -t 4): 32K~1.6ms, 128K~2.2ms
         double ramFrac = Math.Clamp(mnemeKvRamFrac, 0.10, 1.0);
+        double pages = Math.Max(16.0, ctxSize / 32.0);
         if (info.Arch == "qwen4exp")
         {
-            double qsaAttnMs = (9.2 * Math.Pow(Math.Max(0.125, ctxScale32k), 0.90) + 0.4) * bwRatio;
-            double qsaNvmeMs = ramFrac >= 0.99 ? 0.0 : (1.0 - ramFrac) * 9.0 * Math.Pow(Math.Max(0.125, ctxScale32k), 0.70);
-            double qsaModeScale = adaptiveScale < 0.99 ? 0.94 : 1.0;
-            return Math.Max(2.0, (qsaAttnMs + qsaNvmeMs) * qsaModeScale);
+            double qsaAttnMs = (1.1 + 0.25 * Math.Log2(Math.Max(2.0, pages / 64.0)) + 0.00025 * pages) * bwRatio;
+            double qsaNvmeMs = ramFrac >= 0.99
+                ? 0.0
+                : (1.0 - ramFrac) * (1.2 + 0.30 * Math.Log2(Math.Max(1.0, pages / 64.0)));
+            double qsaModeScale = adaptiveScale <= 0.80 ? 0.88 : (adaptiveScale < 0.99 ? 0.94 : 1.0);
+            return Math.Max(1.2, (qsaAttnMs + qsaNvmeMs) * qsaModeScale);
         }
 
-        double questComputeMs = (13.0 * Math.Pow(Math.Max(0.125, ctxScale32k), 0.72) + 0.6) * layerScale * adaptiveScale * bwRatio;
+        double budgetFrac = ctxSize < MnemeKvAutoThreshold ? 0.25 : 0.125;
+        double maxPages = adaptiveScale <= 0.80 ? 64.0 : 96.0;
+        double effBudgetPages = Math.Min(pages * budgetFrac, maxPages);
+        double questIndexMs = (0.16 * Math.Log2(Math.Max(2.0, pages / 8.0)) + 0.00020 * pages) * layerScale * bwRatio;
+        double attnComputeMs = (0.028 * effBudgetPages + 0.40) * layerScale * adaptiveScale * bwRatio;
         double nvmeWaitMs = ramFrac >= 0.99
             ? 0.0
-            : (1.0 - ramFrac) * 3.6 * Math.Pow(Math.Max(0.125, ctxScale32k), 0.65) * Math.Max(0.45, layerScale) * adaptiveScale;
-        return Math.Max(1.5, questComputeMs + nvmeWaitMs);
+            : (1.0 - ramFrac) * (0.40 + 0.18 * Math.Log2(Math.Max(1.0, pages / 64.0))) * Math.Max(0.45, layerScale) * adaptiveScale;
+        return Math.Max(1.0, questIndexMs + attnComputeMs + nvmeWaitMs);
     }
 
     private static (double BaseHostTps, double NetHostTps, double KvPenaltyHostTps, double NetTurboTps) PredictSpeed(
@@ -507,7 +565,13 @@ public static class RunPlanCalculator
             double activeRoutedGib = (info.RoutedBytes * (kEval / Math.Max(1, info.NExperts))) / (1024.0 * 1024 * 1024);
             double frac = Math.Clamp(cachePct / 100.0, 0.02, 0.99);
             // Empirical hot-set Zipf law: 60% cache -> ~11 ms on MiniCPM5, 39% -> ~22 ms
-            double missFactor = info.Arch == "qwen4exp" ? 0.28 : 0.42;
+            double missFactor = info.Arch switch
+            {
+                "qwen4exp" => 0.28,
+                "flint" => 0.40,
+                "lfm2moe" => 0.36,
+                _ => 0.42,
+            };
             double missRate = Math.Pow(1.0 - frac, 1.85) * missFactor * coldWaitScale;
             ssdWaitMs = (activeRoutedGib * missRate / 3.0) * 1000.0;
         }

@@ -686,7 +686,7 @@ index 4187a0d..1373a79 100644
      LLM_ARCH_ERNIE4_5,
      LLM_ARCH_ERNIE4_5_MOE,
 diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
-index 01354c3..cf42843 100644
+index 01354c3..7584b82 100644
 --- a/src/llama-graph.cpp
 +++ b/src/llama-graph.cpp
 @@ -1,5 +1,6 @@
@@ -719,7 +719,28 @@ index 01354c3..cf42843 100644
      bool res = true;
  
      res &= self_k_idxs->ne[0] == params.ubatch.n_tokens;
-@@ -1204,11 +1214,22 @@ void llm_graph_input_attn_cross::set_input(const llama_ubatch * ubatch) {
+@@ -786,6 +796,11 @@ void llm_graph_input_attn_kv_iswa::set_input(const llama_ubatch * ubatch) {
+     // the kq mask guards on its own buffer: shared cells leave idxs unbacked while the mask stays live
+     mctx->get_base()->set_input_attn_mask(self_attn_mask, ubatch, cparams.causal_attn);
+ 
++    if (self_mneme_pos && self_mneme_pos->buffer && ubatch && ubatch->pos && ubatch->n_tokens > 0) {
++        int32_t meta[2] = { static_cast<int32_t>(ubatch->pos[0]), static_cast<int32_t>(ubatch->n_tokens) };
++        ggml_backend_tensor_set(self_mneme_pos, meta, 0, sizeof(meta));
++    }
++
+     // swa tensors may not be allocated if there are no SWA attention layers
+     if (self_k_idxs_swa && self_k_idxs_swa->buffer) {
+         mctx->get_swa()->set_input_k_idxs(self_k_idxs_swa, ubatch);
+@@ -810,7 +825,7 @@ bool llm_graph_input_attn_kv_iswa::can_reuse(const llm_graph_params & params) {
+       //res &= self_v_idxs->ne[0] == params.ubatch.n_tokens; // TODO: need to move this to the unified cache and check there
+     }
+ 
+-    if (self_attn_mask.raw && self_attn_mask.raw->buffer) {
++    if (self_mneme_pos == nullptr && self_attn_mask.raw && self_attn_mask.raw->buffer) {
+         res &= can_reuse_attn_mask(self_attn_mask, mctx->get_base(), params.ubatch, params.cparams);
+     }
+ 
+@@ -1204,11 +1219,22 @@ void llm_graph_input_attn_cross::set_input(const llama_ubatch * ubatch) {
  }
  
  void llm_graph_input_mem_hybrid::set_input(const llama_ubatch * ubatch) {
@@ -731,14 +752,14 @@ index 01354c3..cf42843 100644
 +    if (inp_attn->self_v_idxs && inp_attn->self_v_idxs->buffer) {
 +        mctx->get_attn()->set_input_v_idxs(inp_attn->self_v_idxs, ubatch);
 +    }
-+
+ 
+-    // kv_rows and the mask stay unallocated if all attention layers have their own (e.g. qwen4exp QSA)
+-    mctx->get_attn()->set_input_attn_mask(inp_attn->self_attn_mask, ubatch, cparams.causal_attn);
 +    // kv_rows and the mask stay unallocated if all attention layers have their own (e.g. qwen4exp QSA or mneme-kv)
 +    if (inp_attn->self_attn_mask.raw && inp_attn->self_attn_mask.raw->buffer) {
 +        mctx->get_attn()->set_input_attn_mask(inp_attn->self_attn_mask, ubatch, cparams.causal_attn);
 +    }
- 
--    // kv_rows and the mask stay unallocated if all attention layers have their own (e.g. qwen4exp QSA)
--    mctx->get_attn()->set_input_attn_mask(inp_attn->self_attn_mask, ubatch, cparams.causal_attn);
++
 +    if (inp_attn->self_mneme_pos && inp_attn->self_mneme_pos->buffer && ubatch && ubatch->pos && ubatch->n_tokens > 0) {
 +        int32_t meta[2] = { static_cast<int32_t>(ubatch->pos[0]), static_cast<int32_t>(ubatch->n_tokens) };
 +        ggml_backend_tensor_set(inp_attn->self_mneme_pos, meta, 0, sizeof(meta));
@@ -746,7 +767,7 @@ index 01354c3..cf42843 100644
  
      const int64_t n_rs = mctx->get_recr()->get_n_rs();
  
-@@ -1233,7 +1254,9 @@ bool llm_graph_input_mem_hybrid::can_reuse(const llm_graph_params & params) {
+@@ -1233,7 +1259,9 @@ bool llm_graph_input_mem_hybrid::can_reuse(const llm_graph_params & params) {
      res &= inp_attn->self_k_idxs->ne[0] == params.ubatch.n_tokens;
    //res &= inp_attn->self_v_idxs->ne[0] == params.ubatch.n_tokens; // TODO: need to move this to the unified cache and check there
  
@@ -757,7 +778,7 @@ index 01354c3..cf42843 100644
  
      res &= inp_rs->s_copy->ne[0] == mctx->get_recr()->get_n_rs();
  
-@@ -2395,9 +2418,25 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
+@@ -2395,9 +2423,25 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
      }
  
      if (norm_w) {
@@ -784,7 +805,7 @@ index 01354c3..cf42843 100644
          cb(weights_sum, "ffn_moe_weights_sum", il);
  
          if (arch == LLM_ARCH_DEEPSEEK41) {
-@@ -2421,6 +2460,153 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
+@@ -2421,6 +2465,153 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
          cb(weights, "ffn_moe_weights_scaled", il);
      }
  
@@ -938,7 +959,32 @@ index 01354c3..cf42843 100644
      //call early so that topk-moe can be used
      ggml_build_forward_expand(gf, weights);
  
-@@ -3262,6 +3448,11 @@ static std::unique_ptr<llm_graph_input_attn_kv> build_attn_inp_kv_impl(
+@@ -2587,8 +2778,22 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
+         llm_graph_amax_src1 amax_src1 = { nullptr, nullptr };
+ 
+         if (arch == LLM_ARCH_MISTRAL4 || arch == LLM_ARCH_MELLUM || arch == LLM_ARCH_FLINT || arch == LLM_ARCH_LAGUNA) {
+-            amax_src1 = build_amax_src1_f16(cur);
+-            cur = amax_src1.res;
++            // On CPU host K-quant/F32 down_exps, ggml-cpu quantizes src1 into block_q8_K whose
++            // scale `d` is FP32 (never overflows F16) and bsums are int16_t (max +-2032).
++            // Skipping the 10-op graph-level amax rescaling eliminates ~470 barrier syncs/token losslessly.
++            const bool cpu_q8k_safe =
++                down_exps != nullptr &&
++                down_exps->buffer != nullptr &&
++                ggml_backend_buffer_is_host(down_exps->buffer) &&
++                (down_exps->type == GGML_TYPE_Q4_K || down_exps->type == GGML_TYPE_Q3_K ||
++                 down_exps->type == GGML_TYPE_Q5_K || down_exps->type == GGML_TYPE_Q6_K ||
++                 down_exps->type == GGML_TYPE_Q2_K || down_exps->type == GGML_TYPE_F32);
++            const char * amax_skip_env = std::getenv("LLAMA_MOE_AMAX_SKIP");
++            const bool skip_amax = cpu_q8k_safe && (amax_skip_env == nullptr || std::atoi(amax_skip_env) != 0);
++            if (!skip_amax) {
++                amax_src1 = build_amax_src1_f16(cur);
++                cur = amax_src1.res;
++            }
+         }
+ 
+         ggml_tensor * experts = build_lora_mm_id(down_exps, cur, ids, down_exps_s, mm_ids, cached); // [n_embd, n_expert_used, n_tokens]
+@@ -3262,6 +3467,11 @@ static std::unique_ptr<llm_graph_input_attn_kv> build_attn_inp_kv_impl(
          inp->self_v_idxs = mctx_cur->build_input_v_idxs(ctx0, ubatch);
  
          inp->self_attn_mask = build_attn_inp_attn_mask(ctx0, mctx_cur, ubatch, cparams);
@@ -950,7 +996,7 @@ index 01354c3..cf42843 100644
      }
  
      inp->self_k_rot = mctx_cur->get_k_rot();
-@@ -3352,34 +3543,43 @@ ggml_tensor * llm_graph_context::build_attn(
+@@ -3352,34 +3562,43 @@ ggml_tensor * llm_graph_context::build_attn(
      ggml_build_forward_expand(gf, v_cur);
      ggml_build_forward_expand(gf, k_cur);
  
@@ -965,8 +1011,8 @@ index 01354c3..cf42843 100644
 -        k = k_cur;
 -        v = v_cur;
 +    if (!cparams.training && inp->self_mneme_pos != nullptr && mctx_cur->is_mneme_kv_layer(il) &&
-+        kq_b == nullptr && sinks == nullptr && !hparams.attn_soft_cap && arch != LLM_ARCH_GROK) {
-+        cur = mctx_cur->build_mneme_kv_attn(ctx0, q_cur, k_cur, v_cur, inp->self_mneme_pos, kq_scale, il);
++        kq_b == nullptr && (sinks == nullptr || sinks->type == GGML_TYPE_F32) && !hparams.attn_soft_cap && arch != LLM_ARCH_GROK) {
++        cur = mctx_cur->build_mneme_kv_attn(ctx0, q_cur, k_cur, v_cur, inp->self_mneme_pos, kq_scale, il, sinks);
 +        cur = build_attn_scale_kv_output(ctx0, mctx_cur, cur, il);
 +        cb(cur, "kqv_out", il);
      } else {
@@ -1016,8 +1062,94 @@ index 01354c3..cf42843 100644
  
      if (inp->self_v_rot[il]) {
          cur = llama_mul_mat_hadamard(ctx0, cur, inp->self_v_rot[il]);
+@@ -3656,39 +3875,48 @@ ggml_tensor * llm_graph_context::build_attn(
+         ggml_build_forward_expand(gf, v_cur);
+     }
+ 
+-    // whole seq fits into batch in training mode
+-    const bool use_kv_cur = cparams.training && k_cur && v_cur;
+-    if (use_kv_cur) {
+-        GGML_ASSERT(mctx_cur->get_n_kv() == n_tokens);
+-    }
++    ggml_tensor * cur = nullptr;
++    if (!is_swa && !cparams.training && inp->self_mneme_pos != nullptr && mctx_cur->is_mneme_kv_layer(il) &&
++        kq_b == nullptr && k_cur != nullptr && v_cur != nullptr &&
++        (sinks == nullptr || sinks->type == GGML_TYPE_F32) && !hparams.attn_soft_cap && model.arch != LLM_ARCH_GROK) {
++        cur = mctx_cur->build_mneme_kv_attn(ctx0, q_cur, k_cur, v_cur, inp->self_mneme_pos, kq_scale, il, sinks);
++        cur = build_attn_scale_kv_output(ctx0, mctx_cur, cur, il);
++        cb(cur, "kqv_out", il);
++    } else {
++        // whole seq fits into batch in training mode
++        const bool use_kv_cur = cparams.training && k_cur && v_cur;
++        if (use_kv_cur) {
++            GGML_ASSERT(mctx_cur->get_n_kv() == n_tokens);
++        }
+ 
+-    const bool store_kv = !use_kv_cur || hparams.n_layer_kv_from_start >= 0;
++        const bool store_kv = !use_kv_cur || hparams.n_layer_kv_from_start >= 0;
+ 
+-    // optionally store to KV cache
+-    if (store_kv && k_cur) {
+-        const auto & k_idxs = is_swa ? inp->get_k_idxs_swa() : inp->get_k_idxs();
++        // optionally store to KV cache
++        if (store_kv && k_cur) {
++            const auto & k_idxs = is_swa ? inp->get_k_idxs_swa() : inp->get_k_idxs();
+ 
+-        ggml_build_forward_expand(gf, mctx_cur->cpy_k(ctx0, k_cur, k_idxs, il));
+-    }
++            ggml_build_forward_expand(gf, mctx_cur->cpy_k(ctx0, k_cur, k_idxs, il));
++        }
+ 
+-    if (store_kv && v_cur) {
+-        const auto & v_idxs = is_swa ? inp->get_v_idxs_swa() : inp->get_v_idxs();
++        if (store_kv && v_cur) {
++            const auto & v_idxs = is_swa ? inp->get_v_idxs_swa() : inp->get_v_idxs();
+ 
+-        ggml_build_forward_expand(gf, mctx_cur->cpy_v(ctx0, v_cur, v_idxs, il));
+-    }
++            ggml_build_forward_expand(gf, mctx_cur->cpy_v(ctx0, v_cur, v_idxs, il));
++        }
+ 
+-    if (!kq_mask) {
+-        kq_mask = is_swa ? inp->self_attn_mask_swa.raw : inp->self_attn_mask.raw;
+-    }
+-    const auto & kv_rows = is_swa ? inp->self_attn_mask_swa.rows : inp->self_attn_mask.rows;
++        if (!kq_mask) {
++            kq_mask = is_swa ? inp->self_attn_mask_swa.raw : inp->self_attn_mask.raw;
++        }
++        const auto & kv_rows = is_swa ? inp->self_attn_mask_swa.rows : inp->self_attn_mask.rows;
+ 
+-    ggml_tensor * q = q_cur;
+-    ggml_tensor * k = use_kv_cur ? k_cur : mctx_cur->get_k(ctx0, il);
+-    ggml_tensor * v = use_kv_cur ? v_cur : mctx_cur->get_v(ctx0, il);
++        ggml_tensor * q = q_cur;
++        ggml_tensor * k = use_kv_cur ? k_cur : mctx_cur->get_k(ctx0, il);
++        ggml_tensor * v = use_kv_cur ? v_cur : mctx_cur->get_v(ctx0, il);
+ 
+-    ggml_tensor * cur = build_attn_mha(q, k, v, kq_b, kq_mask, kv_rows, sinks, v_mla, 0, kq_scale, il);
+-    cur = build_attn_scale_kv_output(ctx0, mctx_cur, cur, il);
+-    cb(cur, "kqv_out", il);
++        cur = build_attn_mha(q, k, v, kq_b, kq_mask, kv_rows, sinks, v_mla, 0, kq_scale, il);
++        cur = build_attn_scale_kv_output(ctx0, mctx_cur, cur, il);
++        cb(cur, "kqv_out", il);
++    }
+ 
+     if (v_rot) {
+         cur = llama_mul_mat_hadamard(ctx0, cur, v_rot);
+@@ -3930,6 +4158,11 @@ llm_graph_input_attn_kv_iswa * llm_graph_context::build_attn_inp_kv_iswa() const
+         inp->self_v_idxs = mctx_cur->get_base()->build_input_v_idxs(ctx0, ubatch);
+ 
+         inp->self_attn_mask = build_attn_inp_attn_mask(ctx0, mctx_cur->get_base(), ubatch, cparams);
++        if (mctx_cur->get_base()->has_mneme_kv()) {
++            inp->self_mneme_pos = ggml_new_tensor_1d(ctx0, GGML_TYPE_I32, 2);
++            ggml_set_input(inp->self_mneme_pos);
++            ggml_set_name(inp->self_mneme_pos, "mneme_kv_pos");
++        }
+     }
+ 
+     {
 diff --git a/src/llama-graph.h b/src/llama-graph.h
-index 2d8c657..9420a0e 100644
+index 2d8c657..0f0d485 100644
 --- a/src/llama-graph.h
 +++ b/src/llama-graph.h
 @@ -381,6 +381,7 @@ public:
@@ -1028,8 +1160,16 @@ index 2d8c657..9420a0e 100644
  
      llm_attn_mask self_attn_mask;
  
+@@ -537,6 +538,7 @@ public:
+     ggml_tensor * self_v_idxs     = nullptr; // I64 [n_batch] or [n_batch*n_embd_v_gqa]
+     ggml_tensor * self_k_idxs_swa = nullptr; // I64 [n_batch]
+     ggml_tensor * self_v_idxs_swa = nullptr; // I64 [n_batch] or [n_batch*n_embd_v_gqa]
++    ggml_tensor * self_mneme_pos  = nullptr; // I32 [2] = {pos0, n_tokens} when mneme-kv handles non-SWA layers
+ 
+     llm_attn_mask self_attn_mask;
+     llm_attn_mask self_attn_mask_swa;
 diff --git a/src/llama-kv-cache.cpp b/src/llama-kv-cache.cpp
-index 5dd0e5f..0ac5ac0 100644
+index 5dd0e5f..1cb7992 100644
 --- a/src/llama-kv-cache.cpp
 +++ b/src/llama-kv-cache.cpp
 @@ -162,6 +162,54 @@ llama_kv_cache::llama_kv_cache(
@@ -1162,7 +1302,7 @@ index 5dd0e5f..0ac5ac0 100644
      return true;
  }
  
-@@ -3134,3 +3201,63 @@ void llama_kv_cache_context::set_input_relative_pos(ggml_tensor * dst, const lla
+@@ -3134,3 +3201,65 @@ void llama_kv_cache_context::set_input_relative_pos(ggml_tensor * dst, const lla
  void llama_kv_cache_context::get_prev_tokens(const llama_ubatch & ubatch, uint32_t n, std::vector<llama_token> & res) const {
      kv->get_prev_tokens(ubatch, n, res);
  }
@@ -1174,11 +1314,12 @@ index 5dd0e5f..0ac5ac0 100644
 +        ggml_tensor  * v_cur,
 +        ggml_tensor  * pos_meta,
 +        float          kq_scale,
-+        int32_t        il) const {
++        int32_t        il,
++        ggml_tensor  * sinks) const {
 +    if (!mneme_kv || !mneme_kv->is_valid()) return nullptr;
 +    auto it = map_layer_ids.find(il);
 +    if (it == map_layer_ids.end()) return nullptr;
-+    return mneme_kv->build_attn_op(ctx, q_cur, k_cur, v_cur, pos_meta, kq_scale, it->second);
++    return mneme_kv->build_attn_op(ctx, q_cur, k_cur, v_cur, pos_meta, kq_scale, it->second, sinks);
 +}
 +
 +ggml_tensor * llama_kv_cache::build_mneme_kv_attn_qsa(
@@ -1211,8 +1352,9 @@ index 5dd0e5f..0ac5ac0 100644
 +        ggml_tensor  * v_cur,
 +        ggml_tensor  * pos_meta,
 +        float          kq_scale,
-+        int32_t        il) const {
-+    return kv ? kv->build_mneme_kv_attn(ctx, q_cur, k_cur, v_cur, pos_meta, kq_scale, il) : nullptr;
++        int32_t        il,
++        ggml_tensor  * sinks) const {
++    return kv ? kv->build_mneme_kv_attn(ctx, q_cur, k_cur, v_cur, pos_meta, kq_scale, il, sinks) : nullptr;
 +}
 +
 +ggml_tensor * llama_kv_cache_context::build_mneme_kv_attn_qsa(
@@ -1227,7 +1369,7 @@ index 5dd0e5f..0ac5ac0 100644
 +    return kv ? kv->build_mneme_kv_attn_qsa(ctx, q_cur, k_cur, v_cur, pos_meta, sel_idx, kq_scale, il) : nullptr;
 +}
 diff --git a/src/llama-kv-cache.h b/src/llama-kv-cache.h
-index 1b40f6f..70e3155 100644
+index 1b40f6f..1ed3c0d 100644
 --- a/src/llama-kv-cache.h
 +++ b/src/llama-kv-cache.h
 @@ -4,6 +4,7 @@
@@ -1238,7 +1380,7 @@ index 1b40f6f..70e3155 100644
  
  #include <unordered_map>
  #include <vector>
-@@ -174,6 +175,26 @@ public:
+@@ -174,6 +175,27 @@ public:
      // The stream holding seq_id's cells.
      uint32_t get_stream(llama_seq_id seq_id) const;
  
@@ -1251,7 +1393,8 @@ index 1b40f6f..70e3155 100644
 +            ggml_tensor  * v_cur,
 +            ggml_tensor  * pos_meta,
 +            float          kq_scale,
-+            int32_t        il) const;
++            int32_t        il,
++            ggml_tensor  * sinks = nullptr) const;
 +    ggml_tensor * build_mneme_kv_attn_qsa(
 +            ggml_context * ctx,
 +            ggml_tensor  * q_cur,
@@ -1265,7 +1408,7 @@ index 1b40f6f..70e3155 100644
      // state_read, plus the cells the restored tokens were placed in
      // a cache that mirrors another one (the qwen4exp indexer) must not search for its own cells: two searches agree only by luck
      //   sinfos_out: if set, filled with the layout used; a stream with no cells leaves an empty entry
-@@ -342,6 +363,9 @@ private:
+@@ -342,6 +364,9 @@ private:
      // model layer id -> KV cache layer id
      std::unordered_map<int32_t, int32_t> map_layer_ids;
  
@@ -1275,7 +1418,7 @@ index 1b40f6f..70e3155 100644
      size_t total_size() const;
  
      size_t size_k_bytes() const;
-@@ -459,6 +483,26 @@ public:
+@@ -459,6 +484,27 @@ public:
      // see llama_kv_cache::get_prev_tokens()
      void get_prev_tokens(const llama_ubatch & ubatch, uint32_t n, std::vector<llama_token> & res) const;
  
@@ -1288,7 +1431,8 @@ index 1b40f6f..70e3155 100644
 +            ggml_tensor  * v_cur,
 +            ggml_tensor  * pos_meta,
 +            float          kq_scale,
-+            int32_t        il) const;
++            int32_t        il,
++            ggml_tensor  * sinks = nullptr) const;
 +    ggml_tensor * build_mneme_kv_attn_qsa(
 +            ggml_context * ctx,
 +            ggml_tensor  * q_cur,
@@ -1706,6 +1850,118 @@ index 2bb183d..e8a65fd 100644
              } else if (
                  tokenizer_pre == "stablelm2") {
                  pre_type = LLAMA_VOCAB_PRE_TYPE_STABLELM2;
+diff --git a/src/models/flint.cpp b/src/models/flint.cpp
+index 520334c..7a4547c 100644
+--- a/src/models/flint.cpp
++++ b/src/models/flint.cpp
+@@ -1,4 +1,5 @@
+ #include "models.h"
++#include "ggml-moe-ssd.h"
+ 
+ void llama_model_flint::load_arch_hparams(llama_model_loader & ml) {
+     ml.get_key(LLM_KV_ATTENTION_LAYERNORM_RMS_EPS, hparams.f_norm_rms_eps);
+@@ -148,23 +149,27 @@ llama_model_flint::graph::graph(const llm_graph_params & params) :
+                     NULL, LLM_FFN_SILU, LLM_FFN_PAR, il);
+             cb(cur, "ffn_out", il);
+         } else {
+-            ggml_tensor * moe_out = build_moe_ffn(cur,
+-                model.layers[il].ffn_gate_inp,
+-                model.layers[il].ffn_up_exps,
+-                model.layers[il].ffn_gate_exps,
+-                model.layers[il].ffn_down_exps,
+-                model.layers[il].ffn_exp_probs_b,
+-                n_expert, n_expert_used,
+-                LLM_FFN_SILU, hparams.expert_weights_norm,
+-                hparams.expert_weights_scale,
+-                (llama_expert_gating_func_type) hparams.expert_gating_func,
+-                il, nullptr, nullptr,
+-                model.layers[il].ffn_up_exps_s,
+-                model.layers[il].ffn_gate_exps_s,
+-                model.layers[il].ffn_down_exps_s);
+-            cb(moe_out, "ffn_moe_out", il);
+-
+-            {
++            if (ggml_moe_ssd_is_enabled() &&
++                model.layers[il].ffn_up_shexp != nullptr &&
++                model.layers[il].ffn_up_shexp->buffer != nullptr &&
++                ggml_backend_buffer_is_host(model.layers[il].ffn_up_shexp->buffer) &&
++                hparams.expert_gating_func == LLAMA_EXPERT_GATING_FUNC_TYPE_SIGMOID) {
++                // MOE-SSD overlap: compute router top-K FIRST so NVMe Direct I/O starts immediately,
++                // then execute resident shared expert (ffn_shexp) while NVMe fetches missed routed experts!
++                ggml_tensor * logits = build_lora_mm(model.layers[il].ffn_gate_inp, cur);
++                if (hparams.expert_router_f32) {
++                    ggml_prec_set_acc(logits, GGML_PREC_F32);
++                }
++                cb(logits, "ffn_moe_logits", il);
++
++                ggml_tensor * probs_sel = ggml_sigmoid(ctx0, logits);
++                if (model.layers[il].ffn_exp_probs_b != nullptr) {
++                    probs_sel = ggml_add(ctx0, probs_sel, model.layers[il].ffn_exp_probs_b);
++                }
++                ggml_tensor * selected_experts = ggml_argsort_top_k(ctx0, probs_sel, n_expert_used);
++                ggml_format_name(selected_experts->src[0], "moe_ssd_topk-%d-%d", il, (int) n_expert_used);
++                ggml_build_forward_expand(gf, selected_experts);
++
+                 ggml_tensor * ffn_shexp =
+                     build_ffn(cur,
+                         model.layers[il].ffn_up_shexp, NULL, model.layers[il].ffn_up_shexp_s,
+@@ -172,9 +177,56 @@ llama_model_flint::graph::graph(const llm_graph_params & params) :
+                         model.layers[il].ffn_down_shexp, NULL, model.layers[il].ffn_down_shexp_s,
+                         NULL, LLM_FFN_SILU, LLM_FFN_PAR, il);
+                 cb(ffn_shexp, "ffn_shexp", il);
++                ggml_build_forward_expand(gf, ffn_shexp);
++
++                ggml_tensor * moe_out = build_moe_ffn(cur,
++                    model.layers[il].ffn_gate_inp,
++                    model.layers[il].ffn_up_exps,
++                    model.layers[il].ffn_gate_exps,
++                    model.layers[il].ffn_down_exps,
++                    model.layers[il].ffn_exp_probs_b,
++                    n_expert, n_expert_used,
++                    LLM_FFN_SILU, hparams.expert_weights_norm,
++                    hparams.expert_weights_scale,
++                    (llama_expert_gating_func_type) hparams.expert_gating_func,
++                    il, logits, nullptr,
++                    model.layers[il].ffn_up_exps_s,
++                    model.layers[il].ffn_gate_exps_s,
++                    model.layers[il].ffn_down_exps_s,
++                    selected_experts);
++                cb(moe_out, "ffn_moe_out", il);
+ 
+                 cur = ggml_add(ctx0, moe_out, ffn_shexp);
+                 cb(cur, "ffn_out", il);
++            } else {
++                ggml_tensor * moe_out = build_moe_ffn(cur,
++                    model.layers[il].ffn_gate_inp,
++                    model.layers[il].ffn_up_exps,
++                    model.layers[il].ffn_gate_exps,
++                    model.layers[il].ffn_down_exps,
++                    model.layers[il].ffn_exp_probs_b,
++                    n_expert, n_expert_used,
++                    LLM_FFN_SILU, hparams.expert_weights_norm,
++                    hparams.expert_weights_scale,
++                    (llama_expert_gating_func_type) hparams.expert_gating_func,
++                    il, nullptr, nullptr,
++                    model.layers[il].ffn_up_exps_s,
++                    model.layers[il].ffn_gate_exps_s,
++                    model.layers[il].ffn_down_exps_s);
++                cb(moe_out, "ffn_moe_out", il);
++
++                {
++                    ggml_tensor * ffn_shexp =
++                        build_ffn(cur,
++                            model.layers[il].ffn_up_shexp, NULL, model.layers[il].ffn_up_shexp_s,
++                            model.layers[il].ffn_gate_shexp, NULL, model.layers[il].ffn_gate_shexp_s,
++                            model.layers[il].ffn_down_shexp, NULL, model.layers[il].ffn_down_shexp_s,
++                            NULL, LLM_FFN_SILU, LLM_FFN_PAR, il);
++                    cb(ffn_shexp, "ffn_shexp", il);
++
++                    cur = ggml_add(ctx0, moe_out, ffn_shexp);
++                    cb(cur, "ffn_out", il);
++                }
+             }
+         }
+         cur = ggml_add(ctx0, cur, ffn_inp);
 diff --git a/src/models/models.h b/src/models/models.h
 index 8da3bcf..8d14351 100644
 --- a/src/models/models.h

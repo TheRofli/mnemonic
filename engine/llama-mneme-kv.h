@@ -38,7 +38,8 @@ public:
         ggml_tensor  * v_cur,
         ggml_tensor  * pos_meta,
         float          kq_scale,
-        int32_t        dense_layer_idx
+        int32_t        dense_layer_idx,
+        ggml_tensor  * sinks = nullptr
     );
 
     ggml_tensor * build_attn_op_qsa(

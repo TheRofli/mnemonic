@@ -125,12 +125,13 @@ public sealed class ModelPlanningTests
     }
 
     [Fact]
-    public void ModelCatalog_CuratedModels_Contains3VerifiedModels()
+    public void ModelCatalog_CuratedModels_Contains4VerifiedModels()
     {
         var list = ModelCatalog.CuratedModels;
-        Assert.Equal(3, list.Count);
+        Assert.Equal(4, list.Count);
         Assert.Contains(list, m => m.Id == "minicpm5" && m.Files[0].Url.Contains("openbmb/MiniCPM5-15B-A2.5B-GGUF"));
         Assert.Contains(list, m => m.Id == "lfm25" && m.Files.Count == 2 && m.Files[0].Url.Contains("LiquidAI/LFM2.5-24B-A2B-GGUF"));
+        Assert.Contains(list, m => m.Id == "flint11" && !m.SupportsE5 && m.Files[0].Url.Contains("ggml-org/Flint-v1.1-GGUF"));
         Assert.Contains(list, m => m.Id == "qwen4" && m.Files.Count == 3 && m.Files[0].Url.Contains("unsloth/Qwen4-35B-A3B-GGUF"));
     }
 
@@ -181,7 +182,31 @@ public sealed class ModelPlanningTests
         Assert.Contains("-td", lfmArgs);
         Assert.Contains("--no-webui", lfmArgs);
 
-        // 3. Qwen4 + MTP profile
+        // 3. Flint v1.1 (40B-A2.5B, 14 NoPE + 35 SWA, dense 2.09 GiB, AMAX_SKIP + Naive1L + noomp -nr -t 4)
+        var flintInfo = miniInfo with
+        {
+            Path = @"D:\models\flint11\Flint-v1.1-Q4_K_M.gguf",
+            Arch = "flint", Name = "Flint v1.1", NLayer = 49, NAttnLayers = 14, NExperts = 256, KTrain = 6, FfnExpDim = 512,
+            NKvHeads = 4, HeadDim = 128,
+            TotalBytes = 23_386_000_000L, RoutedBytes = 21_292_000_000L, DenseBytes = 2_094_000_000L,
+            ActiveBytesPerTok = 2_250_000_000L, HasRouterBias = false, HasAttnNorm = true, MaxContext = 262144,
+        };
+        var flintPlan = RunPlanCalculator.Compute(flintInfo, hostDdr4, 8.5, "turbo", 32768, null, @"D:\engine");
+        Assert.True(flintPlan.UseNoomp);
+        Assert.True(flintPlan.UseNr);
+        Assert.Equal(4, flintPlan.Threads);
+        Assert.Equal("on", flintPlan.PrefetchMode);
+        Assert.Equal("1", flintPlan.EnvVars["LLAMA_MOE_AMAX_SKIP"]);
+        Assert.Equal("1", flintPlan.EnvVars["LLAMA_MOE_SSD_PF_1L"]);
+        Assert.Equal("4", flintPlan.EnvVars["LLAMA_MOE_SSD_PF_K"]);
+        Assert.Equal("2", flintPlan.EnvVars["LLAMA_MOE_SSD_PF_MAX"]);
+        Assert.Equal("0.84", flintPlan.EnvVars["LLAMA_MOE_TAIL_TOPP"]);
+        Assert.Equal("3", flintPlan.EnvVars["LLAMA_MOE_TAIL_COLD_MIN_K"]);
+        Assert.True(flintPlan.MnemeKvActive);
+        Assert.True(flintPlan.EstimatedTurboTokPerSec > flintPlan.EstimatedBalancedTokPerSec);
+        Assert.True(flintPlan.EstimatedBalancedTokPerSec > flintPlan.EstimatedLosslessTokPerSec);
+
+        // 4. Qwen4 + MTP profile
         var qwenInfo = miniInfo with
         {
             Path = @"D:\models\qwen4\qwen4_e5-00001-of-00002.gguf",
@@ -196,6 +221,21 @@ public sealed class ModelPlanningTests
         Assert.Contains("--moe-ssd-prefetch", qwenArgs);
         Assert.Contains("0", qwenArgs);
         Assert.Contains("-td", qwenArgs);
+    }
+
+    [Fact]
+    public void GgufInspector_RealLocalFlintIfPresent_Detects14FullAttnLayers()
+    {
+        const string localFlint = @"D:\mnemonic-models\flint11\Flint-v1.1-Q4_K_M.gguf";
+        if (!File.Exists(localFlint)) return;
+
+        var info = GgufInspector.Inspect(localFlint);
+        Assert.Equal("flint", info.Arch);
+        Assert.Equal(49, info.NLayer);
+        Assert.Equal(14, info.NAttnLayers);
+        Assert.Equal(256, info.NExperts);
+        Assert.Equal(6, info.KTrain);
+        Assert.True(info.SupportsMnemeKv);
     }
 
     [Fact]

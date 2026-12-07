@@ -35,18 +35,36 @@ public sealed record GgufModelInfo(
     public int EffectiveAttnLayers => NAttnLayers > 0 ? NAttnLayers : Math.Max(1, NLayer);
     public bool SupportsMnemeKv => EffectiveAttnLayers >= 6;
 
-    public long ComputeKvBytes(int ctxSize, bool useMnemeKv, double mnemeKvRamFrac)
+    public long ComputeKvBytes(int ctxSize, bool useMnemeKv, double mnemeKvRamFrac, int maxRamPages = 256)
     {
+        int nAttn = EffectiveAttnLayers;
+        int nKv = Math.Max(1, NKvHeads);
+        int hDim = Math.Max(64, HeadDim);
+        int ctx = Math.Max(512, ctxSize);
         // Exact FP16 KV bytes = 2 (K+V) * n_attn_layers * n_kv_heads * head_dim * ctx * 2 bytes
-        double fp16Bytes = 2.0 * EffectiveAttnLayers * Math.Max(1, NKvHeads) * Math.Max(64, HeadDim) * Math.Max(512, ctxSize) * 2.0;
+        double fp16Bytes = 2.0 * nAttn * nKv * hDim * ctx * 2.0;
         if (useMnemeKv && SupportsMnemeKv)
         {
             double frac = Math.Clamp(mnemeKvRamFrac, 0.10, 1.0);
-            // v2.1 K8V4 pages are 2.29x smaller than FP16 (~0.44x) + Quest min/max index (~3.1%)
-            double mnemeBytes = fp16Bytes * (frac * 0.44 + 0.035) + 16.0 * 1024 * 1024;
+            int totalPages = (ctx + 31) / 32;
+            int ramPages = totalPages;
+            if (frac < 0.999)
+            {
+                int desired = (int)Math.Round(totalPages * frac);
+                if (maxRamPages > 0) desired = Math.Min(desired, maxRamPages);
+                ramPages = Math.Clamp(desired, 8, totalPages);
+            }
+            // K8V4 4 KiB-aligned page chunks + 2-level Hierarchical Quest min/max index
+            int kVecB = (hDim / 32) * 34;
+            int vVecB = (hDim / 32) * 18;
+            int rawChunk = nKv * 32 * (kVecB + vVecB);
+            int diskChunk = ((rawChunk + 4095) / 4096) * 4096;
+            double pagePoolBytes = (double)nAttn * ramPages * diskChunk;
+            double questIndexBytes = (double)nAttn * totalPages * (2.0 * nKv * kVecB) * 1.15;
+            double mnemeBytes = pagePoolBytes + questIndexBytes + 16.0 * 1024 * 1024;
             return (long)Math.Max(24.0 * 1024 * 1024, mnemeBytes);
         }
-        // Stock -ctk q8_0 -ctv q8_0 (~0.531x FP16)
+        // Stock -ctk q8_0 -ctv q8_0 (~0.54x FP16)
         double q8Bytes = fp16Bytes * 0.54;
         return (long)Math.Max(64.0 * 1024 * 1024, q8Bytes);
     }
@@ -358,6 +376,13 @@ public static class GgufInspector
         {
             int nonRec = recArr.Count(x => x == 0.0);
             if (nonRec > 0) attnLayers = nonRec;
+        }
+        // Check sliding_window_pattern bool array (e.g. Flint v1.1: 35 SWA true + 14 NoPE full-attn false)
+        string swaKey = key.Replace("head_count_kv", "sliding_window_pattern", StringComparison.Ordinal);
+        if (kv.TryGetValue(swaKey, out var swaObj) && swaObj is List<double> swaArr && swaArr.Count > 0)
+        {
+            int nonSwa = swaArr.Count(x => x == 0.0);
+            if (nonSwa > 0) attnLayers = nonSwa;
         }
         if (!kv.TryGetValue(key, out var v)) return (fallback, attnLayers);
         if (v is List<double> arr)

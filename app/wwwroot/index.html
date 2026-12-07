@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>mnemonic v6.2.0</title>
+  <title>mnemonic v6.3.0</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
@@ -13,7 +13,7 @@
       <div class="brand" id="drag-zone" title="Drag panel">
         <div class="brand-text">
           <span class="brand-name">mnemonic</span>
-          <span class="brand-ver" id="app-ver">v6.2.0</span>
+          <span class="brand-ver" id="app-ver">v6.3.0</span>
         </div>
       </div>
 
@@ -146,10 +146,10 @@
         </div>
       </section>
 
-      <!-- Curated 3-Model Selector -->
+      <!-- Curated 4-Model Selector -->
       <section class="card">
         <div class="card-head">
-          <span class="section-label" id="models-section-label">CURATED MoE MODELS (3)</span>
+          <span class="section-label" id="models-section-label">CURATED MoE MODELS (4)</span>
           <div class="head-actions">
             <button class="btn-micro" id="btn-add-gguf">+ LOCAL GGUF</button>
           </div>
@@ -376,7 +376,7 @@
           <input type="checkbox" id="chk-e5" checked />
           <div class="cfg-toggle-text">
             <span class="cfg-toggle-title">Auto E5 Compression after Download</span>
-            <span class="cfg-toggle-sub">Compresses cold down-projections &amp; draft sidecars (-0.5 to -0.6 GiB RAM, +12–18% speed)</span>
+            <span class="cfg-toggle-sub">Compresses cold down-projections &amp; draft sidecars (-0.5 to -0.9 GiB RAM, +12–21% speed)</span>
           </div>
         </label>
       </section>
@@ -384,7 +384,7 @@
       <!-- Long Context & mneme-kv Tier (Context Window lives directly on CTRL & CHAT) -->
       <section class="card" id="cfg-kv-card">
         <div class="card-head">
-          <span class="section-label">mneme-kv v3.0 TIER</span>
+          <span class="section-label">mneme-kv v4.0 TIER</span>
           <span class="pill pill-cyan" id="cfg-kv-badge">AUTO &ge;16K</span>
         </div>
         <div class="cfg-inline-row" id="cfg-kv-tier-row">
@@ -396,7 +396,7 @@
             <option value="0.00">Off (Stock llama.cpp KV)</option>
           </select>
         </div>
-        <div class="cfg-kv-savings mono" id="cfg-kv-savings">4K uses compact RAM KV &middot; mneme-kv v3.0 K8V4 (20/80) auto-activates at &gt;=16K</div>
+        <div class="cfg-kv-savings mono" id="cfg-kv-savings">4K uses compact RAM KV &middot; mneme-kv v4.0 K8V4 (20/80, O(1) 256K) auto-activates at &gt;=16K</div>
         <div class="cfg-hint mono">Tip: Switch Context Window (4K–256K) directly on CTRL or CHAT.</div>
       </section>
 
@@ -420,7 +420,7 @@
       <section class="card">
         <div class="card-head">
           <span class="section-label">APP UPDATES (GITHUB RELEASES)</span>
-          <span class="mono cfg-free" id="cfg-cur-ver">v6.2.0</span>
+          <span class="mono cfg-free" id="cfg-cur-ver">v6.3.0</span>
         </div>
         <div class="cfg-update-status mono" id="cfg-update-status">
           Click CHECK UPDATES to query github.com/TheRofli/mnemonic/releases.
