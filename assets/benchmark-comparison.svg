@@ -1,97 +1,88 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 350" width="1200" height="350" role="img" aria-label="mnemonic v6.1 vs Stock llama.cpp and Swap-MoE Benchmarks">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 310" width="1200" height="310" role="img" aria-label="mnemonic v6.1 Measured Benchmarks on DDR4-3200 Pure CPU">
   <defs>
-    <linearGradient id="bgc" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#101014" />
-      <stop offset="100%" stop-color="#15141C" />
-    </linearGradient>
-    <clipPath id="clipc">
-      <rect x="0" y="0" width="1200" height="350" rx="12" />
+    <clipPath id="c">
+      <rect x="0" y="0" width="1200" height="310" rx="12" />
     </clipPath>
   </defs>
 
-  <g clip-path="url(#clipc)" font-family="'Cascadia Mono', Consolas, ui-monospace, monospace">
-    <rect x="0" y="0" width="1200" height="350" fill="url(#bgc)" />
+  <g clip-path="url(#c)" font-family="'Segoe UI', system-ui, -apple-system, sans-serif">
+    <rect x="0" y="0" width="1200" height="310" fill="#111015" />
 
-    <!-- Top Strip -->
-    <rect x="0" y="0" width="1200" height="34" fill="#18171F" />
-    <line x1="0" y1="34" x2="1200" y2="34" stroke="#2C2A38" stroke-width="1" />
-    <rect x="20" y="13" width="8" height="8" rx="1.5" fill="#FFB800" />
-    <text x="36" y="21" fill="#EAE5D9" font-size="11" font-weight="700" letter-spacing="1.6">MEASURED BENCHMARKS // RYZEN 7 5800XT · DDR4-3200 · PURE CPU · IDENTICAL CLANG-CL TOOLCHAIN</text>
-    <text x="1178" y="21" text-anchor="end" fill="#827E91" font-size="10.5">ZERO GPU · 16 GB PC LIMITER</text>
+    <!-- Subtle top accent bar -->
+    <rect x="0" y="0" width="480" height="3" fill="#2EE6C5" />
+    <rect x="480" y="0" width="420" height="3" fill="#FFB800" />
+    <rect x="900" y="0" width="300" height="3" fill="#FF5722" />
 
-    <!-- LEFT PANEL: Qwen4-35B (57B) Head-to-Head in 16 GB PC Limiter -->
-    <g transform="translate(24, 52)">
-      <rect x="0" y="0" width="564" height="276" rx="8" fill="#16151D" stroke="#2C2A38" />
-      <text x="18" y="26" fill="#2EE6C5" font-size="11" font-weight="700" letter-spacing="1.4">QWEN4-35B (57B) · 16 GB PC (8.5 GiB FREE LIMITER)</text>
-      <text x="18" y="44" fill="#827E91" font-size="10">Same unmodified 32.8 GB Q4 file vs full v6.1 stack (tok/s, higher is better)</text>
+    <!-- Flat center hairline divider (zero box-in-box) -->
+    <line x1="600" y1="28" x2="600" y2="282" stroke="#262433" stroke-width="1" />
 
-      <!-- Row 1: Swap-MoE 4500M -->
-      <text x="18" y="80" fill="#9D988C" font-size="11">Swap-MoE (cache 4.5G)</text>
-      <rect x="195" y="67" width="84" height="18" rx="2" fill="#3B384B" />
-      <text x="287" y="80" fill="#9D988C" font-size="11" font-weight="700">2.7 tok/s · 161K faults/s</text>
+    <!-- LEFT COLUMN: Qwen4-35B (57B) in 16 GB PC Limiter -->
+    <g>
+      <text x="36" y="42" fill="#EAE5D9" font-size="14" font-weight="700">Qwen4-35B (57B) · 16 GB PC (8.5 GiB Free)</text>
+      <text x="36" y="61" fill="#827E91" font-size="11.5">Ryzen 7 5800XT · DDR4-3200 · Pure CPU · identical clang-cl build</text>
+
+      <!-- Row 1: Swap-MoE -->
+      <text x="36" y="102" fill="#9D988C" font-size="12.5">Swap-MoE (4.5G cache)</text>
+      <rect x="210" y="89" width="52" height="16" rx="3" fill="#3E3B4E" />
+      <text x="564" y="102" text-anchor="end" fill="#9D988C" font-family="'Cascadia Mono', Consolas, monospace" font-size="12.5" font-weight="600">2.7 tok/s</text>
 
       <!-- Row 2: Stock llama.cpp -->
-      <text x="18" y="114" fill="#9D988C" font-size="11">Stock llama.cpp (mmap)</text>
-      <rect x="195" y="101" width="142" height="18" rx="2" fill="#4A465C" />
-      <text x="345" y="114" fill="#9D988C" font-size="11" font-weight="700">4.6 tok/s · 8.7G Standby</text>
+      <text x="36" y="138" fill="#9D988C" font-size="12.5">Stock llama.cpp (mmap)</text>
+      <rect x="210" y="125" width="88" height="16" rx="3" fill="#524E66" />
+      <text x="564" y="138" text-anchor="end" fill="#9D988C" font-family="'Cascadia Mono', Consolas, monospace" font-size="12.5" font-weight="600">4.6 tok/s</text>
 
-      <!-- Row 3: mnemonic v6.1 Lossless -->
-      <text x="18" y="148" fill="#EAE5D9" font-size="11">mnemonic v6.1 Lossless</text>
-      <rect x="195" y="135" width="217" height="18" rx="2" fill="#2EE6C5" />
-      <text x="420" y="148" fill="#2EE6C5" font-size="11" font-weight="700">7.0 tok/s · 0% loss</text>
+      <!-- Row 3: mnemonic Lossless -->
+      <text x="36" y="174" fill="#EAE5D9" font-size="12.5">mnemonic Lossless (Q4)</text>
+      <rect x="210" y="161" width="134" height="16" rx="3" fill="#2EE6C5" />
+      <text x="564" y="174" text-anchor="end" fill="#2EE6C5" font-family="'Cascadia Mono', Consolas, monospace" font-size="12.5" font-weight="700">7.0 tok/s</text>
 
-      <!-- Row 4: mnemonic v6.1 Q4 Turbo-A -->
-      <text x="18" y="182" fill="#EAE5D9" font-size="11" font-weight="700">mnemonic v6.1 Q4 Turbo</text>
-      <rect x="195" y="169" width="295" height="18" rx="2" fill="#FFB800" />
-      <text x="498" y="182" fill="#FFB800" font-size="11" font-weight="700">9.5–10.0</text>
+      <!-- Row 4: mnemonic Turbo Q4 -->
+      <text x="36" y="210" fill="#EAE5D9" font-size="12.5" font-weight="600">mnemonic Turbo (Q4)</text>
+      <rect x="210" y="197" width="191" height="16" rx="3" fill="#FFB800" />
+      <text x="564" y="210" text-anchor="end" fill="#FFB800" font-family="'Cascadia Mono', Consolas, monospace" font-size="12.5" font-weight="700">9.5–10.0 tok/s</text>
 
-      <!-- Row 5: mnemonic v6.1 E6 Q3_K -->
-      <text x="18" y="216" fill="#EAE5D9" font-size="11">mnemonic v6.1 Q3_K E6</text>
-      <rect x="195" y="203" width="316" height="18" rx="2" fill="#18D860" />
-      <text x="519" y="216" fill="#18D860" font-size="11" font-weight="700">10.2–11.0</text>
+      <!-- Row 5: mnemonic Q3_K E6 -->
+      <text x="36" y="246" fill="#EAE5D9" font-size="12.5">mnemonic Q3_K (E6)</text>
+      <rect x="210" y="233" width="210" height="16" rx="3" fill="#18D860" />
+      <text x="564" y="246" text-anchor="end" fill="#18D860" font-family="'Cascadia Mono', Consolas, monospace" font-size="12.5" font-weight="700">10.5–11.0 tok/s</text>
 
-      <!-- Footer Callouts -->
-      <line x1="18" y1="238" x2="546" y2="238" stroke="#282634" />
-      <text x="18" y="260" fill="#EAE5D9" font-size="10.5"><tspan fill="#2EE6C5" font-weight="700">3.78×</tspan> vs Swap-MoE   ·   <tspan fill="#FFB800" font-weight="700">8.6×</tspan> less Standby   ·   <tspan fill="#18D860" font-weight="700">0</tspan> UI drops</text>
+      <text x="36" y="284" fill="#827E91" font-family="'Cascadia Mono', Consolas, monospace" font-size="11">3.78× vs Swap-MoE · 8.6× less Standby · 0 UI drops</text>
     </g>
 
-    <!-- RIGHT PANEL: MiniCPM5-15B Context Scaling (4K -> 16K -> 32K) -->
-    <g transform="translate(612, 52)">
-      <rect x="0" y="0" width="564" height="276" rx="8" fill="#16151D" stroke="#2C2A38" />
-      <text x="18" y="26" fill="#FFB800" font-size="11" font-weight="700" letter-spacing="1.4">MINICPM5-15B · LONG CONTEXT (4K → 16K → 32K)</text>
-      <text x="18" y="44" fill="#827E91" font-size="10">Stock llama.cpp FP16 KV vs mneme-kv v2.1 K8V4 (tok/s · 18/18 RULER PASS)</text>
+    <!-- RIGHT COLUMN: MiniCPM5-15B Context Scaling -->
+    <g>
+      <text x="636" y="42" fill="#EAE5D9" font-size="14" font-weight="700">MiniCPM5-15B · Long Context (4K → 32K)</text>
+      <text x="636" y="61" fill="#827E91" font-size="11.5">Stock FP16 KV (gray) vs mneme-kv v2.1 K8V4 (color) · 100% RULER</text>
 
-      <!-- 4K Group -->
-      <text x="18" y="79" fill="#EAE5D9" font-size="11" font-weight="700">4K ctx</text>
-      <rect x="92" y="64" width="214" height="11" rx="2" fill="#4A465C" />
-      <text x="314" y="74" fill="#9D988C" font-size="10">11.9 Stock FP16</text>
-      <rect x="92" y="79" width="304" height="13" rx="2" fill="#2EE6C5" />
-      <text x="404" y="89" fill="#2EE6C5" font-size="10.5" font-weight="700">16.9 tok/s (+42% · 0 drops)</text>
+      <!-- 4K -->
+      <text x="636" y="103" fill="#EAE5D9" font-size="12.5" font-weight="600">4K ctx</text>
+      <rect x="724" y="85" width="197" height="11" rx="2" fill="#4A465C" />
+      <text x="1164" y="95" text-anchor="end" fill="#827E91" font-family="'Cascadia Mono', Consolas, monospace" font-size="11">11.9 Stock</text>
+      <rect x="724" y="100" width="280" height="13" rx="2" fill="#2EE6C5" />
+      <text x="1164" y="111" text-anchor="end" fill="#2EE6C5" font-family="'Cascadia Mono', Consolas, monospace" font-size="12" font-weight="700">16.9 tok/s (+42%)</text>
 
-      <!-- 16K Group -->
-      <text x="18" y="133" fill="#EAE5D9" font-size="11" font-weight="700">16K ctx</text>
-      <rect x="92" y="118" width="103" height="11" rx="2" fill="#4A465C" />
-      <text x="203" y="128" fill="#9D988C" font-size="10">5.7 Stock FP16 (4.4 Q8)</text>
-      <rect x="92" y="133" width="290" height="13" rx="2" fill="#18D860" />
-      <text x="390" y="143" fill="#18D860" font-size="10.5" font-weight="700">12.2–16.1 (2.8× · 100% RULER)</text>
+      <!-- 16K -->
+      <text x="636" y="160" fill="#EAE5D9" font-size="12.5" font-weight="600">16K ctx</text>
+      <rect x="724" y="142" width="94" height="11" rx="2" fill="#4A465C" />
+      <text x="1164" y="152" text-anchor="end" fill="#827E91" font-family="'Cascadia Mono', Consolas, monospace" font-size="11">5.7 Stock</text>
+      <rect x="724" y="157" width="267" height="13" rx="2" fill="#18D860" />
+      <text x="1164" y="168" text-anchor="end" fill="#18D860" font-family="'Cascadia Mono', Consolas, monospace" font-size="12" font-weight="700">12.2–16.1 (2.8×)</text>
 
-      <!-- 32K Group -->
-      <text x="18" y="187" fill="#EAE5D9" font-size="11" font-weight="700">32K ctx</text>
-      <rect x="92" y="172" width="56" height="11" rx="2" fill="#4A465C" />
-      <text x="156" y="182" fill="#9D988C" font-size="10">3.1 Stock FP16 (8.7 GiB)</text>
-      <rect x="92" y="187" width="214" height="13" rx="2" fill="#FFB800" />
-      <text x="314" y="197" fill="#FFB800" font-size="10.5" font-weight="700">9.5–11.9 (3.06× · 100% RULER)</text>
+      <!-- 32K -->
+      <text x="636" y="217" fill="#EAE5D9" font-size="12.5" font-weight="600">32K ctx</text>
+      <rect x="724" y="199" width="51" height="11" rx="2" fill="#4A465C" />
+      <text x="1164" y="209" text-anchor="end" fill="#827E91" font-family="'Cascadia Mono', Consolas, monospace" font-size="11">3.1 Stock</text>
+      <rect x="724" y="214" width="197" height="13" rx="2" fill="#FFB800" />
+      <text x="1164" y="225" text-anchor="end" fill="#FFB800" font-family="'Cascadia Mono', Consolas, monospace" font-size="12" font-weight="700">9.5–11.9 (3.06×)</text>
 
-      <!-- 32K 5.6 GiB Combo -->
-      <text x="18" y="222" fill="#9D988C" font-size="10">5.6G SSD</text>
-      <rect x="92" y="211" width="135" height="12" rx="2" fill="#FF5722" />
-      <text x="235" y="221" fill="#EAE5D9" font-size="10.5" font-weight="700">7.5 tok/s in 5.63 GiB RAM (2.42× vs Stock FR)</text>
+      <!-- 32K 5.6 GiB SSD -->
+      <text x="636" y="254" fill="#9D988C" font-size="11.5">32K 5.6G</text>
+      <rect x="724" y="242" width="124" height="13" rx="2" fill="#FF5722" />
+      <text x="1164" y="253" text-anchor="end" fill="#EAE5D9" font-family="'Cascadia Mono', Consolas, monospace" font-size="12" font-weight="700">7.5 tok/s (-3.1G RAM)</text>
 
-      <!-- Footer Callouts -->
-      <line x1="18" y1="238" x2="546" y2="238" stroke="#282634" />
-      <text x="18" y="260" fill="#EAE5D9" font-size="10.5"><tspan fill="#FFB800" font-weight="700">K8V4</tspan> 2.29× less KV RAM   ·   <tspan fill="#2EE6C5" font-weight="700">Qwen4 16K/32K QSA+MTP:</tspan> 7.1–8.0 tok/s</text>
+      <text x="636" y="284" fill="#827E91" font-family="'Cascadia Mono', Consolas, monospace" font-size="11">Qwen4 16K/32K QSA + MTP: 7.1–8.0 tok/s · 18/18 RULER PASS</text>
     </g>
 
-    <rect x="0.5" y="0.5" width="1199" height="349" rx="12" fill="none" stroke="#2E2C3A" stroke-width="1" />
+    <rect x="0.5" y="0.5" width="1199" height="309" rx="12" fill="none" stroke="#2A2836" stroke-width="1" />
   </g>
 </svg>
