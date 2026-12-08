@@ -19,14 +19,14 @@ ARGS = ["-c", "65536", "-np", "1", "-t", "6", "-tb", "8", "-ub", "2048", "-b", "
 ENV = {"LLAMA_MNEME_KV": "1", "LLAMA_MNEME_KV_QUANT": "q8_0", "LLAMA_MNEME_KV_RAM_FRAC": "1.00", "LLAMA_MNEME_KV_DENSE_THRESH": "999999"}
 
 NATIVE_DIR = Path(r"D:\mnemonic-models\_cache_disk\harness_native")
-if ARM == "native":   # product path: llama-server --cache-disk, no gateway; harness told not to inject the billing header
+if ARM in ("native", "gwnative"):   # product path: llama-server --cache-disk, no gateway; harness told not to inject the billing header
     ARGS = ARGS + ["--cache-ram", "2048", "--cache-disk", str(NATIVE_DIR), "--cache-disk-gb", "8", "--cache-disk-min-new", "2048"]
     ARGS = [a for i, a in enumerate(ARGS) if not (a == "--cache-ram" and ARGS[i + 1] == "0") and not (a == "0" and ARGS[i - 1] == "--cache-ram")]
 
 def harness_cmd(prompt):
-    port = GW if ARM == "gateway" else UP
+    port = GW if ARM in ("gateway", "gwnative") else UP
     env = os.environ.copy()
-    if ARM == "native":
+    if ARM in ("native", "gwnative"):
         env["CLAUDE_CODE_ATTRIBUTION_HEADER"] = "0"
     if H == "claude":
         env.update({"ANTHROPIC_BASE_URL": f"http://127.0.0.1:{port}", "ANTHROPIC_AUTH_TOKEN": "local", "ANTHROPIC_API_KEY": "",
@@ -54,7 +54,8 @@ def run_harness(prompt, timeout=2400):
     return {"wall_s": round(time.perf_counter() - t0, 1), "rc": rc, "stdout_tail": out, "stderr_tail": err}
 
 def start_gw(tag):
-    gw = subprocess.Popen([sys.executable, str(ROOT / "gateway" / "mnemo_gateway.py"), "--port", str(GW), "--upstream-port", str(UP),
+    extra = ["--no-snapshots"] if ARM == "gwnative" else []   # gwnative: gateway only normalizes/hoists, engine persists
+    gw = subprocess.Popen([sys.executable, str(ROOT / "gateway" / "mnemo_gateway.py"), "--port", str(GW), "--upstream-port", str(UP)] + extra + [
                            "--slots", "1", "--snap-dir", str(SNAP), "--min-save-tokens", "2048", "--log", str(OUT / f"gw_{H}_{tag}.jsonl")],
                           stdout=subprocess.DEVNULL, stderr=open(OUT / "_gw_err.log", "a"))
     time.sleep(1.5); return gw
@@ -68,7 +69,7 @@ def main():
     gw = None
     for i, pr in enumerate(prompts):
         srv = Server(ARGS, UP, env_extra=ENV, build=BUILD, log=OUT / f"_real_{H}_{ARM}_{i}.log")
-        if ARM == "gateway" and gw is None: gw = start_gw("run")
+        if ARM in ("gateway", "gwnative") and gw is None: gw = start_gw("run" if ARM == "gateway" else "gwnative")
         try:
             glog = OUT / f"gw_{H}_run.jsonl"
             n0 = sum(1 for _ in open(glog)) if glog.exists() else 0
@@ -80,6 +81,13 @@ def main():
                     if n1 > n0: break
                     time.sleep(0.5)
                 time.sleep(1.0)
+            if ARM in ("native", "gwnative"):    # the engine persists to --cache-disk after the final SSE event; let it finish
+                lp = OUT / f"_real_{H}_{ARM}_{i}.log"; t_w = time.time()
+                while time.time() - t_w < 90:
+                    txt = lp.read_text(encoding="utf-8", errors="ignore")
+                    if "stop processing" in txt: break
+                    time.sleep(0.5)
+                time.sleep(0.5)
             res["runs"].append(r); print(json.dumps({k: v for k, v in r.items() if k != "stdout_tail"}), flush=True)
         finally:
             srv.close()   # restart between runs = cross-session case

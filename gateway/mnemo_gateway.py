@@ -71,6 +71,31 @@ def normalize(body):
     if isinstance(body.get("instructions"), str): body["instructions"] = fix(body["instructions"])
     return n
 
+HOIST_PREFIXES = ("SessionStart hook additional context",)
+
+def hoist_constant_context(body):
+    """Claude Code puts SessionStart-hook output (constant, often 5K+ tokens) in a role=system message AFTER the user's
+    first prompt, so every new session re-prefills it. Move such messages into the top-level system blocks, i.e. into the
+    cacheable prefix. Returns the number of hoisted messages."""
+    msgs = body.get("messages")
+    if not isinstance(msgs, list):
+        return 0
+    keep, hoisted = [], []
+    for m in msgs:
+        if isinstance(m, dict) and m.get("role") == "system":
+            txt = _text_of(m.get("content"))
+            if txt.startswith(HOIST_PREFIXES):
+                hoisted.append(txt); continue
+        keep.append(m)
+    if not hoisted:
+        return 0
+    sysb = body.get("system")
+    blocks = [{"type": "text", "text": sysb}] if isinstance(sysb, str) else list(sysb or [])
+    blocks += [{"type": "text", "text": t} for t in hoisted]
+    body["system"] = blocks
+    body["messages"] = keep
+    return len(hoisted)
+
 def prefix_key(body, path):
     sys_parts = [_text_of(body.get("system")), body.get("instructions") or ""]
     for key in ("messages", "input"):
@@ -143,6 +168,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             c, r = self._upstream("POST", self.path, raw, dict(self.headers)); self._relay(r); c.close(); return
         t0 = time.perf_counter()
         n_norm = normalize(body) if S.a.normalize else 0
+        if S.a.normalize and path == "/v1/messages":
+            n_norm += 100 * hoist_constant_context(body)   # hundreds digit = hoisted hook messages
         key, key_len = prefix_key(body, path)
         client = self.headers.get("User-Agent", "?")[:60] + "|" + str(body.get("model", ""))
         canon = json.dumps({k: body.get(k) for k in ("system", "instructions", "tools", "messages", "input", "prompt")}, sort_keys=True, ensure_ascii=False)

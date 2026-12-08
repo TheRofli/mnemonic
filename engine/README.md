@@ -7,6 +7,7 @@ Source files and patch implementing Win32 Direct I/O IOCP MoE expert streaming, 
 - `ggml-moe-ssd.h` / `ggml-moe-ssd.cpp` — 4-thread Win32 IOCP `FILE_FLAG_NO_BUFFERING | FILE_FLAG_OVERLAPPED` Direct I/O streaming engine, fixed pre-touched per-layer LFU pool, `QD=6` ring prefill, Prefill-LFU warmup, and hot-mask query for Cache-Aware Turbo.
 - `minicpm5-moe.cpp` — `MiniCPM5-15B-A2.5B` architecture implementation (`ARGSORT -> ffn_shexp` overlap).
 - `llama-mneme-kv.h` / `llama-mneme-kv.cpp` & `mneme_kv/` — Integrated [`mneme-kv v2.1`](https://github.com/TheRofli/mneme-kv) sparse KV engine (`K8V4`, `Q8_0`, Native QSA, speculative MTP `n<=4`).
+- `step26_prefill_only_tail_skip.patch` — `LLAMA_MOE_TAIL_PREFILL_ONLY=1`: expert tail-skip on prefill batches only (experiment).
 - `step26_prompt_cache_disk.patch` — `--cache-disk` NVMe tier of the llama-server prompt cache (persistent, LCP lookup across restarts).
 - `step26_mneme_kv_state.patch` — persistent mneme-kv state for llama-server slot save/restore (prefix snapshots); apply after the main patch.
 - `moe_ssd_llama_b12499.patch` — Unified patch against upstream `llama.cpp` commit `b12499` (Dynamic Tail-Skip, Cache-Aware Cold Tail-Skip, `k2 = k_train` renormalization, `FR-Spec 65k d2t`, split-GGUF `mmap` isolation, `op_offload` guard).

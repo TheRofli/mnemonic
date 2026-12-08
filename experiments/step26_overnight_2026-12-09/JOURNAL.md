@@ -134,3 +134,16 @@ when no draft model is configured and the pool is Full-RAM (engine-capability ga
 ## mneme-kv prefill vs ubatch (`mneme_prefill_ub_console.log`), K8V8 dense Full-RAM, -tb 8
 ub 512: 113.8 / 69.1 / 51.8 tok/s (@0 / 2K->8K / @8K); ub 1024: 111.1 / 69.9 / 52.0; ub 2048: 97.7 / 63.8 / 48.9.
 Opposite of llama.cpp's FA path (ub 2048 best there): the mneme-kv attention path prefers ub 512 in Full-RAM.
+
+## Real Claude Code, product path (engine `--cache-disk`, no gateway, CLAUDE_CODE_ATTRIBUTION_HEADER=0), `real_harness.jsonl`
+| | wall | prompt computed |
+|---|---:|---:|
+| run 0, cold (first ever session) | 325.0 s | 15,960 tok (50.0 tok/s), persisted 287.3 MiB in 287 ms |
+| run 1, server restarted, NEW session with a different question | **172.4 s** | 5,206 tok (restored 15,979 tok from disk in 197 ms, LCP 10,755) |
+Captured requests (`harness/capture_claude.py`, fake endpoint, no generation) show why only 10,755 tokens matched:
+system 5,669 chars + 16 tools (35,642 chars JSON) form the stable prefix, but this Claude Code setup sends a
+**role=system "SessionStart hook additional context" message (21,570 chars, ~5.2K tokens) AFTER the user's prompt**
+(a plugin's SessionStart hook). It is constant but sits behind the per-session text, so it is re-prefilled every session.
+Fix: gateway rule `hoist_constant_context` moves such messages into the top-level system blocks (cacheable prefix).
+Alternative without gateway: disable that hook for local-model sessions. Expected new-session TTFT after the fix:
+~restore + user text (~100 tokens) instead of 136 s. (gwnative arm queued to measure.)
