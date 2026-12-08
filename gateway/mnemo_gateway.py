@@ -151,6 +151,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if prev is not None:
             i = first_divergence(prev, canon)
             div = {"pos": i, "of": len(canon), "prev_ctx": prev[max(0, i - 80): i + 80], "new_ctx": canon[max(0, i - 80): i + 80]}
+        # the upstream may have restarted since we last saw it: a slot with no prompt holds nothing, whatever we remember
+        occupied = _upstream_slot_tokens()
+        if occupied is not None:
+            with S.lock:
+                for sid in list(S.slot_key):
+                    if occupied.get(sid, 0) == 0:
+                        S.slot_key.pop(sid, None)
         # slot choice: resident key > idle LRU
         with S.lock:
             slot = next((s for s, k in S.slot_key.items() if k == key), None)
@@ -189,6 +196,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     saved = {"err": str(e)}
         S.jlog({"client": client, "path": path, "slot": slot, "key": key, "normalized": n_norm, "restored": restored,
                 "saved": saved, "timings": timings, "prompt": pstats, "div": div, "wall_ms": round((time.perf_counter() - t0) * 1000, 1)})
+
+def _upstream_slot_tokens():
+    """slot id -> number of prompt tokens resident in llama-server (0 for a fresh/empty slot); None if unavailable."""
+    try:
+        c = http.client.HTTPConnection(S.a.upstream_host, S.a.upstream_port, timeout=5)
+        c.request("GET", "/slots"); r = c.getresponse(); data = json.loads(r.read() or b"[]"); c.close()
+        return {int(x.get("id", i)): int(x.get("n_prompt_tokens", 0) or 0) for i, x in enumerate(data)}
+    except Exception:
+        return None
 
 def _find_timings(cap):
     """Extract llama-server timings from a JSON body or the last SSE event that carries them."""

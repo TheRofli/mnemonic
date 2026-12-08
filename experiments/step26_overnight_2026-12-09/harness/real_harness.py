@@ -18,9 +18,16 @@ ARGS = ["-c", "65536", "-np", "1", "-t", "6", "-tb", "8", "-ub", "2048", "-b", "
         "-lm", "dio", "--moe-ssd-mb", "0", "--slot-save-path", str(SNAP), "--cache-ram", "0", "--jinja", "--alias", "minicpm5"]
 ENV = {"LLAMA_MNEME_KV": "1", "LLAMA_MNEME_KV_QUANT": "q8_0", "LLAMA_MNEME_KV_RAM_FRAC": "1.00", "LLAMA_MNEME_KV_DENSE_THRESH": "999999"}
 
+NATIVE_DIR = Path(r"D:\mnemonic-models\_cache_disk\harness_native")
+if ARM == "native":   # product path: llama-server --cache-disk, no gateway; harness told not to inject the billing header
+    ARGS = ARGS + ["--cache-ram", "2048", "--cache-disk", str(NATIVE_DIR), "--cache-disk-gb", "8", "--cache-disk-min-new", "2048"]
+    ARGS = [a for i, a in enumerate(ARGS) if not (a == "--cache-ram" and ARGS[i + 1] == "0") and not (a == "0" and ARGS[i - 1] == "--cache-ram")]
+
 def harness_cmd(prompt):
     port = GW if ARM == "gateway" else UP
     env = os.environ.copy()
+    if ARM == "native":
+        env["CLAUDE_CODE_ATTRIBUTION_HEADER"] = "0"
     if H == "claude":
         env.update({"ANTHROPIC_BASE_URL": f"http://127.0.0.1:{port}", "ANTHROPIC_AUTH_TOKEN": "local", "ANTHROPIC_API_KEY": "",
                     "ANTHROPIC_MODEL": "minicpm5", "ANTHROPIC_DEFAULT_OPUS_MODEL": "minicpm5", "ANTHROPIC_DEFAULT_SONNET_MODEL": "minicpm5",
@@ -54,6 +61,7 @@ def start_gw(tag):
 
 def main():
     if SNAP.exists(): shutil.rmtree(SNAP, ignore_errors=True)
+    if NATIVE_DIR.exists(): shutil.rmtree(NATIVE_DIR, ignore_errors=True)
     SNAP.mkdir(parents=True, exist_ok=True)
     res = {"harness": H, "arm": ARM, "build": BUILD, "runs": []}
     prompts = ["Reply with exactly: OK", "Reply with exactly: DONE"]
