@@ -62,7 +62,16 @@ def main():
         srv = Server(ARGS, UP, env_extra=ENV, build=BUILD, log=OUT / f"_real_{H}_{ARM}_{i}.log")
         if ARM == "gateway" and gw is None: gw = start_gw("run")
         try:
+            glog = OUT / f"gw_{H}_run.jsonl"
+            n0 = sum(1 for _ in open(glog)) if glog.exists() else 0
             r = run_harness(pr); r["server_ready_s"] = srv.ready_s; r["run"] = i
+            if ARM == "gateway":   # let the gateway finish its post-response snapshot before the server restarts
+                t_w = time.time()
+                while time.time() - t_w < 60:
+                    n1 = sum(1 for _ in open(glog)) if glog.exists() else 0
+                    if n1 > n0: break
+                    time.sleep(0.5)
+                time.sleep(1.0)
             res["runs"].append(r); print(json.dumps({k: v for k, v in r.items() if k != "stdout_tail"}), flush=True)
         finally:
             srv.close()   # restart between runs = cross-session case

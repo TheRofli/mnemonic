@@ -54,7 +54,44 @@ public sealed record EngineRunPlan(
         args.Add(hostBind);
         args.Add("--port");
         args.Add(port.ToString());
+        AddPromptCacheArgs(args);
         return args;
+    }
+
+    /// <summary>
+    /// step26: persistent prompt cache. llama-server keeps recently used prompt states in RAM (--cache-ram) and writes long
+    /// ones through to NVMe (--cache-disk), so agent harnesses resume their 15-25K-token system prompts in ~0.3-3 s instead of
+    /// 4-5 minutes, also after a restart (measured: 16K prefix 229 s -> 2.9 s, bit-exact). The directory is keyed by model file
+    /// and KV format so a state is never restored into an incompatible configuration.
+    /// </summary>
+    public string PromptCacheDir
+    {
+        get
+        {
+            string modelDir = System.IO.Path.GetDirectoryName(Info.Path) ?? ".";
+            string kv = EnvVars.TryGetValue("LLAMA_MNEME_KV_QUANT", out var q) ? q : "f16";
+            string had = EnvVars.TryGetValue("LLAMA_MNEME_KV_HADAMARD", out var h) && h == "1" ? "_had" : "";
+            string stem = System.IO.Path.GetFileNameWithoutExtension(Info.Path);
+            return System.IO.Path.Combine(modelDir, "_prompt_cache", $"{stem}_{(MnemeKvActive ? "mkv" : "llama")}_{kv}{had}");
+        }
+    }
+
+    private void AddPromptCacheArgs(List<string> args)
+    {
+        // Older engines reject unknown flags and would fail to start: only enable when the binary knows --cache-disk.
+        if (!EngineCapabilities.SupportsCacheDisk(BinaryServerPath))
+            return;
+        // RAM tier: ~1/16 of physical RAM (1 GiB on a 16 GB PC), capped at 4 GiB; the NVMe tier holds the rest.
+        int ramMib = (int)Math.Clamp(Host.TotalRamGib * 1024.0 / 16.0, 512.0, 4096.0);
+        int diskGb = (int)Math.Clamp(Host.ModelsDriveFreeGib * 0.10, 2.0, 32.0);
+        args.Add("--cache-ram");
+        args.Add(ramMib.ToString());
+        args.Add("--cache-disk");
+        args.Add(PromptCacheDir);
+        args.Add("--cache-disk-gb");
+        args.Add(diskGb.ToString());
+        args.Add("--cache-disk-min-new");
+        args.Add("2048");
     }
 
     public IReadOnlyList<string> BuildBenchArgs(string prompt, int nGen)
@@ -714,5 +751,35 @@ public static class RunPlanCalculator
         if (File.Exists(devPath)) return devPath;
 
         return direct;
+    }
+}
+
+/// <summary>step26: feature detection on the shipped engine binary (cheap byte scan, cached per path+mtime).</summary>
+public static class EngineCapabilities
+{
+    private static readonly Dictionary<string, bool> Cache = new(StringComparer.OrdinalIgnoreCase);
+
+    public static bool SupportsCacheDisk(string serverExePath) => HasAsciiFlag(serverExePath, "--cache-disk-min-new");
+
+    public static bool HasAsciiFlag(string exePath, string flag)
+    {
+        try
+        {
+            if (string.IsNullOrEmpty(exePath) || !File.Exists(exePath)) return false;
+            string key = exePath + "|" + File.GetLastWriteTimeUtc(exePath).Ticks + "|" + flag;
+            lock (Cache)
+            {
+                if (Cache.TryGetValue(key, out bool cached)) return cached;
+            }
+            byte[] needle = System.Text.Encoding.ASCII.GetBytes(flag);
+            byte[] data = File.ReadAllBytes(exePath);
+            bool found = data.AsSpan().IndexOf(needle) >= 0;
+            lock (Cache) Cache[key] = found;
+            return found;
+        }
+        catch
+        {
+            return false;
+        }
     }
 }

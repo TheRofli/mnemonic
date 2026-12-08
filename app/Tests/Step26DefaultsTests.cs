@@ -58,4 +58,32 @@ public sealed class Step26DefaultsTests
         Assert.DoesNotContain("-ctk", args);
         Assert.DoesNotContain("-ctv", args);
     }
+
+    [Fact]
+    public void PromptCacheDiskOnlyWhenEngineSupportsIt()
+    {
+        var oldPlan = RunPlanCalculator.Compute(MiniCpm5(), Ryzen5600, 5.5, "turbo", 32768, null, @"Z:
+o-such-engine");
+        Assert.DoesNotContain("--cache-disk", oldPlan.BuildServerArgs("127.0.0.1", 11435));
+
+        string dir = Path.Combine(Path.GetTempPath(), $"mnemo_s26_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        try
+        {
+            foreach (var name in new[] { "llama-server-noomp.exe", "llama-server-clang.exe" })
+                File.WriteAllBytes(Path.Combine(dir, name),
+                    System.Text.Encoding.ASCII.GetBytes("MZ....--cache-disk-min-new....--cache-disk"));
+            var plan = RunPlanCalculator.Compute(MiniCpm5(), Ryzen5600, 5.5, "turbo", 32768, null, dir);
+            var args = plan.BuildServerArgs("127.0.0.1", 11435);
+            Assert.Contains("--cache-disk", args);
+            string cacheDir = ArgAfter(args, "--cache-disk");
+            Assert.Contains("_prompt_cache", cacheDir);
+            Assert.Contains("mkv_k8v4", cacheDir);                       // keyed by KV format
+            Assert.InRange(int.Parse(ArgAfter(args, "--cache-ram")), 512, 4096);
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
 }

@@ -108,19 +108,22 @@ class Handler(http.server.BaseHTTPRequestHandler):
         for k, v in resp.getheaders():
             if k.lower() in ("transfer-encoding", "connection", "content-length"): continue
             self.send_header(k, v)
-        cap = bytearray()
+        head, tail = bytearray(), bytearray()
         if te_chunked:
             self.send_header("Transfer-Encoding", "chunked"); self.end_headers()
             while True:
                 chunk = resp.read1(65536) if hasattr(resp, "read1") else resp.read(65536)
                 if not chunk: break
-                if capture: cap += chunk[-65536:] if len(cap) > 4 * 65536 else chunk
+                if capture:
+                    if len(head) < 65536: head += chunk[: 65536 - len(head)]
+                    tail += chunk
+                    if len(tail) > 262144: del tail[: len(tail) - 262144]
                 self.wfile.write(b"%x\r\n" % len(chunk) + chunk + b"\r\n"); self.wfile.flush()
             self.wfile.write(b"0\r\n\r\n"); self.wfile.flush()
-        else:
-            data = resp.read(); cap = data
-            self.send_header("Content-Length", str(len(data))); self.end_headers(); self.wfile.write(data)
-        return bytes(cap)
+            return bytes(head) + b"\n" + bytes(tail)
+        data = resp.read()
+        self.send_header("Content-Length", str(len(data))); self.end_headers(); self.wfile.write(data)
+        return data
 
     def do_GET(self):
         if self.path == "/mnemo/stats":
@@ -172,9 +175,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             cap = self._relay(r, capture=True); c.close()
             S.slot_key[slot] = key; S.slot_used[slot] = time.time()
             timings = _find_timings(cap)
+            pstats = _prompt_stats(cap, timings, path)
             saved = None
-            if S.a.snapshots and r.status == 200 and key not in S.saved and timings and \
-               (timings.get("prompt_n", 0) or 0) >= S.a.min_save_tokens:
+            if S.a.snapshots and r.status == 200 and (pstats.get("processed") or 0) >= S.a.min_save_tokens:  # (re)snapshot after any big new prefill
                 fname = f"{key}.bin"; ts = time.perf_counter()
                 try:
                     cs, rs = self._upstream("POST", f"/slots/{slot}?action=save", json.dumps({"filename": fname}).encode(), {"Content-Type": "application/json"})
@@ -185,7 +188,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 except Exception as e:
                     saved = {"err": str(e)}
         S.jlog({"client": client, "path": path, "slot": slot, "key": key, "normalized": n_norm, "restored": restored,
-                "saved": saved, "timings": timings, "div": div, "wall_ms": round((time.perf_counter() - t0) * 1000, 1)})
+                "saved": saved, "timings": timings, "prompt": pstats, "div": div, "wall_ms": round((time.perf_counter() - t0) * 1000, 1)})
 
 def _find_timings(cap):
     """Extract llama-server timings from a JSON body or the last SSE event that carries them."""
@@ -197,6 +200,19 @@ def _find_timings(cap):
         try: return json.loads(m.group(1))
         except Exception: continue
     return None
+
+def _prompt_stats(cap, timings, path):
+    """Prompt tokens actually computed vs. reused, from llama-server timings or the API's usage block."""
+    if timings and timings.get("prompt_n") is not None:
+        return {"processed": timings.get("prompt_n"), "cached": timings.get("cache_n"), "src": "timings"}
+    txt = cap.decode("utf-8", "ignore")
+    def last(rx):
+        m = re.findall(rx, txt); return int(m[-1]) if m else None
+    if path == "/v1/messages":   # anthropic: input_tokens excludes cache reads
+        inp, cr = last(r'"input_tokens"\s*:\s*(\d+)'), last(r'"cache_read_input_tokens"\s*:\s*(\d+)')
+        return {"processed": inp, "cached": cr, "src": "anthropic_usage"}
+    tot, ct = last(r'"(?:input_tokens|prompt_tokens)"\s*:\s*(\d+)'), last(r'"cached_tokens"\s*:\s*(\d+)')
+    return {"processed": (tot - (ct or 0)) if tot is not None else None, "cached": ct, "src": "openai_usage"}
 
 def _evict(S):
     tot = sum((v.get("bytes") or 0) for v in S.saved.values())
