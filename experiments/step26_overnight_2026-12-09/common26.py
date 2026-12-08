@@ -5,7 +5,8 @@ ROOT = Path(r"D:\Research\moe-ssd-cpu")
 OUT = ROOT / "experiments" / "step26_overnight_2026-12-09"
 BIN = ROOT / "third_party" / "llama.cpp"
 SRV = {"noomp": BIN / "build-mnemo-noomp" / "bin" / "llama-server.exe",
-       "clang": BIN / "build-mnemo-clang" / "bin" / "llama-server.exe"}
+       "clang": BIN / "build-mnemo-clang" / "bin" / "llama-server.exe",
+       "step26": BIN / "build-step26" / "bin" / "llama-server.exe"}
 MODEL_MC = Path(r"D:\mnemonic-models\minicpm5\MiniCPM5-15B-A2.5B-Q4_K_exps.gguf")
 SLOTS = Path(r"D:\mnemonic-models\_step26_slots"); SLOTS.mkdir(parents=True, exist_ok=True)
 

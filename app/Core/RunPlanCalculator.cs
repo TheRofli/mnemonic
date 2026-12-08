@@ -81,22 +81,21 @@ public sealed record EngineRunPlan(
             "-m", Info.Path,
             "-ngl", "0",
             "-t", Threads.ToString(),
-            "-tb", Threads.ToString(),
+            // step26 (prefill profile, MiniCPM5): prefill is compute-bound and the user is waiting for the first token anyway,
+            // so batches use every physical core: -tb 8 vs 6 = +20% pp at depth 0 and +29% at 8K depth; SMT (-tb 16) adds only 4-9%.
+            "-tb", Math.Max(Threads, Host.PhysicalCores).ToString(),
             "-c", ContextSize.ToString(),
-            "-ub", ContextSize >= 16384 ? "512" : "256",
+            // step26: ub 2048 >= ub 512 (+4..6% pp Full-RAM); ub 256 halves expert reuse per prefill pass.
+            "-ub", "2048",
+            "-b", "2048",
             "--prio", "-1",
         };
         if (!MnemeKvActive)
         {
             args.Add("-fa");
             args.Add("on");
-            if (ContextSize >= 16384)
-            {
-                args.Add("-ctk");
-                args.Add("q8_0");
-                args.Add("-ctv");
-                args.Add("q8_0");
-            }
+            // step26 KV ablation: llama.cpp quantized KV is the slowest CPU path (q8_0/q8_0: pp 27.8 vs 75.7 tok/s, tg 6.6 vs 8.5 @13.8K)
+            // and not more accurate than mneme-kv dense K8V8, so the non-mneme fallback keeps F16 KV.
         }
         if (UseNoomp)
         {
@@ -418,7 +417,9 @@ public static class RunPlanCalculator
             // mneme-kv v4.1: Per-Head Min-Cosine Guard + Per-Head Anchor Protection + Focused-Head Twilight Coverage Auto-Expansion
             // + Cache-Aware LRU Headroom (Step 24: -34%..-52% deep KLD, +16..+29pp multi-sample RULER, McNemar p=0.0005..0.0034)
             env["LLAMA_MNEME_KV"] = "1";
-            env["LLAMA_MNEME_KV_QUANT"] = "k8v4";
+            // step26 KV ablation vs F32 gold (16K depth): K8V8 dense KLD 0.033 ~= F16 floor 0.028 at the same speed as K8V4 (13.5 tok/s),
+            // while V4 doubles the error (K8V4 0.055, +Hadamard 0.050). Lossless -> K8V8; Balanced/Turbo keep K8V4 (+31% less KV RAM).
+            env["LLAMA_MNEME_KV_QUANT"] = mode == "lossless" ? "q8_0" : "k8v4";
             env["LLAMA_MNEME_KV_ALPHA"] = "0.25";
             env["LLAMA_MNEME_KV_RAM_FRAC"] = effectiveKvRamFrac.ToString("F2", CultureInfo.InvariantCulture);
             env["LLAMA_MNEME_KV_HIER"] = "1";

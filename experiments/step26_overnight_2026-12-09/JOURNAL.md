@@ -27,3 +27,28 @@ Findings:
 4. Speed: llama.cpp quantized KV on CPU is a trap (q8/q4: decode 5.3, prefill 19.9 tok/s vs F16 8.5/75.7).
    mneme-kv dense K8V8 = 13.5 tok/s decode at 14K (1.59x over stock F16+FA, 2.56x over stock q8/q4) with ~F16 quality.
 Decision (proposed): default KV = mneme-kv dense **K8V8** (quality mode, 1.88x smaller than F16); K8V4+Hadamard = memory mode; sparse = opt-in >64K.
+
+## P0b — prefill profile (where TTFT goes). `prefill_profile.jsonl`, MiniCPM5 Q4_K_exps, -t 6, FA on, F16 KV unless noted
+pp tok/s for a 2048-token chunk at depth 0 and at depth 8K (identical tokens per config; one run each = screening).
+
+| config | pp @0 | pp 2K->8K | pp @8K | @0/@8K |
+|---|---:|---:|---:|---:|
+| tb6 ub512 (≈ app default: -tb = zero-lag threads) | 107.8 | 66.2 | 47.2 | 2.28 |
+| tb8 ub512 | 129.6 | 83.7 | 60.8 | 2.13 |
+| tb16 ub512 (SMT) | 141.7 | 91.3 | 63.4 | 2.23 |
+| **tb8 ub2048** | 137.2 | 84.3 | 63.1 | 2.18 |
+| tb8 ub2048, repack (no -nr) | 112.3 | 75.7 | 57.0 | 1.97 |
+| tb8 ub2048, OpenMP build | 142.5 | 88.5 | 59.8 | 2.38 |
+| tb8 ub2048, KV q8_0/q4_0 | 65.4 | 21.1 | 12.5 | 5.24 |
+| SSD 4600M, tb8 ub512 | 103.6 | 70.0 | 53.5 | 1.94 |
+| **SSD 4600M, tb8 ub2048** | 122.9 | 79.2 | 58.1 | 2.12 |
+| SSD 4600M, tb8 ub4096 | 123.9 | 79.2 | 58.2 | 2.13 |
+
+Findings:
+1. Attention dominates long prompts: per-token prefill cost is ~2.2x higher at 8K depth than at 0 (O(n^2)); at 24K the
+   average depth is 12K -> TTFT is minutes no matter how fast the MoE GEMMs are. => the #1 TTFT lever is not recomputing
+   prefixes (P1), not faster expert kernels.
+2. Cheap, free wins applied to the app (RunPlanCalculator): -tb = physical cores (+20% @0, +29% @8K vs -tb 6),
+   -ub/-b 2048 (+6% Full-RAM, +19% SSD-mode vs 512; 4096 adds nothing), keep -nr (repack -18%).
+3. llama.cpp quantized KV on CPU: prefill 5x slower at 8K depth. Removed from the app's non-mneme fallback.
+4. Load-to-ready: 5.1 s Full-RAM (8.5 GB), 2.3 s SSD-mode.

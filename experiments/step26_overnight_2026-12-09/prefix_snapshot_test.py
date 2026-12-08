@@ -11,6 +11,12 @@ ARGS = ["-c", "20480", "-t", "6", "-tb", "14", "-ub", "512", "-b", "2048", "--pr
         "-lm", "dio", "--moe-ssd-mb", "0", "-fa", "on", "-ctk", "q8_0", "-ctv", "q4_0",
         "--slot-save-path", str(SLOTS), "--cache-ram", "0"]
 JL = OUT / "prefix_snapshot.jsonl"
+MODE = sys.argv[1] if len(sys.argv) > 1 else "llama"      # llama | mneme
+BUILD = sys.argv[2] if len(sys.argv) > 2 else "noomp"
+ENV = {}
+if MODE == "mneme":
+    ARGS = [a for a in ARGS if a not in ("-fa", "on", "-ctk", "q8_0", "-ctv", "q4_0")]
+    ENV = {"LLAMA_MNEME_KV": "1", "LLAMA_MNEME_KV_QUANT": "q8_0", "LLAMA_MNEME_KV_RAM_FRAC": "1.00", "LLAMA_MNEME_KV_DENSE_THRESH": "999999"}
 
 def run(port, ids, n=32):
     t0 = time.perf_counter()
@@ -28,26 +34,26 @@ def main():
         s1 = post(PORT, "/tokenize", {"content": "\n\nUSER: Summarize the purpose of ggml-moe-ssd in two sentences.\nASSISTANT:", "add_special": False})["tokens"]
         s2 = post(PORT, "/tokenize", {"content": "\n\nUSER: List three falsified hypotheses from the report.\nASSISTANT:", "add_special": False})["tokens"]
     P = ids[:16000]
-    res = {"prefix_toks": len(P)}
+    res = {"mode": MODE, "build": BUILD, "prefix_toks": len(P)}
     # cold server #1: full prefill P+S1, save snapshot
-    with Server(ARGS, PORT, log=OUT / "_p1_a.log") as s:
+    with Server(ARGS, PORT, env_extra=ENV, build=BUILD, log=OUT / f"_p1_{MODE}_a.log") as s:
         res["load_ready_s"] = s.ready_s
         res["cold_p_s1"] = run(PORT, P + s1)
         t0 = time.perf_counter()
-        sv = post(PORT, "/slots/0?action=save", {"filename": "p16k.bin"})
+        sv = post(PORT, "/slots/0?action=save", {"filename": f"p16k_{MODE}.bin"})
         res["save_wall_s"] = round(time.perf_counter() - t0, 2); res["save_resp"] = sv
         res["cold_p_s2_after_s1"] = run(PORT, P + s2)   # in-RAM prefix reuse within one server
-    f = SLOTS / "p16k.bin"; res["snapshot_bytes"] = f.stat().st_size if f.exists() else None
+    f = SLOTS / f"p16k_{MODE}.bin"; res["snapshot_bytes"] = f.stat().st_size if f.exists() else None
     # cold server #2: restore then P+S1 (bit-exact check) and P+S2
-    with Server(ARGS, PORT, log=OUT / "_p1_b.log") as s:
+    with Server(ARGS, PORT, env_extra=ENV, build=BUILD, log=OUT / f"_p1_{MODE}_b.log") as s:
         res["load_ready_s_2"] = s.ready_s
         t0 = time.perf_counter()
-        rr = post(PORT, "/slots/0?action=restore", {"filename": "p16k.bin"})
+        rr = post(PORT, "/slots/0?action=restore", {"filename": f"p16k_{MODE}.bin"})
         res["restore_wall_s"] = round(time.perf_counter() - t0, 2); res["restore_resp"] = rr
         res["restored_p_s1"] = run(PORT, P + s1)
         res["restored_p_s2"] = run(PORT, P + s2)
     # cold server #3: no restore, P+S2 cold (reference for S2 output + TTFT)
-    with Server(ARGS, PORT, log=OUT / "_p1_c.log") as s:
+    with Server(ARGS, PORT, env_extra=ENV, build=BUILD, log=OUT / f"_p1_{MODE}_c.log") as s:
         res["cold_p_s2"] = run(PORT, P + s2)
     res["bitexact_s1"] = res["cold_p_s1"]["text"] == res["restored_p_s1"]["text"]
     res["bitexact_s2"] = res["cold_p_s2"]["text"] == res["restored_p_s2"]["text"]
