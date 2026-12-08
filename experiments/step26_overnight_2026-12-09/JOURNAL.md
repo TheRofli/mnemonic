@@ -157,5 +157,34 @@ Alternative without gateway: disable that hook for local-model sessions. Expecte
 Verdict: small TTFT gain, real quality cost baked into the KV cache (and into persisted snapshots). Not a default; kept as
 an experiment flag. Prompt caching is worth ~100x more TTFT than this.
 
-## Codex CLI capture: not done (codex exec did not reach the fake endpoint with `-c model_providers...` overrides; needs a
-config.toml profile). Untested tonight.
+## Codex CLI capture: not done in the first attempt. Root cause found later: `subprocess.run(capture_output=True)` with an
+inherited stdin (codex exec waits on a piped stdin) and pipes held by grandchildren. real_harness.py now closes stdin, writes
+output to files, uses an isolated CODEX_HOME (no user MCP servers/auth) and kills only the exact PID tree on timeout.
+
+## Prefill threads on the mneme-kv path (`mneme_prefill_ub.jsonl`), K8V8 dense, ub 512, Full-RAM
+| -tb | @0 | 2K->8K | @8K | attn slowdown |
+|---:|---:|---:|---:|---:|
+| 8 | 113.8 | 69.1 | 51.8 | 2.20 |
+| 12 | 121.3 | 80.2 | 61.5 | 1.97 |
+| 16 | **123.0** | **85.0** | **65.5** | 1.88 |
+SMT helps the mneme-kv attention kernel far more than llama.cpp's FA path (+23..26% vs +4..9% for -tb 16 over 8): the
+kernel is latency-bound (scalar online-softmax steps, fp16->fp32 conversions), SMT hides that latency. At 8K depth the
+mneme-kv path is now faster than stock llama.cpp FA at the same -tb (65.5 vs 63.4 tok/s).
+Rough roofline at -tb 16: d0 = 8.1 ms/token, of which MoE matmuls ~7.2 ms (~5 GFLOP/token, ~0.6 TFLOPS);
+going 1K -> 9K average depth adds 7.1 ms/token for 3.8 GFLOP of attention (~0.53 TFLOPS, ~45% of FP32 peak).
+So a rewritten attention kernel can give at most ~1.3-1.5x at depth, not the 2-3x estimated earlier from the -tb 8 data.
+App: `-tb` = all logical CPUs of the engine's zero-lag affinity mask (was: physical cores of the whole CPU).
+
+## mneme-kv prefill vs ubatch in SSD mode (4.6 GB expert pool), -tb 8 (`mneme_prefill_ub.jsonl`)
+ub 512: 90.9 / 60.1 / 45.4 tok/s; ub 2048: 81.4 / 55.2 / 43.4. Same direction as Full-RAM (its intra-ubatch causal block is
+O(ub^2) scalar work). App: mneme-kv path uses ub 512 in both modes; llama.cpp FA path keeps ub 2048.
+
+## P2 in SSD mode (`spec_bench.jsonl`, 4.6 GB pool), greedy, bit-identical outputs in every arm
+| spec | edit tok/s | answer tok/s |
+|---|---:|---:|
+| none | 13.9 | 18.6 |
+| ngram-simple | 26.7 | 18.5 |
+| ngram-mod | **28.9 (2.08x)** | 18.5 |
+| ngram-map-k | 26.7 | (see jsonl) |
+Verification batches widen the expert union read from NVMe, but accepted drafts (1059/1197) still win 2x. App: ngram-mod
+enabled in SSD mode too (still only when no draft model is configured and the engine supports it).

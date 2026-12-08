@@ -36,7 +36,11 @@ def harness_cmd(prompt):
         cmd = [r"C:\Users\kanal\.local\bin\claude.exe", "-p", prompt, "--max-turns", "1", "--output-format", "json"]
     else:
         env["MNEMO_KEY"] = "local"
-        cmd = ["cmd", "/c", "codex", "exec", "--skip-git-repo-check",
+        # isolated CODEX_HOME: no user MCP servers / auth / history; the provider is passed with -c below
+        ch = SCRATCH / "codex_home"; ch.mkdir(parents=True, exist_ok=True)
+        (ch / "config.toml").write_text("# step26 isolated codex home (local model only)\n", encoding="utf-8")
+        env["CODEX_HOME"] = str(ch)
+        cmd = ["cmd", "/c", "codex", "exec", "--skip-git-repo-check", "-s", "read-only",
                "-c", 'model="minicpm5"', "-c", 'model_provider="mnemo"',
                "-c", f'model_providers.mnemo={{name="mnemo",base_url="http://127.0.0.1:{port}/v1",wire_api="responses",env_key="MNEMO_KEY"}}',
                "-c", "model_context_window=60000", prompt]
@@ -45,12 +49,17 @@ def harness_cmd(prompt):
 def run_harness(prompt, timeout=2400):
     cmd, env = harness_cmd(prompt)
     t0 = time.perf_counter()
-    try:
-        p = subprocess.run(cmd, env=env, cwd=str(SCRATCH), capture_output=True, text=True, timeout=timeout, encoding="utf-8", errors="replace")
-        out, rc = (p.stdout or "")[-1500:], p.returncode
-        err = (p.stderr or "")[-800:]
-    except subprocess.TimeoutExpired:
-        out, rc, err = "", "timeout", ""
+    # stdin closed (codex exec otherwise waits on a piped stdin) and output to files (pipes inherited by grandchildren
+    # kept subprocess.run waiting forever in capture_codex). On timeout kill only this process tree, by exact PID.
+    fo, fe = SCRATCH / f"_{H}_stdout.txt", SCRATCH / f"_{H}_stderr.txt"
+    with open(fo, "w", encoding="utf-8") as so, open(fe, "w", encoding="utf-8") as se:
+        p = subprocess.Popen(cmd, env=env, cwd=str(SCRATCH), stdin=subprocess.DEVNULL, stdout=so, stderr=se)
+        try:
+            rc = p.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            rc = "timeout"
+    out = fo.read_text(encoding="utf-8", errors="replace")[-1500:]; err = fe.read_text(encoding="utf-8", errors="replace")[-800:]
     return {"wall_s": round(time.perf_counter() - t0, 1), "rc": rc, "stdout_tail": out, "stderr_tail": err}
 
 def start_gw(tag):
@@ -73,7 +82,7 @@ def main():
         try:
             glog = OUT / f"gw_{H}_run.jsonl"
             n0 = sum(1 for _ in open(glog)) if glog.exists() else 0
-            r = run_harness(pr); r["server_ready_s"] = srv.ready_s; r["run"] = i
+            r = run_harness(pr, timeout=900 if H == "codex" else 2400); r["server_ready_s"] = srv.ready_s; r["run"] = i
             if ARM == "gateway":   # let the gateway finish its post-response snapshot before the server restarts
                 t_w = time.time()
                 while time.time() - t_w < 60:
