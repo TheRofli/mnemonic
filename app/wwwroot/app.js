@@ -1,4 +1,4 @@
-// mnemonic v6.5.0 — WebView2 Frontend Controller (zero external deps, safe DOM rendering)
+// mnemonic v6.5.1 — WebView2 Frontend Controller (zero external deps, safe DOM rendering)
 
 const post = (payload) => {
   if (window.chrome?.webview) {
@@ -192,11 +192,6 @@ $("btn-wiz-init").addEventListener("click", () => {
 $("chk-e5").addEventListener("change", () => {
   post({ cmd: "save_settings", autoE5: $("chk-e5").checked });
 });
-if ($("chk-q3")) {
-  $("chk-q3").addEventListener("change", () => {
-    post({ cmd: "save_settings", preferQ3: $("chk-q3").checked });
-  });
-}
 
 $("cfg-sel-kv-tier").addEventListener("change", () => {
   const val = parseFloat($("cfg-sel-kv-tier").value);
@@ -470,7 +465,6 @@ function renderSettingsTab() {
     $("cfg-drive-free").textContent = `${hw.modelsDriveRoot} · ${hw.modelsDriveFreeGib.toFixed(1)} GiB free`;
   }
   $("chk-e5").checked = s.autoE5 !== false;
-  if ($("chk-q3")) $("chk-q3").checked = s.preferQ3 === true;
 
   const ctxStr = String(s.contextSize || 4096);
   $("ctrl-sel-ctx").value = ctxStr;
@@ -558,9 +552,26 @@ function renderModels() {
     if (m.isOptimizedE5) {
       const tag = document.createElement("span");
       tag.className = "e5-tag";
-      tag.textContent = "E5";
+      tag.textContent = m.quant === "q3" ? "E6" : "E5";
       name.appendChild(tag);
     }
+
+    const qSel = document.createElement("select");
+    qSel.className = "quant-select mono" + (m.quant === "q3" ? " q3-active" : "");
+    qSel.title = "Select quantization: Q4 (standard) or Q3 (fast Q3_K experts)";
+    for (const [val, lbl] of [["q4", "Q4"], ["q3", "Q3"]]) {
+      const opt = document.createElement("option");
+      opt.value = val;
+      opt.textContent = lbl;
+      opt.selected = (m.quant === "q3" ? val === "q3" : val === "q4");
+      qSel.appendChild(opt);
+    }
+    qSel.addEventListener("click", (e) => e.stopPropagation());
+    qSel.addEventListener("change", (e) => {
+      e.stopPropagation();
+      post({ cmd: "set_model_quant", id: m.id, quant: qSel.value });
+    });
+    name.appendChild(qSel);
 
     const actions = document.createElement("div");
     actions.className = "model-actions";
@@ -603,11 +614,19 @@ function renderModels() {
       const btnDl = document.createElement("button");
       btnDl.className = "btn-dl";
       const hasPart = m.partialBytes > 0;
-      btnDl.textContent = hasPart
-        ? `RESUME (${(m.partialBytes / 1073741824).toFixed(1)}/${m.downloadGib.toFixed(1)}G)`
-        : `DOWNLOAD ${m.downloadGib.toFixed(1)} GB`;
-      btnDl.addEventListener("click", () => {
-        post({ cmd: "download_model", id: m.id, optimizeE5: $("chk-e5").checked });
+      if (m.quant === "q3" && m.hasQ4Base) {
+        btnDl.textContent = "BUILD Q3";
+        btnDl.title = "Convert local Q4 experts to fast Q3_K (0 download, keeps Q4 intact)";
+      } else if (m.quant === "q3") {
+        btnDl.textContent = `DOWNLOAD Q3`;
+      } else {
+        btnDl.textContent = hasPart
+          ? `RESUME (${(m.partialBytes / 1073741824).toFixed(1)}/${m.downloadGib.toFixed(1)}G)`
+          : `DOWNLOAD ${m.downloadGib.toFixed(1)} GB`;
+      }
+      btnDl.addEventListener("click", (e) => {
+        e.stopPropagation();
+        post({ cmd: "download_model", id: m.id, optimizeE5: $("chk-e5").checked, quant: m.quant || "q4" });
       });
       actions.appendChild(btnDl);
     }

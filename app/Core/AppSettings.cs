@@ -4,7 +4,7 @@ namespace Mnemonic.App.Core;
 
 public sealed class AppSettings
 {
-    public const string AppVersion = "v6.5.0";
+    public const string AppVersion = "v6.5.1";
     public const string GitHubRepo = "TheRofli/mnemonic";
     public const int DefaultApiPort = 11435;
     public const int DefaultContextSize = 4096;
@@ -16,7 +16,7 @@ public sealed class AppSettings
     public int ContextSize { get; set; } = DefaultContextSize;
     public int ApiPort { get; set; } = DefaultApiPort;
     public bool AutoE5 { get; set; } = true;
-    public bool PreferQ3 { get; set; } = false; // Optional Q3_K Fast quant (e.g. Qwen4 E6 Q3_K / MiniCPM5 E5 C3)
+    public Dictionary<string, string> ModelQuants { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public bool MinimizeToTray { get; set; } = true;
     public bool StartMinimized { get; set; } = true;
     public int? ThreadsOverride { get; set; } = null;
@@ -60,6 +60,12 @@ public sealed class AppSettings
             "mnemonic", "models");
     }
 
+    public static string ValidateQuant(string? q) =>
+        string.Equals(q, "q3", StringComparison.OrdinalIgnoreCase) ? "q3" : "q4";
+
+    public string GetModelQuant(string modelId) =>
+        ModelQuants != null && ModelQuants.TryGetValue(modelId, out var q) ? ValidateQuant(q) : "q4";
+
     public void Normalize()
     {
         ApiPort = ValidatePort(ApiPort);
@@ -73,6 +79,15 @@ public sealed class AppSettings
         SelectedModelId = string.IsNullOrWhiteSpace(SelectedModelId) ? "minicpm5" : SelectedModelId.Trim();
         CustomGgufPaths ??= new List<string>();
         CustomGgufPaths = CustomGgufPaths.Where(p => !string.IsNullOrWhiteSpace(p)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        var normQ = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (ModelQuants != null)
+        {
+            foreach (var kv in ModelQuants)
+            {
+                if (!string.IsNullOrWhiteSpace(kv.Key)) normQ[kv.Key.Trim()] = ValidateQuant(kv.Value);
+            }
+        }
+        ModelQuants = normQ;
     }
 
     public static AppSettings Load(string path)

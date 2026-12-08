@@ -120,6 +120,20 @@ public sealed class BridgeController : IDisposable
                     }
                     break;
 
+                case "set_model_quant":
+                    if (root.TryGetProperty("id", out var qidEl) && !string.IsNullOrWhiteSpace(qidEl.GetString()))
+                    {
+                        string qid = qidEl.GetString()!;
+                        string qv = root.TryGetProperty("quant", out var qvEl) ? AppSettings.ValidateQuant(qvEl.GetString()) : "q4";
+                        _settings.ModelQuants[qid] = qv;
+                        _settings.SelectedModelId = qid;
+                        _settings.RamTargetGib = 0;
+                        _settings.Save(_settingsPath);
+                        RefreshCatalog();
+                        PushFullState();
+                    }
+                    break;
+
                 case "compute_plan":
                     HandleComputePlan(root);
                     break;
@@ -321,7 +335,7 @@ public sealed class BridgeController : IDisposable
             : _settings.ModelsDir;
         bool useExtras = _extraModelRoots.Any(r =>
             string.Equals(Path.GetFullPath(r).TrimEnd('\\'), Path.GetFullPath(curDir).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase));
-        _catalog = ModelCatalog.Scan(curDir, useExtras ? _extraModelRoots : null, _settings.PreferQ3);
+        _catalog = ModelCatalog.Scan(curDir, useExtras ? _extraModelRoots : null, _settings.ModelQuants);
     }
 
     private EngineRunPlan? BuildPlanFor(string modelId, double ramTargetGib, string mode, int ctxSize, bool allowPreview = false)
@@ -343,7 +357,7 @@ public sealed class BridgeController : IDisposable
             else if (allowPreview)
             {
                 isInstalled = false;
-                var (previewInfo, previewDraft) = ModelCatalog.BuildPreviewGgufInfo(cat.Spec, _settings.AutoE5);
+                var (previewInfo, previewDraft) = ModelCatalog.BuildPreviewGgufInfo(cat.Spec, _settings.AutoE5, cat.SelectedQuant);
                 info = previewInfo;
                 draftPath = previewDraft;
             }
@@ -430,11 +444,6 @@ public sealed class BridgeController : IDisposable
         {
             _settings.AutoE5 = e5El.GetBoolean();
         }
-        if (root.TryGetProperty("preferQ3", out var q3El))
-        {
-            _settings.PreferQ3 = q3El.GetBoolean();
-            RefreshCatalog();
-        }
         if (root.TryGetProperty("mnemeKvEnabled", out var mkEl))
         {
             _settings.MnemeKvEnabled = mkEl.GetBoolean();
@@ -515,6 +524,9 @@ public sealed class BridgeController : IDisposable
     {
         string id = root.TryGetProperty("id", out var idEl) ? (idEl.GetString() ?? "") : "";
         bool optE5 = !root.TryGetProperty("optimizeE5", out var e5El) || e5El.GetBoolean();
+        string targetQuant = root.TryGetProperty("quant", out var qEl)
+            ? AppSettings.ValidateQuant(qEl.GetString())
+            : _settings.GetModelQuant(id);
         var spec = ModelCatalog.FindSpec(id);
         if (spec == null)
         {
@@ -542,7 +554,7 @@ public sealed class BridgeController : IDisposable
 
         try
         {
-            await _downloader.DownloadAndOptimizeAsync(spec, _settings.ModelsDir, quantExe, optE5, qThreads, progress, cts.Token).ConfigureAwait(false);
+            await _downloader.DownloadAndOptimizeAsync(spec, _settings.ModelsDir, quantExe, optE5, qThreads, progress, cts.Token, targetQuant).ConfigureAwait(false);
             _activeDownloadProgress.TryRemove(id, out _);
             _hardware = HardwareProbe.Probe(_settings.ModelsDir);
             RefreshCatalog();
@@ -740,6 +752,8 @@ public sealed class BridgeController : IDisposable
             e5Description = c.Spec.E5Description,
             isInstalled = c.IsInstalled,
             isOptimizedE5 = c.IsOptimizedE5,
+            quant = c.SelectedQuant,
+            hasQ4Base = c.HasQ4Base,
             installedPath = c.InstalledPath,
             draftPath = c.DraftPath,
             partialBytes = c.PartialBytes,

@@ -1591,3 +1591,27 @@ button:focus-visible {
 .btn-launch.download-cta:hover:not(:disabled) {
   background: var(--ink-cream);
 }
+
+/* Per-model Q4 / Q3 quant selector on CTRL cards */
+.quant-select {
+  background: var(--bg-deep);
+  color: var(--text-dim);
+  border: 1px solid var(--border-mid);
+  font-size: 10px;
+  font-weight: 700;
+  padding: 0 4px;
+  height: 18px;
+  line-height: 16px;
+  cursor: pointer;
+  outline: none;
+  margin-left: 4px;
+}
+.quant-select:hover,
+.quant-select:focus {
+  border-color: var(--arc-cyan);
+  color: var(--text-main);
+}
+.quant-select.q3-active {
+  border-color: var(--arc-yellow);
+  color: var(--arc-yellow);
+}
