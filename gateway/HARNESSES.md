@@ -57,8 +57,10 @@ Suggested line for the frontier's instructions (CLAUDE.md / AGENTS.md):
 
 ## Optional: mnemo-gateway (`gateway/mnemo_gateway.py`)
 For harnesses that cannot be configured to keep their prefix stable. Strips known per-request dynamic lines (Claude Code
-billing header), hoists constant context that a harness places after the user turn (Claude Code SessionStart-hook
-messages) into the system prefix, pins requests to slots, and logs the first divergent position of consecutive prompts
+billing header), optionally (`--hoist`, off by default) moves SessionStart-hook context placed after the user turn into
+the system prefix, pins requests to slots, and logs the first divergent position of consecutive prompts
 (LCP logger) so new cache breakers can be found. Pinning needs `engine/step26_slot_pin_cache_fix.patch` (without it an
-empty pinned slot never consults the prompt cache). Not needed for Codex; for Claude Code only when a hook injects
-per-session context after the prompt.
+empty pinned slot never consults the prompt cache). Not needed for Codex. Claude Code: run the engine with `--cache-disk`
+and `CLAUDE_CODE_ATTRIBUTION_HEADER=0`; do not hoist: its SessionStart-hook message embeds the per-session MCP connection
+status ("servers still connecting / require authentication"), so it is not constant (measured 2026-12-09). Fewer MCP
+servers in the local-model profile = a more stable prompt.

@@ -246,3 +246,15 @@ Reading (repeat differs by <0.5%, so these are real effects):
   input restores the zero-lag policy within 150 ms. Expected while the user waits for an agent: prefill +24%, decode +5..11%.
   The remaining gap to -tb 16 (another +11..28% prefill) needs runtime-adjustable batch threads (llama_set_n_threads via a
   server endpoint); not done tonight.
+
+## Why Claude Code + hoist still re-prefilled everything (`harness/compare_dumps.py` on `--dump-dir` requests)
+After the slot-pin fix the engine did consult the NVMe tier, yet run 1 re-prefilled 15,956 tokens again (gwnative2: 324 s
+/ 323 s; gwnative3 run 0: 320 s). Diff of the two normalized requests: tools identical (16, same order), base system
+identical, but the hoisted SessionStart-hook block differs at char 5,184 of ~21.3K: it embeds Claude Code's per-session
+MCP status ("The following MCP servers are still connecting ..." vs "... require authentication before their tools can be
+used: plugin:figma:figma"). Hoisting therefore moved the first difference from the END of the prompt (native arm: LCP
+10,755 tokens, restored, 172 s) to ~2.7K tokens in (estimate from char counts), below the cache's f_keep >= 0.25 rule -> nothing restored.
+Decision: hoisting is now opt-in (`--hoist`), off by default; the native path (no gateway) is the better one for Claude
+Code today. Proper fix (not done): split the hook text into lines common to previous sessions (hoist) and volatile lines
+(leave after the prompt) — needs 3 sessions to verify, ~16 min of runs. Practical lever now: a local-model Claude Code
+profile with few MCP servers (the volatile part is their connection status).

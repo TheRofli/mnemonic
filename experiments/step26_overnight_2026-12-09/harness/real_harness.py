@@ -64,7 +64,7 @@ def run_harness(prompt, timeout=2400):
 
 def start_gw(tag):
     extra = ["--no-snapshots"] if ARM == "gwnative" else []   # gwnative: gateway only normalizes/hoists, engine persists
-    if ARM == "gwnative": extra += ["--dump-dir", str(SCRATCH / "gw_dump")]   # private prompts: outside the repo
+    if ARM == "gwnative": extra += ["--hoist", "--dump-dir", str(SCRATCH / "gw_dump")]   # private prompts: outside the repo
     gw = subprocess.Popen([sys.executable, str(ROOT / "gateway" / "mnemo_gateway.py"), "--port", str(GW), "--upstream-port", str(UP)] + extra + [
                            "--slots", "1", "--snap-dir", str(SNAP), "--min-save-tokens", "2048", "--log", str(OUT / f"gw_{H}_{tag}.jsonl")],
                           stdout=subprocess.DEVNULL, stderr=open(OUT / "_gw_err.log", "a"))

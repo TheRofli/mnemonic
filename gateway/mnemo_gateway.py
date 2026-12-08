@@ -168,7 +168,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             c, r = self._upstream("POST", self.path, raw, dict(self.headers)); self._relay(r); c.close(); return
         t0 = time.perf_counter()
         n_norm = normalize(body) if S.a.normalize else 0
-        if S.a.normalize and path == "/v1/messages":
+        if S.a.hoist and path == "/v1/messages":
             n_norm += 100 * hoist_constant_context(body)   # hundreds digit = hoisted hook messages
         key, key_len = prefix_key(body, path)
         client = self.headers.get("User-Agent", "?")[:60] + "|" + str(body.get("model", ""))
@@ -285,6 +285,10 @@ def main():
     p.add_argument("--min-save-tokens", type=int, default=2048)
     p.add_argument("--no-snapshots", dest="snapshots", action="store_false")
     p.add_argument("--no-normalize", dest="normalize", action="store_false")
+    # step26: OFF by default. Measured with real Claude Code: the SessionStart-hook message is NOT constant (it embeds the
+    # per-session MCP connection status at ~char 5,200), so hoisting it moves the first difference from the END of the
+    # prompt (LCP 10.7K tokens, restored) into the system prompt (LCP ~2.7K, f_keep < 0.25, nothing restored).
+    p.add_argument("--hoist", action="store_true", help="hoist SessionStart-hook context into the system prefix")
     p.add_argument("--force-cache-prompt", action="store_true")
     p.add_argument("--timeout", type=float, default=3600)
     p.add_argument("--log", default="mnemo_gateway.jsonl")
