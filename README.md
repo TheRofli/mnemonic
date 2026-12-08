@@ -2,7 +2,7 @@
   <img src="assets/hero-banner.svg" alt="mnemonic v6.4 — Pure-CPU MoE Inference from NVMe SSD Without a GPU" width="100%" />
 </p>
 
-<h3 align="center">Run big MoE AI models on a regular 16 GB Windows PC — without a GPU.</h3>
+<h3 align="center">Run big MoE AI models on a regular 16 GB RAM Windows PC — without a GPU.</h3>
 <p align="center">Pure CPU + NVMe SSD · No graphics card required · 4K–256K context · Zero UI freezes.</p>
 
 <p align="center">
@@ -25,7 +25,7 @@ All three modes run on the **exact same `Q4` model file** — switch anytime wit
 | --- | --- | --- | --- |
 | **Lossless** | `0%` weight loss *(exact routing + Zero-Sparsity KV in RAM `≤32K`)* | Baseline | Coding, multi-hop analysis |
 | **Balanced** | `~1%` PPL loss *(Dynamic Tail-Skip + `mneme-kv v4.1` Balanced)* | Fast | Daily chat & long documents |
-| **Turbo** | `≤3%` PPL loss *(Cache-Aware Cold Tail-Skip + `mneme-kv v4.1` Turbo)* | Fastest | Max speed on 16 GB PCs |
+| **Turbo** | `≤3%` PPL loss *(Cache-Aware Cold Tail-Skip + `mneme-kv v4.1` Turbo)* | Fastest | Max speed on 16 GB RAM PCs |
 
 ## Models
 
@@ -112,7 +112,7 @@ All three modes run on the **exact same `Q4` model file** — switch anytime wit
 
 | Engine & RAM | Short | 32K |
 | --- | ---: | ---: |
-| Stock `llama.cpp` *(16 GB PC)* | 3.8 tok/s | — |
+| Stock `llama.cpp` *(16 GB RAM PC)* | 3.8 tok/s | — |
 | **`mnemonic` · 6.9 GiB** *(SSD)* | **11.5–11.9 tok/s** | **9.2 tok/s** |
 | **`mnemonic` · 13.1 GiB** *(Full-RAM)* | **18.2–21.6 tok/s** | — |
 
@@ -120,7 +120,7 @@ All three modes run on the **exact same `Q4` model file** — switch anytime wit
 
 | Engine & RAM | Short | 32K |
 | --- | ---: | ---: |
-| Stock `llama.cpp` *(16 GB PC)* | ~6 tok/s | — |
+| Stock `llama.cpp` *(16 GB RAM PC)* | ~6 tok/s | — |
 | **`mnemonic` · 6.9 GiB** *(SSD)* | **~21 tok/s** | **~16 tok/s** |
 | **`mnemonic` · 13.1 GiB** *(Full-RAM)* | **~32–38 tok/s** | — |
 
