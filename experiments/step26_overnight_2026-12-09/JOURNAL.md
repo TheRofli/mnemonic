@@ -107,3 +107,30 @@ Process cleanup from now on is by exact PID / exact command line of processes th
 A cold 16,023-token prefill 298.1 s -> auto-persisted 16,054 tokens, 288.5 MiB in 282 ms.
 B fresh server: disk tier indexed 1 entry; first request restored it in 193 ms, computed 13 tokens; **3.25 s** total.
 C fresh server, empty cache dir (reference): 299.5 s. **B == C output (bit-exact), TTFT ratio 0.0108 (92x).** GO.
+
+## P3 / P4 decisions
+- KV default (applied in RunPlanCalculator): Lossless -> mneme-kv dense **K8V8** (q8_0); Balanced/Turbo keep K8V4 (+Hadamard).
+  Sparse page selection stays where the app already uses it (Balanced/Turbo at >=16K); recommendation: make sparse opt-in
+  above 64K only, after the multi-hop fix (top-p page budget + dense fallback for retrieval heads), since agents are
+  multi-turn shared-context workloads (SCBench) where fixed top-k pages fail.
+- Disk: shared GGUF splits are already hard-linked by the author (qwen4 part 2: e5 == e6_q3k, verified with fsutil).
+  Real duplication = Q3 variants (MiniCPM5 7.5 GB, Qwen4 16.5 GB part 1). Lossless GGUF compression is a dead end
+  (Q4_K_M compresses ~1.02-1.04x). Nothing deleted; keeping one variant per model is the owner's call.
+- Prefill attention roofline: at ~9K depth mneme-kv spends ~9 ms/token on attention = ~2.06 GFLOP/token -> ~230 GFLOPS,
+  ~20% of Zen3 8-core FP32 peak. A tiled prefill attention kernel (Q-tile x K-page blocking, int8 QK with K8, fp32 PV)
+  is the next big lever for every agent turn's new tokens (est. 2-3x on attention-dominated prefill). Not started tonight.
+
+## P2 — draft-free n-gram speculation (`spec_bench.jsonl`), MiniCPM5 Full-RAM, -t 4 -tb 8, greedy
+Workloads: (edit) rewrite a ~1.5K-token C++ file with one rename, full-file output (1,400 tokens); (answer) 400-token prose.
+
+| spec | edit tok/s | edit wall | answer tok/s | output identical |
+|---|---:|---:|---:|---|
+| none | 16.6 | 97.4 s | 23.7 | — |
+| ngram-simple | 36.0 (2.16x) | 52.2 s | 23.5 | yes |
+| ngram-mod | **37.9 (2.28x)** | 50.1 s | — | yes |
+(draft acceptance on edit: simple 1107/1197, mod 1059/1197.) GO for Full-RAM: the app now adds `--spec-type ngram-mod`
+when no draft model is configured and the pool is Full-RAM (engine-capability gated). SSD mode pending measurement.
+
+## mneme-kv prefill vs ubatch (`mneme_prefill_ub_console.log`), K8V8 dense Full-RAM, -tb 8
+ub 512: 113.8 / 69.1 / 51.8 tok/s (@0 / 2K->8K / @8K); ub 1024: 111.1 / 69.9 / 52.0; ub 2048: 97.7 / 63.8 / 48.9.
+Opposite of llama.cpp's FA path (ub 2048 best there): the mneme-kv attention path prefers ub 512 in Full-RAM.

@@ -65,8 +65,11 @@ def _resolve(p):
     return q
 
 def _read_numbered(paths):
+    # Deterministic layout = cache hits: fixed system prompt, then files sorted by resolved path, then the task.
+    # Repeated delegations over the same files reuse their KV from the engine's prompt cache (RAM / --cache-disk).
     parts, budget = [], MAX_FILE_CHARS
-    for p in paths or []:
+    paths = sorted({str(_resolve(p)) for p in (paths or [])}, key=str.lower)
+    for p in paths:
         q = _resolve(p)
         txt = q.read_text(encoding="utf-8", errors="replace")
         lines = txt.splitlines()
@@ -121,7 +124,15 @@ def call_tool(name, args):
         info = {"gateway": GATEWAY, "jobs_running": sum(1 for j in JOBS.values() if j["status"] == "running")}
         try:
             with urllib.request.urlopen(GATEWAY + "/mnemo/stats", timeout=3) as r: info["gateway_stats"] = json.loads(r.read())
-        except Exception as e: info["gateway_stats"] = f"unavailable: {e}"
+        except Exception:
+            # no gateway: talk to the engine directly
+            try:
+                with urllib.request.urlopen(GATEWAY + "/props", timeout=3) as r:
+                    pr = json.loads(r.read()); info["model"] = pr.get("model_alias") or pr.get("model_path")
+                with urllib.request.urlopen(GATEWAY + "/slots", timeout=3) as r:
+                    info["slots"] = [{"id": x.get("id"), "busy": x.get("is_processing"), "cached_tokens": x.get("n_prompt_tokens", 0)} for x in json.loads(r.read())]
+            except Exception as e:
+                info["engine"] = f"unavailable: {e}"
         return json.dumps(info, ensure_ascii=False)
     raise ValueError(f"unknown tool {name}")
 

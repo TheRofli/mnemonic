@@ -48,6 +48,12 @@ ARMS = [
     # gold references added after C2 fired (mneme fp16 dense KLD 0.027 vs llama fp16+FA): is the FA reference itself lossy?
     ("llama_f32_nofa",    {}, ["-fa", "off", "-ctk", "f32", "-ctv", "f32"]),
     ("llama_f16_nofa",    {}, ["-fa", "off"]),
+    # step26 prefill-only expert tail-skip (new LLAMA_MOE_TAIL_PREFILL_ONLY, step26 build); control = same build, no skip
+    ("s26_mneme_q8_dense", {**DENSE, "LLAMA_MNEME_KV_QUANT": "q8_0"}, [], "step26"),
+    ("s26_mneme_q8_prefillskip_p085", {**DENSE, "LLAMA_MNEME_KV_QUANT": "q8_0", "LLAMA_MOE_TAIL_TOPP": "0.85", "LLAMA_MOE_TAIL_MIN_K": "8",
+                                       "LLAMA_MOE_NORM_K2": "16", "LLAMA_MOE_TAIL_PREFILL_ONLY": "1"}, [], "step26"),
+    ("s26_mneme_q8_prefillskip_p075", {**DENSE, "LLAMA_MNEME_KV_QUANT": "q8_0", "LLAMA_MOE_TAIL_TOPP": "0.75", "LLAMA_MOE_TAIL_MIN_K": "6",
+                                       "LLAMA_MOE_NORM_K2": "16", "LLAMA_MOE_TAIL_PREFILL_ONLY": "1"}, [], "step26"),
 ]
 
 def main():
@@ -60,7 +66,9 @@ def main():
     raw_dir = OUT / "kv_ablation_raw"; raw_dir.mkdir(exist_ok=True)
     jl = OUT / "kv_ablation.jsonl"
     ref = None
-    for name, env, args in ARMS:
+    for arm in ARMS:
+        name, env, args = arm[0], arm[1], arm[2]
+        B.SRV_NOOMP = Path(r"D:\Research\moe-ssd-cpu\third_party\llama.cpp") / ("build-step26" if len(arm) > 3 else "build-mnemo-noomp") / "bin" / "llama-server.exe"
         if only and name not in only and name != "llama_fp16":
             continue
         rawp = raw_dir / f"{name}.json"

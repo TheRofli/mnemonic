@@ -122,8 +122,9 @@ public sealed record EngineRunPlan(
             // so batches use every physical core: -tb 8 vs 6 = +20% pp at depth 0 and +29% at 8K depth; SMT (-tb 16) adds only 4-9%.
             "-tb", Math.Max(Threads, Host.PhysicalCores).ToString(),
             "-c", ContextSize.ToString(),
-            // step26: ub 2048 >= ub 512 (+4..6% pp Full-RAM); ub 256 halves expert reuse per prefill pass.
-            "-ub", "2048",
+            // step26: llama.cpp FA path: ub 2048 >= 512 (+4..6% Full-RAM, +19% SSD); mneme-kv attention path in Full-RAM:
+            // ub 512 > 2048 (113.8 vs 97.7 tok/s @0, 51.8 vs 48.9 @8K). ub 256 halves expert reuse per prefill pass.
+            "-ub", (MnemeKvActive && PoolMb == 0) ? "512" : "2048",
             "-b", "2048",
             "--prio", "-1",
         };
@@ -179,6 +180,14 @@ public sealed record EngineRunPlan(
             args.Add(DraftNMax.ToString());
             args.Add("--spec-draft-p-min");
             args.Add(DraftPMin.ToString("F1", CultureInfo.InvariantCulture));
+        }
+        else if (PoolMb == 0 && EngineCapabilities.HasAsciiFlag(BinaryServerPath, "ngram-mod"))
+        {
+            // step26 spec_bench (MiniCPM5 Full-RAM, greedy, bit-identical output): agent-style file rewrite 16.6 -> 37.9 tok/s
+            // (2.28x) with draft-free n-gram speculation; free-form answers unchanged (23.7 vs 23.5). SSD mode is not enabled
+            // until measured: verification batches widen the expert union that has to come from NVMe.
+            args.Add("--spec-type");
+            args.Add("ngram-mod");
         }
         // v6.1 uses per-token Dynamic Tail-Skip (BALANCED) and Cache-Aware Cold Tail-Skip (TURBO) via env vars
         // on the exact same Q4 model (preserving full k_train when tokens need high expert diversity).

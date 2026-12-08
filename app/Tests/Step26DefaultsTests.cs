@@ -29,13 +29,13 @@ public sealed class Step26DefaultsTests
     }
 
     [Fact]
-    public void PrefillUsesAllPhysicalCoresAndUbatch2048()
+    public void PrefillUsesAllPhysicalCoresAndPathSpecificUbatch()
     {
         var plan = RunPlanCalculator.Compute(MiniCpm5(), Ryzen5600, 5.5, "turbo", 32768, null, @"D:\engine");
         var args = plan.BuildServerArgs("127.0.0.1", 11435);
         Assert.True(int.Parse(ArgAfter(args, "-tb")) >= Ryzen5600.PhysicalCores);
         Assert.True(int.Parse(ArgAfter(args, "-t")) <= int.Parse(ArgAfter(args, "-tb")));
-        Assert.Equal("2048", ArgAfter(args, "-ub"));
+        Assert.Equal(plan.MnemeKvActive && plan.PoolMb == 0 ? "512" : "2048", ArgAfter(args, "-ub"));
         Assert.Equal("2048", ArgAfter(args, "-b"));
     }
 
@@ -80,6 +80,29 @@ o-such-engine");
             Assert.Contains("_prompt_cache", cacheDir);
             Assert.Contains("mkv_k8v4", cacheDir);                       // keyed by KV format
             Assert.InRange(int.Parse(ArgAfter(args, "--cache-ram")), 512, 4096);
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public void NgramSpeculationOnlyFullRamWithoutDraftAndSupportedEngine()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), $"mnemo_s26n_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        try
+        {
+            foreach (var name in new[] { "llama-server-noomp.exe", "llama-server-clang.exe" })
+                File.WriteAllBytes(Path.Combine(dir, name), System.Text.Encoding.ASCII.GetBytes("MZ..ngram-mod..--cache-disk-min-new"));
+            var full = RunPlanCalculator.Compute(MiniCpm5(), Ryzen5600, 12.0, "lossless", 8192, null, dir);
+            var fullArgs = full.BuildServerArgs("127.0.0.1", 11435);
+            if (full.PoolMb == 0 && string.IsNullOrWhiteSpace(full.DraftPath))
+                Assert.Equal("ngram-mod", ArgAfter(fullArgs, "--spec-type"));
+            var ssd = RunPlanCalculator.Compute(MiniCpm5(), Ryzen5600, 4.5, "turbo", 8192, null, dir);
+            if (ssd.PoolMb > 0)
+                Assert.DoesNotContain("ngram-mod", ssd.BuildServerArgs("127.0.0.1", 11435));
         }
         finally
         {
