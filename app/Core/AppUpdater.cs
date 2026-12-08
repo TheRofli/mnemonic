@@ -78,6 +78,15 @@ public sealed class AppUpdater
             using var resp = await _http.SendAsync(req, ct).ConfigureAwait(false);
             if (!resp.IsSuccessStatusCode)
             {
+                // Fallback for GitHub API HTTP 403/429 (shared VPN/NAT 60 req/hr rate limit):
+                // Resolve latest tag directly via github.com/<repo>/releases/latest redirect (no API rate limit!).
+                if (((int)resp.StatusCode == 403 || (int)resp.StatusCode == 429) &&
+                    _apiUrl.Contains("api.github.com", StringComparison.OrdinalIgnoreCase))
+                {
+                    var fallback = await TryCheckViaWebRedirectAsync(currentVersion, ct).ConfigureAwait(false);
+                    if (fallback != null) return fallback;
+                }
+
                 return new UpdateCheckResult(
                     currentVersion, currentVersion, false,
                     $"https://github.com/{AppSettings.GitHubRepo}/releases",
@@ -95,6 +104,60 @@ public sealed class AppUpdater
                 $"https://github.com/{AppSettings.GitHubRepo}/releases",
                 "", null, null, 0, null,
                 ex.Message);
+        }
+    }
+
+    private async Task<UpdateCheckResult?> TryCheckViaWebRedirectAsync(string currentVersion, CancellationToken ct)
+    {
+        try
+        {
+            string latestWebUrl = $"https://github.com/{AppSettings.GitHubRepo}/releases/latest";
+            using var req = new HttpRequestMessage(HttpMethod.Get, latestWebUrl);
+            using var resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            string? finalUrl = resp.RequestMessage?.RequestUri?.ToString();
+            if (string.IsNullOrWhiteSpace(finalUrl)) return null;
+
+            const string marker = "/releases/tag/";
+            int idx = finalUrl.IndexOf(marker, StringComparison.OrdinalIgnoreCase);
+            if (idx < 0) return null;
+
+            string tag = finalUrl[(idx + marker.Length)..].Trim().Trim('/');
+            int qIdx = tag.IndexOfAny(new[] { '?', '#' });
+            if (qIdx >= 0) tag = tag[..qIdx];
+            if (string.IsNullOrWhiteSpace(tag)) return null;
+
+            string zipName = $"mnemonic-win64-{tag}.zip";
+            string zipUrl = $"https://github.com/{AppSettings.GitHubRepo}/releases/download/{tag}/{zipName}";
+            string shaUrl = $"https://github.com/{AppSettings.GitHubRepo}/releases/download/{tag}/SHA256SUMS.txt";
+            long zipBytes = 0;
+            try
+            {
+                using var headReq = new HttpRequestMessage(HttpMethod.Head, zipUrl);
+                using var headResp = await _http.SendAsync(headReq, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+                if (headResp.IsSuccessStatusCode && headResp.Content.Headers.ContentLength is long cl && cl > 0)
+                {
+                    zipBytes = cl;
+                }
+            }
+            catch { }
+
+            bool newer = CompareSemVer(currentVersion, tag) < 0;
+            return new UpdateCheckResult(
+                CurrentVersion: currentVersion,
+                LatestVersion: tag,
+                UpdateAvailable: newer,
+                ReleaseUrl: finalUrl,
+                ReleaseNotes: $"mnemonic {tag} (resolved via GitHub web redirect — API rate limit bypassed).",
+                AssetName: zipName,
+                AssetUrl: zipUrl,
+                AssetBytes: zipBytes,
+                ChecksumUrl: shaUrl,
+                Error: null
+            );
+        }
+        catch
+        {
+            return null;
         }
     }
 
