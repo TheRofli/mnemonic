@@ -1,4 +1,4 @@
-# `mnemonic v6.0–v6.3` + `mneme-kv v2.0–v4.0` — Complete Benchmark & Verification Archive
+# `mnemonic v6.0–v6.4` + `mneme-kv v2.0–v4.1` — Complete Benchmark & Verification Archive
 
 **Date:** December 8, 2026  
 **Host Hardware:** `AMD Ryzen 7 5800XT` (8C/16T Zen 3) · Dual-Channel **DDR4-3200** (`~40 GB/s` practical CPU bandwidth) · `Samsung 970 EVO Plus` PCIe 3.0 NVMe · Windows 11 · **Pure CPU (`CUDA_VISIBLE_DEVICES=""`, 0% GPU)**  
@@ -316,3 +316,47 @@ Concurrent probe running `DwmFlush` (165 Hz = `6.06 ms` target) + 12 MB strided 
 | **`LFM2.5-24B`** (`Orig → Auto-E5 C2`) | Full-RAM | `Lossless + DSpark-Q4` | `45.5 → 60.8 t/s` | `16.3 →` **`18.2 tok/s` (`+11.7%`)** | **`13.15 GiB`** | `-891 MiB` on disk | **`0`** | **`PPL -0.49%` (`11.97 vs 12.03`), `KLD 0.0553`, `Top1 89.95%`** |
 | **`LFM2.5-24B`** (`Orig → Auto-E5 C2`) | `6000M` SSD | `Lossless + DSpark-Q4` | `18.3 / 17.5 t/s` | `9.5 →` **`11.5 tok/s` (`+21.1%`!)** | **`6.97 GiB`** | `81.5%` · `30.3 → 23.8 ms` | **`0`** | `100%` lossless routing (`k_train = 4`) |
 | **`Qwen4-35B V2a`** (`4250M` SSD, `Q4`) | `7.8 GiB` | `Lossless` → **`Turbo-3%`** | `14.4 → 18.5 t/s` | `7.9 →` **`10.0 tok/s` (`+26.6%`)** | **`7.84 GiB`** | **`85.5%` · `30.7 → 16.6 ms`** | **`0`** | **`ΔPPL +2.85%`, `KLD 0.1183`, `Top1 83.53%`** (`0.84/4`, cold `0.68/4`) |
+
+---
+
+## 8. `mnemonic v6.4.0` + `mneme-kv v4.1.0`: Deep-Position KLD Audit, Multi-Sample Paired `32K`/`128K` RULER & `LFM2.5` `+77%` Long-Context Unlock
+
+**Raw JSONs:** [`benchmarks/v64_deep_kld_16k.jsonl`](benchmarks/v64_deep_kld_16k.jsonl) · [`benchmarks/v64_deep_kld_16k_32k_summary.json`](benchmarks/v64_deep_kld_16k_32k_summary.json) · [`benchmarks/v64_multisample_ruler_32k.json`](benchmarks/v64_multisample_ruler_32k.json) · [`benchmarks/v64_multisample_ruler_128k.json`](benchmarks/v64_multisample_ruler_128k.json) · [`benchmarks/v64_multisample_ruler_crossmodel_32k.json`](benchmarks/v64_multisample_ruler_crossmodel_32k.json) · [`benchmarks/v64_alpha_ablation_32k.json`](benchmarks/v64_alpha_ablation_32k.json)
+
+### 8.1 Engine Upgrades (`25/25` C++ Tests PASS, `40/40` xUnit Tests PASS, `0` Warnings)
+- **Per-Head `min`-Cosine Guard (`LLAMA_MNEME_KV_REUSE_MIN_COS`):** prevents 30 streaming heads from masking 1–2 pivoting retrieval heads during `FreeKV` step reuse (**Test 21**).
+- **Per-Head Top-1/Top-2 Retrieval Anchor Protection + Per-Head Safe `adaptive_top_p`:** protects retrieval peaks in both Level-1 superblocks and Level-2 fine pages (**Tests 22, 24**).
+- **Focused-Head Twilight Coverage Auto-Expansion (`LLAMA_MNEME_KV_COV_TARGET`, `LLAMA_MNEME_KV_EXPAND_MAX`) + Cache-Aware LRU Headroom (`≤ 7/8 ram_slots`):** expands budget only for starved focused heads without thrashing the NVMe LRU cache (**Test 23**).
+- **Hybrid NVMe Recent-Page Safety Fix (`spill_temp`):** fixes `budget_pages > ram_slots` recent-page truncation (`16k/v41_agent_safe`: `KLD 9.19 → 0.1060`, **Test 25**).
+- **Hierarchical Threshold `>= 1024` Pages (`>= 32K`)** + **Multi-Turn `attn_ms`/`io_wait` Telemetry Fix** + **`LFM2.5` Auto-Disable `DSpark` at `>= 32K` (`+77%` decode, `-400 MiB` RAM)** + **Zero-Sparsity Pure-RAM Dense `K8V4`** in `Lossless` mode (`≤ 32K`).
+
+### 8.2 Teacher-Forced Deep-Position KLD Audit (`16K` & `32K`, `MiniCPM5`, `128` Real 1-Token Decode Steps vs Stock Dense FP16)
+
+| Depth & Arm | Steady `tg` | Speedup | `KLD (all)` | `KLD (text)` | `KLD (retr)` | `Top-1 (all)` | `Top-1 (retr)` | `ΔPPL` | `avgP` / `ram_hit` |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| `16K` (`13.8K`) Stock Dense FP16 | `3.10–4.28` | `1.00×` | `0.0000` | `0.0000` | `0.0000` | `100.0%` | `100.0%` | `+0.00%` | — |
+| **`16K` Dense `K8V4` (`0` sparsity)** | **`8.40`** | **`1.96×–2.71×`** | **`0.0474`** | `0.0691` | **`0.0258`** | **`95.3%`** | **`96.9%`** | `+3.92%` | `431` / `100%` |
+| `16K` `v4.0` Turbo *(old)* | `14.57` | `3.40×` | `0.2081` | `0.2367` | `0.1795` | `85.2%` | `92.2%` | `+7.02%` | `48.6` / `91.0%` |
+| `16K` `v4.1` Balanced | `12.87` | `3.01×` | `0.1330` | `0.1758` | **`0.0903`** *(2×↓)* | `89.1%` | `93.8%` | `+2.39%` | `75.4` / `83.1%` |
+| **`16K` `v4.1` Agent-Safe** | **`11.70`** | **`2.73×`** | **`0.1060`** ***(-49%)*** | `0.1505` | **`0.0616`** ***(2.9×↓)*** | **`91.4%`** | **`95.3%`** | **`+2.02%`** | `88.5` / `81.2%` |
+| `32K` (`26.0K`) Stock Dense FP16 | `2.32` | `1.00×` | `0.0000` | `0.0000` | `0.0000` | `100.0%` | `100.0%` | `+0.00%` | — |
+| **`32K` Dense `K8V4` (`0` sparsity)** | **`5.84`** | **`2.52×`** | **`0.0548`** | `0.0789` | **`0.0306`** | **`93.8%`** | **`98.4%`** | `+1.73%` | `812` / `100%` |
+| `32K` `v4.0` Turbo *(old)* | `14.41` | `6.21×` | `0.2469` | `0.2960` | `0.1978` | `85.2%` | `93.8%` | `+3.84%` | `57.8` / `93.6%` |
+| `32K` `v4.1` Turbo | `9.95` | `4.29×` | **`0.1638`** *(-34%)* | `0.2072` | **`0.1205`** *(-39%)* | `89.8%` | `95.3%` | **`+0.58%`** | `148.7` / `85.5%` |
+| **`32K` `v4.1` Agent-Safe** | **`8.18`** | **`3.53×`** | **`0.1191`** ***(-52%)*** | **`0.1637`** | **`0.0745`** ***(2.65×↓)*** | **`93.0%`** | `95.3%` | **`-0.90%`** | `173.6` / `78.4%` |
+
+### 8.3 Multi-Sample Paired Chat-Templated RULER (`32K` 49-Q Paired, `128K` 25-Q, Cross-Model `32K`)
+
+| Suite & Arm | `tg` (`tok/s`) | Peak WS | UI Drops | `S-NIAH` | `MK-NIAH` | `VT-4hop` | `CWE-top5` | **Overall Items** | **Exact Pass / Stats** |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| `MiniCPM5 32K` Stock Dense FP16 | `2.74` | `9.52 GiB` | `1` | `20/20` | `32/32` | `12/12` | `5/5` | **`69/69 (100.0%)`** | `100.0%` [100–100] |
+| `MiniCPM5 32K` `v4.0` Turbo (`4600M`) | `14.29` | `6.05 GiB` | `0` | `13/20` | `25/32` | `0/12` | `0/5` | `38/69 (55.1%)` | `49.0%` [34.7–63.3] |
+| **`MiniCPM5 32K` `v4.1` Turbo (`4600M`)** | **`11.78`** | `6.05 GiB` | **`0`** | `18/20` | `30/32` | `3/12` | `0/5` | **`51/69 (73.9%)`** | **`71.4%`** (McNemar `p = 0.0034`) |
+| **`MiniCPM5 32K` `v4.1` Balanced (`4600M`)** | **`10.75`** | `6.05 GiB` | **`0`** | `19/20` | `30/32` | `3/12` | `0/5` | **`52/69 (75.4%)`** | **`73.5%`** (McNemar `p = 0.0018`) |
+| **`MiniCPM5 32K` `v4.1` Agent-Safe (`4600M`)** | **`7.80`** | `6.05 GiB` | **`0`** | **`19/20`** | **`30/32`** | `4/12` *(6/12 @ `α=0.6`)* | **`5/5`** | **`58/69 (84.1%)`** | **`77.6%`** (McNemar **`p = 0.0005`**) |
+| `MiniCPM5 128K` (`81.8K`) `v4.0` Turbo | `13.32` | `6.22 GiB` | `0` | `8/10` | `10/16` *(2/8 pairs)* | `1/6` | `0/5` | `19/37 (51.4%)` | `45.8%` retr pass |
+| **`MiniCPM5 128K` (`81.8K`) `v4.1` Turbo** | **`11.75`** | `6.22 GiB` | `2` | `7/10` | `13/16` *(5/8 pairs)* | `1/6` | **`4/5`** | **`25/37 (67.6%)`** | `+16.2pp` vs `v4.0` |
+| **`MiniCPM5 128K` (`81.8K`) `v4.1` Balanced** | **`10.13`** | `6.22 GiB` | `1` | **`9/10`** | **`14/16` (`6/8` = `3×`)** | **`2/6`** | `0/5` | **`25/37 (67.6%)`** | **`70.8%` retr pass** (`+25pp` vs `v4.0`) |
+| **`Qwen4-35B 32K` (`4250M` + `65k` MTP QSA)** | **`8.03–11.0`** | `9.33 GiB` | **`0`** | **`8/8`** | **`12/12`** | **`4/4`** | **`5/5`** | **`29/29 (100.0%)`** | `ram_hit = 97.4%` |
+| **`Flint v1.1 32K` (`6500M` ISWA+sinks)** | **`6.37–7.32`** | `9.02 GiB` | **`0`** | `6/8`* | **`12/12`** | **`4/4`** | `3/5` | **`25/29 (86.2%)`** | *2 S-NIAH hit `<think>` cap |
+| **`LFM2.5-24B 32K` (`6000M`, NO `DSpark`)** | **`9.22` (+77%)** | **`6.91 GiB`** | **`0`** | `4/8`* | `5/12`* | `0/4`* | **`5/5`** | `14/29 (48.3%)`* | *Unclosed `<think>` hit 384-tok cap |

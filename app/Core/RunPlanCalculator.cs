@@ -183,7 +183,13 @@ public static class RunPlanCalculator
         bool mnemeKvActive = mnemeKvEnabled && mnemeKvSupported && (ctxSize >= MnemeKvAutoThreshold || mnemeKvPureRamShort);
         double effectiveKvRamFrac = mnemeKvPureRamShort ? 1.00 : mnemeKvRamFrac;
 
+        // v6.3.1 (Step 24): On LFM2.5 (lfm2moe) at >=32K, DSpark uses dense KV outside mneme-kv and drags decode
+        // from 9.22 down to 5.2 tok/s (+77% speedup & -400 MiB RAM by disabling DSpark at >=32K!).
         string? resolvedDraft = !string.IsNullOrWhiteSpace(draftPath) ? draftPath : null;
+        if (resolvedDraft != null && info.Arch == "lfm2moe" && ctxSize >= 32768)
+        {
+            resolvedDraft = null;
+        }
         string draftType = "";
         int draftN = 0;
         double draftP = 0.0;
@@ -361,28 +367,73 @@ public static class RunPlanCalculator
 
         if (mnemeKvActive)
         {
-            // mneme-kv v4.0: 2-level Hierarchical Quest + Constant-Budget Cap + HiSparse 256-page RAM Cap + FreeKV Cosine Reuse
+            // mneme-kv v4.1: Per-Head Min-Cosine Guard + Per-Head Anchor Protection + Focused-Head Twilight Coverage Auto-Expansion
+            // + Cache-Aware LRU Headroom (Step 24: -34%..-52% deep KLD, +16..+29pp multi-sample RULER, McNemar p=0.0005..0.0034)
             env["LLAMA_MNEME_KV"] = "1";
             env["LLAMA_MNEME_KV_QUANT"] = "k8v4";
             env["LLAMA_MNEME_KV_ALPHA"] = "0.25";
             env["LLAMA_MNEME_KV_RAM_FRAC"] = effectiveKvRamFrac.ToString("F2", CultureInfo.InvariantCulture);
-            env["LLAMA_MNEME_KV_BUDGET"] = ctxSize < MnemeKvAutoThreshold ? "0.25" : "0.125";
-            env["LLAMA_MNEME_KV_DENSE_THRESH"] = "2048";
             env["LLAMA_MNEME_KV_HIER"] = "1";
-            env["LLAMA_MNEME_KV_STEP_REUSE"] = "6";
-            env["LLAMA_MNEME_KV_REUSE_COS"] = "0.85";
-            env["LLAMA_MNEME_KV_MAX_PAGES"] = mode == "turbo" ? "64" : "96";
-            env["LLAMA_MNEME_KV_MIN_PAGES"] = mode == "turbo" ? "12" : "16";
-            if (mode == "turbo")
+
+            bool pureRamLosslessDense = mode == "lossless" && effectiveKvRamFrac >= 0.999 && ctxSize <= 32768 && info.Arch != "qwen4exp";
+            if (pureRamLosslessDense)
             {
+                // Zero-sparsity Pure-RAM K8V4 at <=32K: 8.40 tok/s @ 16K / 5.84 tok/s @ 32K (2.52x Stock FP16), KLD=0.047-0.055!
+                env["LLAMA_MNEME_KV_BUDGET"] = "1.00";
+                env["LLAMA_MNEME_KV_DENSE_THRESH"] = "32768";
+                env["LLAMA_MNEME_KV_STEP_REUSE"] = "1";
+                env["LLAMA_MNEME_KV_REUSE_COS"] = "0.0";
+                env["LLAMA_MNEME_KV_REUSE_MIN_COS"] = "0.0";
+                env["LLAMA_MNEME_KV_MAX_PAGES"] = "0";
+                env["LLAMA_MNEME_KV_MIN_PAGES"] = "0";
+                env["LLAMA_MNEME_KV_COV_TARGET"] = "0.0";
+                env["LLAMA_MNEME_KV_EXPAND_MAX"] = "0";
+            }
+            else if (mode == "turbo")
+            {
+                // v4.1 Turbo: 11.78 tok/s @ 32K / 11.75 tok/s @ 128K (4.30x Stock FP16), +18.8pp 32K / +16.2pp 128K RULER vs v4.0
+                env["LLAMA_MNEME_KV_BUDGET"] = ctxSize < MnemeKvAutoThreshold ? "0.25" : "0.125";
+                env["LLAMA_MNEME_KV_DENSE_THRESH"] = "2048";
+                env["LLAMA_MNEME_KV_STEP_REUSE"] = "6";
+                env["LLAMA_MNEME_KV_REUSE_COS"] = "0.85";
+                env["LLAMA_MNEME_KV_REUSE_MIN_COS"] = "0.65";
+                env["LLAMA_MNEME_KV_MAX_PAGES"] = "64";
+                env["LLAMA_MNEME_KV_MIN_PAGES"] = "12";
                 env["LLAMA_MNEME_KV_ADAPTIVE_TOPP"] = "0.75";
                 env["LLAMA_MNEME_KV_MIN_BUDGET"] = "0.04";
+                env["LLAMA_MNEME_KV_COV_TARGET"] = "0.86";
+                env["LLAMA_MNEME_KV_EXPAND_MAX"] = "112";
             }
             else if (mode == "balanced")
             {
+                // v4.1 Balanced: 10.75 tok/s @ 32K / 10.13 tok/s @ 128K (3.92x Stock FP16), 3x 128K MK-NIAH exact pairs vs v4.0
+                env["LLAMA_MNEME_KV_BUDGET"] = ctxSize < MnemeKvAutoThreshold ? "0.25" : "0.125";
+                env["LLAMA_MNEME_KV_DENSE_THRESH"] = "2048";
+                env["LLAMA_MNEME_KV_STEP_REUSE"] = "4";
+                env["LLAMA_MNEME_KV_REUSE_COS"] = "0.85";
+                env["LLAMA_MNEME_KV_REUSE_MIN_COS"] = "0.70";
+                env["LLAMA_MNEME_KV_MAX_PAGES"] = "96";
+                env["LLAMA_MNEME_KV_MIN_PAGES"] = "16";
                 env["LLAMA_MNEME_KV_ADAPTIVE_TOPP"] = "0.85";
                 env["LLAMA_MNEME_KV_MIN_BUDGET"] = "0.05";
+                env["LLAMA_MNEME_KV_COV_TARGET"] = "0.90";
+                env["LLAMA_MNEME_KV_EXPAND_MAX"] = "144";
             }
+            else
+            {
+                // v4.1 Agent-Safe (LOSSLESS on NVMe or >=64K): -52% KLD vs v4.0, 93.0% Top-1, 84.1% 32K RULER (p=0.0005), 7.8-11.7 tok/s
+                env["LLAMA_MNEME_KV_BUDGET"] = "0.25";
+                env["LLAMA_MNEME_KV_DENSE_THRESH"] = "2048";
+                env["LLAMA_MNEME_KV_STEP_REUSE"] = "1";
+                env["LLAMA_MNEME_KV_REUSE_COS"] = "0.0";
+                env["LLAMA_MNEME_KV_REUSE_MIN_COS"] = "0.0";
+                env["LLAMA_MNEME_KV_MAX_PAGES"] = "128";
+                env["LLAMA_MNEME_KV_MIN_PAGES"] = "24";
+                env["LLAMA_MNEME_KV_ADAPTIVE_TOPP"] = "0.0";
+                env["LLAMA_MNEME_KV_COV_TARGET"] = "0.92";
+                env["LLAMA_MNEME_KV_EXPAND_MAX"] = "192";
+            }
+
             if (effectiveKvRamFrac < 0.999)
             {
                 env["LLAMA_MNEME_KV_MAX_RAM_PAGES"] = "256";

@@ -23,7 +23,7 @@ public sealed class V56FeaturesTests
     [Fact]
     public void AppSettings_V56Defaults_VersionMnemeKvOnAndSetupIncomplete()
     {
-        Assert.Equal("v6.3.0", AppSettings.AppVersion);
+        Assert.Equal("v6.4.0", AppSettings.AppVersion);
 
         var cfg = new AppSettings();
         Assert.True(cfg.MnemeKvEnabled);
@@ -55,44 +55,58 @@ public sealed class V56FeaturesTests
     {
         var mini = MakeMiniCpm5Info();
 
-        // At 4K and 8K on dense-attention models (MiniCPM5): lightweight Pure-RAM K8V4 v4.0 (0 SSD slab, ~2 ms/tok!)
+        // At 4K and 8K in LOSSLESS mode on dense-attention models (MiniCPM5): Zero-Sparsity Pure-RAM Dense K8V4 (0 SSD slab, KLD=0.047!)
         var plan4k = RunPlanCalculator.Compute(mini, SampleDdr4Host, 5.5, "lossless", 4096, null, @"D:\engine");
         Assert.True(plan4k.MnemeKvSupported);
         Assert.True(plan4k.MnemeKvActive);
         Assert.Equal("1.00", plan4k.EnvVars["LLAMA_MNEME_KV_RAM_FRAC"]);
-        Assert.Equal("0.25", plan4k.EnvVars["LLAMA_MNEME_KV_BUDGET"]);
-        Assert.Equal("6", plan4k.EnvVars["LLAMA_MNEME_KV_STEP_REUSE"]);
+        Assert.Equal("1.00", plan4k.EnvVars["LLAMA_MNEME_KV_BUDGET"]);
+        Assert.Equal("32768", plan4k.EnvVars["LLAMA_MNEME_KV_DENSE_THRESH"]);
+        Assert.Equal("1", plan4k.EnvVars["LLAMA_MNEME_KV_STEP_REUSE"]);
         Assert.Equal("1", plan4k.EnvVars["LLAMA_MNEME_KV_HIER"]);
-        Assert.Equal("0.85", plan4k.EnvVars["LLAMA_MNEME_KV_REUSE_COS"]);
-        Assert.Equal("96", plan4k.EnvVars["LLAMA_MNEME_KV_MAX_PAGES"]);
-        Assert.Equal("16", plan4k.EnvVars["LLAMA_MNEME_KV_MIN_PAGES"]);
+        Assert.Equal("0.0", plan4k.EnvVars["LLAMA_MNEME_KV_COV_TARGET"]);
+        Assert.Equal("0", plan4k.EnvVars["LLAMA_MNEME_KV_EXPAND_MAX"]);
         Assert.False(plan4k.EnvVars.ContainsKey("LLAMA_MNEME_KV_DIR"));
         Assert.False(plan4k.EnvVars.ContainsKey("LLAMA_MNEME_KV_MAX_RAM_PAGES"));
         // 4K KV penalty must stay tiny (<= 2.5 tok/s)
         Assert.True(plan4k.EstimatedKvPenaltyTokPerSec < 2.5);
 
-        var plan8k = RunPlanCalculator.Compute(mini, SampleDdr4Host, 5.5, "lossless", 8192, null, @"D:\engine", mnemeKvEnabled: true);
+        var plan8k = RunPlanCalculator.Compute(mini, SampleDdr4Host, 5.5, "balanced", 8192, null, @"D:\engine", mnemeKvEnabled: true);
         Assert.True(plan8k.MnemeKvActive);
         Assert.Equal("1.00", plan8k.EnvVars["LLAMA_MNEME_KV_RAM_FRAC"]);
+        Assert.Equal("4", plan8k.EnvVars["LLAMA_MNEME_KV_STEP_REUSE"]);
+        Assert.Equal("0.70", plan8k.EnvVars["LLAMA_MNEME_KV_REUSE_MIN_COS"]);
+        Assert.Equal("0.90", plan8k.EnvVars["LLAMA_MNEME_KV_COV_TARGET"]);
+        Assert.Equal("144", plan8k.EnvVars["LLAMA_MNEME_KV_EXPAND_MAX"]);
 
-        // At >=16K (16K, 32K, 128K, 256K): auto-switch to 20/80 NVMe tier with v4.0 HiSparse 256-page cap + StepReuse=6
+        // At >=16K in LOSSLESS NVMe mode: v4.1 Agent-Safe (STEP_REUSE=1, maxP=128, cov=0.92, exp=192)
         var plan16k = RunPlanCalculator.Compute(mini, SampleDdr4Host, 6.0, "lossless", 16384, null, @"D:\engine");
         Assert.True(plan16k.MnemeKvActive);
         Assert.Equal("1", plan16k.EnvVars["LLAMA_MNEME_KV"]);
         Assert.Equal("0.20", plan16k.EnvVars["LLAMA_MNEME_KV_RAM_FRAC"]);
-        Assert.Equal("6", plan16k.EnvVars["LLAMA_MNEME_KV_STEP_REUSE"]);
+        Assert.Equal("1", plan16k.EnvVars["LLAMA_MNEME_KV_STEP_REUSE"]);
+        Assert.Equal("128", plan16k.EnvVars["LLAMA_MNEME_KV_MAX_PAGES"]);
+        Assert.Equal("24", plan16k.EnvVars["LLAMA_MNEME_KV_MIN_PAGES"]);
+        Assert.Equal("0.92", plan16k.EnvVars["LLAMA_MNEME_KV_COV_TARGET"]);
+        Assert.Equal("192", plan16k.EnvVars["LLAMA_MNEME_KV_EXPAND_MAX"]);
         Assert.Equal("256", plan16k.EnvVars["LLAMA_MNEME_KV_MAX_RAM_PAGES"]);
 
-        // v4.0 breakthrough: MiniCPM5 128K Full-RAM Turbo KV penalty must be < 4.5 tok/s (down from -12.9 in v3.0!)
+        // v4.1 Turbo at 128K: per-head min-cos guard (0.65) + focused-head coverage auto-expansion (0.86 / 112)
         var plan128kTurbo = RunPlanCalculator.Compute(mini, SampleDdr4Host, 9.5, "turbo", 131072, null, @"D:\engine");
         Assert.Equal("64", plan128kTurbo.EnvVars["LLAMA_MNEME_KV_MAX_PAGES"]);
         Assert.Equal("12", plan128kTurbo.EnvVars["LLAMA_MNEME_KV_MIN_PAGES"]);
+        Assert.Equal("6", plan128kTurbo.EnvVars["LLAMA_MNEME_KV_STEP_REUSE"]);
+        Assert.Equal("0.65", plan128kTurbo.EnvVars["LLAMA_MNEME_KV_REUSE_MIN_COS"]);
+        Assert.Equal("0.86", plan128kTurbo.EnvVars["LLAMA_MNEME_KV_COV_TARGET"]);
+        Assert.Equal("112", plan128kTurbo.EnvVars["LLAMA_MNEME_KV_EXPAND_MAX"]);
         Assert.Equal("256", plan128kTurbo.EnvVars["LLAMA_MNEME_KV_MAX_RAM_PAGES"]);
         Assert.True(plan128kTurbo.EstimatedKvPenaltyTokPerSec < 4.5,
-            $"Expected v4.0 128K KV penalty < 4.5 tok/s, got {plan128kTurbo.EstimatedKvPenaltyTokPerSec}");
+            $"Expected v4.1 128K KV penalty < 4.5 tok/s, got {plan128kTurbo.EstimatedKvPenaltyTokPerSec}");
 
         var plan256k = RunPlanCalculator.Compute(mini, SampleDdr4Host, 7.2, "balanced", 262144, null, @"D:\engine");
         Assert.True(plan256k.MnemeKvActive);
+        Assert.Equal("0.90", plan256k.EnvVars["LLAMA_MNEME_KV_COV_TARGET"]);
+        Assert.Equal("144", plan256k.EnvVars["LLAMA_MNEME_KV_EXPAND_MAX"]);
         Assert.True(plan256k.KvBytesGib < plan256k.StockKvBytesGib * 0.25);
 
         // Explicit Off ("0.00" -> mnemeKvEnabled: false) disables mneme-kv even at 256K
@@ -100,10 +114,11 @@ public sealed class V56FeaturesTests
         Assert.False(planOff.MnemeKvActive);
         Assert.False(planOff.EnvVars.ContainsKey("LLAMA_MNEME_KV"));
 
-        // Pure-RAM Sparse (1.00) activates at >=16K with RAM_FRAC=1.00
+        // Pure-RAM Lossless at 32K uses Zero-Sparsity Dense K8V4 (DENSE_THRESH=32768)
         var planPureRam = RunPlanCalculator.Compute(mini, SampleDdr4Host, 7.2, "lossless", 32768, null, @"D:\engine", mnemeKvEnabled: true, mnemeKvRamFrac: 1.00);
         Assert.True(planPureRam.MnemeKvActive);
         Assert.Equal("1.00", planPureRam.EnvVars["LLAMA_MNEME_KV_RAM_FRAC"]);
+        Assert.Equal("32768", planPureRam.EnvVars["LLAMA_MNEME_KV_DENSE_THRESH"]);
 
         // Qwen4 v4.0 supports Native QSA K8V4 at >=16K AND SSD Turbo-3% (0.84/0.68) vs Full-RAM Turbo (0.90/0.72)!
         var qwen = mini with { Arch = "qwen4exp", KTrain = 8, NExperts = 256, NAttnLayers = 10, RoutedBytes = 20_300_000_000L, DenseBytes = 2_700_000_000L };
@@ -150,16 +165,20 @@ public sealed class V56FeaturesTests
         int pollIdx = miniSrvArgs.ToList().IndexOf("--poll");
         Assert.True(pollIdx >= 0 && miniSrvArgs[pollIdx + 1] == "0");
 
-        // LFM2.5 locks Balanced (KTrain=4), uses Pure-RAM K8V4 at 4K and 20/80 NVMe at >=16K
+        // LFM2.5 locks Balanced (KTrain=4), keeps DSpark at 4K-16K, and auto-disables DSpark at >=32K (+77% speedup!)
         var lfm = mini with { Arch = "lfm2moe", KTrain = 4, NExperts = 64, NAttnLayers = 10, NKvHeads = 8, HeadDim = 64 };
-        var lfm4k = RunPlanCalculator.Compute(lfm, SampleDdr4Host, 7.0, "balanced", 4096, null, @"D:\engine");
-        var lfm16k = RunPlanCalculator.Compute(lfm, SampleDdr4Host, 7.0, "balanced", 16384, null, @"D:\engine");
+        var lfm4k = RunPlanCalculator.Compute(lfm, SampleDdr4Host, 7.0, "balanced", 4096, @"D:\models\dspark.gguf", @"D:\engine");
+        var lfm16k = RunPlanCalculator.Compute(lfm, SampleDdr4Host, 7.0, "balanced", 16384, @"D:\models\dspark.gguf", @"D:\engine");
+        var lfm32k = RunPlanCalculator.Compute(lfm, SampleDdr4Host, 7.0, "balanced", 32768, @"D:\models\dspark.gguf", @"D:\engine");
         Assert.False(lfm4k.BalancedSupported);
         Assert.Equal("lossless", lfm4k.Mode);
         Assert.True(lfm4k.MnemeKvActive);
         Assert.Equal("1.00", lfm4k.EnvVars["LLAMA_MNEME_KV_RAM_FRAC"]);
+        Assert.NotNull(lfm4k.DraftPath);
         Assert.True(lfm16k.MnemeKvActive);
         Assert.Equal("0.20", lfm16k.EnvVars["LLAMA_MNEME_KV_RAM_FRAC"]);
+        Assert.NotNull(lfm16k.DraftPath);
+        Assert.Null(lfm32k.DraftPath);
 
         // Qwen4 at 4K stays native Stock QSA (mneme-kv auto-activates at >=16K)
         var qwenReal = qwen with { ActiveBytesPerTok = 3_040_000_000L };
@@ -217,11 +236,11 @@ public sealed class V56FeaturesTests
                 saveJsonDialog: (_, _) => { },
                 copyClipboard: _ => { });
 
-            // Before setup: get_state reports setupCompleted=false and v6.3.0
+            // Before setup: get_state reports setupCompleted=false and v6.4.0
             await bridge.HandleMessageAsync("{\"cmd\":\"get_state\"}");
             using (var before = JsonDocument.Parse(sent[^1]))
             {
-                Assert.Equal("v6.3.0", before.RootElement.GetProperty("version").GetString());
+                Assert.Equal("v6.4.0", before.RootElement.GetProperty("version").GetString());
                 var sEl = before.RootElement.GetProperty("settings");
                 Assert.False(sEl.GetProperty("setupCompleted").GetBoolean());
                 Assert.True(sEl.GetProperty("mnemeKvEnabled").GetBoolean());
@@ -311,8 +330,8 @@ public sealed class V56FeaturesTests
         string css = File.ReadAllText(Path.Combine(wwwroot, "styles.css"));
 
         // 1. Version bump & 3-way Runtime Mode + 0->max KV range + CTRL Context Window + live Thinking Trace
-        Assert.Contains("v6.3.0", html);
-        Assert.Contains("v6.3.0", js);
+        Assert.Contains("v6.4.0", html);
+        Assert.Contains("v6.4.0", js);
         Assert.Contains("id=\"mode-turbo\"", html);
         Assert.Contains("id=\"ctrl-sel-ctx\"", html);
         Assert.DoesNotContain("id=\"cfg-sel-ctx\"", html);

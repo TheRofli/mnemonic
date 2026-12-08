@@ -119,11 +119,16 @@ struct llama_mneme_kv_state {
     int32_t max_ram_pages = 0;
     int32_t hier_quest = 1;
     float   reuse_cos = 0.0f;
+    float   reuse_min_cos = 0.0f;
+    float   coverage_target = 0.0f;
+    int32_t expand_max_pages = 0;
     std::string slab_path;
     bool    owns_slab = false;
     uint64_t decode_steps = 0;
-    double   prefill_attend_ms = 0.0;
-    double   prefill_io_ms = 0.0;
+    double   last_total_attend_ms = 0.0;
+    double   last_total_io_ms = 0.0;
+    double   decode_attend_ms = 0.0;
+    double   decode_io_ms = 0.0;
     std::vector<llama_mneme_kv_layer_ud> layer_uds;
 };
 
@@ -213,36 +218,39 @@ static void llama_mneme_kv_custom_op(struct ggml_tensor * dst, int ith, int nth,
         return;
     }
 
-    // Track prefill vs decode attend time so LIVE line reports pure decode ms/tok (MTP verify <= 4 counts as decode!)
-    if (n_tokens > 4 && ud->dense_layer == st->num_layers - 1) {
+    // Track pure decode attend/IO ms cleanly across multi-turn prompts (MTP verify <= 4 counts as decode!)
+    if (ud->dense_layer == st->num_layers - 1) {
         mneme_kv_stats_t s{};
         mneme_kv_get_stats(st->handle, &s);
-        st->prefill_attend_ms = s.total_attend_ms;
-        st->prefill_io_ms     = s.total_io_wait_ms;
-    }
-
-    // Emit live telemetry every 32 decode steps on the last KV layer
-    if (n_tokens <= 4 && ud->dense_layer == st->num_layers - 1) {
-        st->decode_steps += 1;
-        if ((st->decode_steps % 32) == 0) {
-            mneme_kv_stats_t s{};
-            mneme_kv_get_stats(st->handle, &s);
-            double hit_pct = s.total_page_requests > 0
-                ? (100.0 * static_cast<double>(s.ram_hits) / static_cast<double>(s.total_page_requests))
-                : 100.0;
-            double ssd_rd_mb = static_cast<double>(s.ssd_bytes_read) / (1024.0 * 1024.0);
-            double ssd_wr_mb = static_cast<double>(s.ssd_bytes_written) / (1024.0 * 1024.0);
-            double dec_attn = std::max(0.0, s.total_attend_ms - st->prefill_attend_ms);
-            double dec_io   = std::max(0.0, s.total_io_wait_ms - st->prefill_io_ms);
-            double avg_attn = dec_attn / static_cast<double>(std::max<uint64_t>(1, st->decode_steps));
-            double avg_io   = dec_io / static_cast<double>(std::max<uint64_t>(1, st->decode_steps));
-            std::fprintf(stderr,
-                "[mneme-kv LIVE] ctx=%d ram_hit=%.1f%% pf_rd=%llu sync_rd=%llu ssd_rd=%.1fMiB ssd_wr=%.1fMiB attn=%.2fms/t io_wait=%.2fms/t\n",
-                pos0 + 1, hit_pct,
-                static_cast<unsigned long long>(s.async_prefetch_hits),
-                static_cast<unsigned long long>(s.sync_ssd_reads),
-                ssd_rd_mb, ssd_wr_mb, avg_attn, avg_io);
-            std::fflush(stderr);
+        if (n_tokens > 4) {
+            st->last_total_attend_ms = s.total_attend_ms;
+            st->last_total_io_ms     = s.total_io_wait_ms;
+        } else {
+            st->decode_attend_ms += std::max(0.0, s.total_attend_ms - st->last_total_attend_ms);
+            st->decode_io_ms     += std::max(0.0, s.total_io_wait_ms - st->last_total_io_ms);
+            st->last_total_attend_ms = s.total_attend_ms;
+            st->last_total_io_ms     = s.total_io_wait_ms;
+            st->decode_steps += 1;
+            if ((st->decode_steps % 32) == 0) {
+                double hit_pct = s.total_page_requests > 0
+                    ? (100.0 * static_cast<double>(s.ram_hits) / static_cast<double>(s.total_page_requests))
+                    : 100.0;
+                double ssd_rd_mb = static_cast<double>(s.ssd_bytes_read) / (1024.0 * 1024.0);
+                double ssd_wr_mb = static_cast<double>(s.ssd_bytes_written) / (1024.0 * 1024.0);
+                double avg_attn = st->decode_attend_ms / static_cast<double>(std::max<uint64_t>(1, st->decode_steps));
+                double avg_io   = st->decode_io_ms / static_cast<double>(std::max<uint64_t>(1, st->decode_steps));
+                std::fprintf(stderr,
+                    "[mneme-kv LIVE] ctx=%d ram_hit=%.1f%% pf_rd=%llu sync_rd=%llu ssd_rd=%.1fMiB ssd_wr=%.1fMiB attn=%.2fms/t io_wait=%.2fms/t avgP=%.1f cov_exp=%llu cov_warn=%llu uncov=%.3f/%.3f\n",
+                    pos0 + 1, hit_pct,
+                    static_cast<unsigned long long>(s.async_prefetch_hits),
+                    static_cast<unsigned long long>(s.sync_ssd_reads),
+                    ssd_rd_mb, ssd_wr_mb, avg_attn, avg_io,
+                    s.avg_selected_pages,
+                    static_cast<unsigned long long>(s.coverage_expansions),
+                    static_cast<unsigned long long>(s.coverage_warnings),
+                    s.last_uncovered_mass_mean, s.last_uncovered_mass_worst);
+                std::fflush(stderr);
+            }
         }
     }
 }
@@ -280,6 +288,9 @@ llama_mneme_kv_bridge::llama_mneme_kv_bridge(
     st->max_ram_pages    = env_int("LLAMA_MNEME_KV_MAX_RAM_PAGES", 0, 0, 16384);
     st->hier_quest       = env_int("LLAMA_MNEME_KV_HIER", 1, 0, 1);
     st->reuse_cos        = env_float("LLAMA_MNEME_KV_REUSE_COS", st->step_reuse > 1 ? 0.85f : 0.0f, 0.0f, 0.995f);
+    st->reuse_min_cos    = env_float("LLAMA_MNEME_KV_REUSE_MIN_COS", 0.0f, -1.0f, 0.995f);
+    st->coverage_target  = env_float("LLAMA_MNEME_KV_COV_TARGET", 0.0f, 0.0f, 0.995f);
+    st->expand_max_pages = env_int("LLAMA_MNEME_KV_EXPAND_MAX", 0, 0, 16384);
     {
         const char * qenv = std::getenv("LLAMA_MNEME_KV_QUANT");
         if (qenv && (std::strcmp(qenv, "k8v4") == 0 || std::strcmp(qenv, "K8V4") == 0 || std::strcmp(qenv, "q4") == 0 || std::strcmp(qenv, "2") == 0)) {
@@ -326,6 +337,9 @@ llama_mneme_kv_bridge::llama_mneme_kv_bridge(
     cfg.max_ram_pages              = st->max_ram_pages;
     cfg.enable_hierarchical_quest  = st->hier_quest;
     cfg.reuse_cosine_thresh        = st->reuse_cos;
+    cfg.reuse_min_head_cosine      = st->reuse_min_cos;
+    cfg.coverage_target            = st->coverage_target;
+    cfg.expand_max_pages           = st->expand_max_pages;
 
     if (st->ram_fraction < 0.999f) {
         st->slab_path = build_default_slab_path(st);
@@ -366,12 +380,12 @@ llama_mneme_kv_bridge::llama_mneme_kv_bridge(
     const char * qname         = (st->kv_quant_mode == MNEME_KV_QUANT_K8V4) ? "K8V4" : (st->kv_quant_mode == MNEME_KV_QUANT_Q8_0 ? "Q8_0" : "FP16");
 
     std::fprintf(stderr,
-        "[mneme-kv v4.0] ACTIVE: %dL %dQ/%dKV d=%d ctx=%d quant=%s page=%zuKiB ram=%.0f%%(cap=%d) B=%.1f%%(maxP=%d,minP=%d) adapt=%.2f hier=%d reuse=%d(cos=%.2f) alpha=%.2f | RAM~%.1fMiB (vs %.1fMiB FP16) | slab=%s\n",
+        "[mneme-kv v4.1] ACTIVE: %dL %dQ/%dKV d=%d ctx=%d quant=%s page=%zuKiB ram=%.0f%%(cap=%d) B=%.1f%%(maxP=%d,expP=%d,minP=%d) cov=%.2f adapt=%.2f hier=%d reuse=%d(cos=%.2f,minC=%.2f) alpha=%.2f | RAM~%.1fMiB (vs %.1fMiB FP16) | slab=%s\n",
         num_layers, num_q_heads, num_kv_heads, head_dim, max_seq_len,
         qname,
         page_kib, st->ram_fraction * 100.0f, st->max_ram_pages,
-        st->budget_frac * 100.0f, st->max_budget_pages, st->min_budget_pages,
-        st->adaptive_top_p, st->hier_quest, st->step_reuse, st->reuse_cos,
+        st->budget_frac * 100.0f, st->max_budget_pages, st->expand_max_pages, st->min_budget_pages,
+        st->coverage_target, st->adaptive_top_p, st->hier_quest, st->step_reuse, st->reuse_cos, st->reuse_min_cos,
         st->quest_alpha,
         ram_kv_bytes / (1024.0 * 1024.0), full_kv_bytes / (1024.0 * 1024.0),
         st->slab_path.empty() ? "PURE-RAM" : st->slab_path.c_str());
@@ -388,7 +402,7 @@ llama_mneme_kv_bridge::~llama_mneme_kv_bridge() {
             ? (100.0 * static_cast<double>(s.ram_hits) / static_cast<double>(s.total_page_requests))
             : 100.0;
         std::fprintf(stderr,
-            "[mneme-kv] summary: final_ctx=%d reqs=%llu ram_hit=%.1f%% pf_rd=%llu sync_rd=%llu ssd_rd=%.1fMiB ssd_wr=%.1fMiB attend=%.1fms io_wait=%.1fms policy=%s\n",
+            "[mneme-kv] summary: final_ctx=%d reqs=%llu ram_hit=%.1f%% pf_rd=%llu sync_rd=%llu ssd_rd=%.1fMiB ssd_wr=%.1fMiB attend=%.1fms io_wait=%.1fms avgP=%.1f cov_exp=%llu cov_warn=%llu uncov=%.3f/%.3f policy=%s\n",
             final_len,
             static_cast<unsigned long long>(s.total_page_requests),
             hit_pct,
@@ -398,6 +412,11 @@ llama_mneme_kv_bridge::~llama_mneme_kv_bridge() {
             static_cast<double>(s.ssd_bytes_written) / (1024.0 * 1024.0),
             s.total_attend_ms,
             s.total_io_wait_ms,
+            s.avg_selected_pages,
+            static_cast<unsigned long long>(s.coverage_expansions),
+            static_cast<unsigned long long>(s.coverage_warnings),
+            s.last_uncovered_mass_mean,
+            s.last_uncovered_mass_worst,
             s.active_eviction_policy == 2 ? "S3-FIFO" : "LRU");
         std::fflush(stderr);
         mneme_kv_destroy(state_->handle);
@@ -416,8 +435,10 @@ void llama_mneme_kv_bridge::reset() {
     if (state_ && state_->handle) {
         mneme_kv_reset(state_->handle);
         state_->decode_steps = 0;
-        state_->prefill_attend_ms = 0.0;
-        state_->prefill_io_ms = 0.0;
+        state_->last_total_attend_ms = 0.0;
+        state_->last_total_io_ms = 0.0;
+        state_->decode_attend_ms = 0.0;
+        state_->decode_io_ms = 0.0;
     }
 }
 
