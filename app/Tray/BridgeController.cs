@@ -321,7 +321,7 @@ public sealed class BridgeController : IDisposable
             : _settings.ModelsDir;
         bool useExtras = _extraModelRoots.Any(r =>
             string.Equals(Path.GetFullPath(r).TrimEnd('\\'), Path.GetFullPath(curDir).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase));
-        _catalog = ModelCatalog.Scan(curDir, useExtras ? _extraModelRoots : null);
+        _catalog = ModelCatalog.Scan(curDir, useExtras ? _extraModelRoots : null, _settings.PreferQ3);
     }
 
     private EngineRunPlan? BuildPlanFor(string modelId, double ramTargetGib, string mode, int ctxSize, bool allowPreview = false)
@@ -429,6 +429,11 @@ public sealed class BridgeController : IDisposable
         if (root.TryGetProperty("autoE5", out var e5El))
         {
             _settings.AutoE5 = e5El.GetBoolean();
+        }
+        if (root.TryGetProperty("preferQ3", out var q3El))
+        {
+            _settings.PreferQ3 = q3El.GetBoolean();
+            RefreshCatalog();
         }
         if (root.TryGetProperty("mnemeKvEnabled", out var mkEl))
         {

@@ -257,10 +257,44 @@ public static class RunPlanCalculator
         var env = new Dictionary<string, string>(StringComparer.Ordinal)
         {
             ["CUDA_VISIBLE_DEVICES"] = "",
+            ["LLAMA_MOE_KQ256"] = "1", // v6.5: Bit-exact AVX2 multi-token Q4_K/Q3_K fusion (nt=2..8)
         };
         if (!preferNoomp)
         {
             env["KMP_BLOCKTIME"] = "1";
+        }
+
+        // v6.5: Hot-expert .prof pre-pinning + automatic per-model learning on SSD streaming mode
+        if (poolMb > 0 && isInstalled && !string.IsNullOrWhiteSpace(info.Path))
+        {
+            string? modelDir = Path.GetDirectoryName(info.Path);
+            string stem = Path.GetFileNameWithoutExtension(info.Path);
+            string? localProf = !string.IsNullOrWhiteSpace(modelDir) ? Path.Combine(modelDir, stem + ".prof") : null;
+            string? bundledProf = null;
+            if (!string.IsNullOrWhiteSpace(engineDir))
+            {
+                string profDir = Path.Combine(engineDir, "profiles");
+                string? bundledName = info.Arch switch
+                {
+                    "minicpm5_moe" => "minicpm5_q4.prof",
+                    "qwen4exp" => stem.Contains("q3k", StringComparison.OrdinalIgnoreCase) ? "qwen4_e6_q3k.prof" : "qwen4_v2a.prof",
+                    _ => null,
+                };
+                if (bundledName != null)
+                {
+                    string cand = Path.Combine(profDir, bundledName);
+                    if (File.Exists(cand)) bundledProf = cand;
+                }
+            }
+            if (localProf != null && File.Exists(localProf))
+            {
+                env["LLAMA_MOE_SSD_PROFILE"] = localProf;
+            }
+            else
+            {
+                if (bundledProf != null) env["LLAMA_MOE_SSD_PROFILE"] = bundledProf;
+                if (localProf != null) env["LLAMA_MOE_SSD_DUMP_PROFILE"] = localProf;
+            }
         }
 
         string prefetchMode = "auto";
@@ -374,6 +408,11 @@ public static class RunPlanCalculator
             env["LLAMA_MNEME_KV_ALPHA"] = "0.25";
             env["LLAMA_MNEME_KV_RAM_FRAC"] = effectiveKvRamFrac.ToString("F2", CultureInfo.InvariantCulture);
             env["LLAMA_MNEME_KV_HIER"] = "1";
+            if (info.Arch != "qwen4exp")
+            {
+                // v6.5: Orthogonal Walsh-Hadamard KV rotation (-7.5% overall / -11.7% natural 16K K8V4 KLD, ~0 ms overhead)
+                env["LLAMA_MNEME_KV_HADAMARD"] = "1";
+            }
 
             bool pureRamLosslessDense = mode == "lossless" && effectiveKvRamFrac >= 0.999 && ctxSize <= 32768 && info.Arch != "qwen4exp";
             if (pureRamLosslessDense)

@@ -281,7 +281,7 @@ public static class ModelCatalog
         };
     }
 
-    public static List<CatalogModelStatus> Scan(string modelsDir, IEnumerable<string>? extraSearchRoots = null)
+    public static List<CatalogModelStatus> Scan(string modelsDir, IEnumerable<string>? extraSearchRoots = null, bool preferQ3 = false)
     {
         var roots = new List<string>();
         if (!string.IsNullOrWhiteSpace(modelsDir)) roots.Add(modelsDir);
@@ -299,12 +299,12 @@ public static class ModelCatalog
         var results = new List<CatalogModelStatus>();
         foreach (var spec in CuratedModels)
         {
-            results.Add(ProbeSpec(spec, roots));
+            results.Add(ProbeSpec(spec, roots, preferQ3));
         }
         return results;
     }
 
-    private static CatalogModelStatus ProbeSpec(CatalogModelSpec spec, IReadOnlyList<string> roots)
+    private static CatalogModelStatus ProbeSpec(CatalogModelSpec spec, IReadOnlyList<string> roots, bool preferQ3)
     {
         string? installedMain = null;
         string? installedDraft = null;
@@ -318,6 +318,18 @@ public static class ModelCatalog
 
             if (spec.Id == "minicpm5")
             {
+                if (preferQ3)
+                {
+                    var c3 = FirstExisting(
+                        Path.Combine(sub, "MiniCPM5-15B-A2.5B-Q3_K_exps.gguf"),
+                        Path.Combine(sub, "E5_work", "MiniCPM5-15B-A2.5B-Q3_K_exps.gguf"));
+                    if (c3 != null)
+                    {
+                        installedMain = c3;
+                        isE5 = true;
+                        break;
+                    }
+                }
                 var c2 = FirstExisting(
                     Path.Combine(sub, "MiniCPM5-15B-A2.5B-Q4_K_exps.gguf"),
                     Path.Combine(sub, "E5_work", "MiniCPM5-15B-A2.5B-Q4_K_exps.gguf"));
@@ -359,19 +371,33 @@ public static class ModelCatalog
             }
             else if (spec.Id == "qwen4")
             {
-                var e5s1 = FirstExisting(
+                if (preferQ3)
+                {
+                    var q3s1 = FirstExisting(
+                        Path.Combine(sub, "qwen4_e6_q3k-00001-of-00002.gguf"),
+                        Path.Combine(sub, "E5_work", "qwen4_e6_q3k-00001-of-00002.gguf"));
+                    var q3s2 = q3s1 != null
+                        ? Path.Combine(Path.GetDirectoryName(q3s1)!, Path.GetFileName(q3s1).Replace("-00001-of-00002", "-00002-of-00002"))
+                        : null;
+                    if (q3s1 != null && q3s2 != null && File.Exists(q3s2))
+                    {
+                        installedMain = q3s1;
+                        isE5 = true;
+                    }
+                }
+                var e5s1 = installedMain == null ? FirstExisting(
                     Path.Combine(sub, "qwen4_e5_v2a-00001-of-00002.gguf"),
                     Path.Combine(sub, "qwen4_e5-00001-of-00002.gguf"),
-                    Path.Combine(sub, "E5_work", "qwen4_e5-00001-of-00002.gguf"));
+                    Path.Combine(sub, "E5_work", "qwen4_e5-00001-of-00002.gguf")) : null;
                 var e5s2 = e5s1 != null
                     ? Path.Combine(Path.GetDirectoryName(e5s1)!, Path.GetFileName(e5s1).Replace("-00001-of-00002", "-00002-of-00002"))
                     : null;
-                if (e5s1 != null && e5s2 != null && File.Exists(e5s2))
+                if (installedMain == null && e5s1 != null && e5s2 != null && File.Exists(e5s2))
                 {
                     installedMain = e5s1;
                     isE5 = true;
                 }
-                else
+                else if (installedMain == null)
                 {
                     var s1 = FirstExisting(
                         Path.Combine(sub, "Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf"),

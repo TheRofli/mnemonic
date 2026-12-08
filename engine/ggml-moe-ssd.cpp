@@ -121,6 +121,7 @@ struct QueuedSlice {
     Slot * slot            = nullptr;
     bool   is_bg           = false;
     bool   is_prefill_warm = false;
+    bool   is_profile_warm = false;
 };
 
 struct LayerState {
@@ -154,6 +155,7 @@ struct LayerState {
     std::vector<int>             expert_to_slot; // [n_experts] -> main slot index or -1
     std::vector<float>           lfu_freq;       // [n_experts]
     std::vector<uint64_t>        last_use;       // [n_experts]
+    std::vector<uint64_t>        profile_counts; // [n_experts] cumulative activations for .prof dump
     uint64_t                     token_clock          = 0;
     uint64_t                     pin_gen              = 0;
     bool                         prefill_warm_planned = false;
@@ -191,6 +193,8 @@ struct Engine {
     bool     finalized           = false;
     bool     atexit_reg          = false;
     bool     gpu_hybrid          = false;
+    std::string profile_load_path;
+    std::string profile_dump_path;
 
     std::vector<std::string> file_paths;
     std::vector<HANDLE>      file_handles;
@@ -277,6 +281,7 @@ struct Engine {
     std::atomic<uint64_t> stat_batch_decode_steps{0};
     std::atomic<uint64_t> stat_decode_tokens_sum{0};
     std::atomic<uint64_t> stat_last_live_tok{0};
+    std::atomic<uint64_t> stat_last_prof_tok{0};
     std::atomic<int>      stat_first_role{-1};
     std::atomic<int>      recent_hit_ema_bps{10000}; // 0..10000 -> [0.0, 1.0] EMA of decode hit+pf rate
     int                   first_moe_layer     = -1;
@@ -335,6 +340,15 @@ struct Engine {
                      wait_ms / std::max(1.0, n_toks),
                      (dem_mib + pf_mib) / std::max(1.0, n_toks));
         std::fflush(stderr);
+
+        // Periodic atomic .prof flush so llama-server (stopped via TerminateProcess on Windows) always persists learned profiles!
+        if (!profile_dump_path.empty() && cur_tok >= 128ULL) {
+            uint64_t last_p = stat_last_prof_tok.load(std::memory_order_relaxed);
+            if ((last_p == 0ULL || cur_tok >= last_p + 512ULL) &&
+                stat_last_prof_tok.compare_exchange_strong(last_p, cur_tok, std::memory_order_acq_rel)) {
+                dump_profile_if_requested();
+            }
+        }
     }
 
     void init_env() {
@@ -399,6 +413,12 @@ struct Engine {
         if (const char * v = std::getenv("LLAMA_MOE_SSD_ADMIT_FILTER")) {
             admit_filter_mode = std::atoi(v);
         }
+        if (const char * v = std::getenv("LLAMA_MOE_SSD_PROFILE")) {
+            if (v[0] != '\0') profile_load_path = v;
+        }
+        if (const char * v = std::getenv("LLAMA_MOE_SSD_DUMP_PROFILE")) {
+            if (v[0] != '\0') profile_dump_path = v;
+        }
         {
             const char * t_tau   = std::getenv("LLAMA_MOE_TAIL_TAU");
             const char * t_topp  = std::getenv("LLAMA_MOE_TAIL_TOPP");
@@ -460,7 +480,7 @@ struct Engine {
             stat_bytes_pf.fetch_add(aligned_len, std::memory_order_relaxed);
         } else if (qs.is_prefill_warm) {
             stat_bytes_prefill.fetch_add(aligned_len, std::memory_order_relaxed);
-        } else {
+        } else if (!qs.is_profile_warm) {
             stat_bytes_demand.fetch_add(aligned_len, std::memory_order_relaxed);
         }
 
@@ -1020,6 +1040,7 @@ struct Engine {
             for (int e : L.active_experts) {
                 L.lfu_freq[e] += 1.0f;
                 L.last_use[e] = L.token_clock;
+                if (!L.profile_counts.empty()) L.profile_counts[e] += 1ULL;
                 int sidx = L.expert_to_slot[e];
                 if (sidx >= 0) {
                     L.slots[sidx]->pin_gen = L.pin_gen;
@@ -1173,6 +1194,155 @@ struct Engine {
         }
     }
 
+    void dump_profile_if_requested() {
+        if (profile_dump_path.empty() || !finalized) return;
+        const std::string tmp_path = profile_dump_path + ".tmp";
+        FILE * fp = std::fopen(tmp_path.c_str(), "w");
+        if (!fp) {
+            std::fprintf(stderr, "[moe-ssd] WARN: failed to open profile dump path '%s'\n", tmp_path.c_str());
+            return;
+        }
+        int n_written_layers = 0;
+        int max_exp = 0;
+        for (const auto & L : layers) {
+            if (L.n_slices > 0) {
+                n_written_layers++;
+                max_exp = std::max(max_exp, L.n_experts);
+            }
+        }
+        std::fprintf(fp, "MNEMO_PROF_V1 %d %d\n", n_written_layers, max_exp);
+        for (const auto & L : layers) {
+            if (L.n_slices == 0 || L.profile_counts.empty()) continue;
+            std::vector<std::pair<uint64_t, int>> ranked;
+            ranked.reserve((size_t) L.n_experts);
+            for (int e = 0; e < L.n_experts; ++e) {
+                if (L.profile_counts[e] > 0) ranked.emplace_back(L.profile_counts[e], e);
+            }
+            std::sort(ranked.begin(), ranked.end(),
+                      [](const auto & a, const auto & b) {
+                          if (a.first != b.first) return a.first > b.first;
+                          return a.second < b.second;
+                      });
+            std::fprintf(fp, "L %d %d %zu", L.layer_idx, L.n_experts, ranked.size());
+            for (const auto & kv : ranked) {
+                std::fprintf(fp, " %d:%llu", kv.second, (unsigned long long) kv.first);
+            }
+            std::fprintf(fp, "\n");
+        }
+        std::fclose(fp);
+        MoveFileExA(tmp_path.c_str(), profile_dump_path.c_str(), MOVEFILE_REPLACE_EXISTING);
+        std::fprintf(stderr, "[moe-ssd] PROFILE dumped (%d layers) -> %s\n", n_written_layers, profile_dump_path.c_str());
+    }
+
+    void load_profile_and_prepin() {
+        if (profile_load_path.empty()) return;
+        FILE * fp = std::fopen(profile_load_path.c_str(), "r");
+        if (!fp) {
+            std::fprintf(stderr, "[moe-ssd] WARN: profile file not found: %s\n", profile_load_path.c_str());
+            return;
+        }
+        char header[64] = {};
+        int hdr_layers = 0, hdr_max_exp = 0;
+        if (std::fscanf(fp, "%63s %d %d", header, &hdr_layers, &hdr_max_exp) != 3 ||
+            std::strcmp(header, "MNEMO_PROF_V1") != 0) {
+            std::fprintf(stderr, "[moe-ssd] WARN: invalid profile header in %s\n", profile_load_path.c_str());
+            std::fclose(fp);
+            return;
+        }
+
+        struct PinRead {
+            int      file_idx;
+            uint64_t file_off;
+            QueuedSlice qs;
+            uint64_t aligned_len;
+        };
+        std::vector<PinRead> reads;
+        int total_experts_pinned = 0;
+        uint64_t total_bytes = 0;
+
+        char tag[16] = {};
+        while (std::fscanf(fp, "%15s", tag) == 1) {
+            if (std::strcmp(tag, "L") != 0) break;
+            int il = -1, n_exp = 0, n_items = 0;
+            if (std::fscanf(fp, "%d %d %d", &il, &n_exp, &n_items) != 3) break;
+            std::vector<std::pair<int, uint64_t>> pairs;
+            pairs.reserve((size_t) std::max(0, n_items));
+            for (int k = 0; k < n_items; ++k) {
+                int eid = -1;
+                unsigned long long cnt = 0;
+                if (std::fscanf(fp, " %d:%llu", &eid, &cnt) != 2) break;
+                pairs.emplace_back(eid, (uint64_t) cnt);
+            }
+            if (il < 0 || il >= (int) layers.size()) continue;
+            LayerState & L = layers[il];
+            if (L.n_slices == 0 || L.n_experts != n_exp || L.cap <= 0) continue;
+
+            uint64_t max_cnt = 1;
+            for (const auto & kv : pairs) {
+                if (kv.second > max_cnt) max_cnt = kv.second;
+            }
+            int slot_i = 0;
+            for (const auto & kv : pairs) {
+                if (slot_i >= L.cap) break;
+                int e = kv.first;
+                if (e < 0 || e >= L.n_experts || L.expert_to_slot[e] >= 0) continue;
+                Slot * s = L.slots[slot_i];
+                s->owner_layer = il;
+                s->expert_id   = e;
+                s->inflight_slices.store(L.n_slices, std::memory_order_release);
+                for (int sl = 0; sl < L.n_slices; ++sl) {
+                    s->slice_ready[sl].store(false, std::memory_order_release);
+                    s->slice_repacked[sl].store(false, std::memory_order_release);
+                    uint64_t raw_off = L.slice_base_off[sl] + (uint64_t) e * L.slice_exp_bytes[sl];
+                    uint64_t al_off  = raw_off & ~(ALIGN_4K - 1ULL);
+                    uint64_t al_len  = pad_4k((raw_off - al_off) + L.slice_exp_bytes[sl]);
+                    reads.push_back(PinRead{
+                        L.slice_file_idx[sl],
+                        al_off,
+                        QueuedSlice{il, e, sl, s, /*is_bg=*/false, /*is_prefill_warm=*/false, /*is_profile_warm=*/true},
+                        al_len
+                    });
+                    total_bytes += al_len;
+                }
+                L.expert_to_slot[e] = slot_i;
+                L.lfu_freq[e]       = 0.75f + 2.25f * ((float) kv.second / (float) max_cnt);
+                L.last_use[e]       = 0;
+                slot_i++;
+                total_experts_pinned++;
+            }
+            if (slot_i > 0) {
+                L.prefill_warm_planned = true;
+            }
+        }
+        std::fclose(fp);
+        if (reads.empty()) return;
+
+        // Sort strictly by (file_idx, file_off) to stream sequentially from NVMe at peak bandwidth!
+        std::sort(reads.begin(), reads.end(), [](const PinRead & a, const PinRead & b) {
+            if (a.file_idx != b.file_idx) return a.file_idx < b.file_idx;
+            return a.file_off < b.file_off;
+        });
+
+        const uint64_t t0 = now_ns();
+        const int saved_qd = max_inflight_slices;
+        max_inflight_slices = std::max(saved_qd, 16);
+        {
+            std::lock_guard<std::mutex> ilk(io_mu);
+            for (const auto & r : reads) {
+                demand_q.push_back(r.qs);
+            }
+        }
+        kick_workers(N_IO_WORKERS);
+        drain_all_io(60000);
+        max_inflight_slices = saved_qd;
+        const double ms = (double) (now_ns() - t0) / 1e6;
+        const double mib = (double) total_bytes / (1024.0 * 1024.0);
+        const double gbs = (ms > 0.0) ? ((double) total_bytes / (ms * 1e6)) : 0.0;
+        std::fprintf(stderr,
+                     "[moe-ssd] PROFILE pre-pinned %d experts (%.1f MiB) in %.1f ms (%.2f GB/s) from %s\n",
+                     total_experts_pinned, mib, ms, gbs, profile_load_path.c_str());
+    }
+
     void drain_all_io(int max_wait_ms = 500) {
         const uint64_t t0 = now_ns();
         while (true) {
@@ -1239,6 +1409,7 @@ struct Engine {
 static Engine g_eng;
 
 static void moe_ssd_atexit() {
+    g_eng.dump_profile_if_requested();
     ggml_moe_ssd_print_stats();
     g_eng.shutdown_and_clear();
 }
@@ -1533,6 +1704,7 @@ void ggml_moe_ssd_finalize(void) {
         L.expert_to_slot.assign(L.n_experts, -1);
         L.lfu_freq.assign(L.n_experts, 0.0f);
         L.last_use.assign(L.n_experts, 0);
+        L.profile_counts.assign(L.n_experts, 0ULL);
         L.active_slot_map.assign(L.n_experts, nullptr);
         for (int i = 0; i < L.cap; ++i) {
             auto sp         = std::make_unique<Slot>();
@@ -1573,6 +1745,7 @@ void ggml_moe_ssd_finalize(void) {
         g_eng.workers.emplace_back([] { g_eng.worker_loop(); });
     }
     g_eng.finalized = true;
+    g_eng.load_profile_and_prepin();
 
     if (!g_eng.atexit_reg) {
         g_eng.atexit_reg = true;
@@ -1711,6 +1884,14 @@ void ggml_moe_ssd_prepare_op(
 
         {
             std::lock_guard<std::mutex> clk(g_eng.cache_mu);
+            // Record prefill expert activations once per layer (slice_idx == 0) for .prof dumping
+            if (tm.slice_idx == 0 && !L.profile_counts.empty()) {
+                for (int e = 0; e < n_as; ++e) {
+                    if (matrix_row_counts[e] > 0) {
+                        L.profile_counts[e] += (uint64_t) matrix_row_counts[e];
+                    }
+                }
+            }
             // On first prefill when cache is cold, reserve all cap slots for the hottest prompt experts!
             if (L.token_clock == 0 && !L.prefill_warm_planned) {
                 L.prefill_warm_planned = true;

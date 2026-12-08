@@ -245,6 +245,9 @@ private:
     std::vector<uint16_t> scratch_v16_;
     std::vector<uint16_t> batch_k16_;
     std::vector<uint16_t> batch_v16_;
+    std::vector<float> had_q_;
+    std::vector<float> had_k_;
+    std::vector<float> had_v_;
 
     // Pending async prefetch state
     int32_t inflight_layer_ = -1;

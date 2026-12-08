@@ -1,4 +1,4 @@
-// mnemonic v6.4.0 — WebView2 Frontend Controller (zero external deps, safe DOM rendering)
+// mnemonic v6.5.0 — WebView2 Frontend Controller (zero external deps, safe DOM rendering)
 
 const post = (payload) => {
   if (window.chrome?.webview) {
@@ -192,6 +192,11 @@ $("btn-wiz-init").addEventListener("click", () => {
 $("chk-e5").addEventListener("change", () => {
   post({ cmd: "save_settings", autoE5: $("chk-e5").checked });
 });
+if ($("chk-q3")) {
+  $("chk-q3").addEventListener("change", () => {
+    post({ cmd: "save_settings", preferQ3: $("chk-q3").checked });
+  });
+}
 
 $("cfg-sel-kv-tier").addEventListener("change", () => {
   const val = parseFloat($("cfg-sel-kv-tier").value);
@@ -465,6 +470,7 @@ function renderSettingsTab() {
     $("cfg-drive-free").textContent = `${hw.modelsDriveRoot} · ${hw.modelsDriveFreeGib.toFixed(1)} GiB free`;
   }
   $("chk-e5").checked = s.autoE5 !== false;
+  if ($("chk-q3")) $("chk-q3").checked = s.preferQ3 === true;
 
   const ctxStr = String(s.contextSize || 4096);
   $("ctrl-sel-ctx").value = ctxStr;

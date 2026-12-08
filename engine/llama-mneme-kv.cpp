@@ -122,6 +122,7 @@ struct llama_mneme_kv_state {
     float   reuse_min_cos = 0.0f;
     float   coverage_target = 0.0f;
     int32_t expand_max_pages = 0;
+    int32_t enable_hadamard = 0;
     std::string slab_path;
     bool    owns_slab = false;
     uint64_t decode_steps = 0;
@@ -291,6 +292,7 @@ llama_mneme_kv_bridge::llama_mneme_kv_bridge(
     st->reuse_min_cos    = env_float("LLAMA_MNEME_KV_REUSE_MIN_COS", 0.0f, -1.0f, 0.995f);
     st->coverage_target  = env_float("LLAMA_MNEME_KV_COV_TARGET", 0.0f, 0.0f, 0.995f);
     st->expand_max_pages = env_int("LLAMA_MNEME_KV_EXPAND_MAX", 0, 0, 16384);
+    st->enable_hadamard  = env_int("LLAMA_MNEME_KV_HADAMARD", 0, 0, 1);
     {
         const char * qenv = std::getenv("LLAMA_MNEME_KV_QUANT");
         if (qenv && (std::strcmp(qenv, "k8v4") == 0 || std::strcmp(qenv, "K8V4") == 0 || std::strcmp(qenv, "q4") == 0 || std::strcmp(qenv, "2") == 0)) {
@@ -340,6 +342,7 @@ llama_mneme_kv_bridge::llama_mneme_kv_bridge(
     cfg.reuse_min_head_cosine      = st->reuse_min_cos;
     cfg.coverage_target            = st->coverage_target;
     cfg.expand_max_pages           = st->expand_max_pages;
+    cfg.enable_hadamard            = st->enable_hadamard;
 
     if (st->ram_fraction < 0.999f) {
         st->slab_path = build_default_slab_path(st);

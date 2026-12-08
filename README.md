@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/hero-banner.svg" alt="mnemonic v6.4 — Pure-CPU MoE Inference from NVMe SSD Without a GPU" width="100%" />
+  <img src="assets/hero-banner.svg" alt="mnemonic v6.5 — Pure-CPU MoE Inference from NVMe SSD Without a GPU" width="100%" />
 </p>
 
 <h3 align="center">Run big MoE AI models on a regular 16 GB RAM Windows PC — without a GPU.</h3>
@@ -10,12 +10,12 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/TheRofli/mnemonic/releases/latest"><img src="https://img.shields.io/badge/DOWNLOAD-v6.4.0-2EE6C5?style=for-the-badge&labelColor=111015" alt="Download v6.4.0" /></a>
+  <a href="https://github.com/TheRofli/mnemonic/releases/latest"><img src="https://img.shields.io/badge/DOWNLOAD-v6.5.0-2EE6C5?style=for-the-badge&labelColor=111015" alt="Download v6.5.0" /></a>
   <img src="https://img.shields.io/badge/GPU%20REQUIRED-NONE%20(PURE%20CPU)-FFB800?style=for-the-badge&labelColor=111015" alt="No GPU Required" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/LICENSE-MIT-18D860?style=for-the-badge&labelColor=111015" alt="MIT License" /></a>
 </p>
 
-**Free, open source, 100% local, and zero GPU.** Streams cold MoE experts straight from NVMe SSD via Windows Direct I/O (bypassing OS `mmap` freezes), keeps Windows smooth with `EcoQoS`, and scales to `4K–256K` context via [`mneme-kv v4.1`](https://github.com/TheRofli/mneme-kv).
+**Free, open source, 100% local, and zero GPU.** Streams cold MoE experts straight from NVMe SSD via Windows Direct I/O (bypassing OS `mmap` freezes), pre-pins hot experts from `.prof` profiles on Turn 1, fuses multi-token `Q4_K`/`Q3_K` AVX2 dot products (`kq256`, bit-exact), keeps Windows smooth with `EcoQoS`, and scales to `4K–256K` context via [`mneme-kv`](https://github.com/TheRofli/mneme-kv) with Walsh-Hadamard `K8V4` (`-7.5%..-11.7%` KLD).
 
 ## Modes
 
@@ -39,7 +39,7 @@ All three modes run on the **exact same `Q4` model file** — switch anytime wit
 | Engine & RAM | Short | 4K | 32K | 128K |
 | --- | ---: | ---: | ---: | ---: |
 | Stock `llama.cpp` | 8.4 tok/s | 8.4 tok/s | 2.7 tok/s | <0.8 tok/s |
-| **`mnemonic` · 5.6–6.2 GiB** *(SSD)* | 11.6 / 17.0 / **18.2 tok/s** | **14.7 tok/s** | 7.8 / 10.8 / **11.8 tok/s** | — / 10.1 / **11.8 tok/s** |
+| **`mnemonic` · 5.6–6.2 GiB** *(SSD, `.prof`)* | 16.2 / 17.0 / **18.2 tok/s** | **14.7 tok/s** | 7.8 / 10.8 / **11.8 tok/s** | — / 10.1 / **11.8 tok/s** |
 | **`mnemonic` · 8.0 GiB** *(Full-RAM)* | 20.1 / 22.2 / **25.7 tok/s** | 15.3 / — / **19.4 tok/s** | 14.3 / — / **17.8 tok/s** | — |
 
 **DDR5-5600+ *(Estimated — not yet tested)***
@@ -64,7 +64,7 @@ All three modes run on the **exact same `Q4` model file** — switch anytime wit
 | Engine & RAM | Short | 4K | 16K | 32K |
 | --- | ---: | ---: | ---: | ---: |
 | Stock `llama.cpp` *(8.5 GiB)* | 4.6 tok/s | — | 5.0 tok/s | 6.0 tok/s |
-| **`mnemonic` · 7.8–9.3 GiB** *(SSD)* | 7.9 / 9.0 / **10.0 tok/s** | 8.1 / 8.5 / **9.0 tok/s** | **9.1 tok/s** | **8.0–11.0 tok/s** *(100% RULER)* |
+| **`mnemonic` · 7.8–9.3 GiB** *(SSD, Q4 / **Q3_K**)* | 8.1 / 9.0 / **10.0** *(**10.1** Q3 Lossless)* | 8.1 / 8.5 / **9.0 tok/s** | **9.1 tok/s** | **8.0–8.4 tok/s** *(100% RULER)* |
 | **`mnemonic` · 24.5 GiB** *(Full-RAM)* | 12.5 / 13.1 / **13.3 tok/s** | — | — | — |
 
 **DDR5-5600+ *(Estimated — not yet tested)***
@@ -134,7 +134,7 @@ More models (`80B`, hybrid GPU): [Models Guide](docs/MODELS.md).
 
 ### Desktop App
 
-**[Download mnemonic v6.4.0 for Windows →](https://github.com/TheRofli/mnemonic/releases/latest)**
+**[Download mnemonic v6.5.0 for Windows →](https://github.com/TheRofli/mnemonic/releases/latest)**
 
 1-click installer — no GPU, no Python, no Visual Studio. Ships with 4 curated MoE models, `4K–256K` context picker, `Lossless / Balanced / Turbo` switch, built-in chat, and Windows `EcoQoS` zero-lag mode.
 

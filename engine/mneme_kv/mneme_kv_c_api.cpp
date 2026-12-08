@@ -42,6 +42,7 @@ MNEME_KV_API void mneme_kv_default_config(mneme_kv_config_t* cfg) {
     cfg->coverage_target            = 0.0f;
     cfg->expand_max_pages           = 0;
     cfg->reuse_min_head_cosine      = 0.0f;
+    cfg->enable_hadamard            = 0;
 }
 
 MNEME_KV_API mneme_kv_handle_t* mneme_kv_create(const mneme_kv_config_t* cfg) {

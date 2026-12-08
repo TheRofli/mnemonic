@@ -4,7 +4,7 @@ namespace Mnemonic.App.Core;
 
 public sealed class AppSettings
 {
-    public const string AppVersion = "v6.4.0";
+    public const string AppVersion = "v6.5.0";
     public const string GitHubRepo = "TheRofli/mnemonic";
     public const int DefaultApiPort = 11435;
     public const int DefaultContextSize = 4096;
@@ -16,6 +16,7 @@ public sealed class AppSettings
     public int ContextSize { get; set; } = DefaultContextSize;
     public int ApiPort { get; set; } = DefaultApiPort;
     public bool AutoE5 { get; set; } = true;
+    public bool PreferQ3 { get; set; } = false; // Optional Q3_K Fast quant (e.g. Qwen4 E6 Q3_K / MiniCPM5 E5 C3)
     public bool MinimizeToTray { get; set; } = true;
     public bool StartMinimized { get; set; } = true;
     public int? ThreadsOverride { get; set; } = null;

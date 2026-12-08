@@ -1,9 +1,9 @@
 ﻿# Package portable Windows x64 distribution + GUI Setup .exe -> dist/mnemonic-win64/ + zip + setup.exe + SHA256SUMS.txt
-# Includes self-contained .NET 9 mnemonic.exe, all 5 patched v6.4.0 engine binaries (with mneme-kv v4.1),
-# and all 4 verified VC++/OpenMP runtime DLLs (checked via llvm-objdump -p!).
+# Includes self-contained .NET 9 mnemonic.exe, all 5 patched v6.5.0 engine binaries (kq256 AVX2 + .prof + mneme-kv),
+# bundled .prof hot-expert profiles, and all 4 verified VC++/OpenMP runtime DLLs (checked via llvm-objdump -p!).
 $ErrorActionPreference = "Stop"
 
-$Version         = "v6.4.0"
+$Version         = "v6.5.0"
 $RepoRoot        = Resolve-Path (Join-Path $PSScriptRoot "..\..")
 $OutDir          = Join-Path $RepoRoot "dist\mnemonic-win64"
 $ZipPath         = Join-Path $RepoRoot "dist\mnemonic-win64-$Version.zip"
@@ -37,6 +37,12 @@ foreach ($b in $BinMap) {
     $srcFull = Join-Path $RepoRoot $b.Src
     if (-not (Test-Path $srcFull)) { throw "Missing engine binary: $srcFull" }
     Copy-Item -Force $srcFull (Join-Path $EngineDir $b.Dst)
+}
+$ProfilesSrc = Join-Path $RepoRoot "engine\profiles"
+if (Test-Path $ProfilesSrc) {
+    $ProfilesDst = Join-Path $EngineDir "profiles"
+    New-Item -ItemType Directory -Force -Path $ProfilesDst | Out-Null
+    Copy-Item -Force (Join-Path $ProfilesSrc "*.prof") $ProfilesDst -ErrorAction SilentlyContinue
 }
 
 Write-Host "=== 4. Copying verified VC++ & OpenMP redistributable DLLs ==="
