@@ -496,9 +496,8 @@ public sealed class EngineManager : IDisposable
     {
         try
         {
-            // IDLE_PRIORITY_CLASS + Windows 11 EcoQoS + MEMORY_PRIORITY_VERY_LOW + upper-half core mask:
-            // Keeps 165 Hz DWM p99 < 12 ms & Excel/Chrome butter-smooth while retaining ~97.5% clean tok/s
-            // (and running +5% FASTER than BelowNormal under active desktop load!).
+            // IDLE_PRIORITY_CLASS + Windows 11 EcoQoS + upper-half core mask (0 UI lag)
+            // + MEMORY_PRIORITY_NORMAL (5) & soft WS floor (keeps hot MoE slab in physical RAM instead of pagefile.sys!).
             // Note: I/O priority stays Normal so NVMe Direct I/O expert reads are never throttled.
             proc.PriorityClass = ProcessPriorityClass.Idle;
         }
@@ -514,7 +513,7 @@ public sealed class EngineManager : IDisposable
         }
         catch { }
 
-        Win32JobObject.ApplyZeroLagProcessQoS(proc, enableEcoQoS: true);
+        Win32JobObject.ApplyZeroLagProcessQoS(proc, enableEcoQoS: true, targetRamGib: plan.RamTargetGib, totalRamGib: plan.Host.TotalRamGib);
     }
 
     public static void CleanupStaleKvSlabs(string? extraDir)

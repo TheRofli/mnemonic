@@ -78,12 +78,15 @@ public sealed class Win32JobObject : IDisposable
     }
 
     /// <summary>
-    /// Applies user-space zero-lag QoS to the background LLM process (no admin rights required):
-    ///   - ProcessMemoryPriority = MEMORY_PRIORITY_VERY_LOW (1): protects Chrome/Excel/DWM working set
-    ///   - ProcessPowerThrottling = EcoQoS (EXECUTION_SPEED): yields immediately to foreground 120/165Hz UI
+    /// Applies user-space zero-lag CPU QoS while PROTECTING the hot MoE RAM cache from Windows pagefile.sys eviction:
+    ///   - ProcessMemoryPriority = MEMORY_PRIORITY_NORMAL (5): keeps hot expert slab in physical RAM so Windows
+    ///     compresses idle background tabs/standby first instead of paging llama-server to SSD!
+    ///   - Soft SetProcessWorkingSetSizeEx floor (flags=0, no admin required): hints the Memory Manager to keep
+    ///     the configured hot RAM target resident without risking hard-limit OOM.
+    ///   - ProcessPowerThrottling = EcoQoS (EXECUTION_SPEED): yields CPU immediately to foreground UI (0 lag).
     /// Note: intentionally leaves I/O Priority at Normal so NVMe Direct I/O expert reads are never throttled.
     /// </summary>
-    public static void ApplyZeroLagProcessQoS(Process process, bool enableEcoQoS = true)
+    public static void ApplyZeroLagProcessQoS(Process process, bool enableEcoQoS = true, double targetRamGib = 0.0, double totalRamGib = 0.0)
     {
         IntPtr hProc = IntPtr.Zero;
         try
@@ -96,10 +99,10 @@ public sealed class Win32JobObject : IDisposable
         }
         if (hProc == IntPtr.Zero) return;
 
-        // 1. MEMORY_PRIORITY_VERY_LOW (1) — Windows 8+
+        // 1. MEMORY_PRIORITY_NORMAL (5) — explicitly prevent Windows from treating hot MoE RAM cache as first-to-page!
         try
         {
-            var memInfo = new MEMORY_PRIORITY_INFORMATION { MemoryPriority = MEMORY_PRIORITY_VERY_LOW };
+            var memInfo = new MEMORY_PRIORITY_INFORMATION { MemoryPriority = MEMORY_PRIORITY_NORMAL };
             int sz = Marshal.SizeOf<MEMORY_PRIORITY_INFORMATION>();
             IntPtr ptr = Marshal.AllocHGlobal(sz);
             try
@@ -113,6 +116,20 @@ public sealed class Win32JobObject : IDisposable
             }
         }
         catch { }
+
+        // 2. Soft Working Set floor hint (no admin rights, flags=0 = soft) to discourage premature pagefile.sys trimming on 16 GB PCs
+        if (targetRamGib > 0.5 && totalRamGib > 4.0)
+        {
+            try
+            {
+                double safeFloorGib = Math.Clamp(targetRamGib * 0.85, 0.5, Math.Max(1.0, totalRamGib - 2.5));
+                double safeCapGib = Math.Max(safeFloorGib + 1.0, Math.Min(targetRamGib + 2.0, totalRamGib - 1.5));
+                ulong minBytes = (ulong)(safeFloorGib * 1024.0 * 1024.0 * 1024.0);
+                ulong maxBytes = (ulong)(safeCapGib * 1024.0 * 1024.0 * 1024.0);
+                SetProcessWorkingSetSizeEx(hProc, (UIntPtr)minBytes, (UIntPtr)maxBytes, 0);
+            }
+            catch { }
+        }
 
         // 2. Windows 11 Efficiency Mode (EcoQoS) — safely no-ops on Windows 10
         if (enableEcoQoS)
@@ -158,9 +175,12 @@ public sealed class Win32JobObject : IDisposable
     private const uint PROCESS_VM_READ = 0x0010;
     private const int ProcessMemoryPriority = 0;
     private const int ProcessPowerThrottling = 4;
-    private const uint MEMORY_PRIORITY_VERY_LOW = 1;
+    private const uint MEMORY_PRIORITY_NORMAL = 5;
     private const uint PROCESS_POWER_THROTTLING_CURRENT_VERSION = 1;
     private const uint PROCESS_POWER_THROTTLING_EXECUTION_SPEED = 0x1;
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool SetProcessWorkingSetSizeEx(IntPtr hProcess, UIntPtr dwMinimumWorkingSetSize, UIntPtr dwMaximumWorkingSetSize, uint Flags);
 
     [StructLayout(LayoutKind.Sequential)]
     private struct MEMORY_PRIORITY_INFORMATION
