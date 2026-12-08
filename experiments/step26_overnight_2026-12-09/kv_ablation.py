@@ -29,6 +29,8 @@ def _popen(cmd, *a, **k):
         if x == "-tb": cmd[i+1] = "14"
     if "-fa" in cmd:
         pass
+    if "off" in EXTRA["args"] and "-fa" in cmd:
+        i = cmd.index("-fa"); del cmd[i:i+2]
     cmd += EXTRA["args"]
     return _orig_popen(cmd, *a, **k)
 B.subprocess.Popen = _popen
@@ -43,6 +45,9 @@ ARMS = [
     ("mneme_q8_dense",    {**DENSE, "LLAMA_MNEME_KV_QUANT": "q8_0"}, []),
     ("mneme_k8v4_dense",  {**DENSE, "LLAMA_MNEME_KV_QUANT": "k8v4", "LLAMA_MNEME_KV_HADAMARD": "0"}, []),
     ("mneme_k8v4_dense_had1", {**DENSE, "LLAMA_MNEME_KV_QUANT": "k8v4", "LLAMA_MNEME_KV_HADAMARD": "1"}, []),
+    # gold references added after C2 fired (mneme fp16 dense KLD 0.027 vs llama fp16+FA): is the FA reference itself lossy?
+    ("llama_f32_nofa",    {}, ["-fa", "off", "-ctk", "f32", "-ctv", "f32"]),
+    ("llama_f16_nofa",    {}, ["-fa", "off"]),
 ]
 
 def main():
