@@ -1,21 +1,21 @@
 """
 step26 / P1 — persistent prefix-KV snapshot on NVMe via llama-server slot save/restore.
 Pre-registered: GO if (a) restored run is bit-identical to non-restored greedy output for the same prompt,
-(b) TTFT(new suffix after restore) <= 10% of cold TTFT for a 16K prefix. KV: q8_0/q4_0 + -fa (honest dense default).
+(b) TTFT(new suffix after restore) <= 10% of cold TTFT for a 16K prefix. KV: F16 + FA (llama mode) or mneme-kv dense K8V8 (mneme mode).
 """
 import json, time, sys
 from common26 import *
 
 PORT = 11482
 ARGS = ["-c", "20480", "-t", "6", "-tb", "14", "-ub", "512", "-b", "2048", "--prio", "-1", "--poll", "0", "-nr",
-        "-lm", "dio", "--moe-ssd-mb", "0", "-fa", "on", "-ctk", "q8_0", "-ctv", "q4_0",
+        "-lm", "dio", "--moe-ssd-mb", "0", "-fa", "on",
         "--slot-save-path", str(SLOTS), "--cache-ram", "0"]
 JL = OUT / "prefix_snapshot.jsonl"
 MODE = sys.argv[1] if len(sys.argv) > 1 else "llama"      # llama | mneme
 BUILD = sys.argv[2] if len(sys.argv) > 2 else "noomp"
 ENV = {}
 if MODE == "mneme":
-    ARGS = [a for a in ARGS if a not in ("-fa", "on", "-ctk", "q8_0", "-ctv", "q4_0")]
+    ARGS = [a for a in ARGS if a not in ("-fa", "on")]
     ENV = {"LLAMA_MNEME_KV": "1", "LLAMA_MNEME_KV_QUANT": "q8_0", "LLAMA_MNEME_KV_RAM_FRAC": "1.00", "LLAMA_MNEME_KV_DENSE_THRESH": "999999"}
 
 def run(port, ids, n=32):

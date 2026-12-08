@@ -1,0 +1,61 @@
+using Mnemonic.App.Core;
+using Xunit;
+
+namespace Mnemonic.Tests;
+
+/// <summary>
+/// step26 (2026-12-09) measured defaults: experiments/step26_overnight_2026-12-09/JOURNAL.md
+/// </summary>
+public sealed class Step26DefaultsTests
+{
+    private static readonly HardwareInfo Ryzen5600 =
+        new("AMD Ryzen 5 5600 6-Core", 6, 12, 16.0, 10.5, 34, "DDR4", 3200, @"D:\", 120.0, false);
+
+    private static GgufModelInfo MiniCpm5() => new(
+        Path: @"D:\models\minicpm5\MiniCPM5-15B-A2.5B-Q4_K_exps.gguf",
+        SplitFiles: new[] { @"D:\models\minicpm5\MiniCPM5-15B-A2.5B-Q4_K_exps.gguf" },
+        Arch: "minicpm5_moe", Name: "MiniCPM5-15B-A2.5B", NLayer: 28, NEmbd: 2048,
+        NExperts: 160, KTrain: 16, FfnExpDim: 512, NKvHeads: 2, HeadDim: 128,
+        TotalBytes: 8_560_000_000L, RoutedBytes: 7_660_000_000L, DenseBytes: 880_000_000L,
+        LazyBytes: 0, BlkNextnBytes: 0, ActiveBytesPerTok: 1_450_000_000L,
+        HasRouterBias: true, HasAttnNorm: true, KvQ84kBytes: 64_000_000L,
+        NAttnLayers: 28, MaxContext: 524288);
+
+    private static string ArgAfter(IReadOnlyList<string> args, string flag)
+    {
+        int i = args.ToList().IndexOf(flag);
+        Assert.True(i >= 0 && i + 1 < args.Count, $"missing {flag}");
+        return args[i + 1];
+    }
+
+    [Fact]
+    public void PrefillUsesAllPhysicalCoresAndUbatch2048()
+    {
+        var plan = RunPlanCalculator.Compute(MiniCpm5(), Ryzen5600, 5.5, "turbo", 32768, null, @"D:\engine");
+        var args = plan.BuildServerArgs("127.0.0.1", 11435);
+        Assert.True(int.Parse(ArgAfter(args, "-tb")) >= Ryzen5600.PhysicalCores);
+        Assert.True(int.Parse(ArgAfter(args, "-t")) <= int.Parse(ArgAfter(args, "-tb")));
+        Assert.Equal("2048", ArgAfter(args, "-ub"));
+        Assert.Equal("2048", ArgAfter(args, "-b"));
+    }
+
+    [Fact]
+    public void LosslessUsesK8V8_OtherModesKeepK8V4()
+    {
+        var lossless = RunPlanCalculator.Compute(MiniCpm5(), Ryzen5600, 8.0, "lossless", 32768, null, @"D:\engine", mnemeKvEnabled: true);
+        if (lossless.MnemeKvActive)
+            Assert.Equal("q8_0", lossless.EnvVars["LLAMA_MNEME_KV_QUANT"]);
+        var turbo = RunPlanCalculator.Compute(MiniCpm5(), Ryzen5600, 5.5, "turbo", 32768, null, @"D:\engine", mnemeKvEnabled: true);
+        if (turbo.MnemeKvActive)
+            Assert.Equal("k8v4", turbo.EnvVars["LLAMA_MNEME_KV_QUANT"]);
+    }
+
+    [Fact]
+    public void NonMnemeFallbackNeverUsesLlamaQuantizedKv()
+    {
+        var plan = RunPlanCalculator.Compute(MiniCpm5(), Ryzen5600, 8.0, "lossless", 32768, null, @"D:\engine", mnemeKvEnabled: false);
+        var args = plan.BuildServerArgs("127.0.0.1", 11435);
+        Assert.DoesNotContain("-ctk", args);
+        Assert.DoesNotContain("-ctv", args);
+    }
+}

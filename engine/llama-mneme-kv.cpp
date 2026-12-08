@@ -451,6 +451,35 @@ void llama_mneme_kv_bridge::truncate(int32_t new_seq_len) {
     }
 }
 
+bool llama_mneme_kv_bridge::state_save(std::vector<uint8_t> & out) const {
+    if (!state_ || !state_->handle) return false;
+    void * buf = nullptr; size_t n = 0;
+    const auto t0 = std::chrono::steady_clock::now();
+    const int rc = mneme_kv_save_state(state_->handle, &buf, &n);
+    if (rc != 0) {
+        LLAMA_LOG_WARN("[mneme-kv] state_save failed rc=%d\n", rc);
+        return false;
+    }
+    out.assign(static_cast<uint8_t *>(buf), static_cast<uint8_t *>(buf) + n);
+    mneme_kv_free_buffer(buf);
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    LLAMA_LOG_INFO("[mneme-kv] state_save: %.1f MiB in %.1f ms\n", n / 1048576.0, ms);
+    return true;
+}
+
+bool llama_mneme_kv_bridge::state_load(const uint8_t * data, size_t size) {
+    if (!state_ || !state_->handle) return false;
+    const auto t0 = std::chrono::steady_clock::now();
+    const int rc = mneme_kv_load_state(state_->handle, data, size);
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    if (rc != 0) {
+        LLAMA_LOG_WARN("[mneme-kv] state_load failed rc=%d (%.1f ms)\n", rc, ms);
+        return false;
+    }
+    LLAMA_LOG_INFO("[mneme-kv] state_load: %.1f MiB in %.1f ms\n", size / 1048576.0, ms);
+    return true;
+}
+
 ggml_tensor * llama_mneme_kv_bridge::build_attn_op(
     ggml_context * ctx,
     ggml_tensor  * q_cur,

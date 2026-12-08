@@ -52,3 +52,22 @@ Findings:
    -ub/-b 2048 (+6% Full-RAM, +19% SSD-mode vs 512; 4096 adds nothing), keep -nr (repack -18%).
 3. llama.cpp quantized KV on CPU: prefill 5x slower at 8K depth. Removed from the app's non-mneme fallback.
 4. Load-to-ready: 5.1 s Full-RAM (8.5 GB), 2.3 s SSD-mode.
+
+## P1 — persistent prefix KV for mneme-kv (new C++), `prefix_snapshot.jsonl`, `snapshot_mneme_console.log`
+Problem found: with LLAMA_MNEME_KV=1 llama-server keeps 32-row scratch K/V tensors but full-size cell metadata, so
+`/slots?action=save` would read past the tensors (save/restore of slots was unusable with mneme-kv).
+Fix (engine/mneme_kv + engine/step26_mneme_kv_state.patch): MnemeKVEngine::save_state/load_state (pages from RAM pool or
+NVMe slab + tail pages + Quest min/max, Q8 summaries rebuilt; restore replays the append-time pin/unpin order), C API
+mneme_kv_save_state/load_state, bridge state_save/state_load, and llama_kv_cache::state_write_data/state_read_data branch.
+
+MiniCPM5, 16,000-token prefix, mneme-kv dense K8V8, Full-RAM, server restarted between phases:
+
+| | cold (full prefill) | after restart + restore |
+|---|---:|---:|
+| P+S1 wall | 229.9 s | 2.45 s (prompt_n = 1) |
+| P+S2 (new suffix) wall | 228.8 s | **2.94 s** (prompt_n = 13) -> 78x |
+| output identical to cold | — | **yes (S1 and S2, greedy 32 tok)** |
+| snapshot size / save / restore | — | 302.5 MB / 0.57 s / 0.25 s |
+
+=> TTFT for any repeated prefix (harness system prompt + tools, previously read files, resumed sessions) drops from
+minutes to ~seconds, bit-exactly. GO.
