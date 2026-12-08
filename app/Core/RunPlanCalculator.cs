@@ -39,7 +39,9 @@ public sealed record EngineRunPlan(
     bool IsInstalled = true,
     double EstimatedTurboTokPerSec = 0.0,
     double EstimatedBaseTokPerSec = 0.0,
-    double EstimatedKvPenaltyTokPerSec = 0.0
+    double EstimatedKvPenaltyTokPerSec = 0.0,
+    bool TurboSupported = true,
+    double TurboMinRamGib = 0.0
 )
 {
     public IReadOnlyList<string> BuildServerArgs(string hostBind, int port)
@@ -229,6 +231,18 @@ public static class RunPlanCalculator
         double targetGib = ramTargetGib <= 0.0
             ? HardwareProbe.ComputeRecommendedRamGib(host.TotalRamGib, host.AvailRamGib, ramMinGib, ramMaxGib)
             : Math.Round(Math.Clamp(ramTargetGib, ramMinGib, ramMaxGib), 2);
+
+        // v6.5.4: Turbo (Cache-Aware Cold Tail-Skip) requires a real hot RAM expert pool (otherwise 80-90% of experts
+        // stay cold on SSD and speeds drop to ~7-8 tok/s, confusing users). Lock Turbo below the per-model floor!
+        double fixedGibRaw = fixedBytes / (1024.0 * 1024 * 1024);
+        double turboMinRamGib = info.IsMoe
+            ? Math.Round(Math.Min(ramMaxGib, info.Arch == "minicpm5_moe" ? 4.5 : fixedGibRaw + 2.5), 1)
+            : ramMinGib;
+        bool turboSupported = balancedSupported && (!info.IsMoe || targetGib + 0.05 >= turboMinRamGib);
+        if (mode == "turbo" && !turboSupported)
+        {
+            mode = balancedSupported ? "balanced" : "lossless";
+        }
 
         int poolMb = 0;
         double cachePct = 100.0;
@@ -565,7 +579,9 @@ public static class RunPlanCalculator
             IsInstalled: isInstalled,
             EstimatedTurboTokPerSec: predTurbo.NetHostTps,
             EstimatedBaseTokPerSec: activePred.BaseHostTps,
-            EstimatedKvPenaltyTokPerSec: activePred.KvPenaltyHostTps
+            EstimatedKvPenaltyTokPerSec: activePred.KvPenaltyHostTps,
+            TurboSupported: turboSupported,
+            TurboMinRamGib: turboMinRamGib
         );
     }
 

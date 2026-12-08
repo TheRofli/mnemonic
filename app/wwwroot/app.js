@@ -1,4 +1,4 @@
-// mnemonic v6.5.3 — WebView2 Frontend Controller (zero external deps, safe DOM rendering)
+// mnemonic v6.5.4 — WebView2 Frontend Controller (zero external deps, safe DOM rendering)
 
 const post = (payload) => {
   if (window.chrome?.webview) {
@@ -690,6 +690,7 @@ function renderModels() {
 
 function updateModeButtons(mode, plan) {
   const canBal = !plan || plan.balancedSupported !== false;
+  const canTur = canBal && (!plan || plan.turboSupported !== false);
   const llSub = $("mode-lossless-sub");
   const balBtn = $("mode-balanced");
   const balSub = $("mode-balanced-sub");
@@ -706,9 +707,9 @@ function updateModeButtons(mode, plan) {
   balBtn.setAttribute("aria-disabled", String(!canBal));
   balBtn.classList.toggle("mode-locked", !canBal);
 
-  turBtn.disabled = !canBal;
-  turBtn.setAttribute("aria-disabled", String(!canBal));
-  turBtn.classList.toggle("mode-locked", !canBal);
+  turBtn.disabled = !canTur;
+  turBtn.setAttribute("aria-disabled", String(!canTur));
+  turBtn.classList.toggle("mode-locked", !canTur);
 
   if (!canBal) {
     $("mode-lossless").classList.add("active");
@@ -717,14 +718,19 @@ function updateModeButtons(mode, plan) {
     balSub.textContent = "LOCKED · LOSSLESS ONLY";
     turSub.textContent = "LOCKED · LOSSLESS ONLY";
   } else {
-    $("mode-lossless").classList.toggle("active", mode !== "balanced" && mode !== "turbo");
-    balBtn.classList.toggle("active", mode === "balanced");
-    turBtn.classList.toggle("active", mode === "turbo");
+    const effMode = (mode === "turbo" && !canTur) ? "balanced" : mode;
+    $("mode-lossless").classList.toggle("active", effMode !== "balanced" && effMode !== "turbo");
+    balBtn.classList.toggle("active", effMode === "balanced");
+    turBtn.classList.toggle("active", effMode === "turbo");
     if (plan && plan.arch === "qwen4exp") {
       balSub.textContent = `<1% quality loss${balTps || " · +16%"}`;
-      turSub.textContent = `Q4 fast (~3% loss)${turTps}`;
     } else {
       balSub.textContent = `~1% quality loss${balTps || " · +18%"}`;
+    }
+    if (!canTur) {
+      const minG = plan && plan.turboMinRamGib > 0 ? plan.turboMinRamGib.toFixed(1) : "4.5";
+      turSub.textContent = `LOCKED · NEED \u2265 ${minG}G RAM`;
+    } else {
       turSub.textContent = `Q4 fast (~3% loss)${turTps}`;
     }
   }

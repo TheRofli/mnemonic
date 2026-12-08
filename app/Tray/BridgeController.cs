@@ -821,6 +821,8 @@ public sealed class BridgeController : IDisposable
             useNr = p.UseNr,
             mode = p.Mode,
             balancedSupported = p.BalancedSupported,
+            turboSupported = p.TurboSupported,
+            turboMinRamGib = p.TurboMinRamGib,
             prefetchMode = p.PrefetchMode,
             hasDraft = p.DraftPath != null,
             draftName = p.DraftPath != null ? Path.GetFileName(p.DraftPath) : null,
