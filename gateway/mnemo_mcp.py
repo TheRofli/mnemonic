@@ -88,14 +88,19 @@ def _run(args):
               f"Be terse: at most {mw} words. Cite evidence as path:line. If the files do not contain the answer, say so.")
     user = (files + "\n\n" if files else "") + "TASK: " + args["task"]
     body = {"model": MODEL, "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
-            "temperature": 0, "max_tokens": max(64, int(mw * 2.2)), "cache_prompt": True}
+            "temperature": 0, "max_tokens": max(64, int(mw * 2.2)), "cache_prompt": True,
+            # worker answers must be short and direct: thinking would spend the whole token budget before any content
+            "chat_template_kwargs": {"enable_thinking": False}}
     if args.get("json_schema"):
         body["response_format"] = {"type": "json_schema", "json_schema": {"name": "answer", "schema": args["json_schema"]}}
     req = urllib.request.Request(GATEWAY + "/v1/chat/completions", data=json.dumps(body).encode(),
                                  headers={"Content-Type": "application/json", "User-Agent": "mnemo-mcp/0"})
     with urllib.request.urlopen(req, timeout=7200) as r:
         out = json.loads(r.read().decode())
-    text = out["choices"][0]["message"].get("content") or ""
+    msg = out["choices"][0]["message"]
+    text = msg.get("content") or ""
+    if not text.strip() and msg.get("reasoning_content"):
+        text = "[no final answer; model reasoning, truncated]\n" + msg["reasoning_content"][-1500:]
     rec = {"t": t0, "wall_s": round(time.time() - t0, 2), "task": args["task"][:300], "paths": args.get("paths"),
            "usage": out.get("usage"), "timings": out.get("timings"), "answer_chars": len(text)}
     _log(rec)
@@ -137,6 +142,11 @@ def call_tool(name, args):
     raise ValueError(f"unknown tool {name}")
 
 def main():
+    # MCP stdio is UTF-8 by spec; on Windows a piped stdout defaults to the ANSI code page and any non-ASCII answer
+    # would fail to encode (found in step26 e2e).
+    for stream in (sys.stdin, sys.stdout):
+        try: stream.reconfigure(encoding="utf-8")
+        except Exception: pass
     for line in sys.stdin:
         line = line.strip()
         if not line: continue

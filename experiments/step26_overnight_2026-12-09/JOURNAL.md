@@ -147,3 +147,15 @@ system 5,669 chars + 16 tools (35,642 chars JSON) form the stable prefix, but th
 Fix: gateway rule `hoist_constant_context` moves such messages into the top-level system blocks (cacheable prefix).
 Alternative without gateway: disable that hook for local-model sessions. Expected new-session TTFT after the fix:
 ~restore + user text (~100 tokens) instead of 136 s. (gwnative arm queued to measure.)
+
+## Prefill-only expert tail-skip (LLAMA_MOE_TAIL_PREFILL_ONLY, step26 build), 16K deep-KLD protocol (`kv_ablation.jsonl`)
+| arm | KLD vs llama F16+FA ref | top-1 | prefill tok/s (13.8K) |
+|---|---:|---:|---:|
+| step26 build, mneme K8V8 dense (control; == noomp build 0.03188, build is numerically identical) | 0.0319 | 97.7% | 72.8 |
+| + prefill-only skip top_p 0.85 / min_k 8 | 0.0435 | 97.7% | 78.7 (+8%) |
+| + prefill-only skip top_p 0.75 / min_k 6 | 0.0826 | 94.5% | 81.2 (+12%) |
+Verdict: small TTFT gain, real quality cost baked into the KV cache (and into persisted snapshots). Not a default; kept as
+an experiment flag. Prompt caching is worth ~100x more TTFT than this.
+
+## Codex CLI capture: not done (codex exec did not reach the fake endpoint with `-c model_providers...` overrides; needs a
+config.toml profile). Untested tonight.

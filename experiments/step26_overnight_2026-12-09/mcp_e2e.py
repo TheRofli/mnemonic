@@ -8,7 +8,7 @@ ARGS = ["-c", "32768", "-t", "6", "-tb", "8", "-ub", "2048", "-b", "2048", "--pr
         "--moe-ssd-mb", "0", "--jinja", "--alias", "minicpm5", "--cache-ram", "2048", "--cache-disk", str(DISK), "--cache-disk-gb", "4"]
 ENV = {"LLAMA_MNEME_KV": "1", "LLAMA_MNEME_KV_QUANT": "q8_0", "LLAMA_MNEME_KV_RAM_FRAC": "1.00", "LLAMA_MNEME_KV_DENSE_THRESH": "999999"}
 def main():
-    shutil.rmtree(DISK, ignore_errors=True)
+    if "--fresh" in sys.argv: shutil.rmtree(DISK, ignore_errors=True)
     res = {"steps": []}
     with Server(ARGS, PORT, env_extra=ENV, build="step26", log=OUT / "_mcp_e2e_srv.log") as s:
         env = dict(os.environ, MNEMO_URL=f"http://127.0.0.1:{PORT}", MNEMO_ROOTS=str(ROOT), MNEMO_DELEGATION_LOG=str(OUT / "mcp_delegations.jsonl"))
