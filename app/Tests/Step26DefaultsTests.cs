@@ -29,13 +29,17 @@ public sealed class Step26DefaultsTests
     }
 
     [Fact]
-    public void PrefillUsesAllPhysicalCoresAndPathSpecificUbatch()
+    public void PrefillUsesAllMaskedLogicalCpusAndPathSpecificUbatch()
     {
         var plan = RunPlanCalculator.Compute(MiniCpm5(), Ryzen5600, 5.5, "turbo", 32768, null, @"D:\engine");
         var args = plan.BuildServerArgs("127.0.0.1", 11435);
         Assert.True(int.Parse(ArgAfter(args, "-tb")) >= Ryzen5600.PhysicalCores);
+        // never more batch threads than logical CPUs in the zero-lag affinity mask the engine actually gets
+        nint mask = HardwareProbe.ComputeBackgroundAffinityMask(Ryzen5600.PhysicalCores, Ryzen5600.LogicalCores, plan.Threads);
+        int avail = mask == 0 ? Ryzen5600.LogicalCores : System.Numerics.BitOperations.PopCount(unchecked((ulong)mask));
+        Assert.Equal(Math.Max(plan.Threads, avail), int.Parse(ArgAfter(args, "-tb")));
         Assert.True(int.Parse(ArgAfter(args, "-t")) <= int.Parse(ArgAfter(args, "-tb")));
-        Assert.Equal(plan.MnemeKvActive && plan.PoolMb == 0 ? "512" : "2048", ArgAfter(args, "-ub"));
+        Assert.Equal(plan.MnemeKvActive ? "512" : "2048", ArgAfter(args, "-ub"));
         Assert.Equal("2048", ArgAfter(args, "-b"));
     }
 
@@ -101,12 +105,25 @@ o-such-engine");
             if (full.PoolMb == 0 && string.IsNullOrWhiteSpace(full.DraftPath))
                 Assert.Equal("ngram-mod", ArgAfter(fullArgs, "--spec-type"));
             var ssd = RunPlanCalculator.Compute(MiniCpm5(), Ryzen5600, 4.5, "turbo", 8192, null, dir);
-            if (ssd.PoolMb > 0)
-                Assert.DoesNotContain("ngram-mod", ssd.BuildServerArgs("127.0.0.1", 11435));
+            if (ssd.PoolMb > 0 && string.IsNullOrWhiteSpace(ssd.DraftPath))
+                Assert.Equal("ngram-mod", ArgAfter(ssd.BuildServerArgs("127.0.0.1", 11435), "--spec-type"));
         }
         finally
         {
             Directory.Delete(dir, true);
         }
+    }
+
+    [Fact]
+    public void IdleBoostDecisionAndMasks()
+    {
+        Assert.False(IdleBoost.ShouldBoost(0));
+        Assert.False(IdleBoost.ShouldBoost(IdleBoost.IdleThresholdMs - 1));
+        Assert.True(IdleBoost.ShouldBoost(IdleBoost.IdleThresholdMs));
+        Assert.Equal((nint)0xFFFF, IdleBoost.FullMask(16));
+        Assert.Equal((nint)0xFFF, IdleBoost.FullMask(12));
+        nint narrow = HardwareProbe.ComputeBackgroundAffinityMask(8, 16, 4);
+        Assert.Equal((nint)0xFF00, narrow);                       // app default on 8C/16T: upper 4 cores (8 logical)
+        Assert.Equal(narrow, narrow & IdleBoost.FullMask(16));    // boost only widens, never moves the engine
     }
 }

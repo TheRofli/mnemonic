@@ -198,6 +198,8 @@ public sealed class EngineManager : IDisposable
             UpdateTelemetry(Current with { State = "ready", LastLogLine = $"READY on http://127.0.0.1:{port}" });
 
             _ = Task.Run(() => MonitorLoopAsync(proc, monCts.Token));
+            // step26: lift the zero-lag mask + EcoQoS while nobody is using the PC (see IdleBoost, policy_tax.jsonl)
+            _ = Task.Run(() => IdleBoost.RunAsync(proc, plan, null, monCts.Token));
         }
         finally
         {

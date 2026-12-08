@@ -111,6 +111,17 @@ public sealed record EngineRunPlan(
         return args;
     }
 
+    /// <summary>Batch (prefill) threads: all logical CPUs of the affinity mask the engine is started with.</summary>
+    public int PrefillThreads
+    {
+        get
+        {
+            nint mask = HardwareProbe.ComputeBackgroundAffinityMask(Host.PhysicalCores, Host.LogicalCores, Threads);
+            int avail = mask == 0 ? Host.LogicalCores : System.Numerics.BitOperations.PopCount(unchecked((ulong)mask));
+            return Math.Max(Threads, avail);
+        }
+    }
+
     private List<string> BuildBaseArgs()
     {
         var args = new List<string>
@@ -119,12 +130,15 @@ public sealed record EngineRunPlan(
             "-ngl", "0",
             "-t", Threads.ToString(),
             // step26 (prefill profile, MiniCPM5): prefill is compute-bound and the user is waiting for the first token anyway,
-            // so batches use every physical core: -tb 8 vs 6 = +20% pp at depth 0 and +29% at 8K depth; SMT (-tb 16) adds only 4-9%.
-            "-tb", Math.Max(Threads, Host.PhysicalCores).ToString(),
+            // so batches use every hardware thread the engine may run on: -tb 8 vs 6 = +20% pp; SMT -tb 16 vs 8 = +4..9% on the
+            // llama.cpp FA path and +23..26% on the mneme-kv path (fill / 8K depth). The engine runs under the zero-lag affinity
+            // mask (EngineManager), so the count is the mask's logical CPUs, never more (oversubscribed batch threads stall).
+            "-tb", PrefillThreads.ToString(),
             "-c", ContextSize.ToString(),
-            // step26: llama.cpp FA path: ub 2048 >= 512 (+4..6% Full-RAM, +19% SSD); mneme-kv attention path in Full-RAM:
-            // ub 512 > 2048 (113.8 vs 97.7 tok/s @0, 51.8 vs 48.9 @8K). ub 256 halves expert reuse per prefill pass.
-            "-ub", (MnemeKvActive && PoolMb == 0) ? "512" : "2048",
+            // step26: llama.cpp FA path: ub 2048 >= 512 (+4..6% Full-RAM, +19% SSD); mneme-kv attention path: ub 512 > 2048 in
+            // Full RAM (113.8 vs 97.7 tok/s @0, 51.8 vs 48.9 @8K) and in SSD mode (90.9 vs 81.4 @0, 60.1 vs 55.2 fill, 45.4 vs 43.4
+            // @8K): its intra-ubatch causal block is O(ub^2) scalar work. ub 256 halves expert reuse per prefill pass.
+            "-ub", MnemeKvActive ? "512" : "2048",
             "-b", "2048",
             "--prio", "-1",
         };
@@ -181,11 +195,11 @@ public sealed record EngineRunPlan(
             args.Add("--spec-draft-p-min");
             args.Add(DraftPMin.ToString("F1", CultureInfo.InvariantCulture));
         }
-        else if (PoolMb == 0 && EngineCapabilities.HasAsciiFlag(BinaryServerPath, "ngram-mod"))
+        else if (EngineCapabilities.HasAsciiFlag(BinaryServerPath, "ngram-mod"))
         {
-            // step26 spec_bench (MiniCPM5 Full-RAM, greedy, bit-identical output): agent-style file rewrite 16.6 -> 37.9 tok/s
-            // (2.28x) with draft-free n-gram speculation; free-form answers unchanged (23.7 vs 23.5). SSD mode is not enabled
-            // until measured: verification batches widen the expert union that has to come from NVMe.
+            // step26 spec_bench (MiniCPM5, greedy, bit-identical output): agent-style file rewrite with draft-free n-gram
+            // speculation: Full-RAM 16.6 -> 37.9 tok/s (2.28x), SSD mode (4.6 GB expert pool) 13.9 -> 28.9 tok/s (2.08x);
+            // free-form answers unchanged (Full-RAM 23.7 vs 23.5, SSD 18.6 vs 18.5) because no draft is ever proposed.
             args.Add("--spec-type");
             args.Add("ngram-mod");
         }

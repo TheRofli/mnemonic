@@ -174,6 +174,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         client = self.headers.get("User-Agent", "?")[:60] + "|" + str(body.get("model", ""))
         canon = json.dumps({k: body.get(k) for k in ("system", "instructions", "tools", "messages", "input", "prompt")}, sort_keys=True, ensure_ascii=False)
         prev = S.last_canon.get(client); S.last_canon[client] = canon
+        if S.a.dump_dir:   # debugging cache breakers: keep the normalized request (may contain private prompts; local only)
+            try:
+                os.makedirs(S.a.dump_dir, exist_ok=True)
+                with open(os.path.join(S.a.dump_dir, f"{time.time():.3f}_{key}.json"), "w", encoding="utf-8") as f: f.write(canon)
+            except Exception: pass
         div = None
         if prev is not None:
             i = first_divergence(prev, canon)
@@ -283,6 +288,7 @@ def main():
     p.add_argument("--force-cache-prompt", action="store_true")
     p.add_argument("--timeout", type=float, default=3600)
     p.add_argument("--log", default="mnemo_gateway.jsonl")
+    p.add_argument("--dump-dir", default="", help="write each normalized request here (debugging prefix breaks; private data)")
     a = p.parse_args()
     global S; S = State(a)
     print(f"mnemo-gateway :{a.port} -> {a.upstream_host}:{a.upstream_port} slots={a.slots} snapshots={a.snapshots}", flush=True)

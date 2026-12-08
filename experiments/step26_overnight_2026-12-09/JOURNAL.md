@@ -188,3 +188,61 @@ O(ub^2) scalar work). App: mneme-kv path uses ub 512 in both modes; llama.cpp FA
 | ngram-map-k | 26.7 | (see jsonl) |
 Verification batches widen the expert union read from NVMe, but accepted drafts (1059/1197) still win 2x. App: ngram-mod
 enabled in SSD mode too (still only when no draft model is configured and the engine supports it).
+
+## MCP v0 end-to-end (`mcp_e2e.py` through `gateway/mnemo_mcp.py`, stdio JSON-RPC, local MiniCPM5, `mcp_delegations.jsonl`)
+First attempt: empty answers (MiniCPM5's template opens `<think>` by default and the whole max_tokens budget went to
+reasoning) and a JSON-RPC error on the 2nd call although the delegation itself succeeded (logged). Most likely cause, not
+proven (the failed answer text was not kept): the result is written with ensure_ascii=False to a Windows pipe whose encoding
+is the ANSI code page; a character outside it raises UnicodeEncodeError and the handler at mnemo_mcp.py:174 turns it into
+an error response. Fixes: `chat_template_kwargs.enable_thinking=false` for worker
+answers (+ reasoning_content fallback), UTF-8 stdio. Second run (fresh server process, engine `--cache-disk`):
+| question over engine/llama-mneme-kv.cpp (9.8K-token prompt) | wall | prompt computed | answer |
+|---|---:|---:|---|
+| which function loads a saved mneme-kv state, what does it log on failure | 6.6 s | 3 tok (9,781 restored from NVMe) | correct, cites :470 / :476 |
+| which env var selects the KV quant mode, accepted values | 5.8 s | 23 tok (9,758 cached) | correct, cites :296-305 |
+The 1st delegation of the night on the same file cost 158 s of prefill; every later question about it costs ~6 s, also
+after an engine restart. That is the economic core of the MCP: the frontier model sends paths, not file contents; the local
+model reads them once per file version.
+
+## Bug found: prompt cache never consulted for an EMPTY slot pinned with id_slot (upstream llama-server logic)
+Real Claude Code through mnemo-gateway in `gwnative` mode (gateway only normalizes/hoists, engine `--cache-disk` persists):
+run 0 cold 321 s (15,816 tok), run 1 after restart **349 s, all 15,956 tokens re-prefilled** although the 15,836-token state
+was on disk. Cause: the gateway pins `id_slot`; in `server_slot_sched::select` an empty pinned slot gives
+f_keep = 0/0 = NaN, `NaN < 0.5` is false, so `update_cache` stays false and neither the RAM nor the NVMe tier is looked up
+(the native arm worked because without id_slot the empty slot is taken via the LRU branch, which sets update_cache).
+Fix: `engine/step26_slot_pin_cache_fix.patch` (f_keep = 0 for an empty slot). Logs kept as `*_pinbug.*`; rebuild + rerun queued.
+
+## Real Codex CLI 0.160.1 against the LOCAL model only (`real_harness.py codex native`, engine `--cache-disk`, no gateway)
+`codex exec --skip-git-repo-check -s read-only -c model_provider="mnemo" -c model_providers.mnemo={...wire_api="responses"}`,
+isolated CODEX_HOME, stdin closed. Server restarted between the runs (= new session on another day):
+| | wall | prompt computed | answer |
+|---|---:|---:|---|
+| run 0, cold | 105.5 s | 6,758 tok (70.6 tok/s), persisted 6,902 tok / 124 MiB in 116 ms | "OK" |
+| run 1, restart, NEW session, different prompt | **2.9 s** | 9 tok (restored 6,902 from NVMe in 75 ms, LCP 6,750) | "DONE" |
+Codex's request prefix is stable across sessions (instructions + tools first, session id not in the prefix), so the
+native NVMe tier alone gives 36x on its TTFT; no gateway needed. The earlier "Codex untested" was a harness bug
+(codex exec waits on a piped stdin), not a Codex/llama-server incompatibility: /v1/responses works with wire_api="responses".
+
+## P5 — "policy tax": what the app's zero-lag process policy costs (`policy_tax.jsonl`, `policy_tax.py`)
+The app starts llama-server with -t 4 (HardwareProbe on 8 cores), IDLE_PRIORITY_CLASS, affinity = upper 4 cores / 8 logical
+CPUs (0xFF00) and Windows 11 EcoQoS. All earlier step26 speeds were measured without that. Same Win32 calls as the app,
+mneme-kv K8V8 dense, Full-RAM, ub 512, desktop idle. Prefill tok/s @0 / 2K->8K / @8K; decode tok/s at depth 10K / 256.
+| arm | prefill | decode |
+|---|---|---|
+| **shipped**: mask 0xFF00 + idle + EcoQoS, -t 4 -tb 8 | 90.3 / 56.5 / 42.1 | 12.66 / 22.99 |
+| shipped, repeat (noise check) | 89.9 / 56.3 / 42.0 | 12.72 / 22.88 |
+| mask + idle, EcoQoS off | 90.1 / 56.5 / 42.1 | 13.80 / 24.17 |
+| no policy, -t 4 -tb 8 (= idle-boost state) | 111.9 / 69.5 / 52.1 | 14.13 / 24.10 |
+| no policy, -t 4 -tb 16 | 124.5 / 85.5 / 66.5 | 14.30 / 24.30 |
+| no policy, -t 6 -tb 16 | 124.1 / 84.5 / 65.4 | 14.51 / 23.49 |
+| no policy + EcoQoS, -t 6 -tb 16 | 122.9 / 85.3 / 65.8 | 14.15 / 23.36 |
+| mask + idle + EcoQoS, -t 4 **-tb 16** (2 batch threads per allowed CPU) | 65.5 / 41.2 / 30.2 | 12.74 / 22.97 |
+Reading (repeat differs by <0.5%, so these are real effects):
+- The mask costs ~20% of prefill (4 physical cores instead of 8); EcoQoS costs 5-9% of decode under the mask, ~0-3% without.
+- -t 4 is right for decode (-t 6: +1.5% at 10K, -3% at 256): decode is memory-bound.
+- Oversubscribing batch threads is a trap (-27%): -tb must equal the CPUs the engine may use -> app `PrefillThreads` =
+  logical CPUs of the mask (8 here, unchanged; 8 instead of 6 on a 6-core/12-thread CPU).
+- New in the app: `IdleBoost` — after 4 s without keyboard/mouse input the engine gets all cores and EcoQoS off; the first
+  input restores the zero-lag policy within 150 ms. Expected while the user waits for an agent: prefill +24%, decode +5..11%.
+  The remaining gap to -tb 16 (another +11..28% prefill) needs runtime-adjustable batch threads (llama_set_n_threads via a
+  server endpoint); not done tonight.

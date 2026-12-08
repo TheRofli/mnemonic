@@ -50,9 +50,12 @@ ARMS = {  # name: (t, tb, mask, idle, eco)
     "bare_t4_tb16":              ("4", "16", 0, False, False),
     "bare_t6_tb16":              ("6", "16", 0, False, False),
     "bare_t6_tb16_eco":          ("6", "16", 0, False, True),
+    # follow-ups: is -tb 16 safe under the 8-CPU mask (2 batch threads per CPU)? + repeat of the shipped arm (noise)
+    "ship_t4_tb16_mask_idle_eco": ("4", "16", M, True, True),
+    "ship_repeat":               ("4", "8", M, True, True),
 }
 def main():
-    sel = sys.argv[1:] or list(ARMS)
+    sel = sys.argv[1:] or list(ARMS)[:6]
     corpus = corpus_text()
     base = ["-c", "12288", "--prio", "-1", "-lm", "dio", "--moe-ssd-mb", "0", "-nr", "--poll", "0", "-ub", "512", "-b", "2048"]
     with Server(base + ["-t", "6", "-tb", "8"], PORT, env_extra=ENV, build="step26", log=OUT / "_ptax_tok.log") as s:
