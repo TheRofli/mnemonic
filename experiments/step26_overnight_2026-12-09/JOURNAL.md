@@ -71,3 +71,39 @@ MiniCPM5, 16,000-token prefix, mneme-kv dense K8V8, Full-RAM, server restarted b
 
 => TTFT for any repeated prefix (harness system prompt + tools, previously read files, resumed sessions) drops from
 minutes to ~seconds, bit-exactly. GO.
+
+## P1 — llama-mode snapshots (F16 + FA, stock kernels), same protocol
+| | mneme-kv K8V8 | llama F16 + FA |
+|---|---:|---:|
+| snapshot size (16K tok) | 302.5 MB | 460.6 MB |
+| restore | 0.25 s | 0.21 s |
+| new-suffix TTFT after restart (vs cold) | 2.94 s (vs 228.8 s) | 6.23 s (vs 240.1 s) |
+| bit-identical to cold run | S1 yes, S2 yes | **S1 NO**, S2 yes |
+llama.cpp's CPU flash-attn output depends on batch composition (the restored run re-evaluates the last token alone);
+mneme-kv dense attention was batch-invariant here. Determinism is a real advantage for an agent cache.
+
+## Real harness: Claude Code CLI 2.1.312 against the LOCAL model only (no cloud, $0), via mnemo-gateway
+- One `claude -p` turn = one /v1/messages request with a **15,960-token** prompt (system + tool schemas); cold prefill 302.6 s
+  (52.7 tok/s, -tb 8 ub 2048 mneme-kv K8V8) -> 309 s wall for a one-word answer. This is the agent TTFT problem in one number.
+- The per-request billing header (`x-anthropic-billing-header: ...`) is present in the system prompt; the gateway normalizer
+  stripped it (normalized=1) — without that every request is a full re-prefill (as reported for Claude Code + llama.cpp).
+- Gateway snapshot after run 0 failed with a connection reset: test-harness race (the script stopped the server while the
+  gateway was still saving). Reproduced save via gateway + streaming /v1/messages in isolation: OK (3,872 tok, 161 ms).
+
+## Native NVMe tier for llama-server's prompt cache (no gateway, no Python): engine/step26_prompt_cache_disk.patch
+`--cache-disk DIR --cache-disk-gb N --cache-disk-min-new N`: prompt-cache states are written through to DIR (blob .kv + token
+list .tok; the .tok marks a complete entry), indexed at startup, and searched together with the RAM tier by longest common
+token prefix in server_prompt_cache::load(); superseded prefixes are deleted, LRU eviction by size. Slots that computed
+>= min-new prompt tokens are persisted when the task finishes, so a restart resumes them. Only plain-text prompts without
+LoRA / draft model / checkpoints are persisted. The app now passes these flags (keyed dir per model+KV format) only when the
+engine binary advertises `--cache-disk-min-new` (old engines would refuse unknown flags).
+
+## Incident (my mistake, 03:55)
+While stopping my own test processes I used a regex filter (`claude.exe.*-p`, case-insensitive) that also matched child
+processes of the Claude desktop app; they were terminated and the app restarted them (the device bridge reconnected).
+Process cleanup from now on is by exact PID / exact command line of processes this session started.
+
+### Native --cache-disk result (`disk_tier.jsonl`, `_disk_A/B/C.log`), MiniCPM5, mneme-kv K8V8, -tb 8 -ub 2048
+A cold 16,023-token prefill 298.1 s -> auto-persisted 16,054 tokens, 288.5 MiB in 282 ms.
+B fresh server: disk tier indexed 1 entry; first request restored it in 193 ms, computed 13 tokens; **3.25 s** total.
+C fresh server, empty cache dir (reference): 299.5 s. **B == C output (bit-exact), TTFT ratio 0.0108 (92x).** GO.
