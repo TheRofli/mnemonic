@@ -66,6 +66,7 @@ public sealed class BridgeController : IDisposable
         _engineDir = engineDir;
         _extraModelRoots = extraModelRoots;
         _engine = engine;
+        _engine.IdleBoostEnabled = settings.IdleBoost;
         _chat = chat;
         _downloader = downloader;
         _postToUi = postToUi;
@@ -413,6 +414,7 @@ public sealed class BridgeController : IDisposable
         if (root.TryGetProperty("mode", out var md)) _settings.Mode = AppSettings.ValidateMode(md.GetString());
         if (root.TryGetProperty("ramTargetGib", out var rt)) _settings.RamTargetGib = rt.GetDouble();
         if (root.TryGetProperty("autoE5", out var e5)) _settings.AutoE5 = e5.GetBoolean();
+        if (root.TryGetProperty("idleBoost", out var ib)) { _settings.IdleBoost = ib.GetBoolean(); _engine.IdleBoostEnabled = _settings.IdleBoost; }
         if (root.TryGetProperty("mnemeKvEnabled", out var mk)) _settings.MnemeKvEnabled = mk.GetBoolean();
         if (root.TryGetProperty("mnemeKvRamFraction", out var mf))
         {

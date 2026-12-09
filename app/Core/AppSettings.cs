@@ -4,7 +4,7 @@ namespace Mnemonic.App.Core;
 
 public sealed class AppSettings
 {
-    public const string AppVersion = "v6.6.0";
+    public const string AppVersion = "v6.6.1";
     public const string GitHubRepo = "TheRofli/mnemonic";
     public const int DefaultApiPort = 11435;
     public const int DefaultContextSize = 4096;
@@ -16,6 +16,7 @@ public sealed class AppSettings
     public int ContextSize { get; set; } = DefaultContextSize;
     public int ApiPort { get; set; } = DefaultApiPort;
     public bool AutoE5 { get; set; } = true;
+    public bool IdleBoost { get; set; } = true; // lift the zero-lag core mask + EcoQoS while the PC is idle
     public Dictionary<string, string> ModelQuants { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public bool MinimizeToTray { get; set; } = true;
     public bool StartMinimized { get; set; } = true;

@@ -1,4 +1,4 @@
-// mnemonic v6.6.0 — WebView2 Frontend Controller (zero external deps, safe DOM rendering)
+// mnemonic v6.6.1 — WebView2 Frontend Controller (zero external deps, safe DOM rendering)
 
 const post = (payload) => {
   if (window.chrome?.webview) {
@@ -191,6 +191,10 @@ $("btn-wiz-init").addEventListener("click", () => {
 
 $("chk-e5").addEventListener("change", () => {
   post({ cmd: "save_settings", autoE5: $("chk-e5").checked });
+});
+
+$("chk-idle-boost").addEventListener("change", () => {
+  post({ cmd: "save_settings", idleBoost: $("chk-idle-boost").checked });
 });
 
 $("cfg-sel-kv-tier").addEventListener("change", () => {
@@ -465,6 +469,7 @@ function renderSettingsTab() {
     $("cfg-drive-free").textContent = `${hw.modelsDriveRoot} · ${hw.modelsDriveFreeGib.toFixed(1)} GiB free`;
   }
   $("chk-e5").checked = s.autoE5 !== false;
+  $("chk-idle-boost").checked = s.idleBoost !== false;
 
   const ctxStr = String(s.contextSize || 4096);
   $("ctrl-sel-ctx").value = ctxStr;
@@ -502,7 +507,7 @@ function renderSettingsTab() {
   } else if (ctx < 16384) {
     kvBadge.className = "pill pill-cyan";
     kvBadge.textContent = isQsa ? "QSA AUTO >=16K" : "AUTO >=16K";
-    $("cfg-kv-savings").textContent = `${ctxK}K uses compact RAM KV · mneme-kv v4.0 K8V4 (${tierShort}) auto-activates at >=16K`;
+    $("cfg-kv-savings").textContent = `${ctxK}K uses compact RAM KV · mneme-kv v4.2 K8V4 (${tierShort}) auto-activates at >=16K`;
   } else {
     kvBadge.className = "pill pill-green";
     kvBadge.textContent = isQsa ? `QSA K8V4 ${tierShort}` : (tierVal === "1.00" ? "K8V4 RAM" : `K8V4 ${tierShort}`);
@@ -514,7 +519,7 @@ function renderSettingsTab() {
         $("cfg-kv-savings").textContent = `${ctxK}K K8V4 KV RAM: ${p.kvBytesGib.toFixed(2)} GiB vs stock Q8_0 ${p.stockKvBytesGib.toFixed(2)} GiB (saved ${saved.toFixed(2)} GiB · ${tierShort} NVMe)`;
       }
     } else {
-      $("cfg-kv-savings").textContent = `${ctxK}K: mneme-kv v4.0 K8V4 ${tierShort} active (2-Level Hier Quest + FreeKV · O(1) 32K–256K)`;
+      $("cfg-kv-savings").textContent = `${ctxK}K: mneme-kv v4.2 K8V4 ${tierShort} active (2-Level Hier Quest + FreeKV · O(1) 32K–256K)`;
     }
   }
 

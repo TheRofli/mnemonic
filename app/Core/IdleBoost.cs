@@ -10,7 +10,7 @@ namespace Mnemonic.App.Core;
 /// there has been no keyboard/mouse input for <see cref="IdleThresholdMs"/> (typically: the user is waiting for an agent
 /// to finish), the engine gets every core and full clocks. The first input restores the zero-lag policy within one poll.
 /// Batch threads (-tb) are sized to the narrow mask, so neither state oversubscribes the CPUs.
-/// Disable with MNEMONIC_IDLE_BOOST=0.
+/// Toggle: CFG -> IdleBoost (on by default). MNEMONIC_IDLE_BOOST=0 disables it entirely.
 /// </summary>
 public static class IdleBoost
 {
@@ -51,7 +51,7 @@ public static class IdleBoost
     public static nint FullMask(int logicalCores) =>
         logicalCores >= 64 ? unchecked((nint)ulong.MaxValue) : unchecked((nint)((1UL << Math.Max(1, logicalCores)) - 1UL));
 
-    public static async Task RunAsync(Process proc, EngineRunPlan plan, Action<bool>? onChange, CancellationToken ct)
+    public static async Task RunAsync(Process proc, EngineRunPlan plan, Func<bool> enabled, Action<bool>? onChange, CancellationToken ct)
     {
         if (!EnabledByEnvironment) return;
         nint narrow = HardwareProbe.ComputeBackgroundAffinityMask(plan.Host.PhysicalCores, plan.Host.LogicalCores, plan.Threads);
@@ -63,7 +63,7 @@ public static class IdleBoost
             while (!ct.IsCancellationRequested)
             {
                 if (proc.HasExited) return;
-                bool want = ShouldBoost(UserIdleMs());
+                bool want = enabled() && ShouldBoost(UserIdleMs());   // switched off in CFG -> back to zero-lag at once
                 if (want != boosted)
                 {
                     try

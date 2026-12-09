@@ -54,6 +54,9 @@ public sealed class EngineManager : IDisposable
     private readonly HttpClient _healthHttp = new() { Timeout = TimeSpan.FromSeconds(2) };
     private Win32JobObject? _serverJob;
     private Process? _serverProc;
+
+    /// <summary>CFG toggle (AppSettings.IdleBoost); read on every IdleBoost poll, so switching it applies immediately.</summary>
+    public bool IdleBoostEnabled { get; set; } = true;
     private CancellationTokenSource? _monitorCts;
     private string _lastStderrLine = "";
     private string? _lastMnemeKvDir;
@@ -199,7 +202,7 @@ public sealed class EngineManager : IDisposable
 
             _ = Task.Run(() => MonitorLoopAsync(proc, monCts.Token));
             // lift the zero-lag mask + EcoQoS while nobody is using the PC (see IdleBoost)
-            _ = Task.Run(() => IdleBoost.RunAsync(proc, plan, null, monCts.Token));
+            _ = Task.Run(() => IdleBoost.RunAsync(proc, plan, () => IdleBoostEnabled, null, monCts.Token));
         }
         finally
         {
