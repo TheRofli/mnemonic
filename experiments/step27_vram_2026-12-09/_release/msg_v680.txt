@@ -1,0 +1,10 @@
+v6.8.0: GPU Assist presets (lite / prompt / generate / max), expert layers in VRAM, VRAM overflow check, no-scroll CTRL and CFG
+
+- GPU Assist: four presets sized per model and context replace the VRAM slider; generate keeps attention, router,
+  shared expert and KV in VRAM, max also the routed experts of the last layers that fit (exact routing)
+- after a generate / max start the app reads the engine's dedicated and shared GPU memory; on overflow into shared
+  memory it remembers the VRAM the engine got and relaunches once with a plan that fits
+- SSD mode: honest prompt estimate (pool experts are not streamed); max locked there
+- UI: presets in CFG with prompt / generation forecasts, GPU preset and prompt speed on CTRL, CTRL and CFG fit without
+  scrolling
+- version 6.8.0

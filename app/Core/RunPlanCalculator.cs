@@ -48,6 +48,17 @@ public sealed record EngineRunPlan(
     /// <summary>"off" | "stream" (prompt weights streamed through a small VRAM budget) | "dense" (non-expert layers + KV on the GPU).</summary>
     public string GpuMode => Gpu?.Mode ?? "off";
 
+    /// <summary>
+    /// -ot pattern that keeps the routed experts of layers 0 .. nLayer-gpuLayers-1 in RAM (the rest go to VRAM), and those of
+    /// MTP / nextn layers after the last block, which are not planned into VRAM.
+    /// </summary>
+    public static string HybridCpuExpertsPattern(int nLayer, int gpuLayers)
+    {
+        int cpuLayers = Math.Max(1, nLayer - Math.Max(0, gpuLayers));
+        var ids = Enumerable.Range(0, cpuLayers).Concat(Enumerable.Range(Math.Max(cpuLayers, nLayer), 4));
+        return @"^blk\.(" + string.Join("|", ids) + @")\..*_exps=CPU";
+    }
+
     public IReadOnlyList<string> BuildServerArgs(string hostBind, int port)
     {
         var args = BuildBaseArgs();
@@ -143,7 +154,7 @@ public sealed record EngineRunPlan(
         var args = new List<string>
         {
             "-m", Info.Path,
-            "-ngl", GpuMode == "dense" ? "99" : "0",
+            "-ngl", Gpu != null && Gpu.ResidentLayers ? "99" : "0",
             "-t", Threads.ToString(),
             // prefill profile (MiniCPM5): prefill is compute-bound and the user is waiting for the first token anyway,
             // so batches use every hardware thread the engine may run on: -tb 8 vs 6 = +20% pp; SMT -tb 16 vs 8 = +4..9% on the
@@ -164,6 +175,13 @@ public sealed record EngineRunPlan(
             // stay in RAM / on the NVMe pool and keep their CPU kernels
             args.Add("-ot");
             args.Add("exps=CPU");
+        }
+        else if (GpuMode == "hybrid" && Gpu != null && Gpu.GpuExpertLayers < Gpu.MoeLayers)
+        {
+            // max: routed experts of the last GpuExpertLayers MoE layers in VRAM, the earlier ones in plain RAM (not
+            // --n-cpu-moe, which pins them as Vulkan host memory: Qwen4 tg 25.0 vs 29.6 tok/s with ordinary RAM)
+            args.Add("-ot");
+            args.Add(HybridCpuExpertsPattern(Info.NLayer, Gpu.GpuExpertLayers));
         }
         if (!MnemeKvActive)
         {
@@ -251,7 +269,9 @@ public static class RunPlanCalculator
         bool isInstalled = true,
         GpuInfo? gpu = null,
         bool gpuEnabled = false,
-        int gpuVramMb = 0)
+        int gpuPreset = 1,
+        int gpuCapMib = 0,
+        bool presetForecasts = true)
     {
         mode = AppSettings.ValidateMode(mode);
         ctxSize = AppSettings.ValidateContextSize(ctxSize);
@@ -274,8 +294,9 @@ public static class RunPlanCalculator
         // cache into VRAM (stock F16 KV + flash attention on the GPU, so mneme-kv, a CPU kernel, is off in that mode).
         bool preferNoompEarly = info.Arch == "flint" || (info.IsNarrowExperts && (info.DenseBytes < 1300L * 1024 * 1024));
         string vulkanSrv = ResolveVulkanServer(engineDir, preferNoompEarly);
-        var gpuPlan = GpuPlanner.Plan(info, gpu, gpuEnabled, gpuVramMb, ctxSize, Math.Max(2, host.LogicalCores / 2), File.Exists(vulkanSrv));
-        if (gpuPlan.Mode == "dense")
+        var gpuPlan = GpuPlanner.Plan(info, gpu, gpuEnabled, gpuPreset, ctxSize, Math.Max(2, host.LogicalCores / 2), File.Exists(vulkanSrv),
+            mnemeKvActive, gpuCapMib);
+        if (gpuPlan.ResidentLayers)
         {
             mnemeKvActive = false;
         }
@@ -314,13 +335,13 @@ public static class RunPlanCalculator
         }
 
         long residentDense = info.DenseBytes + (resolvedDraft != null ? 0L : info.BlkNextnBytes);
-        if (gpuPlan.Mode == "dense")
+        if (gpuPlan.ResidentLayers)
         {
             residentDense -= (long)(GpuPlanner.DenseGpuMib(info) * 1024 * 1024); // those weights live in VRAM now
         }
         int kvMaxRamPages = effectiveKvRamFrac < 0.999 ? 256 : 0;
         long stockKvBytes = info.ComputeKvBytes(ctxSize, useMnemeKv: false, effectiveKvRamFrac, maxRamPages: 0);
-        long kvBytes = gpuPlan.Mode == "dense" ? 0L // the KV cache is in VRAM
+        long kvBytes = gpuPlan.ResidentLayers ? 0L // the KV cache is in VRAM
             : info.ComputeKvBytes(ctxSize, useMnemeKv: mnemeKvActive, effectiveKvRamFrac, maxRamPages: kvMaxRamPages);
         long extraCtx = (info.Arch == "qwen4exp" && resolvedDraft != null)
             ? 520L * 1024 * 1024
@@ -328,38 +349,65 @@ public static class RunPlanCalculator
         long computeOverhead = 320L * 1024 * 1024 + extraCtx;
         long fixedBytes = residentDense + draftBytes + kvBytes + computeOverhead;
 
-        double ramMinGib = info.IsMoe
-            ? Math.Round((fixedBytes + 750.0 * 1024 * 1024) / (1024.0 * 1024 * 1024), 2)
-            : Math.Round(fixedBytes / (1024.0 * 1024 * 1024), 2);
-        double ramMaxGib = Math.Round((fixedBytes + info.RoutedBytes) / (1024.0 * 1024 * 1024), 2);
-        if (ramMaxGib < ramMinGib) ramMaxGib = ramMinGib;
-
-        double targetGib = ramTargetGib <= 0.0
-            ? HardwareProbe.ComputeRecommendedRamGib(host.TotalRamGib, host.AvailRamGib, ramMinGib, ramMaxGib)
-            : Math.Round(Math.Clamp(ramTargetGib, ramMinGib, ramMaxGib), 2);
-
-        // v6.5.4: Turbo (Cache-Aware Cold Tail-Skip) requires a real hot RAM expert pool (otherwise 80-90% of experts
-        // stay cold on SSD and speeds drop to ~7-8 tok/s, confusing users). Lock Turbo below the per-model floor!
-        double fixedGibRaw = fixedBytes / (1024.0 * 1024 * 1024);
-        double turboMinRamGib = info.IsMoe
-            ? Math.Round(Math.Min(ramMaxGib, info.Arch == "minicpm5_moe" ? 4.5 : fixedGibRaw + 2.5), 1)
-            : ramMinGib;
-        bool turboSupported = balancedSupported && (!info.IsMoe || targetGib + 0.05 >= turboMinRamGib);
-        if (mode == "turbo" && !turboSupported)
-        {
-            mode = balancedSupported ? "balanced" : "lossless";
-        }
-
+        double ramMinGib = 0, ramMaxGib = 0, targetGib = 0, fixedGibRaw = 0, turboMinRamGib = 0, cachePct = 100.0;
+        bool turboSupported = false;
         int poolMb = 0;
-        double cachePct = 100.0;
-        if (info.IsMoe)
+        for (int pass = 0; pass < 2; pass++)
         {
-            long availPoolBytes = (long)(targetGib * 1024.0 * 1024 * 1024) - fixedBytes;
-            if (availPoolBytes < (long)(info.RoutedBytes * 0.96))
+            // GPU Assist max: routed experts of the last layers live in VRAM, so RAM only has to hold the rest
+            long gpuRoutedBytes = gpuPlan.Mode == "hybrid"
+                ? Math.Min(info.RoutedBytes, (long)(gpuPlan.GpuExpertLayers * GpuPlanner.ExpertLayerMib(info) * 1024 * 1024)) : 0L;
+            long routedRamBytes = info.RoutedBytes - gpuRoutedBytes;
+            ramMinGib = info.IsMoe
+                ? Math.Round((fixedBytes + 750.0 * 1024 * 1024) / (1024.0 * 1024 * 1024), 2)
+                : Math.Round(fixedBytes / (1024.0 * 1024 * 1024), 2);
+            ramMaxGib = Math.Round((fixedBytes + routedRamBytes) / (1024.0 * 1024 * 1024), 2);
+            if (ramMaxGib < ramMinGib) ramMaxGib = ramMinGib;
+
+            targetGib = ramTargetGib <= 0.0
+                ? HardwareProbe.ComputeRecommendedRamGib(host.TotalRamGib, host.AvailRamGib, ramMinGib, ramMaxGib)
+                : Math.Round(Math.Clamp(ramTargetGib, ramMinGib, ramMaxGib), 2);
+
+            // v6.5.4: Turbo (Cache-Aware Cold Tail-Skip) requires a real hot RAM expert pool (otherwise 80-90% of experts
+            // stay cold on SSD and speeds drop to ~7-8 tok/s, confusing users). Lock Turbo below the per-model floor!
+            fixedGibRaw = fixedBytes / (1024.0 * 1024 * 1024);
+            turboMinRamGib = info.IsMoe
+                ? Math.Round(Math.Min(ramMaxGib, info.Arch == "minicpm5_moe" ? 4.5 : fixedGibRaw + 2.5), 1)
+                : ramMinGib;
+            turboSupported = balancedSupported && (!info.IsMoe || targetGib + 0.05 >= turboMinRamGib);
+            if (mode == "turbo" && !turboSupported)
             {
-                poolMb = (int)Math.Max(750L, availPoolBytes / (1024L * 1024L));
-                cachePct = Math.Min(100.0, 100.0 * (poolMb * 1024.0 * 1024.0) / Math.Max(1.0, info.RoutedBytes));
+                mode = balancedSupported ? "balanced" : "lossless";
             }
+
+            poolMb = 0;
+            cachePct = 100.0;
+            if (info.IsMoe)
+            {
+                long availPoolBytes = (long)(targetGib * 1024.0 * 1024 * 1024) - fixedBytes;
+                if (availPoolBytes < (long)(routedRamBytes * 0.96))
+                {
+                    poolMb = (int)Math.Max(750L, availPoolBytes / (1024L * 1024L));
+                    cachePct = Math.Min(100.0, 100.0 * (poolMb * 1024.0 * 1024.0) / Math.Max(1.0, routedRamBytes));
+                }
+            }
+            if (poolMb > 0 && gpuPlan.Mode == "hybrid" && pass == 0)
+            {
+                // the NVMe expert pool and VRAM-resident experts are not combined: max needs the rest of the model in RAM
+                gpuPlan = GpuPlanner.WithPreset(gpuPlan, info, 2, "MODEL NOT IN RAM");
+                continue;
+            }
+            break;
+        }
+        if (gpuPlan.ResidentLayers)
+        {
+            long gpuRouted = gpuPlan.Mode == "hybrid"
+                ? Math.Min(info.RoutedBytes, (long)(gpuPlan.GpuExpertLayers * GpuPlanner.ExpertLayerMib(info) * 1024 * 1024)) : 0L;
+            gpuPlan = gpuPlan with { HostWeightsMib = (int)((info.RoutedBytes - gpuRouted + info.DenseBytes * 0.15) / (1024.0 * 1024)) };
+        }
+        if (poolMb > 0 && gpuPlan.Presets != null && gpuPlan.Presets.Count == 4 && gpuPlan.Presets[3].Available)
+        {
+            gpuPlan = gpuPlan with { Presets = gpuPlan.Presets.Select(x => x.Index == 3 ? x with { Available = false, Lock = "MODEL NOT IN RAM" } : x).ToList() };
         }
 
         // Golden Rule #3: narrow <=512-row experts with small dense (<1.2 GiB) OR Flint v1.1 (512-row + AMAX_SKIP + Naive1L) win with noomp + -nr
@@ -455,7 +503,9 @@ public static class RunPlanCalculator
 
         int kActive = info.KTrain;
         int k2Norm = 0;
-        if ((mode == "balanced" || mode == "turbo") && balancedSupported)
+        // GPU Assist max keeps routed experts in VRAM: their GPU kernels need exact routing (no tail-skip ids), and exact routing
+        // measured faster there anyway (MiniCPM5 tg 47.5 exact vs 38.9 tail-skip, Qwen4 25.0 vs 19.9, 4070 SUPER)
+        if ((mode == "balanced" || mode == "turbo") && balancedSupported && gpuPlan.Mode != "hybrid")
         {
             kActive = Math.Max(4, (int)Math.Round(info.KTrain * 0.75));
             k2Norm = info.KTrain;
@@ -661,7 +711,7 @@ public static class RunPlanCalculator
             ? PredictSpeed(info, poolMb, cachePct, kTurboEff, hostBwGbs, turboBwGbs, archEff * turboExtraEff, coldWaitScale: 0.50, kvOverheadMs: kvMsTurbo)
             : predLossless;
 
-        if (gpuPlan.Mode == "dense")
+        if (gpuPlan.ResidentLayers)
         {
             // GPU Assist dense mode: attention + KV on the GPU, so decode no longer slows down with context (RTX 4070 SUPER: MiniCPM5
             // 23.1 tok/s at 0, 28.3 at 8K, 26.1 at 16K, 26.2 at 32K)
@@ -669,6 +719,12 @@ public static class RunPlanCalculator
             double dL = PredictDenseGpuTps(info, poolMb, cachePct, info.KTrain, hostBwGbs, archEff, 1.0, tf, ctxSize);
             double dB = balancedSupported ? PredictDenseGpuTps(info, poolMb, cachePct, kBalEff, hostBwGbs, archEff, 0.88, tf, ctxSize) : dL;
             double dT = balancedSupported ? PredictDenseGpuTps(info, poolMb, cachePct, kTurboEff, hostBwGbs, archEff * turboExtraEff, 0.50, tf, ctxSize) : dL;
+            if (gpuPlan.Mode == "hybrid")
+            {
+                // experts of the last layers in VRAM, exact routing in every mode
+                double f = gpuPlan.GpuExpertLayers / (double)Math.Max(1, gpuPlan.MoeLayers);
+                dL = dB = dT = PredictHybridGpuTps(info, dL, f, tf);
+            }
             predLossless = (dL, dL, 0.0, dL);
             predBalanced = (dB, dB, 0.0, dB);
             predTurbo = (dT, dT, 0.0, dT);
@@ -683,9 +739,17 @@ public static class RunPlanCalculator
             gpuPlan = gpuPlan with { EstCpuPrefillTps = Math.Round(cpuMkv, 0), EstPrefillTps = Math.Round(Math.Min(gpuPlan.EstPrefillTps, cpuMkv * mkvGain), 0) };
         }
 
+        if (gpuPlan.Mode != "off" && poolMb > 0)
+        {
+            // SSD mode: experts served from the NVMe pool are not streamed through the GPU, so prompts gain little
+            // (MiniCPM5 measured 84 -> 96 tok/s, CPU vs streaming ub 512)
+            double cpuSsd = gpuPlan.EstCpuPrefillTps * 0.76;
+            gpuPlan = gpuPlan with { EstCpuPrefillTps = Math.Round(cpuSsd, 0), EstPrefillTps = Math.Round(Math.Min(gpuPlan.EstPrefillTps, cpuSsd * 1.15), 0) };
+        }
+
         var activePred = mode == "turbo" ? predTurbo : (mode == "balanced" ? predBalanced : predLossless);
 
-        return new EngineRunPlan(
+        var result = new EngineRunPlan(
             Info: info,
             Host: host,
             BinaryServerPath: srvBin,
@@ -727,6 +791,34 @@ public static class RunPlanCalculator
             TurboMinRamGib: turboMinRamGib,
             Gpu: gpuPlan
         );
+
+        if (presetForecasts && gpuPlan.Available && gpuPlan.Presets != null)
+        {
+            // prompt and generation speed of each CFG preset, so the user sees what each step buys
+            var list = new List<GpuPresetInfo>(gpuPlan.Presets.Count);
+            foreach (var pr in gpuPlan.Presets)
+            {
+                if (!pr.Available)
+                {
+                    list.Add(pr);
+                    continue;
+                }
+                var alt = gpuPlan.Enabled && pr.Index == gpuPlan.Preset
+                    ? result
+                    : Compute(info, host, ramTargetGib, mode, ctxSize, draftPath, engineDir, threadsOverride, mnemeKvEnabled, mnemeKvRamFrac,
+                        mnemeKvDir, isInstalled, gpu, gpuEnabled: true, gpuPreset: pr.Index, gpuCapMib: gpuCapMib, presetForecasts: false);
+                var g = alt.Gpu;
+                if (g == null || g.Preset != pr.Index)
+                {
+                    var lockFrom = g?.Presets?.FirstOrDefault(x => x.Index == pr.Index);
+                    list.Add(pr with { Available = false, Lock = lockFrom?.Lock is { Length: > 0 } l ? l : "NOT AVAILABLE" });
+                    continue;
+                }
+                list.Add(pr with { PromptTps = g.EstPrefillTps, DecodeTps = alt.EstimatedTokPerSec });
+            }
+            result = result with { Gpu = gpuPlan with { Presets = list } };
+        }
+        return result;
     }
 
     private static double EstimateKvOverheadMs(
@@ -882,6 +974,20 @@ public static class RunPlanCalculator
             ssdWaitMs = (routedGib * Math.Pow(1.0 - frac, 1.85) * missFactor * coldWaitScale / 3.0) * 1000.0;
         }
         double ms = GpuPlanner.EstimateDenseDecodeMs(info, routedMs, ssdWaitMs, tflops, ctxSize);
+        return Math.Round(1000.0 / Math.Max(4.0, ms), 1);
+    }
+
+    /// <summary>
+    /// GPU Assist max: dense-mode decode time minus the CPU time of the expert layers that moved into VRAM, plus their GPU
+    /// read time. Fitted on the 4070 SUPER (-t 4): the CPU experts are ~90-95% of a dense-mode token (MiniCPM5 26.1 -> 50.8 tok/s
+    /// with 14 of 27 expert layers in VRAM, Qwen4 22.3 -> 29.6 with 10 of 41).
+    /// </summary>
+    private static double PredictHybridGpuTps(GgufModelInfo info, double denseTps, double gpuExpertFrac, double tflops)
+    {
+        double f = Math.Clamp(gpuExpertFrac, 0.0, 1.0);
+        double activeRoutedGib = info.RoutedBytes * (info.KTrain / (double)Math.Max(1, info.NExperts)) / (1024.0 * 1024 * 1024);
+        // conservative: 41.8 / 28.2 tok/s predicted for the measured 50.8 / 29.6 points; beyond half the layers it is extrapolated
+        double ms = 1000.0 / Math.Max(1.0, denseTps) * (1.0 - 0.90 * f) + f * activeRoutedGib / (GpuPlanner.EstimateMemGbs(tflops) * 0.35) * 1000.0;
         return Math.Round(1000.0 / Math.Max(4.0, ms), 1);
     }
 

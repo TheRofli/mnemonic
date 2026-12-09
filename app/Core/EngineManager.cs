@@ -74,6 +74,9 @@ public sealed class EngineManager : IDisposable
 
     public event Action<EngineTelemetry>? TelemetryChanged;
 
+    /// <summary>GPU memory of the engine right after the warm-up (GPU Assist generation / max only), null otherwise.</summary>
+    public (double DedicatedMib, double SharedMib)? LastGpuMemory { get; private set; }
+
     public static bool IsPortAvailable(int port)
     {
         try
@@ -209,6 +212,13 @@ public sealed class EngineManager : IDisposable
                 // (RTX 4070 SUPER: 74 vs 206 tok/s streaming, 170 vs 481 tok/s dense). One short prompt here moves that into loading.
                 UpdateTelemetry(Current with { LastLogLine = "Warming up GPU kernels..." });
                 await WarmUpGpuAsync(port, plan, ct).ConfigureAwait(false);
+            }
+            LastGpuMemory = null;
+            if (plan.Gpu is { ResidentLayers: true })
+            {
+                // weights and compute buffers are allocated by now: see whether Windows put part of them in shared memory
+                await Task.Delay(400, ct).ConfigureAwait(false);
+                LastGpuMemory = GpuMemoryProbe.ReadProcess(proc.Id);
             }
             UpdateTelemetry(Current with { State = "ready", LastLogLine = $"READY on http://127.0.0.1:{port}" });
 

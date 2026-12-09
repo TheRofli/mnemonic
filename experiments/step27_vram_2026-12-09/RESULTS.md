@@ -138,3 +138,29 @@ cpu_mneme_kv 135.6, gpu_stream_mkv_ub512 426.9 (334 MB), gpu_stream_mkv_ub1024 4
 On the v6.7.0 engine the same kit gave gpu_stream_mkv_ub512 307.5 tok/s. The first kit draft (no -lm dio, -tb = logical
 threads, no Balanced env) gave 214.9 tok/s there; which flag mattered was not isolated. The kit now uses the app's flags
 (-lm dio, --moe-ssd-mb 0, -tb = physical cores, Balanced env).
+
+## Phase 3: GPU Assist presets and generation on the GPU (v6.8.0, 2026-12-09)
+
+Why "more VRAM changed nothing" (user report, Qwen4 128K, RAM 8 GB): the slider only enabled streaming (prompt), generation
+needed >= 5.6 GB (dense at 128K), and in SSD mode the prompt estimate ignored that pool experts are not streamed.
+
+llama-bench, -t 4, tg 64, stock routing (gpu_hybrid.jsonl, H1/H2; gpu_hybrid_spill*.json):
+- MiniCPM5 tg: CPU 20.8, dense (-ot exps=CPU) 26.1, 14 of 27 expert layers in VRAM 50.8 (-ot, plain RAM) / 47.5 (--n-cpu-moe,
+  Vulkan_Host pinned), full model 28.6 (spilled).
+- Qwen4 tg: CPU 10.7, dense 22.3, 10 of 41 layers 29.6 (-ot) / 25.0 (--n-cpu-moe).
+- Balanced tail-skip env with experts in VRAM: slower (MiniCPM5 38.9, Qwen4 19.9) and GPU kernels would see -1 ids: max
+  uses exact routing.
+- Spill: this PC gave one process only ~5.1-6.0 GB dedicated although Vulkan / DXGI report 11.2 GB free; beyond that Windows
+  puts allocations in shared memory (MiniCPM5 18 layers: 0.9 GB shared, tg 45.6; 22 layers: 1.8 GB, tg 34.0).
+
+llama-server with the app's own plans (preset_plans.json from the planner, gpu_preset_live.jsonl; no ngram drafts; 1.7K
+prompt + 128 tokens, two requests): see the README table. Notes:
+- With -lm dio, llama.cpp keeps RAM-side weights in pinned (Vulkan_Host) memory: shared usage = those weights (MiniCPM5
+  dense 7.5 GB). --no-host keeps decode equal but halves prompt speed (dense 1361 vs 2806; max 1864 vs 3315): keep pinned.
+- Spill rule (shared - weights in RAM > 350 MiB and dedicated < 0.85 x plan - 200) separates all measured cases: fit
+  M gen (1376/7530 vs plan 1701, host 7419), M max 11 layers, Q gen, Q max 5 layers; spill M max 24 layers (5975/2973),
+  Q max 16 layers (5750/10546).
+- C# guard end-to-end (vram_guard_live.txt): max planned 24 layers -> spilled (6001 MiB dedicated, 3063 shared) -> cap
+  5873 -> 14 layers: 5222 dedicated, 3830 shared (host 3639), no spill; that plan: prompt 3422-3945, gen 39.5-40.1.
+- Run 1 (gpu_preset_live_run1_ngram.jsonl) kept --spec-type ngram-mod: generation speed then depended on the text (Qwen4
+  7.7 vs 26.3 on two requests); discarded.

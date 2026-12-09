@@ -1,0 +1,130 @@
+[
+ {
+  "model": "MiniCPM5",
+  "ncmoe": "28",
+  "tg": [
+   [
+    512,
+    567.4
+   ],
+   [
+    0,
+    26.1
+   ]
+  ],
+  "dedicated_MiB": 958,
+  "shared_MiB": 122
+ },
+ {
+  "model": "MiniCPM5",
+  "ncmoe": "14",
+  "tg": [
+   [
+    512,
+    1059.01
+   ],
+   [
+    0,
+    50.81
+   ]
+  ],
+  "dedicated_MiB": 4745,
+  "shared_MiB": 122
+ },
+ {
+  "model": "MiniCPM5",
+  "ncmoe": "10",
+  "tg": [
+   [
+    512,
+    1296.11
+   ],
+   [
+    0,
+    45.6
+   ]
+  ],
+  "dedicated_MiB": 5071,
+  "shared_MiB": 879
+ },
+ {
+  "model": "MiniCPM5",
+  "ncmoe": "6",
+  "tg": [
+   [
+    512,
+    1375.49
+   ],
+   [
+    0,
+    33.95
+   ]
+  ],
+  "dedicated_MiB": 5065,
+  "shared_MiB": 1840
+ },
+ {
+  "model": "Qwen4",
+  "ncmoe": "41",
+  "tg": [
+   [
+    512,
+    304.17
+   ],
+   [
+    0,
+    22.33
+   ]
+  ],
+  "dedicated_MiB": 2278,
+  "shared_MiB": 54
+ },
+ {
+  "model": "Qwen4",
+  "ncmoe": "31",
+  "tg": [
+   [
+    512,
+    374.24
+   ],
+   [
+    0,
+    29.6
+   ]
+  ],
+  "dedicated_MiB": 5255,
+  "shared_MiB": 56
+ },
+ {
+  "model": "Qwen4",
+  "ncmoe": "26",
+  "tg": [
+   [
+    512,
+    449.75
+   ],
+   [
+    0,
+    28.17
+   ]
+  ],
+  "dedicated_MiB": 5844,
+  "shared_MiB": 1053
+ },
+ {
+  "model": "Qwen4",
+  "ncmoe": "21",
+  "tg": [
+   [
+    512,
+    469.32
+   ],
+   [
+    0,
+    20.83
+   ]
+  ],
+  "dedicated_MiB": 5646,
+  "shared_MiB": 2974
+ }
+]

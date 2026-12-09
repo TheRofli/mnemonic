@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>mnemonic v6.7.1</title>
+  <title>mnemonic v6.8.0</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
@@ -13,7 +13,7 @@
       <div class="brand" id="drag-zone" title="Drag panel">
         <div class="brand-text">
           <span class="brand-name">mnemonic</span>
-          <span class="brand-ver" id="app-ver">v6.7.1</span>
+          <span class="brand-ver" id="app-ver">v6.8.0</span>
         </div>
       </div>
 
@@ -127,19 +127,16 @@
     <main class="tab-panel active scroller ctrl-panel" id="panel-ctrl" role="tabpanel" aria-labelledby="tab-ctrl">
       <!-- Compact Hardware Telemetry -->
       <section class="card telemetry-card">
-        <div class="card-head">
-          <span class="section-label">SYSTEM TELEMETRY</span>
+        <div class="tele-row">
+          <span class="t-val tele-cpu" id="hw-cpu" title="Processor">Detecting CPU...</span>
+          <span class="t-val tele-ram mono" id="hw-ram" title="Free / total RAM">Detecting RAM...</span>
           <span class="pill pill-green" id="cpu-lock-pill">ZERO-LAG 50% CPU</span>
         </div>
-        <div class="telemetry-grid">
-          <div class="t-item">
-            <span class="t-key">PROCESSOR</span>
-            <span class="t-val" id="hw-cpu">Detecting CPU...</span>
-          </div>
-          <div class="t-item">
-            <span class="t-key">MEMORY</span>
-            <span class="t-val" id="hw-ram">Detecting RAM...</span>
-          </div>
+        <!-- Engine live stats (while running), inside the card so CTRL never needs scrolling -->
+        <div class="live-strip hidden mono" id="live-strip">
+          <span id="live-ws">WS: 0.00 GiB</span>
+          <span id="live-hit">hit+pf: --%</span>
+          <span id="live-wait">wait: -- ms</span>
         </div>
         <div class="warn-strip hidden" id="c-drive-warn">
           C: drive low on space — switch Models Folder to D: in <b>CFG</b> before downloading.
@@ -189,26 +186,12 @@
           <span><i class="dot dot-dim"></i>Win Free <b id="leg-free">10.5G</b></span>
         </div>
 
-        <!-- GPU Assist VRAM budget (shown while GPU Assist is on in CFG) -->
-        <div class="vram-wrap hidden" id="vram-wrap">
-          <div class="vram-head mono">
-            <span class="t-key">VRAM &middot; <span id="vram-mode">PROMPT STREAM</span></span>
-            <span class="ram-readout" id="vram-readout">512 / 12288 MB</span>
-          </div>
-          <label class="sr-only" for="vram-slider">GPU Assist VRAM budget in MB</label>
-          <input type="range" id="vram-slider" min="256" max="4096" step="32" value="512" />
-          <div class="slider-bounds mono">
-            <span id="vram-min-lbl">256M min</span>
-            <span id="vram-dense-lbl">GPU decode from 1.6G</span>
-          </div>
-          <div class="gpu-forecast mono" id="gpu-forecast">PROMPT ~580 tok/s (&times;5.2)</div>
-        </div>
-
         <!-- Direct Context Window Selector (syncs with CHAT CTX & mneme-kv auto >=16K) -->
         <div class="ctx-ctrl-row">
           <div class="ctx-ctrl-left">
             <label class="t-key" for="ctrl-sel-ctx">CONTEXT WINDOW</label>
             <span class="pill pill-cyan hidden" id="kv-active-pill">mneme-kv 20/80</span>
+            <span class="pill pill-yellow hidden" id="gpu-pill" title="GPU Assist preset (CFG)">GPU</span>
           </div>
           <select id="ctrl-sel-ctx" class="ctrl-ctx-select mono" aria-label="Context window">
             <option value="4096" selected>4K &middot; Short chat</option>
@@ -251,17 +234,10 @@
             <span class="f-val accent-cyan" id="host-tps">18.4 &rarr; 17.2</span>
           </div>
           <div class="f-box">
-            <span class="f-key">UI LAG</span>
+            <span class="f-key" id="ui-lag-key">UI LAG</span>
             <span class="f-val accent-green" id="ui-lag-val">0 drops</span>
           </div>
         </div>
-      </section>
-
-      <!-- Engine Live Stats Strip (Visible when running) -->
-      <section class="live-strip hidden mono" id="live-strip">
-        <span id="live-ws">WS: 0.00 GiB</span>
-        <span id="live-hit">hit+pf: --%</span>
-        <span id="live-wait">wait: -- ms</span>
       </section>
 
       <!-- Launch / Stop Bar -->
@@ -373,58 +349,60 @@
       </section>
     </section>
 
-    <!-- ==================== TAB 4: SETTINGS & UPDATES (CFG) ==================== -->
-    <section class="tab-panel scroller" id="panel-cfg" role="tabpanel" aria-labelledby="tab-cfg">
-      <!-- Storage & Downloads -->
+    <!-- ==================== TAB 4: SETTINGS & UPDATES (CFG, ZERO-SCROLL) ==================== -->
+    <section class="tab-panel scroller cfg-panel" id="panel-cfg" role="tabpanel" aria-labelledby="tab-cfg">
+      <!-- Storage & CPU engine -->
       <section class="card">
         <div class="card-head">
-          <span class="section-label">NVMe MODELS STORAGE</span>
+          <span class="section-label">MODELS FOLDER</span>
           <span class="mono cfg-free" id="cfg-drive-free">D:\ free</span>
         </div>
-        <div class="cfg-path mono" id="cfg-models-dir">D:\mnemonic-models</div>
-        <div class="cfg-btn-row">
-          <button class="btn-micro" id="btn-pick-dir">CHANGE FOLDER</button>
-          <button class="btn-micro" id="btn-default-dir">USE DEFAULT (D:\)</button>
+        <div class="cfg-dir-row">
+          <div class="cfg-path mono" id="cfg-models-dir" title="Models folder">D:\mnemonic-models</div>
+          <button class="btn-micro" id="btn-pick-dir">CHANGE</button>
+          <button class="btn-micro" id="btn-default-dir" title="Use the suggested folder">DEFAULT</button>
           <button class="btn-micro" id="btn-open-dir">OPEN</button>
         </div>
-        <label class="cfg-toggle-row">
+        <label class="cfg-toggle-row" title="Compresses cold down-projections and draft sidecars after a download (-0.5 to -0.9 GiB RAM, +12-21% speed)">
           <input type="checkbox" id="chk-e5" checked />
           <div class="cfg-toggle-text">
-            <span class="cfg-toggle-title">Auto E5 Compression after Download</span>
-            <span class="cfg-toggle-sub">Compresses cold down-projections &amp; draft sidecars (-0.5 to -0.9 GiB RAM, +12–21% speed)</span>
+            <span class="cfg-toggle-title">Auto E5 compression after download</span>
+            <span class="cfg-toggle-sub">-0.5..0.9 GiB RAM, +12–21% speed</span>
           </div>
         </label>
-        <label class="cfg-toggle-row">
+        <label class="cfg-toggle-row" title="After 4 s without mouse/keyboard the engine uses every core at full clocks (+24% prompt, +5-11% generation); your first input restores zero-lag mode">
           <input type="checkbox" id="chk-idle-boost" checked />
           <div class="cfg-toggle-text">
             <span class="cfg-toggle-title">IdleBoost (all cores while idle)</span>
-            <span class="cfg-toggle-sub">After 4 s without mouse/keyboard the engine uses every core at full clocks (+24% prompt, +5–11% generation); your first input restores zero-lag mode</span>
+            <span class="cfg-toggle-sub">After 4 s idle: +24% prompt, +5–11% generation</span>
           </div>
         </label>
-        <label class="cfg-toggle-row" id="row-gpu">
+      </section>
+
+      <!-- GPU Assist: toggle + four presets -->
+      <section class="card" id="cfg-gpu-card">
+        <label class="cfg-toggle-row cfg-toggle-head" id="row-gpu" title="Vulkan, any discrete GPU; applies on the next engine start">
           <input type="checkbox" id="chk-gpu" />
           <div class="cfg-toggle-text">
             <span class="cfg-toggle-title">GPU Assist (Vulkan) <span class="mono cfg-gpu-name" id="gpu-name"></span></span>
-            <span class="cfg-toggle-sub" id="gpu-sub">Streams the model through a small slice of VRAM so prompts are read several times faster; with enough VRAM it also runs attention + KV on the GPU. Set the VRAM budget under RAM ALLOCATION. Off by default.</span>
+            <span class="cfg-toggle-sub" id="gpu-sub">Off by default. Pick how much VRAM it may use:</span>
           </div>
         </label>
-        <label class="cfg-toggle-row" id="row-gpu-idle">
+        <div class="gpu-presets" id="gpu-presets" role="radiogroup" aria-label="GPU Assist preset"></div>
+        <div class="gpu-forecast mono" id="gpu-forecast">&nbsp;</div>
+        <label class="cfg-toggle-row" id="row-gpu-idle" title="While a fullscreen game runs or you work in another app, the engine frees its VRAM scratch and reads prompts on the CPU; after 4 s idle, or while you chat here, it uses the GPU again">
           <input type="checkbox" id="chk-gpu-idle" checked />
           <div class="cfg-toggle-text">
-            <span class="cfg-toggle-title">GPU IdleBoost (give the GPU back while you work or play)</span>
-            <span class="cfg-toggle-sub">While a fullscreen game runs or you work in another app, the engine frees its VRAM budget and reads prompts on the CPU; after 4 s idle, or while you chat here, it uses the GPU again</span>
+            <span class="cfg-toggle-title">GPU IdleBoost (give the GPU back while you play or work)</span>
           </div>
         </label>
       </section>
 
       <!-- Long Context & mneme-kv Tier (Context Window lives directly on CTRL & CHAT) -->
       <section class="card" id="cfg-kv-card">
-        <div class="card-head">
-          <span class="section-label">mneme-kv v4.3 TIER</span>
-          <span class="pill pill-cyan" id="cfg-kv-badge">AUTO &ge;16K</span>
-        </div>
         <div class="cfg-inline-row" id="cfg-kv-tier-row">
-          <label class="t-key" for="cfg-sel-kv-tier">KV CACHE TIER (AUTO &ge; 16K)</label>
+          <label class="section-label" for="cfg-sel-kv-tier">mneme-kv v4.3 TIER</label>
+          <span class="pill pill-cyan" id="cfg-kv-badge">AUTO &ge;16K</span>
           <select id="cfg-sel-kv-tier" class="cfg-select mono" aria-label="KV cache tier">
             <option value="0.20" selected>20% RAM / 80% NVMe (Recommended)</option>
             <option value="0.35">35% RAM / 65% NVMe (Warm)</option>
@@ -433,30 +411,23 @@
           </select>
         </div>
         <div class="cfg-kv-savings mono" id="cfg-kv-savings">4K uses compact RAM KV &middot; mneme-kv v4.3 K8V4 (20/80, O(1) 256K) auto-activates at &gt;=16K</div>
-        <div class="cfg-hint mono">Tip: Switch Context Window (4K–256K) directly on CTRL or CHAT.</div>
       </section>
 
-      <!-- Local OpenAI Server Port -->
+      <!-- Local OpenAI Server + Auto-Updater (GitHub Releases) -->
       <section class="card">
-        <div class="card-head">
-          <span class="section-label">LOCAL OPENAI API SERVER</span>
-          <button class="btn-micro" id="btn-copy-api">COPY URL</button>
-        </div>
         <div class="cfg-inline-row">
-          <span class="t-key">PORT (127.0.0.1)</span>
+          <span class="section-label">OPENAI API</span>
+          <span class="cfg-hint mono" id="cfg-api-url">http://127.0.0.1:11435/v1</span>
           <div class="cfg-port-group">
-            <input type="number" id="cfg-port" class="cfg-input mono" min="1024" max="65535" value="11435" />
+            <input type="number" id="cfg-port" class="cfg-input mono" min="1024" max="65535" value="11435" aria-label="API port (127.0.0.1)" />
             <button class="btn-micro" id="btn-save-port">APPLY</button>
+            <button class="btn-micro" id="btn-copy-api">COPY</button>
           </div>
         </div>
-        <div class="cfg-hint mono" id="cfg-api-url">http://127.0.0.1:11435/v1</div>
-      </section>
-
-      <!-- Auto-Updater (GitHub Releases) -->
-      <section class="card">
-        <div class="card-head">
-          <span class="section-label">APP UPDATES (GITHUB RELEASES)</span>
-          <span class="mono cfg-free" id="cfg-cur-ver">v6.7.1</span>
+        <div class="cfg-divider"></div>
+        <div class="cfg-inline-row">
+          <span class="section-label">UPDATES</span>
+          <span class="mono cfg-free" id="cfg-cur-ver">v6.8.0</span>
         </div>
         <div class="cfg-update-status mono" id="cfg-update-status">
           Click CHECK UPDATES to query github.com/TheRofli/mnemonic/releases.

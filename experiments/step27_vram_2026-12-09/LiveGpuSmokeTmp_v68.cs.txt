@@ -1,0 +1,73 @@
+using System.Text.Json;
+using Mnemonic.App.Core;
+using Xunit;
+
+namespace Mnemonic.Tests;
+
+// TEMPORARY local smoke (not committed): writes the exact launch plans the app would use for each GPU Assist preset.
+public sealed class LiveGpuSmokeTmp
+{
+    [Fact]
+    public void WritePresetPlans()
+    {
+        if (Environment.GetEnvironmentVariable("MNEMO_LIVE_GPU") != "1") return;
+        string engineDir = @"D:\Research\moe-ssd-cpu\third_party\llama.cpp";
+        var host = HardwareProbe.Probe(@"D:\mnemonic-models");
+        var gpu = GpuProbe.PickBest(GpuProbe.Probe(RunPlanCalculator.ResolveAnyVulkanServer(engineDir)));
+        Assert.NotNull(gpu);
+        var mini = GgufInspector.Inspect(@"D:\mnemonic-models\minicpm5\MiniCPM5-15B-A2.5B-Q4_K_exps.gguf");
+        var qwen = GgufInspector.Inspect(@"D:\mnemonic-models\qwen4\qwen4_e6_q3k-00001-of-00002.gguf");
+        var plans = new List<object>();
+        void Add(string name, GgufModelInfo info, string mode, int ctx, bool on, int preset, int cap, double ram)
+        {
+            var p = RunPlanCalculator.Compute(info, host, ram, mode, ctx, null, engineDir, gpu: gpu, gpuEnabled: on, gpuPreset: preset, gpuCapMib: cap);
+            plans.Add(new
+            {
+                name, exe = p.BinaryServerPath, args = p.BuildServerArgs("127.0.0.1", 18094), env = p.EnvVars, gpuMode = p.GpuMode,
+                mkv = p.MnemeKvActive, gpu = p.Gpu, est = p.EstimatedTokPerSec, ram = p.RamTargetGib, pool = p.PoolMb,
+                moeLayers = info.MoeLayers, nLayer = info.NLayer,
+            });
+        }
+        Add("M_cpu", mini, "balanced", 4096, false, 1, 0, 14.0);
+        for (int i = 0; i < 4; i++) Add($"M_p{i}", mini, "balanced", 4096, true, i, 0, 14.0);
+        Add("M_p3_cap5000", mini, "balanced", 4096, true, 3, 5000, 14.0);
+        Add("M_p3_cap5873", mini, "balanced", 4096, true, 3, 5873, 14.0);
+        Add("M_p0b", mini, "balanced", 4096, true, 0, 0, 14.0);
+        Add("Q_cpu", qwen, "balanced", 4096, false, 1, 0, 28.0);
+        for (int i = 0; i < 4; i++) Add($"Q_p{i}", qwen, "balanced", 4096, true, i, 0, 28.0);
+        Add("Q_p3_cap5000", qwen, "balanced", 4096, true, 3, 5000, 28.0);
+        Add("Q_p3_cap5873", qwen, "balanced", 4096, true, 3, 5873, 28.0);
+        Add("Q_p0b", qwen, "balanced", 4096, true, 0, 0, 28.0);
+        Add("Q128_turbo_ram8_p2", qwen, "turbo", 131072, true, 2, 5000, 8.06);
+        File.WriteAllText(@"D:\Research\moe-ssd-cpu\experiments\step27_vram_2026-12-09\preset_plans.json",
+            JsonSerializer.Serialize(new { gpu, plans }, new JsonSerializerOptions { WriteIndented = true }));
+    }
+
+    [Fact]
+    public async Task VramGuardRelaunchesWithAPlanThatFits()
+    {
+        if (Environment.GetEnvironmentVariable("MNEMO_LIVE_GUARD") != "1") return;
+        string engineDir = @"D:\Research\moe-ssd-cpu\third_party\llama.cpp";
+        var host = HardwareProbe.Probe(@"D:\mnemonic-models");
+        var gpu = GpuProbe.PickBest(GpuProbe.Probe(RunPlanCalculator.ResolveAnyVulkanServer(engineDir)));
+        var mini = GgufInspector.Inspect(@"D:\mnemonic-models\minicpm5\MiniCPM5-15B-A2.5B-Q4_K_exps.gguf");
+        var log = new List<string>();
+        using var mgr = new EngineManager();
+        // same steps as BridgeController.StartEngineWithVramGuardAsync
+        var plan = RunPlanCalculator.Compute(mini, host, 14.0, "balanced", 4096, null, engineDir, gpu: gpu, gpuEnabled: true, gpuPreset: 3);
+        await mgr.StartServerAsync(plan, "minicpm5", 18095, CancellationToken.None);
+        var mem = mgr.LastGpuMemory;
+        bool spilled = GpuMemoryProbe.Spilled(mem, plan.Gpu!.EstVramMib, plan.Gpu.HostWeightsMib);
+        log.Add($"first: layers {plan.Gpu.GpuExpertLayers} est {plan.Gpu.EstVramMib} host {plan.Gpu.HostWeightsMib} mem {mem} spilled {spilled}");
+        if (spilled)
+        {
+            int cap = Math.Max(256, (int)(mem!.Value.DedicatedMib - 128));
+            var fitted = RunPlanCalculator.Compute(mini, host, 14.0, "balanced", 4096, null, engineDir, gpu: gpu, gpuEnabled: true, gpuPreset: 3, gpuCapMib: cap);
+            await mgr.StartServerAsync(fitted, "minicpm5", 18095, CancellationToken.None);
+            var mem2 = mgr.LastGpuMemory;
+            log.Add($"cap {cap}: layers {fitted.Gpu!.GpuExpertLayers} est {fitted.Gpu.EstVramMib} host {fitted.Gpu.HostWeightsMib} mem {mem2} spilled {GpuMemoryProbe.Spilled(mem2, fitted.Gpu.EstVramMib, fitted.Gpu.HostWeightsMib)}");
+        }
+        await mgr.StopServerAsync();
+        File.WriteAllLines(@"D:\Research\moe-ssd-cpu\experiments\step27_vram_2026-12-09\vram_guard_live.txt", log);
+    }
+}

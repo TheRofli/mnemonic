@@ -1637,3 +1637,76 @@ button:focus-visible {
   border-color: var(--arc-yellow);
   color: var(--arc-yellow);
 }
+
+/* ==================== v6.8: zero-scroll CTRL / CFG, GPU Assist presets ==================== */
+.telemetry-card { padding: 6px 10px; gap: 5px; }
+.tele-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.tele-cpu { flex: 1 1 auto; min-width: 0; font-size: 11.5px; }
+.tele-ram { flex: 0 1 auto; min-width: 0; font-size: 10.5px; font-weight: 500; color: var(--ink-muted); }
+.telemetry-card .live-strip { padding: 3px 8px; font-size: 10.5px; gap: 8px; }
+
+.cfg-panel { gap: 6px; padding: 7px 11px 8px; }
+.cfg-panel .card { padding: 7px 9px; gap: 5px; }
+.cfg-dir-row { display: flex; align-items: center; gap: 5px; min-width: 0; }
+.cfg-dir-row .cfg-path {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 4px 7px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  word-break: normal;
+}
+.cfg-panel .cfg-toggle-row { padding: 4px 7px; align-items: center; }
+.cfg-panel .cfg-toggle-row input[type="checkbox"] { margin-top: 0; }
+.cfg-panel .cfg-toggle-text { flex-direction: row; align-items: baseline; gap: 8px; min-width: 0; }
+.cfg-panel .cfg-toggle-title { font-size: 11.5px; white-space: nowrap; }
+.cfg-panel .cfg-toggle-sub { font-size: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.cfg-panel .cfg-toggle-head { background: transparent; border: 0; padding: 0 1px; }
+.cfg-panel .cfg-toggle-head .cfg-toggle-text { flex-direction: column; align-items: flex-start; gap: 1px; }
+.cfg-panel .cfg-toggle-head.cfg-hazard { padding: 4px 7px; border: 1px solid rgba(255, 136, 0, 0.5); }
+
+.gpu-presets { display: grid; grid-template-columns: repeat(4, 1fr); gap: 5px; }
+.gpu-preset {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  min-width: 0;
+  padding: 5px 2px 4px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hair);
+  color: var(--ink-muted);
+  font-family: inherit;
+  cursor: pointer;
+}
+.gpu-preset:hover:not(:disabled) { border-color: var(--border-active); color: var(--ink-cream); }
+.gpu-preset.active { border-color: var(--arc-yellow); background: rgba(255, 184, 0, 0.10); color: var(--ink-cream); }
+.gpu-preset .gp-size { font-size: 11.5px; font-weight: 700; color: var(--ink-cream); }
+.gpu-preset .gp-title { font-family: var(--font-mono); font-size: 9px; font-weight: 700; letter-spacing: 0.1em; }
+.gpu-preset.active .gp-title { color: var(--arc-yellow); }
+.gpu-preset .gp-eff {
+  max-width: 100%;
+  font-size: 9.5px;
+  color: var(--arc-cyan);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.gpu-preset.locked {
+  cursor: not-allowed;
+  background: repeating-linear-gradient(-45deg, rgba(255, 136, 0, 0.12) 0px, rgba(255, 136, 0, 0.12) 6px, rgba(24, 23, 30, 0.9) 6px, rgba(24, 23, 30, 0.9) 12px);
+}
+.gpu-preset.locked .gp-size { color: var(--ink-muted); }
+.gpu-preset.locked .gp-eff { color: #FF8800; font-size: 8.5px; }
+.cfg-panel .gpu-forecast { margin-top: 0; font-size: 10px; line-height: 1.3; }
+
+.cfg-panel .cfg-inline-row { gap: 6px; min-width: 0; }
+.cfg-panel .cfg-select { min-width: 0; max-width: 236px; flex: 1 1 auto; }
+#cfg-kv-tier-row .section-label { white-space: nowrap; }
+.cfg-panel .cfg-kv-savings { padding: 3px 7px; font-size: 10px; }
+.cfg-panel .cfg-input { width: 62px; }
+#cfg-api-url { flex: 1 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.cfg-divider { height: 1px; background: var(--border-hair); }
+.cfg-panel .cfg-update-status { padding: 5px 8px; font-size: 10.5px; max-height: 92px; }
+.telemetry-card .pill { white-space: nowrap; flex: 0 0 auto; }

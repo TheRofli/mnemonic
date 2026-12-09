@@ -1,0 +1,2 @@
+first: layers 24 est 8181 host 939 mem (6001.359375, 3062.98046875) spilled True
+cap 5873: layers 14 est 5481 host 3639 mem (5222.19921875, 3830.1171875) spilled False

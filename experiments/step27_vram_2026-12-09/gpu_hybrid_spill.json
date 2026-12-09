@@ -1,0 +1,47 @@
+[
+ {
+  "model": "MiniCPM5",
+  "ncmoe": "14",
+  "tg": [
+   42.2
+  ],
+  "dedicated_MiB": 4632,
+  "shared_MiB": 17
+ },
+ {
+  "model": "MiniCPM5",
+  "ncmoe": "12",
+  "tg": [
+   45.81
+  ],
+  "dedicated_MiB": 5176,
+  "shared_MiB": 17
+ },
+ {
+  "model": "MiniCPM5",
+  "ncmoe": "10",
+  "tg": [
+   42.3
+  ],
+  "dedicated_MiB": 4953,
+  "shared_MiB": 773
+ },
+ {
+  "model": "Qwen4",
+  "ncmoe": "31",
+  "tg": [
+   23.02
+  ],
+  "dedicated_MiB": 5021,
+  "shared_MiB": 23
+ },
+ {
+  "model": "Qwen4",
+  "ncmoe": "26",
+  "tg": [
+   22.98
+  ],
+  "dedicated_MiB": 5692,
+  "shared_MiB": 1007
+ }
+]
