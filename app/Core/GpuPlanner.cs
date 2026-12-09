@@ -25,7 +25,8 @@ public sealed record GpuPlan(
     int MoeLayers = 0,
     IReadOnlyList<GpuPresetInfo>? Presets = null,
     int CapMib = 0,               // VRAM this PC actually gave the engine last time (0 = not measured)
-    int HostWeightsMib = 0)       // weights left in RAM, which llama.cpp keeps in pinned (GPU-shared) host memory
+    int HostWeightsMib = 0,       // weights left in RAM, which llama.cpp keeps in pinned (GPU-shared) host memory
+    string KvType = "f16")        // generate / max: KV cache type in VRAM ("f16", "q8_0", "q8_0/q4_0")
 {
     public static GpuPlan Locked(string reason, GpuInfo? gpu = null) => new(
         false, reason, gpu?.Name ?? "", gpu?.Index ?? -1, gpu?.TotalMib ?? 0, false, "off", 0, 0, 0, 0, 0, 0, 0, 0, 0);
@@ -37,7 +38,7 @@ public sealed record GpuPlan(
 
 /// <summary>One of the four CFG presets, sized for the current model and context.</summary>
 public sealed record GpuPresetInfo(int Index, string Key, string Mode, int Ubatch, int VramMib, int ExpertLayers, bool Available, string Lock,
-    double PromptTps = 0, double DecodeTps = 0);
+    double PromptTps = 0, double DecodeTps = 0, string KvType = "f16");
 
 /// <summary>
 /// GPU Assist planning (v6.7). Calibrated on an RTX 4070 SUPER (MiniCPM5-15B-A2.5B Q4_K, Qwen4 e6 Q3_K):
@@ -54,6 +55,12 @@ public static class GpuPlanner
 {
     public static readonly int[] Ubatches = { 128, 256, 512, 1024, 2048 };
     public const int DefaultBudgetMib = 512;
+    /// <summary>
+    /// GPU Assist never takes more than this, on any card: it is meant for office laptops and 4 GB GPUs next to everything
+    /// else the user runs. The presets stay under LITE 384 / PROMPT 768 / GENERATE 1536 / MAX 2048 MiB.
+    /// </summary>
+    public const int HardCapMib = 2048;
+    public static readonly int[] PresetCapMib = { 384, 768, 1536, 2048 };
     public const double SafetyFraction = 0.92;     // plan within 92% of the budget (sampled peaks can miss short spikes)
     public const double HandoffMsPerLayer = 0.74;  // dense mode: two CPU<->GPU splits per layer (measured, Windows/Vulkan)
     /// <summary>
@@ -81,8 +88,18 @@ public static class GpuPlanner
     public static double KvF16Mib(GgufModelInfo info, int ctx) =>
         2.0 * info.EffectiveAttnLayers * Math.Max(1, info.NKvHeads) * Math.Max(64, info.HeadDim) * 2.0 * Math.Max(512, ctx) / MiB;
 
-    public static int DenseVramMib(GgufModelInfo info, int ctx, int ubatch) =>
-        (int)Math.Ceiling(DenseGpuMib(info) + KvF16Mib(info, ctx) + StreamVramMib(info, ubatch) + 160.0); // MiniCPM5 16K ub 2048: 2039 MiB peak
+    /// <summary>KV cache bytes for a llama.cpp cache type: "f16", "q8_0" (8.5 bits) or "q8_0/q4_0" (K 8.5 + V 4.5 bits).</summary>
+    public static double KvMib(GgufModelInfo info, int ctx, string kvType) =>
+        KvF16Mib(info, ctx) * (kvType == "q8_0" ? 8.5 / 16.0 : kvType == "q8_0/q4_0" ? 6.5 / 16.0 : 1.0);
+
+    /// <summary>
+    /// Generate: dense weights + KV in VRAM. Compute = expert staging for prompt batches (2.3 T) + 80 MiB + 0.12 MiB per
+    /// ubatch token + 0.002 MiB per context token + the F16 attention mask (ub x ctx). MiniCPM5 measured: 4K ub 2048 f16
+    /// 1376 MiB (est 1383), 8K ub 1024 f16 1320 (1382), 128K ub 2048 q8_0/q4_0 3487 (3479).
+    /// </summary>
+    public static int DenseVramMib(GgufModelInfo info, int ctx, int ubatch, string kvType = "f16") =>
+        (int)Math.Ceiling(DenseGpuMib(info) + KvMib(info, ctx, kvType) + 2.3 * ExpertTensorMib(info) + 80.0
+            + 0.12 * ubatch + 0.002 * Math.Max(512, ctx) + ubatch * (double)Math.Max(512, ctx) * 2.0 / MiB);
 
     // ---- coarse GPU class (FP32 TFLOPS, effective host->device GiB/s, memory GB/s) ----------------------------------
     private static readonly (Regex Re, double Tflops)[] TflopsTable =
@@ -175,10 +192,11 @@ public static class GpuPlanner
     }
 
     /// <summary>
-    /// The four CFG presets for this model and context, each a step that is really faster: 0 lite (ub 256 streaming),
-    /// 1 prompt (fastest streaming ubatch), 2 generation (attention, router, shared expert and KV resident in VRAM),
-    /// 3 max (generation + ub 2048 + routed experts of as many of the last layers as fit). RTX 4070 SUPER, -t 4, tg 64:
-    /// MiniCPM5 20.8 CPU / 26.1 dense / 50.8 with 14 of 27 expert layers in VRAM; Qwen4 10.7 / 22.3 / 29.6 with 10 of 41.
+    /// The four CFG presets for this model and context, all under the 2 GiB ceiling: 0 lite (ub 256 streaming), 1 prompt
+    /// (fastest streaming ubatch that fits 768 MiB), 2 generate (attention, router, shared expert and KV resident, f16 KV when
+    /// it fits 1.5 GiB, else q8_0), 3 max (the same in 2 GiB with q8_0 or q8_0/q4_0 KV and a larger ubatch: longer contexts).
+    /// Routed experts stay in RAM: under 2 GiB a layer of them (~270 MiB) buys a few percent, the dense part ~40% (step28).
+    /// KV quality vs f16 (MiniCPM5, 8K): q8_0 KLD 0.003, q8_0/q4_0 0.021; decode speed unchanged.
     /// </summary>
     public static GpuPlan Plan(GgufModelInfo info, GpuInfo? gpu, bool enabled, int preset, int ctxSize, int prefillThreads,
         bool vulkanEngineFound, bool mnemeKv = false, int capMib = 0)
@@ -189,45 +207,46 @@ public static class GpuPlanner
         if (!info.IsMoe) return GpuPlan.Locked("MoE MODELS ONLY", gpu);
 
         int minMib = (int)Math.Ceiling(StreamVramMib(info, 128) / SafetyFraction / 32.0) * 32;
-        // leave the desktop / a game at least 1 GiB (or a quarter of a small card)
-        int maxMib = Math.Max(minMib, (gpu.TotalMib - Math.Max(1024, gpu.TotalMib / 4)) / 32 * 32);
+        // leave the desktop / a game at least 1 GiB (or a quarter of a small card), and never more than the ceiling
+        int maxMib = Math.Min(HardCapMib, Math.Max(minMib, (gpu.TotalMib - Math.Max(1024, gpu.TotalMib / 4)) / 32 * 32));
         if (gpu.TotalMib < minMib + 256) return GpuPlan.Locked("NOT ENOUGH VRAM", gpu);
         // what Windows really gave the engine on this PC (Vulkan and DXGI can report far more than a process gets)
         if (capMib > 0) maxMib = Math.Max(minMib, Math.Min(maxMib, capMib));
-        double room = maxMib * SafetyFraction;
-        // a measured cap already is what the engine got minus a margin: plan closer to it
-        double roomMax = capMib > 0 ? maxMib * 0.96 : room;
+        double Room(int i) => Math.Min(PresetCapMib[i], maxMib) * SafetyFraction;
 
         double tflops = EstimateTflops(gpu.Name, gpu.TotalMib);
         double cpuTps = EstimateCpuPrefillTps(info, prefillThreads);
         int moeLayers = MoeLayersOf(info);
-        double layerMib = ExpertLayerMib(info);   // measured 264 / 298 MiB per layer vs 284 / ~300 estimated: no extra margin
         string Need(int mib) => $"NEEDS ~{Math.Ceiling(mib / SafetyFraction / 1024.0 * 10) / 10:0.0} GB";
 
         var presets = new List<GpuPresetInfo>(4);
-        int ubLite = StreamVramMib(info, 256) <= room ? 256 : 128;
+        int ubLite = StreamVramMib(info, 256) <= Room(0) ? 256 : 128;
         int vLite = StreamVramMib(info, ubLite);
-        presets.Add(new(0, "lite", "stream", ubLite, vLite, 0, vLite <= room, vLite <= room ? "" : Need(vLite)));
+        presets.Add(new(0, "lite", "stream", ubLite, vLite, 0, vLite <= Room(0), vLite <= Room(0) ? "" : Need(vLite)));
 
         // mneme-kv attention stays on the CPU and peaks at ub 1024 (v4.3 tiles); the llama.cpp path keeps gaining up to 2048
         int ubPrompt = mnemeKv ? 1024 : 2048;
-        while (ubPrompt > ubLite && StreamVramMib(info, ubPrompt) > room) ubPrompt /= 2;
+        while (ubPrompt > ubLite && StreamVramMib(info, ubPrompt) > Room(1)) ubPrompt /= 2;
         int vPrompt = StreamVramMib(info, ubPrompt);
-        bool promptOk = vPrompt <= room && ubPrompt > ubLite;
+        bool promptOk = vPrompt <= Room(1) && ubPrompt > ubLite;
         presets.Add(new(1, "prompt", "stream", ubPrompt, vPrompt, 0, promptOk, promptOk ? "" : Need(StreamVramMib(info, mnemeKv ? 1024 : 2048))));
 
-        // generation: dense layers + KV resident, with the largest ubatch that fits so its prompt beats streaming too
-        int ubGen = 2048;
-        while (ubGen > 512 && DenseVramMib(info, ctxSize, ubGen) > room) ubGen /= 2;
-        int vGen = DenseVramMib(info, ctxSize, ubGen);
-        presets.Add(new(2, "gen", "dense", ubGen, vGen, 0, vGen <= room, vGen <= room ? "" : Need(vGen)));
-
-        int ubMax = ubGen;
-        int layers = (int)Math.Clamp(Math.Floor((roomMax - DenseVramMib(info, ctxSize, ubMax)) / layerMib), 0, moeLayers);
-        int vMax = HybridVramMib(info, ctxSize, ubMax, layers);
-        bool maxOk = vGen <= room && layers > 0;
-        presets.Add(new(3, "max", "hybrid", ubMax, vMax, layers, maxOk,
-            maxOk ? "" : (vGen <= room ? "NO ROOM FOR EXPERTS" : Need(vGen + (int)layerMib))));
+        // generate: lossless f16 KV first, q8_0 (KLD 0.003 on MiniCPM5) when f16 does not fit
+        GpuPresetInfo Resident(int index, string key, (string Kv, int Ub)[] order)
+        {
+            foreach (var (kv, ub) in order)
+            {
+                int v = DenseVramMib(info, ctxSize, ub, kv);
+                if (v <= Room(index)) return new(index, key, "dense", ub, v, 0, true, "", KvType: kv);
+            }
+            var (lastKv, lastUb) = order.Last();
+            return new(index, key, "dense", lastUb, DenseVramMib(info, ctxSize, lastUb, lastKv), 0, false,
+                Need(DenseVramMib(info, ctxSize, lastUb, lastKv)), KvType: lastKv);
+        }
+        var gen = Resident(2, "gen", new[] { ("f16", 1024), ("f16", 512), ("q8_0", 1024), ("q8_0", 512) });
+        presets.Add(gen);
+        presets.Add(Resident(3, "max", new[] { ("q8_0", 2048), ("q8_0", 1024), ("q8_0/q4_0", 2048), ("q8_0/q4_0", 1024),
+            ("q8_0", 512), ("q8_0/q4_0", 512) }));
 
         int want = Math.Clamp(preset, 0, 3);
         var chosen = presets.Take(want + 1).LastOrDefault(x => x.Available) ?? presets.FirstOrDefault(x => x.Available);
@@ -235,11 +254,12 @@ public static class GpuPlanner
 
         double gpuTps = PinnedHostPrefillUplift * (chosen.Mode == "stream"
             ? EstimateStreamPrefillTps(info, chosen.Ubatch, tflops)
-            : EstimateResidentPrefillTps(info, chosen.Ubatch, tflops, chosen.ExpertLayers / (double)moeLayers));
+            : EstimateResidentPrefillTps(info, chosen.Ubatch, tflops, 0.0));
+        int genNeed = DenseVramMib(info, ctxSize, 512, "q8_0");
 
         return new GpuPlan(true, "", gpu.Name, gpu.Index, gpu.TotalMib, enabled, enabled ? chosen.Mode : "off", chosen.VramMib, minMib, maxMib,
-            (int)Math.Ceiling(vGen / SafetyFraction / 32.0) * 32, chosen.Ubatch, chosen.VramMib, Math.Round(gpuTps, 0), Math.Round(cpuTps, 0), 0.0,
-            chosen.Index, chosen.ExpertLayers, moeLayers, presets, capMib);
+            (int)Math.Ceiling(genNeed / SafetyFraction / 32.0) * 32, chosen.Ubatch, chosen.VramMib, Math.Round(gpuTps, 0), Math.Round(cpuTps, 0), 0.0,
+            chosen.Index, chosen.ExpertLayers, moeLayers, presets, capMib, KvType: chosen.KvType);
     }
 
     /// <summary>Plan of another (lower) preset of the same list, e.g. when the model does not fit in RAM for max.</summary>
@@ -256,7 +276,7 @@ public static class GpuPlanner
         return plan with
         {
             Presets = list, Preset = p.Index, Mode = plan.Enabled ? p.Mode : "off", Ubatch = p.Ubatch, EstVramMib = p.VramMib,
-            BudgetMib = p.VramMib, GpuExpertLayers = p.ExpertLayers, EstPrefillTps = Math.Round(gpuTps, 0),
+            BudgetMib = p.VramMib, GpuExpertLayers = p.ExpertLayers, EstPrefillTps = Math.Round(gpuTps, 0), KvType = p.KvType,
         };
     }
 

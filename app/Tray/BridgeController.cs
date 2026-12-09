@@ -934,11 +934,13 @@ public sealed class BridgeController : IDisposable
                 gpuExpertLayers = p.Gpu.GpuExpertLayers,
                 moeLayers = p.Gpu.MoeLayers,
                 capMib = p.Gpu.CapMib,
+                kvType = p.Gpu.KvType,
+                hardCapMib = GpuPlanner.HardCapMib,
                 presets = p.Gpu.Presets?.Select(x => new
                 {
                     index = x.Index, key = x.Key, mode = x.Mode, ubatch = x.Ubatch, vramMib = x.VramMib,
                     expertLayers = x.ExpertLayers, available = x.Available, lockReason = x.Lock,
-                    promptTps = x.PromptTps, decodeTps = x.DecodeTps,
+                    promptTps = x.PromptTps, decodeTps = x.DecodeTps, kvType = x.KvType,
                 }).ToList(),
             },
         };
