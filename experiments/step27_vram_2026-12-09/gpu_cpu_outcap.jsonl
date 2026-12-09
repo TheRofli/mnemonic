@@ -1,0 +1,8 @@
+{"model": "MiniCPM5", "ub": 512, "cap": null, "rc": 0, "cpu_compute_buffer": ["275.52 MiB"], "tps": 116.9}
+{"model": "MiniCPM5", "ub": 512, "cap": "80", "rc": 0, "cpu_compute_buffer": ["136.52 MiB"], "tps": 91.2}
+{"model": "MiniCPM5", "ub": 2048, "cap": null, "rc": 0, "cpu_compute_buffer": ["275.52 MiB"], "tps": 116.3}
+{"model": "MiniCPM5", "ub": 2048, "cap": "80", "rc": 0, "cpu_compute_buffer": ["136.52 MiB"], "tps": 115.7}
+{"model": "Qwen4", "ub": 512, "cap": null, "rc": 0, "cpu_compute_buffer": ["515.85 MiB"], "tps": 76.0}
+{"model": "Qwen4", "ub": 512, "cap": "80", "rc": 0, "cpu_compute_buffer": ["111.13 MiB"], "tps": 73.8}
+{"model": "Qwen4", "ub": 2048, "cap": null, "rc": 0, "cpu_compute_buffer": ["515.85 MiB"], "tps": 72.0}
+{"model": "Qwen4", "ub": 2048, "cap": "80", "rc": 0, "cpu_compute_buffer": ["111.13 MiB"], "tps": 75.4}

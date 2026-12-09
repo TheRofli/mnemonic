@@ -4,7 +4,7 @@ namespace Mnemonic.App.Core;
 
 public sealed class AppSettings
 {
-    public const string AppVersion = "v6.6.1";
+    public const string AppVersion = "v6.7.0";
     public const string GitHubRepo = "TheRofli/mnemonic";
     public const int DefaultApiPort = 11435;
     public const int DefaultContextSize = 4096;
@@ -17,6 +17,9 @@ public sealed class AppSettings
     public int ApiPort { get; set; } = DefaultApiPort;
     public bool AutoE5 { get; set; } = true;
     public bool IdleBoost { get; set; } = true; // lift the zero-lag core mask + EcoQoS while the PC is idle
+    public bool GpuEnabled { get; set; } = false; // GPU Assist (Vulkan): off by default, the CPU path stays the reference
+    public int GpuVramMb { get; set; } = 0; // VRAM budget for GPU Assist; 0 = auto (512 MB or the model's minimum)
+    public bool GpuIdleBoost { get; set; } = true; // GPU IdleBoost: give the VRAM back while the user is at the PC
     public Dictionary<string, string> ModelQuants { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public bool MinimizeToTray { get; set; } = true;
     public bool StartMinimized { get; set; } = true;
@@ -41,6 +44,9 @@ public sealed class AppSettings
 
     public static int ValidateContextSize(int ctx) =>
         (ctx >= 512 && ctx <= 262144) ? ctx : DefaultContextSize;
+
+    public static int ValidateGpuVramMb(int mb) =>
+        mb <= 0 ? 0 : Math.Clamp(mb, 128, 262144);
 
     public static double ValidateMnemeKvRamFraction(double frac) =>
         (double.IsNaN(frac) || double.IsInfinity(frac)) ? 0.20 : Math.Round(Math.Clamp(frac, 0.10, 1.0), 2);
@@ -73,6 +79,7 @@ public sealed class AppSettings
         Mode = ValidateMode(Mode);
         ContextSize = ValidateContextSize(ContextSize);
         MnemeKvRamFraction = ValidateMnemeKvRamFraction(MnemeKvRamFraction);
+        GpuVramMb = ValidateGpuVramMb(GpuVramMb);
         if (RamTargetGib < 0 || double.IsNaN(RamTargetGib) || double.IsInfinity(RamTargetGib))
         {
             RamTargetGib = 0.0;

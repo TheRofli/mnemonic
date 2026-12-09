@@ -1,0 +1,14 @@
+#version 450
+// Reads a buffer once (uvec4 per thread-iteration) and writes one word per invocation: measures how fast the GPU can
+// read VRAM (device-local) or system RAM over PCIe (host-visible, "zero-copy").
+layout(local_size_x = 256) in;
+layout(std430, binding = 0) readonly buffer Src { uvec4 data[]; };
+layout(std430, binding = 1) writeonly buffer Dst { uint outv[]; };
+layout(push_constant) uniform PC { uint n; } pc;
+void main() {
+    uint gid = gl_GlobalInvocationID.x;
+    uint stride = gl_NumWorkGroups.x * 256u;
+    uvec4 acc = uvec4(0u);
+    for (uint i = gid; i < pc.n; i += stride) acc += data[i];
+    outv[gid] = acc.x ^ acc.y ^ acc.z ^ acc.w;
+}

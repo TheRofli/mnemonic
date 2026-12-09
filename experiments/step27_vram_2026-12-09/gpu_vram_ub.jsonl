@@ -1,0 +1,5 @@
+{"model": "MiniCPM5", "ub": 128, "tps": 162.9, "vram_peak_MiB": 396.2, "vulkan_compute_buffer": ["276.93 MiB"], "rc": 0}
+{"model": "MiniCPM5", "ub": 256, "tps": 286.8, "vram_peak_MiB": 473.2, "vulkan_compute_buffer": ["344.68 MiB"], "rc": 0}
+{"model": "MiniCPM5", "ub": 512, "tps": 564.1, "vram_peak_MiB": 612.9, "vulkan_compute_buffer": ["480.18 MiB"], "rc": 0}
+{"model": "MiniCPM5", "ub": 1024, "tps": 1008.9, "vram_peak_MiB": 894.5, "vulkan_compute_buffer": ["759.19 MiB"], "rc": 0}
+{"model": "MiniCPM5", "ub": 2048, "tps": 1616.7, "vram_peak_MiB": 1667.7, "vulkan_compute_buffer": ["1510.02 MiB"], "rc": 0}

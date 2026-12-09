@@ -41,9 +41,13 @@ public sealed record EngineRunPlan(
     double EstimatedBaseTokPerSec = 0.0,
     double EstimatedKvPenaltyTokPerSec = 0.0,
     bool TurboSupported = true,
-    double TurboMinRamGib = 0.0
+    double TurboMinRamGib = 0.0,
+    GpuPlan? Gpu = null
 )
 {
+    /// <summary>"off" | "stream" (prompt weights streamed through a small VRAM budget) | "dense" (non-expert layers + KV on the GPU).</summary>
+    public string GpuMode => Gpu?.Mode ?? "off";
+
     public IReadOnlyList<string> BuildServerArgs(string hostBind, int port)
     {
         var args = BuildBaseArgs();
@@ -139,7 +143,7 @@ public sealed record EngineRunPlan(
         var args = new List<string>
         {
             "-m", Info.Path,
-            "-ngl", "0",
+            "-ngl", GpuMode == "dense" ? "99" : "0",
             "-t", Threads.ToString(),
             // prefill profile (MiniCPM5): prefill is compute-bound and the user is waiting for the first token anyway,
             // so batches use every hardware thread the engine may run on: -tb 8 vs 6 = +20% pp; SMT -tb 16 vs 8 = +4..9% on the
@@ -150,10 +154,17 @@ public sealed record EngineRunPlan(
             // llama.cpp FA path: ub 2048 >= 512 (+4..6% Full-RAM, +19% SSD); mneme-kv attention path: ub 512 > 2048 in
             // Full RAM (113.8 vs 97.7 tok/s @0, 51.8 vs 48.9 @8K) and in SSD mode (90.9 vs 81.4 @0, 60.1 vs 55.2 fill, 45.4 vs 43.4
             // @8K): its intra-ubatch causal block is O(ub^2) scalar work. ub 256 halves expert reuse per prefill pass.
-            "-ub", MnemeKvActive ? "512" : "2048",
+            "-ub", GpuMode != "off" && Gpu != null ? Gpu.Ubatch.ToString() : (MnemeKvActive ? "512" : "2048"),
             "-b", "2048",
             "--prio", "-1",
         };
+        if (GpuMode == "dense")
+        {
+            // every non-expert tensor (attention, router, shared expert, LM head) and the KV cache on the GPU, routed experts
+            // stay in RAM / on the NVMe pool and keep their CPU kernels
+            args.Add("-ot");
+            args.Add("exps=CPU");
+        }
         if (!MnemeKvActive)
         {
             args.Add("-fa");
@@ -237,7 +248,10 @@ public static class RunPlanCalculator
         bool mnemeKvEnabled = true,
         double mnemeKvRamFrac = 0.20,
         string? mnemeKvDir = null,
-        bool isInstalled = true)
+        bool isInstalled = true,
+        GpuInfo? gpu = null,
+        bool gpuEnabled = false,
+        int gpuVramMb = 0)
     {
         mode = AppSettings.ValidateMode(mode);
         ctxSize = AppSettings.ValidateContextSize(ctxSize);
@@ -255,6 +269,22 @@ public static class RunPlanCalculator
         bool mnemeKvPureRamShort = mnemeKvEnabled && mnemeKvSupported && ctxSize < MnemeKvAutoThreshold && info.Arch != "qwen4exp";
         bool mnemeKvActive = mnemeKvEnabled && mnemeKvSupported && (ctxSize >= MnemeKvAutoThreshold || mnemeKvPureRamShort);
         double effectiveKvRamFrac = mnemeKvPureRamShort ? 1.00 : mnemeKvRamFrac;
+
+        // v6.7 GPU Assist (Vulkan): plan it before the RAM budget, because dense mode moves the non-expert weights and the KV
+        // cache into VRAM (stock F16 KV + flash attention on the GPU, so mneme-kv, a CPU kernel, is off in that mode).
+        bool preferNoompEarly = info.Arch == "flint" || (info.IsNarrowExperts && (info.DenseBytes < 1300L * 1024 * 1024));
+        string vulkanSrv = ResolveVulkanServer(engineDir, preferNoompEarly);
+        var gpuPlan = GpuPlanner.Plan(info, gpu, gpuEnabled, gpuVramMb, ctxSize, Math.Max(2, host.LogicalCores / 2), File.Exists(vulkanSrv));
+        if (gpuPlan.Mode == "dense")
+        {
+            mnemeKvActive = false;
+        }
+        else if (gpuPlan.Mode == "stream" && mnemeKvActive && gpuPlan.Ubatch > 512)
+        {
+            // mneme-kv attention runs on the CPU between the streamed matmuls; its causal block is O(ub^2), so ub 512 stays best
+            // (MiniCPM5 prompt 197 / 180 / 147 tok/s at ub 512 / 1024 / 2048, RTX 4070 SUPER)
+            gpuPlan = gpuPlan with { Ubatch = 512, EstVramMib = GpuPlanner.StreamVramMib(info, 512) };
+        }
 
         // v6.3.1 (Step 24): On LFM2.5 (lfm2moe) at >=32K, DSpark uses dense KV outside mneme-kv and drags decode
         // from 9.22 down to 5.2 tok/s (+77% speedup & -400 MiB RAM by disabling DSpark at >=32K!).
@@ -284,9 +314,14 @@ public static class RunPlanCalculator
         }
 
         long residentDense = info.DenseBytes + (resolvedDraft != null ? 0L : info.BlkNextnBytes);
+        if (gpuPlan.Mode == "dense")
+        {
+            residentDense -= (long)(GpuPlanner.DenseGpuMib(info) * 1024 * 1024); // those weights live in VRAM now
+        }
         int kvMaxRamPages = effectiveKvRamFrac < 0.999 ? 256 : 0;
         long stockKvBytes = info.ComputeKvBytes(ctxSize, useMnemeKv: false, effectiveKvRamFrac, maxRamPages: 0);
-        long kvBytes = info.ComputeKvBytes(ctxSize, useMnemeKv: mnemeKvActive, effectiveKvRamFrac, maxRamPages: kvMaxRamPages);
+        long kvBytes = gpuPlan.Mode == "dense" ? 0L // the KV cache is in VRAM
+            : info.ComputeKvBytes(ctxSize, useMnemeKv: mnemeKvActive, effectiveKvRamFrac, maxRamPages: kvMaxRamPages);
         long extraCtx = (info.Arch == "qwen4exp" && resolvedDraft != null)
             ? 520L * 1024 * 1024
             : (resolvedDraft != null ? 200L * 1024 * 1024 : 0L);
@@ -336,8 +371,10 @@ public static class RunPlanCalculator
             : HardwareProbe.ComputeRecommendedThreads(host.PhysicalCores, narrowThreadCap);
 
         string suffix = preferNoomp ? "noomp" : "clang";
-        string srvBin = ResolveBinary(engineDir, $"llama-server-{suffix}.exe", preferNoomp);
-        string cliBin = ResolveBinary(engineDir, $"llama-cli-{suffix}.exe", preferNoomp);
+        string srvBin = gpuPlan.Mode != "off" ? vulkanSrv : ResolveBinary(engineDir, $"llama-server-{suffix}.exe", preferNoomp);
+        string cliBin = gpuPlan.Mode != "off" && File.Exists(ResolveVulkanCli(engineDir, preferNoomp))
+            ? ResolveVulkanCli(engineDir, preferNoomp)
+            : ResolveBinary(engineDir, $"llama-cli-{suffix}.exe", preferNoomp);
 
         var env = new Dictionary<string, string>(StringComparer.Ordinal)
         {
@@ -347,6 +384,17 @@ public static class RunPlanCalculator
         if (!preferNoomp)
         {
             env["KMP_BLOCKTIME"] = "1";
+        }
+        if (gpuPlan.Mode != "off")
+        {
+            env["GGML_VK_VISIBLE_DEVICES"] = gpuPlan.DeviceIndex.ToString(CultureInfo.InvariantCulture);
+        }
+        if (EngineCapabilities.HasAsciiFlag(srvBin, "LLAMA_N_OUTPUTS_MAX"))
+        {
+            // a batch needs at most n_draft + 1 = 65 rows of logits (ngram-mod drafts <= 64), not n_batch: the worst-case reserve
+            // then sizes the LM head and logits for 80 rows. Measured (ub 512): CPU compute buffer MiniCPM5 276 -> 137 MiB,
+            // Qwen4 516 -> 111 MiB; in GPU Assist it also keeps them out of VRAM (Qwen4 ub 512: 1097 -> 367 MiB peak).
+            env["LLAMA_N_OUTPUTS_MAX"] = "80";
         }
 
         // v6.5: Hot-expert .prof pre-pinning + automatic per-model learning on SSD streaming mode
@@ -613,6 +661,26 @@ public static class RunPlanCalculator
             ? PredictSpeed(info, poolMb, cachePct, kTurboEff, hostBwGbs, turboBwGbs, archEff * turboExtraEff, coldWaitScale: 0.50, kvOverheadMs: kvMsTurbo)
             : predLossless;
 
+        if (gpuPlan.Mode == "dense")
+        {
+            // GPU Assist dense mode: attention + KV on the GPU, so decode no longer slows down with context (RTX 4070 SUPER: MiniCPM5
+            // 23.1 tok/s at 0, 28.3 at 8K, 26.1 at 16K, 26.2 at 32K)
+            double tf = GpuPlanner.EstimateTflops(gpuPlan.DeviceName, gpuPlan.TotalMib);
+            double dL = PredictDenseGpuTps(info, poolMb, cachePct, info.KTrain, hostBwGbs, archEff, 1.0, tf, ctxSize);
+            double dB = balancedSupported ? PredictDenseGpuTps(info, poolMb, cachePct, kBalEff, hostBwGbs, archEff, 0.88, tf, ctxSize) : dL;
+            double dT = balancedSupported ? PredictDenseGpuTps(info, poolMb, cachePct, kTurboEff, hostBwGbs, archEff * turboExtraEff, 0.50, tf, ctxSize) : dL;
+            predLossless = (dL, dL, 0.0, dL);
+            predBalanced = (dB, dB, 0.0, dB);
+            predTurbo = (dT, dT, 0.0, dT);
+            gpuPlan = gpuPlan with { DecodeTpsGpu = mode == "turbo" ? dT : (mode == "balanced" ? dB : dL) };
+        }
+        else if (gpuPlan.Mode == "stream" && mnemeKvActive)
+        {
+            // mneme-kv attention stays on the CPU between streamed matmuls: measured x2.07 (MiniCPM5 ub 512: 95 -> 197 tok/s)
+            double cpuMkv = gpuPlan.EstCpuPrefillTps * 0.85;
+            gpuPlan = gpuPlan with { EstCpuPrefillTps = Math.Round(cpuMkv, 0), EstPrefillTps = Math.Round(Math.Min(gpuPlan.EstPrefillTps, cpuMkv * 2.05), 0) };
+        }
+
         var activePred = mode == "turbo" ? predTurbo : (mode == "balanced" ? predBalanced : predLossless);
 
         return new EngineRunPlan(
@@ -654,7 +722,8 @@ public static class RunPlanCalculator
             EstimatedBaseTokPerSec: activePred.BaseHostTps,
             EstimatedKvPenaltyTokPerSec: activePred.KvPenaltyHostTps,
             TurboSupported: turboSupported,
-            TurboMinRamGib: turboMinRamGib
+            TurboMinRamGib: turboMinRamGib,
+            Gpu: gpuPlan
         );
     }
 
@@ -772,6 +841,46 @@ public static class RunPlanCalculator
         }
         double eff4 = mhz > 0 ? mhz : 3200;
         return Math.Clamp(30.5 * (eff4 / 3200.0), 18.0, 44.0);
+    }
+
+    /// <summary>The Vulkan build of the engine flavour (packaged: llama-server-{clang|noomp}-vulkan.exe).</summary>
+    public static string ResolveVulkanServer(string engineDir, bool preferNoomp) =>
+        ResolveVulkanBinary(engineDir, preferNoomp ? "llama-server-noomp-vulkan.exe" : "llama-server-clang-vulkan.exe",
+            preferNoomp ? "build-mnemo-vulkan" : "build-mnemo-clang-vulkan", "llama-server.exe");
+
+    public static string ResolveVulkanCli(string engineDir, bool preferNoomp) =>
+        ResolveVulkanBinary(engineDir, preferNoomp ? "llama-cli-noomp-vulkan.exe" : "llama-cli-clang-vulkan.exe",
+            preferNoomp ? "build-mnemo-vulkan" : "build-mnemo-clang-vulkan", "llama-cli.exe");
+
+    /// <summary>Any Vulkan engine binary, for the GPU probe (the clang flavour first).</summary>
+    public static string ResolveAnyVulkanServer(string engineDir)
+    {
+        string clang = ResolveVulkanServer(engineDir, preferNoomp: false);
+        return File.Exists(clang) ? clang : ResolveVulkanServer(engineDir, preferNoomp: true);
+    }
+
+    private static string ResolveVulkanBinary(string engineDir, string packagedName, string buildFolder, string devExe)
+    {
+        string direct = Path.Combine(engineDir ?? "", packagedName);
+        if (File.Exists(direct)) return direct;
+        string devPath = Path.Combine(engineDir ?? "", buildFolder, "bin", devExe);
+        return File.Exists(devPath) ? devPath : direct;
+    }
+
+    private static double PredictDenseGpuTps(GgufModelInfo info, int poolMb, double cachePct, double kEval, double hostBwGbs,
+        double archEff, double coldWaitScale, double tflops, int ctxSize)
+    {
+        double routedGib = (info.RoutedBytes * (kEval / Math.Max(1, info.NExperts))) / (1024.0 * 1024 * 1024);
+        double routedMs = routedGib / (hostBwGbs * archEff) * 1000.0;
+        double ssdWaitMs = 0.0;
+        if (poolMb > 0 && info.IsMoe)
+        {
+            double frac = Math.Clamp(cachePct / 100.0, 0.02, 0.99);
+            double missFactor = info.Arch switch { "qwen4exp" => 0.28, "flint" => 0.40, "lfm2moe" => 0.36, _ => 0.42 };
+            ssdWaitMs = (routedGib * Math.Pow(1.0 - frac, 1.85) * missFactor * coldWaitScale / 3.0) * 1000.0;
+        }
+        double ms = GpuPlanner.EstimateDenseDecodeMs(info, routedMs, ssdWaitMs, tflops, ctxSize);
+        return Math.Round(1000.0 / Math.Max(4.0, ms), 1);
     }
 
     private static string ResolveBinary(string engineDir, string packagedName, bool preferNoomp)

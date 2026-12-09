@@ -1,0 +1,375 @@
+diff --git a/include/llama.h b/include/llama.h
+--- a/include/llama.h
++++ b/include/llama.h
+@@ -1125,6 +1125,11 @@
+     // Returns whether the context is currently using causal attention
+     LLAMA_API bool llama_get_causal_attn(const struct llama_context * ctx);
+ 
++    // mnemonic: switch op offloading (streaming the weights of large batches to a GPU) at runtime, between decodes.
++    // Off frees the GPU compute buffers at once; on reserves them again. Not safe while a decode is running.
++    LLAMA_API void llama_set_op_offload(struct llama_context * ctx, bool op_offload);
++    LLAMA_API bool llama_get_op_offload(const struct llama_context * ctx);
++
+     // Set abort callback
+     LLAMA_API void llama_set_abort_callback(struct llama_context * ctx, ggml_abort_callback abort_callback, void * abort_callback_data);
+ 
+diff --git a/src/llama-context.h b/src/llama-context.h
+--- a/src/llama-context.h
++++ b/src/llama-context.h
+@@ -110,6 +110,10 @@
+ 
+     bool get_causal_attn() const;
+ 
++    // mnemonic: runtime op offload switch (see llama_set_op_offload)
++    void set_op_offload(bool value);
++    bool get_op_offload() const;
++
+     void attach_threadpool(
+             ggml_threadpool_t threadpool,
+             ggml_threadpool_t threadpool_batch);
+diff --git a/src/llama-context.cpp b/src/llama-context.cpp
+--- a/src/llama-context.cpp
++++ b/src/llama-context.cpp
+@@ -352,6 +352,13 @@
+     cparams.n_ubatch = std::min(cparams.n_batch, params.n_ubatch == 0 ? params.n_batch : params.n_ubatch);
+ 
+     cparams.n_outputs_max = params.n_outputs_max == 0 || llama_model_has_encoder(&model) ? cparams.n_batch : params.n_outputs_max;
++    // mnemonic: LLAMA_N_OUTPUTS_MAX caps the outputs per batch (prompt batches need one, speculative verification n_draft + 1).
++    // The worst-case reserve sizes the LM head and logits for this many rows instead of n_batch, which shrinks the compute buffers.
++    if (params.n_outputs_max == 0 && !llama_model_has_encoder(&model)) {
++        if (const char * v = getenv("LLAMA_N_OUTPUTS_MAX"); v != nullptr && atoi(v) > 0) {
++            cparams.n_outputs_max = std::min<uint32_t>(cparams.n_batch, (uint32_t) atoi(v));
++        }
++    }
+     cparams.n_outputs_max_per_seq = params.n_outputs_max_per_seq == 0 ?
+             cparams.n_outputs_max : std::min(params.n_outputs_max_per_seq, cparams.n_outputs_max);
+ 
+@@ -950,6 +957,14 @@
+ 
+     LLAMA_LOG_INFO("%s: reserve took %.2f ms, sched copies = %d\n",
+             __func__, (t_end_us - t_start_us)/1000.0, ggml_backend_sched_get_n_copies(sched.get()));
++
++    // mnemonic: while big batches can be offloaded to a GPU (MUL_MAT_ID from 32 tokens), expert tail-skip keeps their routing exact
++    bool has_gpu = false;
++    for (auto & backend : backends) {
++        ggml_backend_dev_t dev = ggml_backend_get_device(backend.get());
++        has_gpu = has_gpu || (dev != nullptr && ggml_backend_dev_type(dev) != GGML_BACKEND_DEVICE_TYPE_CPU);
++    }
++    llama_moe_tail_exact_min_nt.store(cparams.op_offload && has_gpu ? 32 : 0, std::memory_order_relaxed);
+ }
+ 
+ void llama_context::synchronize() {
+@@ -1698,6 +1713,40 @@
+     return cparams.causal_attn;
+ }
+ 
++void llama_context::set_op_offload(bool value) {
++    if (cparams.op_offload == value) {
++        return;
++    }
++
++    LLAMA_LOG_INFO("%s: op offload %s\n", __func__, value ? "on" : "off");
++
++    cparams.op_offload = value;
++
++    // a scheduler is never reused across an op_offload flip (sched_params::can_reuse), so this reserve builds a new
++    // one and destroys the old one with its buffers: off releases the GPU compute buffers now, on reserves them again
++    sched_need_reserve = true;
++    sched_reserve();
++
++    if (!value) {
++        // the backends' own scratch buffers (sized by the largest streamed matmul) go too; they come back on demand
++        for (auto & backend : backends) {
++            ggml_backend_dev_t dev = ggml_backend_get_device(backend.get());
++            if (dev == nullptr || ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_CPU) {
++                continue;
++            }
++            ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(dev);
++            auto * release = (void (*)(ggml_backend_t)) ggml_backend_reg_get_proc_address(reg, "ggml_backend_release_scratch");
++            if (release != nullptr) {
++                release(backend.get());
++            }
++        }
++    }
++}
++
++bool llama_context::get_op_offload() const {
++    return cparams.op_offload;
++}
++
+ bool llama_context::set_sampler(llama_seq_id seq_id, llama_sampler * sampler) {
+     if (!sampler && sampling.samplers.count(seq_id) == 0) {
+         return true;
+@@ -4680,6 +4729,14 @@
+     return ctx->get_causal_attn();
+ }
+ 
++void llama_set_op_offload(llama_context * ctx, bool op_offload) {
++    ctx->set_op_offload(op_offload);
++}
++
++bool llama_get_op_offload(const llama_context * ctx) {
++    return ctx->get_op_offload();
++}
++
+ void llama_synchronize(llama_context * ctx) {
+     ctx->synchronize();
+ }
+diff --git a/src/llama-graph.h b/src/llama-graph.h
+--- a/src/llama-graph.h
++++ b/src/llama-graph.h
+@@ -5,12 +5,17 @@
+ #include "llama-hparams.h"
+ #include "llama-adapter.h"
+ 
++#include <atomic>
+ #include <cstdint>
+ #include <cstdlib>
+ #include <vector>
+ #include <memory>
+ #include <set>
+ #include <functional>
++
++// mnemonic: expert tail-skip keeps the exact top-k routing for batches of at least this many tokens (0 = never). The
++// context sets it to 32 while large-batch MUL_MAT_ID can be offloaded to a GPU, whose kernels need every expert id valid.
++extern std::atomic<int> llama_moe_tail_exact_min_nt;
+ #include <map>
+ 
+ struct ggml_cgraph;
+diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
+--- a/src/llama-graph.cpp
++++ b/src/llama-graph.cpp
+@@ -21,6 +21,8 @@
+ #include <cassert>
+ #include <cmath>
+ #include <algorithm>
++
++std::atomic<int> llama_moe_tail_exact_min_nt{0};
+ #include <array>
+ #include <cstring>
+ #include <numeric>
+@@ -2530,8 +2532,10 @@
+                                           ggml_moe_ssd_is_active() &&
+                                           (nt <= 8 || ts_cfg.cold_all);
+ 
+-                if (ts_cfg.prefill_only && nt <= 8) {
+-                    // decode (and short verification batches) keep the exact top-k routing
++                const int exact_min_nt = llama_moe_tail_exact_min_nt.load(std::memory_order_relaxed);
++                if ((ts_cfg.prefill_only && nt <= 8) || (exact_min_nt > 0 && nt >= exact_min_nt)) {
++                    // decode (and short verification batches) keep the exact top-k routing; so do batches whose expert
++                    // matmuls are streamed to a GPU (GPU Assist), which cannot skip an expert slot
+                     for (int64_t t = 0; t < nt; ++t) {
+                         const char * a_row = (const char *) a->data + t * a->nb[1];
+                         char       * d_row = (char *) dst->data     + t * dst->nb[1];
+diff --git a/tools/server/server-task.h b/tools/server/server-task.h
+--- a/tools/server/server-task.h
++++ b/tools/server/server-task.h
+@@ -31,6 +31,7 @@
+     SERVER_TASK_TYPE_SLOT_ERASE,
+     SERVER_TASK_TYPE_GET_LORA,
+     SERVER_TASK_TYPE_SET_LORA,
++    SERVER_TASK_TYPE_MNEMO_GPU,
+     SERVER_TASK_TYPE_TTS,
+ };
+ 
+@@ -243,6 +244,9 @@
+     // used by SERVER_TASK_TYPE_SET_LORA
+     std::map<int, float> set_lora; // mapping adapter ID -> scale
+ 
++    // used by SERVER_TASK_TYPE_MNEMO_GPU: 1 = op offload on, 0 = off, -1 = only report the state
++    int mnemo_gpu = -1;
++
+     // used by SERVER_TASK_TYPE_TTS
+     mtmd_helper::gen_audio::inp tts_inp;
+ 
+@@ -685,6 +689,12 @@
+     virtual json to_json() override;
+ };
+ 
++// used by SERVER_TASK_TYPE_MNEMO_GPU
++struct server_task_result_mnemo_gpu : server_task_result {
++    bool op_offload = false;
++    virtual json to_json() override { return json{{"op_offload", op_offload}}; }
++};
++
+ // used exclusively by router mode
+ struct server_task_result_router : server_task_result {
+     json data;
+diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
+--- a/tools/server/server-context.cpp
++++ b/tools/server/server-context.cpp
+@@ -3380,6 +3380,20 @@
+                     res->id = task.id;
+                     queue_results.send(std::move(res));
+                 } break;
++            case SERVER_TASK_TYPE_MNEMO_GPU:
++                {
++                    // runs between decodes (declined while yielding), so the scheduler can be rebuilt safely
++                    if (task.mnemo_gpu >= 0) {
++                        llama_set_op_offload(ctx_tgt, task.mnemo_gpu == 1);
++                        if (ctx_dft) {
++                            llama_set_op_offload(ctx_dft, task.mnemo_gpu == 1);
++                        }
++                    }
++                    auto res = std::make_unique<server_task_result_mnemo_gpu>();
++                    res->id = task.id;
++                    res->op_offload = llama_get_op_offload(ctx_tgt);
++                    queue_results.send(std::move(res));
++                } break;
+         }
+ 
+         return true;
+@@ -6625,6 +6639,36 @@
+         res->ok(result->to_json());
+         return res;
+     };
++
++    // mnemonic GPU gate (the app's GPU IdleBoost): {"enabled": true|false} switches op offloading, i.e. prefill weight
++    // streaming to the GPU, between decodes; off frees the GPU compute buffers. An empty body only reports the state.
++    this->post_mnemo_gpu = [this](const server_http_req & req) {
++        auto res = create_response();
++        const json body = req.body.empty() ? json::object() : json::parse(req.body);
++
++        auto & rd = res->rd;
++        {
++            server_task task(SERVER_TASK_TYPE_MNEMO_GPU);
++            task.id = rd.get_new_id();
++            task.mnemo_gpu = body.contains("enabled") ? (json_value(body, "enabled", false) ? 1 : 0) : -1;
++            rd.post_task(std::move(task));
++        }
++
++        auto result = rd.next(req.should_stop);
++        if (!result) {
++            GGML_ASSERT(req.should_stop());
++            return res;
++        }
++
++        if (result->is_error()) {
++            res->error(result->to_json());
++            return res;
++        }
++
++        GGML_ASSERT(dynamic_cast<server_task_result_mnemo_gpu*>(result.get()) != nullptr);
++        res->ok(result->to_json());
++        return res;
++    };
+ }
+ 
+ std::unique_ptr<server_res_generator> server_routes::handle_slots_save(const server_http_req & req, int id_slot) {
+diff --git a/tools/server/server-context.h b/tools/server/server-context.h
+--- a/tools/server/server-context.h
++++ b/tools/server/server-context.h
+@@ -143,6 +143,7 @@
+     server_http_context::handler_t post_systemone;
+     server_http_context::handler_t get_lora_adapters;
+     server_http_context::handler_t post_lora_adapters;
++    server_http_context::handler_t post_mnemo_gpu;
+ 
+     // to be used in router mode
+     json get_model_info() const;
+diff --git a/tools/server/server.cpp b/tools/server/server.cpp
+--- a/tools/server/server.cpp
++++ b/tools/server/server.cpp
+@@ -214,6 +214,7 @@
+     // LoRA adapters hotswap
+     ctx_http.get ("/lora-adapters",            ex_wrapper(routes.get_lora_adapters));
+     ctx_http.post("/lora-adapters",            ex_wrapper(routes.post_lora_adapters));
++    ctx_http.post("/mnemo/gpu",                ex_wrapper(routes.post_mnemo_gpu));
+     // Save & load slots
+     ctx_http.get ("/slots",                    ex_wrapper(routes.get_slots));
+     ctx_http.post("/slots/:id_slot",           ex_wrapper(routes.post_slots));
+@@ -545,6 +546,7 @@
+     routes.post_responses_tok_oai      = models_routes->proxy_post;
+     routes.get_lora_adapters           = models_routes->proxy_get;
+     routes.post_lora_adapters          = models_routes->proxy_post;
++    routes.post_mnemo_gpu              = models_routes->proxy_post;
+     routes.get_slots                   = models_routes->proxy_get;
+     routes.post_slots                  = models_routes->proxy_post;
+ 
+diff --git a/tools/server/server-queue.cpp b/tools/server/server-queue.cpp
+--- a/tools/server/server-queue.cpp
++++ b/tools/server/server-queue.cpp
+@@ -22,7 +22,7 @@
+ //
+ 
+ static bool task_resets_idle_timer(server_task_type type) {
+-    return type != SERVER_TASK_TYPE_METRICS;
++    return type != SERVER_TASK_TYPE_METRICS && type != SERVER_TASK_TYPE_MNEMO_GPU;
+ }
+ 
+ int server_queue::post(server_task && task, bool front) {
+diff --git a/ggml/src/ggml-backend.cpp b/ggml/src/ggml-backend.cpp
+--- a/ggml/src/ggml-backend.cpp
++++ b/ggml/src/ggml-backend.cpp
+@@ -24,6 +24,15 @@
+ #include <unordered_map>
+ #include <vector>
+ 
++// mnemonic: the LM head weight (untied: output.weight, tied: token_embd.weight); LLAMA_OFFLOAD_LM_HEAD=1 restores upstream
++static bool ggml_backend_sched_is_lm_head(const struct ggml_tensor * w) {
++    static const bool allow = [] {
++        const char * v = getenv("LLAMA_OFFLOAD_LM_HEAD");
++        return v != nullptr && atoi(v) != 0;
++    }();
++    return !allow && (strcmp(w->name, "output.weight") == 0 || strcmp(w->name, "token_embd.weight") == 0);
++}
++
+ #ifdef __APPLE__
+ #include <sys/types.h>
+ #include <sys/sysctl.h>
+@@ -1386,8 +1395,11 @@
+                 int src_backend_id = ggml_backend_sched_backend_from_buffer(sched, src, tensor);
+                 // check if a backend with higher prio wants to offload the op
+                 // never op-offload ggml-moe-ssd virtual tensors (their CPU data pointer is a 64B dummy!)
++                // nor the LM head: a prompt batch needs logits for its last token only, yet the worst-case reserve offloads
++                // the head for a full ubatch, which puts a copy of output.weight (200-400 MiB) plus ubatch x vocab logits
++                // into the GPU compute buffer. Keeping it on the CPU is what lets weight streaming fit in a small VRAM budget.
+                 if (sched->op_offload && src_backend_id == sched->n_backends - 1 && ggml_backend_buffer_is_host(src->buffer) &&
+-                    !ggml_moe_ssd_has_tensor(src)) {
++                    !ggml_moe_ssd_has_tensor(src) && !ggml_backend_sched_is_lm_head(src)) {
+                     for (int b = 0; b < src_backend_id; b++) {
+                         if (ggml_backend_supports_op(sched->backends[b], tensor) && ggml_backend_offload_op(sched->backends[b], tensor)) {
+                             SET_CAUSE(tensor, "1.off");
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+--- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
++++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+@@ -14281,6 +14281,29 @@
+     ggml_vk_graph_cleanup(ctx);
+ }
+ 
++// mnemonic: free this backend's scratch buffers (dequant/conversion preallocs and the synchronous staging buffer). They
++// grow to the largest matmul seen and are created again on the next use. Called when weight streaming is switched off,
++// so that a game or 3D app gets that VRAM back (GPU IdleBoost). Must not run while a graph is in flight.
++static void ggml_backend_vk_release_scratch(ggml_backend_t backend) {
++    ggml_backend_vk_context * ctx = (ggml_backend_vk_context *)backend->context;
++
++    ggml_vk_synchronize(ctx);
++    ggml_vk_graph_cleanup(ctx);
++
++    ggml_vk_destroy_buffer(ctx->prealloc_x);
++    ggml_vk_destroy_buffer(ctx->prealloc_y);
++    ggml_vk_destroy_buffer(ctx->prealloc_split_k);
++    ggml_vk_destroy_buffer(ctx->sync_staging);
++
++    ctx->prealloc_y_last_pipeline_used = nullptr;
++    ctx->prealloc_y_last_tensor_used = nullptr;
++    ctx->prealloc_y_last_k_padded = false;
++
++    ctx->prealloc_size_x = 0;
++    ctx->prealloc_size_y = 0;
++    ctx->prealloc_size_split_k = 0;
++}
++
+ bool ggml_vk_is_empty(ggml_tensor * node) {
+     return ggml_is_empty(node) || node->op == GGML_OP_NONE || node->op == GGML_OP_RESHAPE || node->op == GGML_OP_TRANSPOSE || node->op == GGML_OP_VIEW || node->op == GGML_OP_PERMUTE;
+ }
+@@ -17076,6 +17099,9 @@
+     if (strcmp(name, "ggml_backend_fusion_get") == 0) {
+         return (void *) ggml_backend_vk_fusion_get;
+     }
++    if (strcmp(name, "ggml_backend_release_scratch") == 0) {
++        return (void *) ggml_backend_vk_release_scratch;
++    }
+     if (strcmp(name, "ggml_backend_fusion_stats_init") == 0) {
+         return (void *) ggml_backend_vk_fusion_stats_init;
+     }
