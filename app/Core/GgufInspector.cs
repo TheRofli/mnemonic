@@ -25,7 +25,8 @@ public sealed record GgufModelInfo(
     bool HasAttnNorm,
     long KvQ84kBytes,
     int NAttnLayers = 0,
-    int MaxContext = 131072
+    int MaxContext = 131072,
+    int MoeLayers = 0       // layers that hold routed experts (0 = unknown: treat every layer as MoE)
 )
 {
     public double RoutedPct => 100.0 * RoutedBytes / Math.Max(1L, RoutedBytes + DenseBytes);
@@ -210,6 +211,7 @@ public static class GgufInspector
         long totalB = 0, routedB = 0, denseB = 0, lazyB = 0, nextnB = 0, tokEmbdB = 0;
         bool hasRouterBias = false;
         bool hasAttnNorm = false;
+        var moeLayerIds = new HashSet<int>();
 
         foreach (var (tname, dims, gtype) in tensors)
         {
@@ -234,6 +236,7 @@ public static class GgufInspector
             if (tname.Contains("_exps.", StringComparison.Ordinal))
             {
                 routedB += sz;
+                if (mBlk.Success) moeLayerIds.Add(int.Parse(mBlk.Groups[1].Value));
                 if (ffnExpDim == 0 && dims.Length >= 2)
                 {
                     ffnExpDim = (int)Math.Min(dims[0], dims[1]);
@@ -274,7 +277,8 @@ public static class GgufInspector
             HasAttnNorm: hasAttnNorm,
             KvQ84kBytes: kvQ84k,
             NAttnLayers: nAttnLayers,
-            MaxContext: maxCtx
+            MaxContext: maxCtx,
+            MoeLayers: moeLayerIds.Count
         );
     }
 

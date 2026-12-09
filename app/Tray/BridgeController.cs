@@ -345,7 +345,7 @@ public sealed class BridgeController : IDisposable
         }
         try
         {
-            await _engine.StartServerAsync(plan, _settings.SelectedModelId, _settings.ApiPort, CancellationToken.None).ConfigureAwait(false);
+            await StartEngineWithVramGuardAsync(plan, _settings.SelectedModelId, _settings.RamTargetGib, _settings.Mode, _settings.ContextSize).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -414,7 +414,7 @@ public sealed class BridgeController : IDisposable
             return RunPlanCalculator.Compute(
                 info, _hardware, ramTargetGib, mode, ctxSize, draftPath, _engineDir, _settings.ThreadsOverride,
                 _settings.MnemeKvEnabled, _settings.MnemeKvRamFraction, _settings.ModelsDir, isInstalled,
-                _gpu, _settings.GpuEnabled, _settings.GpuVramMb);
+                _gpu, _settings.GpuEnabled, _settings.GpuPreset, _settings.ActiveGpuVramCapMib(DateTime.UtcNow));
         }
         catch
         {
@@ -429,7 +429,7 @@ public sealed class BridgeController : IDisposable
         double ramTarget = root.TryGetProperty("ramTargetGib", out var r) ? r.GetDouble() : _settings.RamTargetGib;
         string mode = root.TryGetProperty("mode", out var md) ? AppSettings.ValidateMode(md.GetString()) : _settings.Mode;
         int ctx = root.TryGetProperty("ctxSize", out var cx) ? AppSettings.ValidateContextSize(cx.GetInt32()) : _settings.ContextSize;
-        if (root.TryGetProperty("gpuVramMb", out var gv)) _settings.GpuVramMb = AppSettings.ValidateGpuVramMb(gv.GetInt32());
+        if (root.TryGetProperty("gpuPreset", out var gp)) _settings.GpuPreset = AppSettings.ValidateGpuPreset(gp.GetInt32());
 
         _settings.SelectedModelId = modelId;
         _settings.RamTargetGib = ramTarget;
@@ -450,7 +450,7 @@ public sealed class BridgeController : IDisposable
         if (root.TryGetProperty("autoE5", out var e5)) _settings.AutoE5 = e5.GetBoolean();
         if (root.TryGetProperty("idleBoost", out var ib)) { _settings.IdleBoost = ib.GetBoolean(); _engine.IdleBoostEnabled = _settings.IdleBoost; }
         if (root.TryGetProperty("gpuEnabled", out var ge)) _settings.GpuEnabled = ge.GetBoolean();
-        if (root.TryGetProperty("gpuVramMb", out var gvm)) _settings.GpuVramMb = AppSettings.ValidateGpuVramMb(gvm.GetInt32());
+        if (root.TryGetProperty("gpuPreset", out var gps)) _settings.GpuPreset = AppSettings.ValidateGpuPreset(gps.GetInt32());
         if (root.TryGetProperty("gpuIdleBoost", out var gib)) { _settings.GpuIdleBoost = gib.GetBoolean(); _engine.GpuIdleBoostEnabled = _settings.GpuIdleBoost; }
         if (root.TryGetProperty("mnemeKvEnabled", out var mk)) _settings.MnemeKvEnabled = mk.GetBoolean();
         if (root.TryGetProperty("mnemeKvRamFraction", out var mf))
@@ -657,7 +657,7 @@ public sealed class BridgeController : IDisposable
         double ramTarget = root.TryGetProperty("ramTargetGib", out var r) ? r.GetDouble() : _settings.RamTargetGib;
         string mode = root.TryGetProperty("mode", out var md) ? AppSettings.ValidateMode(md.GetString()) : _settings.Mode;
         int ctx = root.TryGetProperty("ctxSize", out var cx) ? AppSettings.ValidateContextSize(cx.GetInt32()) : _settings.ContextSize;
-        if (root.TryGetProperty("gpuVramMb", out var gv)) _settings.GpuVramMb = AppSettings.ValidateGpuVramMb(gv.GetInt32());
+        if (root.TryGetProperty("gpuPreset", out var gp)) _settings.GpuPreset = AppSettings.ValidateGpuPreset(gp.GetInt32());
 
         _settings.SelectedModelId = modelId;
         _settings.RamTargetGib = ramTarget;
@@ -674,12 +674,41 @@ public sealed class BridgeController : IDisposable
 
         try
         {
-            await _engine.StartServerAsync(plan, modelId, _settings.ApiPort, CancellationToken.None).ConfigureAwait(false);
+            await StartEngineWithVramGuardAsync(plan, modelId, ramTarget, mode, ctx).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
             PushToast("error", ex.Message);
         }
+    }
+
+    /// <summary>
+    /// Starts the engine; with GPU Assist generation / max it then checks that the weights really sit in VRAM. Windows can
+    /// give a process far less VRAM than Vulkan reports free and silently put the rest in shared memory, which makes
+    /// generation slower than with fewer GPU layers. On such a spill the VRAM the engine did get is remembered for a day and
+    /// the engine is relaunched once with a plan that fits it.
+    /// </summary>
+    private async Task StartEngineWithVramGuardAsync(EngineRunPlan plan, string modelId, double ramTarget, string mode, int ctx)
+    {
+        await _engine.StartServerAsync(plan, modelId, _settings.ApiPort, CancellationToken.None).ConfigureAwait(false);
+        var mem = _engine.LastGpuMemory;
+        if (plan.Gpu is not { ResidentLayers: true } || !GpuMemoryProbe.Spilled(mem, plan.Gpu.EstVramMib, plan.Gpu.HostWeightsMib)) return;
+
+        int cap = Math.Max(256, (int)(mem!.Value.DedicatedMib - 128));
+        _settings.GpuVramCapMib = cap;
+        _settings.GpuVramCapUtc = DateTime.UtcNow;
+        _settings.Save(_settingsPath);
+        var fitted = BuildPlanFor(modelId, ramTarget, mode, ctx);
+        if (fitted == null || (fitted.GpuMode == plan.GpuMode && fitted.Gpu?.GpuExpertLayers == plan.Gpu.GpuExpertLayers))
+        {
+            PushFullState();
+            return;
+        }
+        double spilled = Math.Max(0.0, mem.Value.SharedMib - plan.Gpu.HostWeightsMib);
+        PushToast("warn", $"Windows gave the engine only ~{cap / 1024.0:0.0} GB of VRAM ({spilled / 1024.0:0.0} GB spilled to RAM) - relaunching with a plan that fits.");
+        PushFullState();
+        await _engine.StartServerAsync(fitted, modelId, _settings.ApiPort, CancellationToken.None).ConfigureAwait(false);
+        PushFullState();
     }
 
     private async Task HandleChatSendAsync(JsonElement root)
@@ -901,6 +930,16 @@ public sealed class BridgeController : IDisposable
                 estCpuPrefillTps = p.Gpu.EstCpuPrefillTps,
                 prefillSpeedup = p.Gpu.PrefillSpeedup,
                 decodeTpsGpu = p.Gpu.DecodeTpsGpu,
+                preset = p.Gpu.Preset,
+                gpuExpertLayers = p.Gpu.GpuExpertLayers,
+                moeLayers = p.Gpu.MoeLayers,
+                capMib = p.Gpu.CapMib,
+                presets = p.Gpu.Presets?.Select(x => new
+                {
+                    index = x.Index, key = x.Key, mode = x.Mode, ubatch = x.Ubatch, vramMib = x.VramMib,
+                    expertLayers = x.ExpertLayers, available = x.Available, lockReason = x.Lock,
+                    promptTps = x.PromptTps, decodeTps = x.DecodeTps,
+                }).ToList(),
             },
         };
     }

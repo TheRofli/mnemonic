@@ -1,4 +1,4 @@
-// mnemonic v6.7.1 — WebView2 Frontend Controller (zero external deps, safe DOM rendering)
+// mnemonic v6.8.0 — WebView2 Frontend Controller (zero external deps, safe DOM rendering)
 
 const post = (payload) => {
   if (window.chrome?.webview) {
@@ -201,38 +201,26 @@ $("chk-gpu").addEventListener("change", () => {
   const on = $("chk-gpu").checked;
   if (state.settings) state.settings.gpuEnabled = on;
   post({ cmd: "save_settings", gpuEnabled: on });
-  if (on) showToast("ok", "GPU Assist on — set the VRAM budget under RAM ALLOCATION (applies on the next engine start).");
+  if (on) showToast("ok", "GPU Assist on — pick a preset below (applies on the next engine start).");
 });
 
 $("chk-gpu-idle").addEventListener("change", () => {
   post({ cmd: "save_settings", gpuIdleBoost: $("chk-gpu-idle").checked });
 });
 
-function syncVramSliderCss(slider) {
-  slider.style.setProperty("--attr-min", slider.min || "0");
-  slider.style.setProperty("--attr-max", slider.max || "100");
-  slider.style.setProperty("--control-value", slider.value);
-  slider.setAttribute("aria-valuetext", `${slider.value} MB VRAM`);
+const GPU_PRESET_TITLES = ["LITE", "PROMPT", "GENERATE", "MAX"];
+
+function formatVram(mib) {
+  return mib >= 1000 ? `~${(mib / 1024).toFixed(1)} GB` : `~${Math.round(mib)} MB`;
 }
 
-$("vram-slider").addEventListener("input", (e) => {
-  const slider = e.target;
-  syncVramSliderCss(slider);
-  const mb = parseInt(slider.value, 10) || 0;
-  const total = state.plan?.gpu?.totalMib || 0;
-  $("vram-readout").textContent = `${mb} / ${total} MB`;
-  if (state.settings) state.settings.gpuVramMb = mb;
-  clearTimeout(state.vramDebounce);
-  state.vramDebounce = setTimeout(() => {
-    post({
-      cmd: "compute_plan",
-      modelId: state.settings?.selectedModelId,
-      ramTargetGib: parseFloat($("ram-slider").value) || 0,
-      mode: state.settings?.mode || "lossless",
-      ctxSize: Number($("sel-ctx").value) || 4096,
-      gpuVramMb: mb,
-    });
-  }, 80);
+$("gpu-presets").addEventListener("click", (e) => {
+  const btn = e.target.closest(".gpu-preset");
+  if (!btn || btn.disabled) return;
+  const idx = parseInt(btn.dataset.preset, 10);
+  if (!Number.isFinite(idx)) return;
+  if (state.settings) state.settings.gpuPreset = idx;
+  post({ cmd: "save_settings", gpuPreset: idx });
 });
 
 $("cfg-sel-kv-tier").addEventListener("change", () => {
@@ -490,7 +478,7 @@ function renderHardware() {
   if (!hw) return;
   $("hw-cpu").textContent = `${hw.cpuName} (${hw.physicalCores}C/${hw.logicalCores}T)`;
   const ddrStr = hw.ddrSpeedMhz > 0 ? `${hw.ddrGeneration}-${hw.ddrSpeedMhz}` : hw.ddrGeneration;
-  $("hw-ram").textContent = `${hw.availRamGib.toFixed(1)} / ${hw.totalRamGib.toFixed(1)} GiB · ${ddrStr}`;
+  $("hw-ram").textContent = `${hw.availRamGib.toFixed(1)}/${hw.totalRamGib.toFixed(0)} GB free`;
   $("c-drive-warn").classList.toggle("hidden", !hw.isSystemDriveLowSpace);
   $("host-ddr-key").textContent = `${ddrStr} (0 CTX)`;
 }
@@ -519,25 +507,84 @@ function renderGpuToggle(s, p) {
 
 function renderGpuBudget(p) {
   const g = p && p.gpu;
-  const wrap = $("vram-wrap");
-  const show = !!(g && g.available && state.settings && state.settings.gpuEnabled);
-  wrap.classList.toggle("hidden", !show);
-  if (!show) return;
-  const slider = $("vram-slider");
-  slider.min = String(g.minMib);
-  slider.max = String(Math.max(g.minMib, g.maxMib));
-  if (document.activeElement !== slider) slider.value = String(g.budgetMib);
-  syncVramSliderCss(slider);
-  $("vram-readout").textContent = `${g.budgetMib} / ${g.totalMib} MB`;
-  $("vram-min-lbl").textContent = `${g.minMib}M min`;
-  $("vram-dense-lbl").textContent = g.denseNeedMib <= g.maxMib
-    ? `GPU decode from ${(g.denseNeedMib / 1024).toFixed(1)}G`
-    : "GPU decode: not enough VRAM";
-  const dense = g.mode === "dense";
-  $("vram-mode").textContent = dense ? "PROMPT + DECODE (DENSE)" : "PROMPT STREAM";
-  const prompt = `PROMPT ~${Math.round(g.estPrefillTps)} tok/s (\u00d7${g.prefillSpeedup.toFixed(1)} vs ~${Math.round(g.estCpuPrefillTps)})`;
-  const decode = dense && g.decodeTpsGpu > 0 ? ` \u00b7 DECODE ~${g.decodeTpsGpu.toFixed(1)} tok/s` : " \u00b7 decode on CPU";
-  $("gpu-forecast").textContent = `${prompt}${decode} \u00b7 ub ${g.ubatch} \u00b7 ~${g.estVramMib} MB (est.)`;
+  const s = state.settings || {};
+  const on = !!(g && g.available && s.gpuEnabled);
+  const presets = (g && Array.isArray(g.presets)) ? g.presets : [];
+  const sel = g && g.available ? (on ? g.preset : (s.gpuPreset ?? 1)) : -1;
+
+  // CFG: four preset buttons, each sized for the selected model and context
+  const box = $("gpu-presets");
+  box.replaceChildren();
+  box.classList.toggle("hidden", !(g && g.available));
+  const cpuDecode = presets.length > 1 && presets[1].available ? presets[1].decodeTps : 0;
+  presets.forEach((x) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "gpu-preset";
+    b.dataset.preset = String(x.index);
+    b.setAttribute("role", "radio");
+    b.setAttribute("aria-checked", String(x.index === sel));
+    b.classList.toggle("active", x.index === sel);
+    b.classList.toggle("locked", !x.available);
+    b.disabled = !x.available;
+    const size = document.createElement("span");
+    size.className = "gp-size mono";
+    size.textContent = formatVram(x.vramMib);
+    const title = document.createElement("span");
+    title.className = "gp-title";
+    title.textContent = GPU_PRESET_TITLES[x.index] || x.key;
+    const eff = document.createElement("span");
+    eff.className = "gp-eff mono";
+    if (!x.available) {
+      eff.textContent = x.lockReason || "LOCKED";
+    } else if (x.mode === "stream") {
+      eff.textContent = `prompt ~${Math.round(x.promptTps)}`;
+    } else {
+      eff.textContent = `gen ~${x.decodeTps.toFixed(0)} t/s`;
+    }
+    b.title = x.mode === "stream"
+      ? `Prompt read through the GPU (ub ${x.ubatch}); generation stays on the CPU`
+      : (x.mode === "dense"
+        ? "Attention, router, shared expert and the KV cache in VRAM: faster generation, prompt through the GPU"
+        : `Generation + routed experts of ${x.expertLayers} layers in VRAM (exact routing)`);
+    b.append(size, title, eff);
+    box.append(b);
+  });
+
+  const fc = $("gpu-forecast");
+  if (!g || !g.available) {
+    fc.textContent = g && g.lockReason ? `LOCKED \u00b7 ${g.lockReason}` : "";
+  } else {
+    const cur = presets.find((x) => x.index === sel) || null;
+    const promptTps = cur ? cur.promptTps : g.estPrefillTps;
+    const decodeTps = cur ? cur.decodeTps : 0;
+    const cpuPrompt = Math.round(g.estCpuPrefillTps);
+    const resident = cur && cur.mode !== "stream";
+    const gen = resident
+      ? `GEN ~${decodeTps.toFixed(1)} tok/s (CPU ~${cpuDecode.toFixed(1)})`
+      : "GEN on CPU";
+    const cap = g.capMib > 0 ? ` \u00b7 VRAM limit ~${(g.capMib / 1024).toFixed(1)} GB (measured)` : "";
+    fc.textContent = `${on ? "" : "OFF \u00b7 "}PROMPT ~${Math.round(promptTps)} tok/s (CPU ~${cpuPrompt}) \u00b7 ${gen}${cap}`;
+  }
+
+  // CTRL: preset pill + prompt speed instead of the UI-lag box while GPU Assist is on
+  const pill = $("gpu-pill");
+  pill.classList.toggle("hidden", !on);
+  const lagKey = $("ui-lag-key");
+  const lagVal = $("ui-lag-val");
+  if (on) {
+    const cur = presets.find((x) => x.index === g.preset);
+    pill.textContent = `GPU ${GPU_PRESET_TITLES[g.preset] || ""} \u00b7 ${formatVram(g.estVramMib)}`;
+    lagKey.textContent = "PROMPT (GPU)";
+    lagVal.textContent = `~${Math.round(cur ? cur.promptTps : g.estPrefillTps)} tok/s`;
+    lagVal.classList.remove("accent-green");
+    lagVal.classList.add("accent-amber");
+  } else {
+    lagKey.textContent = "UI LAG";
+    lagVal.textContent = "0 drops";
+    lagVal.classList.remove("accent-amber");
+    lagVal.classList.add("accent-green");
+  }
 }
 
 function renderSettingsTab() {
@@ -547,7 +594,7 @@ function renderSettingsTab() {
   if (!s) return;
 
   $("cfg-models-dir").textContent = s.modelsDir || state.defaultModelsDir;
-  $("btn-default-dir").textContent = `USE ${state.defaultModelsDir}`;
+  $("btn-default-dir").title = `Use ${state.defaultModelsDir}`;
   if (hw) {
     $("cfg-drive-free").textContent = `${hw.modelsDriveRoot} · ${hw.modelsDriveFreeGib.toFixed(1)} GiB free`;
   }
@@ -852,7 +899,8 @@ function renderPlan() {
   $("ram-readout").textContent = `${p.ramTargetGib.toFixed(2)} / ${hw.totalRamGib.toFixed(1)} GB`;
   $("ram-min-lbl").textContent = `${p.ramMinGib.toFixed(1)}G min`;
   $("ram-plateau-lbl").textContent = `${p.ramMaxGib.toFixed(1)}G all-in-RAM`;
-  $("cpu-lock-pill").textContent = `ZERO-LAG EcoQoS (-t ${p.threads})`;
+  $("cpu-lock-pill").textContent = `ZERO-LAG -t ${p.threads}`;
+  $("cpu-lock-pill").title = `Zero-lag: EcoQoS, ${p.threads} decode threads`;
 
   const kvPill = $("kv-active-pill");
   kvPill.classList.toggle("hidden", !p.mnemeKvActive);
