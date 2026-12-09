@@ -1,0 +1,53 @@
+# mnemonic v6.6: persist mneme-kv state through llama_state_seq save/restore.
+# Apply on top of moe_ssd_llama_b12499.patch:  git apply engine/mneme_kv_state.patch  (inside third_party/llama.cpp)
+diff --git a/src/llama-kv-cache.cpp b/src/llama-kv-cache.cpp
+--- a/src/llama-kv-cache.cpp
++++ b/src/llama-kv-cache.cpp
+@@ -2485,6 +2485,21 @@ void llama_kv_cache::state_write_meta(llama_io_write_i & io, const cell_ranges_t
+ void llama_kv_cache::state_write_data(llama_io_write_i & io, const cell_ranges_t & cr) const {
+     const auto & cells = v_cells[cr.strm];
+ 
++    if (mneme_kv) {
++        // with mneme-kv the llama-side K/V tensors are 32-row scratch buffers; persist the mneme-kv state instead.
++        const uint32_t marker = 0x564B4E4Du; // "MNKV"
++        std::vector<uint8_t> blob;
++        const bool ok = mneme_kv->state_save(blob);
++        const uint64_t n = ok ? (uint64_t) blob.size() : 0;
++        io.write(&marker, sizeof(marker));
++        io.write(&n, sizeof(n));
++        if (n) {
++            io.write(blob.data(), (size_t) n);
++        }
++        GGML_UNUSED(cells);
++        return;
++    }
++
+     const uint32_t v_trans = this->v_trans ? 1 : 0;
+     const uint32_t n_layer = layers.size();
+ 
+@@ -2764,6 +2779,25 @@ bool llama_kv_cache::state_read_meta(llama_io_read_i & io, uint32_t strm, uint32
+ bool llama_kv_cache::state_read_data(llama_io_read_i & io, uint32_t strm, uint32_t cell_count, const slot_info & sinfo) {
+     auto & cells = v_cells[strm];
+ 
++    if (mneme_kv) {
++        // counterpart of state_write_data() for mneme-kv
++        uint32_t marker = 0;
++        uint64_t n = 0;
++        io.read(&marker, sizeof(marker));
++        if (marker != 0x564B4E4Du) {
++            LLAMA_LOG_ERROR("%s: snapshot has no mneme-kv state (marker %08x) - was it saved without LLAMA_MNEME_KV=1?\n", __func__, marker);
++            return false;
++        }
++        io.read(&n, sizeof(n));
++        if (n == 0) {
++            return false;
++        }
++        std::vector<uint8_t> blob((size_t) n);
++        io.read(blob.data(), (size_t) n);
++        GGML_UNUSED(cells); GGML_UNUSED(cell_count); GGML_UNUSED(sinfo);
++        return mneme_kv->state_load(blob.data(), blob.size());
++    }
++
+     // batch the scatter reads per contiguous run of destination indices
+     // from inclusive, to exclusive - same convention as cell_ranges_t
+     // contiguous cells yield a single run covering the whole block

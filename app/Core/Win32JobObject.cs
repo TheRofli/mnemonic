@@ -158,6 +158,36 @@ public sealed class Win32JobObject : IDisposable
         }
     }
 
+    /// <summary>Turns Windows 11 EcoQoS (EXECUTION_SPEED power throttling) on or off for a running process.</summary>
+    public static bool SetEcoQoS(Process process, bool enabled)
+    {
+        try
+        {
+            IntPtr hProc = process.Handle;
+            var pwr = new PROCESS_POWER_THROTTLING_STATE
+            {
+                Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+                ControlMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+                StateMask = enabled ? PROCESS_POWER_THROTTLING_EXECUTION_SPEED : 0,
+            };
+            int sz = Marshal.SizeOf<PROCESS_POWER_THROTTLING_STATE>();
+            IntPtr ptr = Marshal.AllocHGlobal(sz);
+            try
+            {
+                Marshal.StructureToPtr(pwr, ptr, false);
+                return SetProcessInformation(hProc, ProcessPowerThrottling, ptr, (uint)sz);
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(ptr);
+            }
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     public void Dispose()
     {
         if (_disposed) return;

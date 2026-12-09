@@ -1696,4 +1696,117 @@ int MnemeKVEngine::step_batch_impl(
     return 0;
 }
 
+
+// =====================================================================================================================
+// persistent KV state for prefix snapshots (llama-server slot save/restore and the NVMe prompt cache).
+// Format v1 (little-endian): StateHeader, then per layer: int32 seq_len, per group: complete pages (chunk bytes each)
+// [+ tail page if seq_len % page_tokens], then QuestIndex::export_layer(n_pages).
+// =====================================================================================================================
+namespace {
+struct StateHeader {
+    char     magic[4];      // "MNKV"
+    uint32_t version;       // 1
+    int32_t  num_layers, num_q_heads, num_kv_heads, head_dim, page_tokens, head_group_size, kv_quant_mode, hadamard;
+    uint64_t chunk_bytes;
+    int32_t  max_seq_len, reserved;
+};
+template <class T> inline void put(std::vector<uint8_t>& o, const T& v) {
+    const uint8_t* p = reinterpret_cast<const uint8_t*>(&v); o.insert(o.end(), p, p + sizeof(T));
+}
+}
+
+int MnemeKVEngine::save_state(std::vector<uint8_t>& out) {
+    if (!valid_) return -1;
+    drain_inflight_reads();
+    StateHeader h{};
+    std::memcpy(h.magic, "MNKV", 4); h.version = 1;
+    h.num_layers = cfg_.num_layers; h.num_q_heads = cfg_.num_q_heads; h.num_kv_heads = cfg_.num_kv_heads;
+    h.head_dim = cfg_.head_dim; h.page_tokens = cfg_.page_tokens; h.head_group_size = cfg_.head_group_size;
+    h.kv_quant_mode = cfg_.kv_quant_mode; h.hadamard = cfg_.enable_hadamard ? 1 : 0;
+    h.chunk_bytes = chunk_disk_bytes_; h.max_seq_len = cfg_.max_seq_len;
+    put(out, h);
+    const int32_t pt = cfg_.page_tokens, n_grp = cfg_.num_head_groups();
+    uint8_t* stage = nullptr; size_t stage_pages = 0;
+    for (int32_t L = 0; L < cfg_.num_layers; ++L) {
+        const int32_t sl = seq_len_[L];
+        put(out, sl);
+        const int32_t n_complete = sl / pt;
+        const bool has_tail = (sl % pt) != 0;
+        for (int32_t g = 0; g < n_grp; ++g) {
+            auto& gp = pools_[L][g];
+            // batch-read pages that live only on the NVMe slab
+            std::vector<int32_t> miss;
+            for (int32_t p = 0; p < n_complete; ++p) if (gp.cache.peek_slot(p) < 0) miss.push_back(p);
+            if (!miss.empty()) {
+                if (!hybrid_nvme_) { if (stage) NvmeAsyncStore::aligned_free_4k(stage); return -3; }
+                if (miss.size() > stage_pages) {
+                    if (stage) NvmeAsyncStore::aligned_free_4k(stage);
+                    stage = static_cast<uint8_t*>(NvmeAsyncStore::aligned_alloc_4k(miss.size() * chunk_disk_bytes_));
+                    stage_pages = miss.size();
+                }
+                std::vector<NvmeAsyncStore::ReadReq> reqs;
+                for (size_t i = 0; i < miss.size(); ++i) {
+                    if (!gp.on_disk[miss[i]]) { NvmeAsyncStore::aligned_free_4k(stage); return -4; }
+                    reqs.push_back({disk_chunk_index(L, g, miss[i]) * static_cast<uint64_t>(chunk_disk_bytes_), stage + i * chunk_disk_bytes_});
+                }
+                if (!nvme_.read_batch_sync(reqs)) { NvmeAsyncStore::aligned_free_4k(stage); return -5; }
+            }
+            size_t mi = 0;
+            for (int32_t p = 0; p < n_complete; ++p) {
+                const int32_t s = gp.cache.peek_slot(p);
+                const uint8_t* src = (s >= 0) ? slot_ptr(gp, s) : (stage + (mi++) * chunk_disk_bytes_);
+                out.insert(out.end(), src, src + chunk_disk_bytes_);
+            }
+            if (has_tail) out.insert(out.end(), tail_pages_[L][g], tail_pages_[L][g] + chunk_disk_bytes_);
+        }
+        quest_.export_layer(L, n_complete + (has_tail ? 1 : 0), out);
+    }
+    if (stage) NvmeAsyncStore::aligned_free_4k(stage);
+    return 0;
+}
+
+int MnemeKVEngine::load_state(const uint8_t* data, size_t size) {
+    if (!valid_) return -1;
+    if (size < sizeof(StateHeader)) return -2;
+    StateHeader h{};
+    std::memcpy(&h, data, sizeof(h));
+    if (std::memcmp(h.magic, "MNKV", 4) != 0 || h.version != 1) return -2;
+    if (h.num_layers != cfg_.num_layers || h.num_q_heads != cfg_.num_q_heads || h.num_kv_heads != cfg_.num_kv_heads ||
+        h.head_dim != cfg_.head_dim || h.page_tokens != cfg_.page_tokens || h.head_group_size != cfg_.head_group_size ||
+        h.kv_quant_mode != cfg_.kv_quant_mode || h.hadamard != (cfg_.enable_hadamard ? 1 : 0) ||
+        h.chunk_bytes != chunk_disk_bytes_) {
+        return -6;  // snapshot produced with an incompatible KV configuration
+    }
+    reset();
+    const uint8_t* p = data + sizeof(h);
+    const uint8_t* end = data + size;
+    const int32_t pt = cfg_.page_tokens, n_grp = cfg_.num_head_groups();
+    for (int32_t L = 0; L < cfg_.num_layers; ++L) {
+        if (p + sizeof(int32_t) > end) { reset(); return -7; }
+        int32_t sl; std::memcpy(&sl, p, sizeof(sl)); p += sizeof(sl);
+        if (sl < 0 || sl > cfg_.max_seq_len) { reset(); return -8; }
+        const int32_t n_complete = sl / pt;
+        const bool has_tail = (sl % pt) != 0;
+        const size_t need = static_cast<size_t>(n_grp) * (static_cast<size_t>(n_complete) + (has_tail ? 1 : 0)) * chunk_disk_bytes_;
+        if (p + need > end) { reset(); return -9; }
+        for (int32_t g = 0; g < n_grp; ++g) {
+            auto& gp = pools_[L][g];
+            for (int32_t pg = 0; pg < n_complete; ++pg) {
+                const int32_t aged_out = pg - cfg_.recent_pages;   // same pin/unpin order as append_token_fp16
+                if (aged_out >= cfg_.sink_pages) gp.cache.unpin_page(aged_out);
+                auto ins = gp.cache.pin_page(pg);
+                if (ins.evicted) flush_page_if_needed(L, g, ins.evicted_page_id, ins.slot_id);
+                std::memcpy(slot_ptr(gp, ins.slot_id), p, chunk_disk_bytes_);
+                p += chunk_disk_bytes_;
+            }
+            if (has_tail) { std::memcpy(tail_pages_[L][g], p, chunk_disk_bytes_); p += chunk_disk_bytes_; }
+        }
+        const int32_t n_pages = n_complete + (has_tail ? 1 : 0);
+        if (p + quest_.layer_export_bytes(n_pages) > end) { reset(); return -10; }
+        p += quest_.import_layer(L, n_pages, n_complete, p);
+        seq_len_[L] = sl;
+    }
+    return (p == end) ? 0 : -11;
+}
+
 } // namespace mneme_kv

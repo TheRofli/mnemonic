@@ -1,0 +1,40 @@
+# mnemonic v6.6: LLAMA_MOE_TAIL_PREFILL_ONLY=1 applies the hot tail-skip only to prefill batches (nt > 8); decode keeps exact top-k.
+# Apply inside third_party/llama.cpp after moe_ssd_llama_b12499.patch.
+--- a/src/llama-graph.cpp
++++ b/src/llama-graph.cpp
+@@ -2478,6 +2478,7 @@
+             int   min_k      = 0;    // minimum hot experts always kept (0 -> max(2, n_expert_used/2))
+             int   cold_min_k = 0;    // minimum cold experts always kept (0 -> min_k)
+             bool  cold_all   = false;// if true, also apply cold_top_p on prefill (for KLD measurement)
++            bool  prefill_only = false; // skip tail experts only on prefill batches (nt > 8); decode keeps all k
+             bool  enabled    = false;
+         };
+         static const moe_tail_skip_cfg ts_cfg = []() {
+@@ -2488,6 +2489,7 @@
+             if (const char * v = std::getenv("LLAMA_MOE_TAIL_MIN_K"))      c.min_k      = std::atoi(v);
+             if (const char * v = std::getenv("LLAMA_MOE_TAIL_COLD_MIN_K")) c.cold_min_k = std::atoi(v);
+             if (const char * v = std::getenv("LLAMA_MOE_TAIL_COLD_ALL"))   c.cold_all   = (std::atoi(v) != 0);
++            if (const char * v = std::getenv("LLAMA_MOE_TAIL_PREFILL_ONLY")) c.prefill_only = (std::atoi(v) != 0);
+             c.enabled = (c.tau > 0.0f) || (c.top_p > 0.0f && c.top_p < 1.0f) || (c.cold_top_p > 0.0f && c.cold_top_p < 1.0f);
+             return c;
+         }();
+@@ -2528,6 +2530,19 @@
+                                           ggml_moe_ssd_is_active() &&
+                                           (nt <= 8 || ts_cfg.cold_all);
+ 
++                if (ts_cfg.prefill_only && nt <= 8) {
++                    // decode (and short verification batches) keep the exact top-k routing
++                    for (int64_t t = 0; t < nt; ++t) {
++                        const char * a_row = (const char *) a->data + t * a->nb[1];
++                        char       * d_row = (char *) dst->data     + t * dst->nb[1];
++                        for (int64_t r = 0; r < k; ++r) {
++                            *(int32_t *) (d_row + r * dst->nb[0]) = *(const int32_t *) (a_row + r * a->nb[0]);
++                        }
++                    }
++                    ts_total_slots.fetch_add((uint64_t) (k * nt), std::memory_order_relaxed);
++                    ts_kept_slots.fetch_add((uint64_t) (k * nt), std::memory_order_relaxed);
++                    return;
++                }
+                 uint64_t local_kept = 0;
+                 uint64_t local_cold_pruned = 0;
+                 int     order[64];

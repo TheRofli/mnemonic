@@ -10,12 +10,26 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/TheRofli/mnemonic/releases/latest"><img src="https://img.shields.io/badge/DOWNLOAD-v6.5.0-2EE6C5?style=for-the-badge&labelColor=111015" alt="Download v6.5.0" /></a>
+  <a href="https://github.com/TheRofli/mnemonic/releases/latest"><img src="https://img.shields.io/badge/DOWNLOAD-v6.6.0-2EE6C5?style=for-the-badge&labelColor=111015" alt="Download v6.6.0" /></a>
   <img src="https://img.shields.io/badge/GPU%20REQUIRED-NONE%20(PURE%20CPU)-FFB800?style=for-the-badge&labelColor=111015" alt="No GPU Required" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/LICENSE-MIT-18D860?style=for-the-badge&labelColor=111015" alt="MIT License" /></a>
 </p>
 
 **Free, open source, 100% local, and zero GPU.** Streams cold MoE experts straight from NVMe SSD via Windows Direct I/O (bypassing OS `mmap` freezes), pre-pins hot experts from `.prof` profiles on Turn 1, fuses multi-token `Q4_K`/`Q3_K` AVX2 dot products (`kq256`, bit-exact), keeps Windows smooth with `EcoQoS`, and scales to `4K–256K` context via [`mneme-kv`](https://github.com/TheRofli/mneme-kv) with Walsh-Hadamard `K8V4` (`-7.5%..-11.7%` KLD).
+
+## New in v6.6
+
+- **Agents resume instantly:** the engine keeps prompt states in RAM and writes long ones to NVMe (`--cache-disk`), so a
+  harness's 7–16K-token system prompt is restored bit-exactly in ~0.1–0.3 s, also after a restart. Measured on a Ryzen 7
+  5800XT: Codex CLI new session 105 s → **2.9 s**; MCP lookups on a 9.8K-token file 158 s → **~6 s**.
+- **2× faster code edits:** draft-free n-gram speculation (`ngram-mod`) — agent-style file rewrites 2.28× (Full-RAM) /
+  2.08× (SSD), identical output; ordinary answers unchanged.
+- **Faster prompt processing:** batch threads use every hardware thread the engine may run on (`+23–26%` on the
+  `mneme-kv` path at 8K depth); `ub 512` for `mneme-kv`.
+- **IdleBoost:** zero-lag mode keeps the desktop smooth while you work; after 4 s without input the engine gets all cores
+  and full clocks (`+24%` prompt, `+5–11%` generation), and gives them back on your first keystroke.
+- **Lossless = K8V8 KV** (`≈FP16` quality); the prompt cache is keyed by mode, so Turbo states never enter Lossless.
+- MCP worker for Claude Code / Codex / OpenCode (`gateway/mnemo_mcp.py`) — see [`gateway/HARNESSES.md`](gateway/HARNESSES.md).
 
 ## Modes
 
@@ -134,11 +148,11 @@ More models (`80B`, hybrid GPU): [Models Guide](docs/MODELS.md).
 
 ### Desktop App
 
-**[Download mnemonic v6.5.0 for Windows →](https://github.com/TheRofli/mnemonic/releases/latest)**
+**[Download mnemonic v6.6.0 for Windows →](https://github.com/TheRofli/mnemonic/releases/latest)**
 
 1-click installer — no GPU, no Python, no Visual Studio. Ships with 4 curated MoE models, `4K–256K` context picker, `Lossless / Balanced / Turbo` switch, built-in chat, and Windows `EcoQoS` zero-lag mode.
 
-<sub>Files: `mnemonic-setup-v6.4.0.exe` · `mnemonic-win64-v6.4.0.zip` · `SHA256SUMS.txt`</sub>
+<sub>Files: `mnemonic-setup-v6.6.0.exe` · `mnemonic-win64-v6.6.0.zip` · `SHA256SUMS.txt`</sub>
 
 ### Terminal CLI
 

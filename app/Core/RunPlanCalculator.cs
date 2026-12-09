@@ -54,7 +54,56 @@ public sealed record EngineRunPlan(
         args.Add(hostBind);
         args.Add("--port");
         args.Add(port.ToString());
+        AddPromptCacheArgs(args);
         return args;
+    }
+
+    /// <summary>
+    /// persistent prompt cache. llama-server keeps recently used prompt states in RAM (--cache-ram) and writes long
+    /// ones through to NVMe (--cache-disk), so agent harnesses resume their 15-25K-token system prompts in ~0.3-3 s instead of
+    /// 4-5 minutes, also after a restart (measured: 16K prefix 229 s -> 2.9 s, bit-exact). The directory is keyed by model file
+    /// and KV format so a state is never restored into an incompatible configuration.
+    /// </summary>
+    public string PromptCacheDir
+    {
+        get
+        {
+            string modelDir = System.IO.Path.GetDirectoryName(Info.Path) ?? ".";
+            string kv = EnvVars.TryGetValue("LLAMA_MNEME_KV_QUANT", out var q) ? q : "f16";
+            string had = EnvVars.TryGetValue("LLAMA_MNEME_KV_HADAMARD", out var h) && h == "1" ? "_had" : "";
+            string stem = System.IO.Path.GetFileNameWithoutExtension(Info.Path);
+            // Cached states hold K/V computed under this mode's expert tail-skip and sparse-attention settings (earlier layers'
+            // attention feeds later layers' K/V). A Turbo state must never be restored into a Lossless session, so every
+            // math-affecting env var is part of the key; operational ones (slab dir, prefetch, threads) are not.
+            var keyVars = EnvVars
+                .Where(e => (e.Key.StartsWith("LLAMA_MNEME_KV", StringComparison.Ordinal) && e.Key != "LLAMA_MNEME_KV_DIR")
+                         || e.Key.StartsWith("LLAMA_MOE_TAIL", StringComparison.Ordinal)
+                         || e.Key.StartsWith("LLAMA_MOE_NORM", StringComparison.Ordinal)
+                         || e.Key.StartsWith("LLAMA_MOE_AMAX", StringComparison.Ordinal))
+                .OrderBy(e => e.Key, StringComparer.Ordinal)
+                .Select(e => e.Key + "=" + e.Value);
+            string tag = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+                System.Text.Encoding.UTF8.GetBytes(Mode + "|" + string.Join(";", keyVars))))[..8].ToLowerInvariant();
+            return System.IO.Path.Combine(modelDir, "_prompt_cache", $"{stem}_{(MnemeKvActive ? "mkv" : "llama")}_{kv}{had}_{Mode}_{tag}");
+        }
+    }
+
+    private void AddPromptCacheArgs(List<string> args)
+    {
+        // Older engines reject unknown flags and would fail to start: only enable when the binary knows --cache-disk.
+        if (!EngineCapabilities.SupportsCacheDisk(BinaryServerPath))
+            return;
+        // RAM tier: ~1/16 of physical RAM (1 GiB on a 16 GB PC), capped at 4 GiB; the NVMe tier holds the rest.
+        int ramMib = (int)Math.Clamp(Host.TotalRamGib * 1024.0 / 16.0, 512.0, 4096.0);
+        int diskGb = (int)Math.Clamp(Host.ModelsDriveFreeGib * 0.10, 2.0, 32.0);
+        args.Add("--cache-ram");
+        args.Add(ramMib.ToString());
+        args.Add("--cache-disk");
+        args.Add(PromptCacheDir);
+        args.Add("--cache-disk-gb");
+        args.Add(diskGb.ToString());
+        args.Add("--cache-disk-min-new");
+        args.Add("2048");
     }
 
     public IReadOnlyList<string> BuildBenchArgs(string prompt, int nGen)
@@ -74,6 +123,17 @@ public sealed record EngineRunPlan(
         return args;
     }
 
+    /// <summary>Batch (prefill) threads: all logical CPUs of the affinity mask the engine is started with.</summary>
+    public int PrefillThreads
+    {
+        get
+        {
+            nint mask = HardwareProbe.ComputeBackgroundAffinityMask(Host.PhysicalCores, Host.LogicalCores, Threads);
+            int avail = mask == 0 ? Host.LogicalCores : System.Numerics.BitOperations.PopCount(unchecked((ulong)mask));
+            return Math.Max(Threads, avail);
+        }
+    }
+
     private List<string> BuildBaseArgs()
     {
         var args = new List<string>
@@ -81,22 +141,25 @@ public sealed record EngineRunPlan(
             "-m", Info.Path,
             "-ngl", "0",
             "-t", Threads.ToString(),
-            "-tb", Threads.ToString(),
+            // prefill profile (MiniCPM5): prefill is compute-bound and the user is waiting for the first token anyway,
+            // so batches use every hardware thread the engine may run on: -tb 8 vs 6 = +20% pp; SMT -tb 16 vs 8 = +4..9% on the
+            // llama.cpp FA path and +23..26% on the mneme-kv path (fill / 8K depth). The engine runs under the zero-lag affinity
+            // mask (EngineManager), so the count is the mask's logical CPUs, never more (oversubscribed batch threads stall).
+            "-tb", PrefillThreads.ToString(),
             "-c", ContextSize.ToString(),
-            "-ub", ContextSize >= 16384 ? "512" : "256",
+            // llama.cpp FA path: ub 2048 >= 512 (+4..6% Full-RAM, +19% SSD); mneme-kv attention path: ub 512 > 2048 in
+            // Full RAM (113.8 vs 97.7 tok/s @0, 51.8 vs 48.9 @8K) and in SSD mode (90.9 vs 81.4 @0, 60.1 vs 55.2 fill, 45.4 vs 43.4
+            // @8K): its intra-ubatch causal block is O(ub^2) scalar work. ub 256 halves expert reuse per prefill pass.
+            "-ub", MnemeKvActive ? "512" : "2048",
+            "-b", "2048",
             "--prio", "-1",
         };
         if (!MnemeKvActive)
         {
             args.Add("-fa");
             args.Add("on");
-            if (ContextSize >= 16384)
-            {
-                args.Add("-ctk");
-                args.Add("q8_0");
-                args.Add("-ctv");
-                args.Add("q8_0");
-            }
+            // KV ablation: llama.cpp quantized KV is the slowest CPU path (q8_0/q8_0: pp 27.8 vs 75.7 tok/s, tg 6.6 vs 8.5 @13.8K)
+            // and not more accurate than mneme-kv dense K8V8, so the non-mneme fallback keeps F16 KV.
         }
         if (UseNoomp)
         {
@@ -143,6 +206,14 @@ public sealed record EngineRunPlan(
             args.Add(DraftNMax.ToString());
             args.Add("--spec-draft-p-min");
             args.Add(DraftPMin.ToString("F1", CultureInfo.InvariantCulture));
+        }
+        else if (EngineCapabilities.HasAsciiFlag(BinaryServerPath, "ngram-mod"))
+        {
+            // n-gram speculation benchmark (MiniCPM5, greedy, bit-identical output): agent-style file rewrite with draft-free n-gram
+            // speculation: Full-RAM 16.6 -> 37.9 tok/s (2.28x), SSD mode (4.6 GB expert pool) 13.9 -> 28.9 tok/s (2.08x);
+            // free-form answers unchanged (Full-RAM 23.7 vs 23.5, SSD 18.6 vs 18.5) because no draft is ever proposed.
+            args.Add("--spec-type");
+            args.Add("ngram-mod");
         }
         // v6.1 uses per-token Dynamic Tail-Skip (BALANCED) and Cache-Aware Cold Tail-Skip (TURBO) via env vars
         // on the exact same Q4 model (preserving full k_train when tokens need high expert diversity).
@@ -418,7 +489,9 @@ public static class RunPlanCalculator
             // mneme-kv v4.1: Per-Head Min-Cosine Guard + Per-Head Anchor Protection + Focused-Head Twilight Coverage Auto-Expansion
             // + Cache-Aware LRU Headroom (Step 24: -34%..-52% deep KLD, +16..+29pp multi-sample RULER, McNemar p=0.0005..0.0034)
             env["LLAMA_MNEME_KV"] = "1";
-            env["LLAMA_MNEME_KV_QUANT"] = "k8v4";
+            // KV ablation vs F32 gold (16K depth): K8V8 dense KLD 0.033 ~= F16 floor 0.028 at the same speed as K8V4 (13.5 tok/s),
+            // while V4 doubles the error (K8V4 0.055, +Hadamard 0.050). Lossless -> K8V8; Balanced/Turbo keep K8V4 (+31% less KV RAM).
+            env["LLAMA_MNEME_KV_QUANT"] = mode == "lossless" ? "q8_0" : "k8v4";
             env["LLAMA_MNEME_KV_ALPHA"] = "0.25";
             env["LLAMA_MNEME_KV_RAM_FRAC"] = effectiveKvRamFrac.ToString("F2", CultureInfo.InvariantCulture);
             env["LLAMA_MNEME_KV_HIER"] = "1";
@@ -713,5 +786,35 @@ public static class RunPlanCalculator
         if (File.Exists(devPath)) return devPath;
 
         return direct;
+    }
+}
+
+/// <summary>feature detection on the shipped engine binary (cheap byte scan, cached per path+mtime).</summary>
+public static class EngineCapabilities
+{
+    private static readonly Dictionary<string, bool> Cache = new(StringComparer.OrdinalIgnoreCase);
+
+    public static bool SupportsCacheDisk(string serverExePath) => HasAsciiFlag(serverExePath, "--cache-disk-min-new");
+
+    public static bool HasAsciiFlag(string exePath, string flag)
+    {
+        try
+        {
+            if (string.IsNullOrEmpty(exePath) || !File.Exists(exePath)) return false;
+            string key = exePath + "|" + File.GetLastWriteTimeUtc(exePath).Ticks + "|" + flag;
+            lock (Cache)
+            {
+                if (Cache.TryGetValue(key, out bool cached)) return cached;
+            }
+            byte[] needle = System.Text.Encoding.ASCII.GetBytes(flag);
+            byte[] data = File.ReadAllBytes(exePath);
+            bool found = data.AsSpan().IndexOf(needle) >= 0;
+            lock (Cache) Cache[key] = found;
+            return found;
+        }
+        catch
+        {
+            return false;
+        }
     }
 }

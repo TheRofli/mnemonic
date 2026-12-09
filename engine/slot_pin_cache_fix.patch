@@ -1,0 +1,16 @@
+# mnemonic v6.6: llama-server prompt cache was never consulted for an EMPTY slot pinned with id_slot (0/0 = NaN in
+# f_keep). Hit by any routing gateway right after a server restart. Apply after prompt_cache_disk.patch.
+--- a/tools/server/server-slot-sched.cpp
++++ b/tools/server/server-slot-sched.cpp
+@@ -447,7 +447,10 @@
+         }
+ 
+         if (ret != nullptr) {
+-            const float f_keep = (f_sim_best*task.tokens.size()) / ret->prompt->tokens.size();
++            // an EMPTY slot pinned by id_slot (e.g. by a routing gateway, right after a restart) used to give
++            // 0/0 = NaN here, NaN < 0.5 is false, so the prompt cache (RAM and NVMe tiers) was never consulted for it.
++            const float f_keep = ret->prompt->tokens.empty() ? 0.0f
++                                 : (f_sim_best*task.tokens.size()) / ret->prompt->tokens.size();
+ 
+             if (task.id_slot == -1) {
+                 SLT_INF(*ret, "selected slot by LCP similarity, f_sim_best = %.3f (> %.3f thold), f_keep = %.3f\n",
