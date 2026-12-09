@@ -4,7 +4,7 @@ import json, os, subprocess, sys, time
 from pathlib import Path
 import gpu_server_check as g
 OUT = Path(__file__).parent
-plans = json.load(open(OUT / "preset_plans.json", encoding="utf-8-sig"))["plans"]
+plans = json.load(open(OUT / (os.environ.get("PRESET_PLANS") or "preset_plans.json"), encoding="utf-8-sig"))["plans"]
 only = sys.argv[1].split(",") if len(sys.argv) > 1 and sys.argv[1] else None
 VARIANT = sys.argv[2] if len(sys.argv) > 2 else ""   # "nohost": add --no-host
 g.PORT = 18094

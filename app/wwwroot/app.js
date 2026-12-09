@@ -1,4 +1,4 @@
-// mnemonic v6.8.0 — WebView2 Frontend Controller (zero external deps, safe DOM rendering)
+// mnemonic v6.8.1 — WebView2 Frontend Controller (zero external deps, safe DOM rendering)
 
 const post = (payload) => {
   if (window.chrome?.webview) {
@@ -209,6 +209,7 @@ $("chk-gpu-idle").addEventListener("change", () => {
 });
 
 const GPU_PRESET_TITLES = ["LITE", "PROMPT", "GENERATE", "MAX"];
+const KV_LABELS = { "f16": "KV 16-bit", "q8_0": "KV 8-bit", "q8_0/q4_0": "KV 8/4-bit" };
 
 function formatVram(mib) {
   return mib >= 1000 ? `~${(mib / 1024).toFixed(1)} GB` : `~${Math.round(mib)} MB`;
@@ -544,9 +545,7 @@ function renderGpuBudget(p) {
     }
     b.title = x.mode === "stream"
       ? `Prompt read through the GPU (ub ${x.ubatch}); generation stays on the CPU`
-      : (x.mode === "dense"
-        ? "Attention, router, shared expert and the KV cache in VRAM: faster generation, prompt through the GPU"
-        : `Generation + routed experts of ${x.expertLayers} layers in VRAM (exact routing)`);
+      : `Attention, router, shared expert and the ${KV_LABELS[x.kvType] || "KV"} cache in VRAM: faster generation; experts stay in RAM`;
     b.append(size, title, eff);
     box.append(b);
   });
@@ -561,7 +560,7 @@ function renderGpuBudget(p) {
     const cpuPrompt = Math.round(g.estCpuPrefillTps);
     const resident = cur && cur.mode !== "stream";
     const gen = resident
-      ? `GEN ~${decodeTps.toFixed(1)} tok/s (CPU ~${cpuDecode.toFixed(1)})`
+      ? `GEN ~${decodeTps.toFixed(1)} tok/s (CPU ~${cpuDecode.toFixed(1)}) \u00b7 ${KV_LABELS[cur.kvType] || "KV"}`
       : "GEN on CPU";
     const cap = g.capMib > 0 ? ` \u00b7 VRAM limit ~${(g.capMib / 1024).toFixed(1)} GB (measured)` : "";
     fc.textContent = `${on ? "" : "OFF \u00b7 "}PROMPT ~${Math.round(promptTps)} tok/s (CPU ~${cpuPrompt}) \u00b7 ${gen}${cap}`;

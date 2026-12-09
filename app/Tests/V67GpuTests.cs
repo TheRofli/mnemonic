@@ -70,42 +70,54 @@ public sealed class V67GpuTests
     }
 
     [Fact]
-    public void FourPresetsGrowStepByStep()
+    public void FourPresetsStayUnderTheTwoGigabyteCeiling()
     {
         var info = MiniCpm5();
         var g = GpuPlanner.Plan(info, Rtx4070S, true, 3, 4096, 8, true);
         var p = g.Presets!;
         Assert.Equal(4, p.Count);
         Assert.Equal(new[] { "lite", "prompt", "gen", "max" }, p.Select(x => x.Key).ToArray());
-        Assert.Equal(new[] { "stream", "stream", "dense", "hybrid" }, p.Select(x => x.Mode).ToArray());
+        Assert.Equal(new[] { "stream", "stream", "dense", "dense" }, p.Select(x => x.Mode).ToArray());
         Assert.All(p, x => Assert.True(x.Available, x.Key));
+        Assert.All(p, x => Assert.Equal(0, x.ExpertLayers)); // routed experts stay in RAM
+        for (int i = 0; i < 4; i++)
+            Assert.True(p[i].VramMib <= GpuPlanner.PresetCapMib[i] * GpuPlanner.SafetyFraction, $"{p[i].Key} {p[i].VramMib} MiB");
         for (int i = 1; i < 4; i++) Assert.True(p[i].VramMib > p[i - 1].VramMib, $"preset {i} not larger");
         Assert.Equal(256, p[0].Ubatch);
-        Assert.Equal(2048, p[1].Ubatch);       // the llama.cpp path keeps gaining up to ub 2048 (1649 tok/s, ~630 MB)
-        Assert.True(p[3].ExpertLayers > 0);
-        Assert.Equal("hybrid", g.Mode);
-        Assert.Equal(p[3].ExpertLayers, g.GpuExpertLayers);
-        Assert.True(g.EstVramMib <= g.MaxMib * GpuPlanner.SafetyFraction);
+        Assert.Equal("f16", p[2].KvType);                  // 4K: lossless KV fits in 1.5 GB
+        Assert.True(g.MaxMib <= GpuPlanner.HardCapMib);    // a 12 GB card still gets at most 2 GB
+        Assert.Equal("dense", g.Mode);
         // calibration points: MiniCPM5 measured 237 / 318 / 630 MiB at ub 128 / 512 / 2048, the estimate stays above them
         Assert.True(GpuPlanner.StreamVramMib(info, 128) >= 237);
         Assert.True(GpuPlanner.StreamVramMib(info, 512) >= 318);
         Assert.True(GpuPlanner.StreamVramMib(info, 2048) >= 630);
-        // one MoE layer of experts: measured 264 MiB in VRAM
-        Assert.InRange(GpuPlanner.ExpertLayerMib(info), 240, 300);
+        // generate measured 1376 MiB at 4K ub 2048 f16 and 3487 MiB at 128K ub 2048 q8_0/q4_0 (step28)
+        Assert.InRange(GpuPlanner.DenseVramMib(info, 4096, 2048, "f16"), 1300, 1500);
+        Assert.InRange(GpuPlanner.DenseVramMib(info, 131072, 2048, "q8_0/q4_0"), 3300, 3700);
     }
 
     [Fact]
-    public void MeasuredVramCapShrinksMax()
+    public void LongContextsCompressTheKvOrLockGeneration()
     {
         var info = MiniCpm5();
-        var free = GpuPlanner.Plan(info, Rtx4070S, true, 3, 4096, 8, true);
-        var capped = GpuPlanner.Plan(info, Rtx4070S, true, 3, 4096, 8, true, capMib: 5000);
-        Assert.Equal("hybrid", capped.Mode);
-        Assert.True(capped.GpuExpertLayers < free.GpuExpertLayers);
-        Assert.True(capped.EstVramMib <= 5000 * 0.96);
-        // a 4 GB card: max still fits a few expert layers next to the dense part
-        var small = GpuPlanner.Plan(info, Gtx1650, true, 3, 4096, 8, true);
-        Assert.True(small.Presets![2].Available);
+        var g32 = GpuPlanner.Plan(info, Rtx4070S, true, 3, 32768, 8, true);
+        Assert.False(g32.Presets![2].Available);            // 32K: generate does not fit 1.5 GB
+        Assert.True(g32.Presets[3].Available);              // max fits 2 GB with compressed KV
+        Assert.NotEqual("f16", g32.Presets[3].KvType);
+        Assert.Equal(g32.Presets[3].KvType, g32.KvType);
+        var g128 = GpuPlanner.Plan(info, Rtx4070S, true, 3, 131072, 8, true);
+        Assert.False(g128.Presets![3].Available);           // 128K needs the three-tier cache (mneme-kv), not more VRAM
+        Assert.StartsWith("NEEDS", g128.Presets[3].Lock);
+        Assert.Equal("stream", g128.Mode);                   // falls back to prompt streaming
+        // a 4 GB card gets the same presets; a 2 GB card only the streaming ones
+        Assert.True(GpuPlanner.Plan(info, Gtx1650, true, 2, 4096, 8, true).Presets![2].Available);
+        var small = new GpuInfo(0, "NVIDIA GeForce GTX 1050", 2048, 1900, false);
+        var g2 = GpuPlanner.Plan(info, small, true, 3, 4096, 8, true);
+        Assert.True(g2.Presets![1].Available);
+        Assert.False(g2.Presets[2].Available);
+        // a measured cap below the ceiling shrinks the presets
+        var capped = GpuPlanner.Plan(info, Rtx4070S, true, 3, 4096, 8, true, capMib: 1200);
+        Assert.True(capped.EstVramMib <= 1200 * GpuPlanner.SafetyFraction);
     }
 
     [Fact]
@@ -163,6 +175,9 @@ public sealed class V67GpuTests
             Assert.Equal("99", ArgAfter(args, "-ngl"));
             Assert.Equal("exps=CPU", ArgAfter(args, "-ot"));
             Assert.Equal("on", ArgAfter(args, "-fa"));
+            Assert.Equal("q8_0", ArgAfter(args, "-ctk"));  // 16K f16 KV does not fit 1.5 GB: q8_0 (KLD 0.003)
+            Assert.Equal("q8_0", ArgAfter(args, "-ctv"));
+            Assert.True(dense.Gpu!.EstVramMib <= 1536);
             Assert.True(dense.FixedBytesGib < cpu.FixedBytesGib); // dense weights + KV left RAM
             Assert.True(dense.Gpu!.DecodeTpsGpu > 15.0);
             // the GPU decode estimate at 16K beats the CPU path (measured 26.1 vs 13.7 tok/s with mneme-kv Balanced)
@@ -172,50 +187,35 @@ public sealed class V67GpuTests
     }
 
     [Fact]
-    public void MaxPresetPutsExpertLayersInVramWithExactRouting()
+    public void MaxPresetUsesCompressedKvUnderTwoGigabytes()
     {
         string dir = FakeEngineDir();
         try
         {
-            var dense = RunPlanCalculator.Compute(MiniCpm5(), Ryzen5600, 12.0, "balanced", 4096, null, dir,
-                gpu: Rtx4070S, gpuEnabled: true, gpuPreset: 2);
-            var max = RunPlanCalculator.Compute(MiniCpm5(), Ryzen5600, 12.0, "balanced", 4096, null, dir,
+            var max = RunPlanCalculator.Compute(MiniCpm5(), Ryzen5600, 12.0, "balanced", 32768, null, dir,
                 gpu: Rtx4070S, gpuEnabled: true, gpuPreset: 3);
-            Assert.Equal("hybrid", max.GpuMode);
-            Assert.Equal(0, max.PoolMb);
-            int gpuLayers = max.Gpu!.GpuExpertLayers;
-            Assert.InRange(gpuLayers, 1, 27);
+            Assert.Equal("dense", max.GpuMode);
+            Assert.True(max.Gpu!.EstVramMib <= GpuPlanner.HardCapMib);
             var args = max.BuildServerArgs("127.0.0.1", 11435);
-            Assert.Equal("99", ArgAfter(args, "-ngl"));
-            Assert.Equal(EngineRunPlan.HybridCpuExpertsPattern(28, gpuLayers), ArgAfter(args, "-ot"));
-            Assert.Equal("2048", ArgAfter(args, "-ub"));
-            Assert.False(max.EnvVars.ContainsKey("LLAMA_MOE_TAIL_TOPP")); // experts in VRAM need exact routing
+            Assert.Equal("exps=CPU", ArgAfter(args, "-ot"));
+            Assert.Equal("q8_0", ArgAfter(args, "-ctk"));
             Assert.False(max.MnemeKvActive);
-            Assert.True(max.EstimatedTokPerSec > dense.EstimatedTokPerSec * 1.2);
-            Assert.True(max.RamMaxGib < dense.RamMaxGib); // the experts in VRAM no longer need RAM
             var p = max.Gpu.Presets!;
-            Assert.True(p[3].DecodeTps > p[2].DecodeTps * 1.2 && p[2].DecodeTps >= p[1].DecodeTps * 0.95,
-                $"decode {p[0].DecodeTps} {p[1].DecodeTps} {p[2].DecodeTps} {p[3].DecodeTps}");
+            Assert.True(p[3].DecodeTps > p[1].DecodeTps, $"decode {p[1].DecodeTps} {p[3].DecodeTps}");
             Assert.True(p[1].PromptTps > p[0].PromptTps && p[0].PromptTps > 0);
         }
         finally { Directory.Delete(dir, true); }
     }
 
     [Fact]
-    public void MaxNeedsTheModelInRamAndSsdModePromptsGainLittle()
+    public void SsdModePromptsGainLittle()
     {
         string dir = FakeEngineDir();
         try
         {
-            // ~3 GB of VRAM for max leaves most experts in RAM; 3 GB of RAM cannot hold them: SSD mode, max falls back to generation
-            var ssd = RunPlanCalculator.Compute(MiniCpm5(), Ryzen5600, 3.0, "lossless", 4096, null, dir,
-                gpu: Rtx4070S, gpuEnabled: true, gpuPreset: 3, gpuCapMib: 3000);
-            Assert.True(ssd.PoolMb > 0, $"pool {ssd.PoolMb} ram {ssd.RamMinGib}..{ssd.RamMaxGib} target {ssd.RamTargetGib} mode {ssd.GpuMode}");
-            Assert.Equal("dense", ssd.GpuMode);
-            Assert.False(ssd.Gpu!.Presets![3].Available);
-            Assert.Equal("MODEL NOT IN RAM", ssd.Gpu.Presets[3].Lock);
             var stream = RunPlanCalculator.Compute(MiniCpm5(), Ryzen5600, 3.0, "lossless", 4096, null, dir,
                 gpu: Rtx4070S, gpuEnabled: true, gpuPreset: 1);
+            Assert.True(stream.PoolMb > 0);
             Assert.Equal("stream", stream.GpuMode);
             Assert.True(stream.Gpu!.PrefillSpeedup <= 1.2, $"SSD-mode prompt speedup {stream.Gpu.PrefillSpeedup}");
         }

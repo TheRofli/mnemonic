@@ -10,39 +10,42 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/TheRofli/mnemonic/releases/latest"><img src="https://img.shields.io/badge/DOWNLOAD-v6.8.0-2EE6C5?style=for-the-badge&labelColor=111015" alt="Download v6.8.0" /></a>
+  <a href="https://github.com/TheRofli/mnemonic/releases/latest"><img src="https://img.shields.io/badge/DOWNLOAD-v6.8.1-2EE6C5?style=for-the-badge&labelColor=111015" alt="Download v6.8.1" /></a>
   <img src="https://img.shields.io/badge/GPU%20REQUIRED-NONE%20(PURE%20CPU)-FFB800?style=for-the-badge&labelColor=111015" alt="No GPU Required" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/LICENSE-MIT-18D860?style=for-the-badge&labelColor=111015" alt="MIT License" /></a>
 </p>
 
 **Free, open source, 100% local, and no GPU required** (optional GPU Assist uses a small slice of any Vulkan GPU). Streams cold MoE experts straight from NVMe SSD via Windows Direct I/O (bypassing OS `mmap` freezes), pre-pins hot experts from `.prof` profiles on Turn 1, fuses multi-token `Q4_K`/`Q3_K` AVX2 dot products (`kq256`, bit-exact), keeps Windows smooth with `EcoQoS`, and scales to `4K–256K` context via [`mneme-kv`](https://github.com/TheRofli/mneme-kv) with Walsh-Hadamard `K8V4` (`-7.5%..-11.7%` KLD).
 
-## New in v6.8 — GPU Assist presets: the GPU now speeds up generation too
+## New in v6.8 — GPU Assist presets: generation on the GPU, never more than 2 GB of VRAM
 
-- **Four presets instead of a VRAM slider** (CFG → *GPU Assist*). Each is sized for the selected model and context and
-  is a real step up: LITE and PROMPT read the prompt through the GPU; GENERATE also keeps attention, router, shared expert
-  and the KV cache in VRAM; MAX adds the routed experts of as many of the last layers as fit. The CTRL tab shows the
-  preset and its prompt speed; the mode cards show the generation speed with the GPU.
-- Measured on an RTX 4070 SUPER + Ryzen 7 5800XT, 4K context, Balanced, 1.7K-token prompt, llama-server started exactly as
-  the app starts it (prompt / generation tok/s, VRAM the engine used):
+- **Four presets instead of a VRAM slider** (CFG → *GPU Assist*), sized for the selected model and context. GPU Assist
+  never takes more than 2 GB of VRAM on any card (v6.8.1), so it fits office laptops and 4 GB GPUs next to everything
+  else: LITE ≤ 0.4 GB and PROMPT ≤ 0.75 GB read the prompt through the GPU; GENERATE ≤ 1.5 GB also keeps attention,
+  router, shared expert and the KV cache in VRAM; MAX ≤ 2 GB does the same for longer contexts. Routed experts stay in RAM.
+- **Compressed KV cache in VRAM.** GENERATE keeps a 16-bit KV cache when it fits and switches to 8 bits when it does not;
+  MAX uses 8 bits, or 8-bit K and 4-bit V. Speed is unchanged, and the 8-bit cache is lossless on MiniCPM5 (KLD 0.003,
+  same top token 96.8%, perplexity unchanged; 8/4-bit: KLD 0.021, +1.3% perplexity).
+- Measured on an RTX 4070 SUPER + Ryzen 7 5800XT, Balanced, 1.7K-token prompt, llama-server started exactly as the app
+  starts it (prompt / generation tok/s, VRAM the engine used):
 
-| Preset | MiniCPM5-15B-A2.5B | VRAM | Qwen4-35B-A3B | VRAM |
-| --- | ---: | ---: | ---: | ---: |
-| CPU only | ~124 / ~18 | – | ~78 / ~9.4 | – |
-| LITE | ~360 / ~18 | 0.2 GB | ~460 / ~8.7 | 0.2 GB |
-| PROMPT | ~450 / ~18 | 0.3 GB | ~1190 / ~8.4 | 0.6 GB |
-| GENERATE | ~2900 / **~25.5** | 1.4 GB | ~1640 / **~21.6** | 2.6 GB |
-| MAX | ~3700 / **~40** | 5.2 GB (14 of 27 expert layers) | ~1890 / **~27** | 5.0 GB (8 of 41) |
+| MiniCPM5-15B-A2.5B | Context | Prompt / generation | VRAM |
+| --- | --- | ---: | ---: |
+| CPU only | 4K | ~124 / ~18 | – |
+| PROMPT | 4K | ~450 / ~18 | 0.3 GB |
+| GENERATE (16-bit KV) | 4K | ~2050 / **~27.5** | 1.2 GB |
+| MAX (8-bit KV) | 4K | ~2800 / **~27** | 1.3 GB |
+| GENERATE (8-bit KV) | 16K | ~1290 / **~26** | 1.2 GB |
+| MAX (8-bit KV) | 32K | ~2010 / **~26.7** | 1.6 GB |
 
-- **VRAM overflow check.** Windows can give the engine much less VRAM than Vulkan reports free (here ~5–6 GB of a 12 GB
-  card) and silently move the rest to shared memory, which made generation slower than with fewer GPU layers (MiniCPM5 MAX
-  planned at 8.2 GB: 6.0 GB in VRAM, ~35 tok/s). After each GENERATE / MAX start the app reads the engine's dedicated and
+- Longer contexts (MiniCPM5 at 128K needs ~2.9 GB even with an 8/4-bit cache) and Qwen4 (~2.3 GB for its dense weights)
+  stay on LITE / PROMPT: the next `mneme-kv` step moves its sparse attention to the GPU so that only the page index, the
+  recent window and hot pages need VRAM. Qwen4 PROMPT: ~1000 / ~8.7 tok/s in 0.4 GB (CPU ~78 / ~9.4).
+- **VRAM overflow check.** Windows can give the engine less VRAM than Vulkan reports free and silently move the rest to
+  shared memory, which slows generation down. After each GENERATE / MAX start the app reads the engine's dedicated and
   shared GPU memory; on overflow it remembers what the engine really got (for a day) and relaunches once with a plan that
   fits.
-- MAX uses exact expert routing in every mode (GPU expert kernels must not see tail-skip ids; exact routing was also
-  faster there) and needs the rest of the model in RAM, so it is locked in SSD mode.
-- SSD mode: experts served from the NVMe pool are not streamed, so the prompt estimate there is now ~×1.15 instead of
-  the RAM-mode figure.
+- SSD mode: experts served from the NVMe pool are not streamed, so the prompt estimate there is ~×1.15.
 - No scrolling: CTRL fits with the engine running (live stats sit in the telemetry line) and CFG fits in one screen.
 
 ## New in v6.7 — GPU Assist (optional, off by default)
@@ -198,11 +201,11 @@ More models (`80B`, hybrid GPU): [Models Guide](docs/MODELS.md).
 
 ### Desktop App
 
-**[Download mnemonic v6.8.0 for Windows →](https://github.com/TheRofli/mnemonic/releases/latest)**
+**[Download mnemonic v6.8.1 for Windows →](https://github.com/TheRofli/mnemonic/releases/latest)**
 
 1-click installer — no GPU, no Python, no Visual Studio. Ships with 4 curated MoE models, `4K–256K` context picker, `Lossless / Balanced / Turbo` switch, built-in chat, and Windows `EcoQoS` zero-lag mode.
 
-<sub>Files: `mnemonic-setup-v6.8.0.exe` · `mnemonic-win64-v6.8.0.zip` · `SHA256SUMS.txt`</sub>
+<sub>Files: `mnemonic-setup-v6.8.1.exe` · `mnemonic-win64-v6.8.1.zip` · `SHA256SUMS.txt`</sub>
 
 ### Terminal CLI
 

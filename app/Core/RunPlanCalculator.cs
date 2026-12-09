@@ -49,6 +49,22 @@ public sealed record EngineRunPlan(
     public string GpuMode => Gpu?.Mode ?? "off";
 
     /// <summary>
+    /// GPU Assist generate / max under the 2 GiB ceiling: the KV cache in VRAM as q8_0 (MiniCPM5 KLD 0.003 vs f16, same
+    /// decode speed) or q8_0 K + q4_0 V (KLD 0.021) when f16 does not fit; Vulkan flash attention reads both.
+    /// </summary>
+    private void AddKvCacheType(List<string> args)
+    {
+        string kv = Gpu?.KvType ?? "f16";
+        if (kv == "f16") return;
+        string k = kv.Split('/')[0];
+        string v = kv.Contains('/') ? kv.Split('/')[1] : k;
+        args.Add("-ctk");
+        args.Add(k);
+        args.Add("-ctv");
+        args.Add(v);
+    }
+
+    /// <summary>
     /// -ot pattern that keeps the routed experts of layers 0 .. nLayer-gpuLayers-1 in RAM (the rest go to VRAM), and those of
     /// MTP / nextn layers after the last block, which are not planned into VRAM.
     /// </summary>
@@ -175,6 +191,7 @@ public sealed record EngineRunPlan(
             // stay in RAM / on the NVMe pool and keep their CPU kernels
             args.Add("-ot");
             args.Add("exps=CPU");
+            AddKvCacheType(args);
         }
         else if (GpuMode == "hybrid" && Gpu != null && Gpu.GpuExpertLayers < Gpu.MoeLayers)
         {
@@ -182,6 +199,7 @@ public sealed record EngineRunPlan(
             // --n-cpu-moe, which pins them as Vulkan host memory: Qwen4 tg 25.0 vs 29.6 tok/s with ordinary RAM)
             args.Add("-ot");
             args.Add(HybridCpuExpertsPattern(Info.NLayer, Gpu.GpuExpertLayers));
+            AddKvCacheType(args);
         }
         if (!MnemeKvActive)
         {
@@ -404,10 +422,6 @@ public static class RunPlanCalculator
             long gpuRouted = gpuPlan.Mode == "hybrid"
                 ? Math.Min(info.RoutedBytes, (long)(gpuPlan.GpuExpertLayers * GpuPlanner.ExpertLayerMib(info) * 1024 * 1024)) : 0L;
             gpuPlan = gpuPlan with { HostWeightsMib = (int)((info.RoutedBytes - gpuRouted + info.DenseBytes * 0.15) / (1024.0 * 1024)) };
-        }
-        if (poolMb > 0 && gpuPlan.Presets != null && gpuPlan.Presets.Count == 4 && gpuPlan.Presets[3].Available)
-        {
-            gpuPlan = gpuPlan with { Presets = gpuPlan.Presets.Select(x => x.Index == 3 ? x with { Available = false, Lock = "MODEL NOT IN RAM" } : x).ToList() };
         }
 
         // Golden Rule #3: narrow <=512-row experts with small dense (<1.2 GiB) OR Flint v1.1 (512-row + AMAX_SKIP + Naive1L) win with noomp + -nr

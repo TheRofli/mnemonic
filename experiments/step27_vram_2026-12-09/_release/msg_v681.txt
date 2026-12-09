@@ -1,0 +1,6 @@
+v6.8.1: GPU Assist never takes more than 2 GB of VRAM; compressed KV cache for generate / max
+
+- presets capped at LITE 384 / PROMPT 768 / GENERATE 1536 / MAX 2048 MiB on any card; routed experts stay in RAM
+- generate keeps f16 KV when it fits, else q8_0; max uses q8_0 or q8_0 K + q4_0 V and a larger ubatch for longer contexts
+- VRAM estimate for generate recalibrated (attention mask, context-dependent buffers)
+- UI: KV type in the preset tooltip and forecast; version 6.8.1
