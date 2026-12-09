@@ -3,7 +3,7 @@
 # bundled .prof hot-expert profiles, and all 4 verified VC++/OpenMP runtime DLLs (checked via llvm-objdump -p!).
 $ErrorActionPreference = "Stop"
 
-$Version         = "v6.6.1"
+$Version         = "v6.7.0"
 $RepoRoot        = Resolve-Path (Join-Path $PSScriptRoot "..\..")
 $OutDir          = Join-Path $RepoRoot "dist\mnemonic-win64"
 $ZipPath         = Join-Path $RepoRoot "dist\mnemonic-win64-$Version.zip"
@@ -31,7 +31,10 @@ $BinMap = @(
     @{ Src = "third_party\llama.cpp\build-mnemo-noomp\bin\llama-cli.exe";      Dst = "llama-cli-noomp.exe" },
     @{ Src = "third_party\llama.cpp\build-mnemo-noomp\bin\llama-quantize.exe"; Dst = "llama-quantize.exe" },
     @{ Src = "third_party\llama.cpp\build-mnemo-clang\bin\llama-server.exe";   Dst = "llama-server-clang.exe" },
-    @{ Src = "third_party\llama.cpp\build-mnemo-clang\bin\llama-cli.exe";      Dst = "llama-cli-clang.exe" }
+    @{ Src = "third_party\llama.cpp\build-mnemo-clang\bin\llama-cli.exe";      Dst = "llama-cli-clang.exe" },
+    # v6.7 GPU Assist (Vulkan): same two profiles built with -DGGML_VULKAN=ON; they need only the GPU driver's vulkan-1.dll
+    @{ Src = "third_party\llama.cpp\build-mnemo-vulkan\bin\llama-server.exe";        Dst = "llama-server-noomp-vulkan.exe" },
+    @{ Src = "third_party\llama.cpp\build-mnemo-clang-vulkan\bin\llama-server.exe";  Dst = "llama-server-clang-vulkan.exe" }
 )
 foreach ($b in $BinMap) {
     $srcFull = Join-Path $RepoRoot $b.Src
@@ -55,7 +58,8 @@ foreach ($dll in $RuntimeDlls) {
 
 Write-Host "=== 5. Verifying DLL import closure via llvm-objdump -p ==="
 if (-not (Test-Path $ObjDump)) { throw "Missing llvm-objdump: $ObjDump" }
-$OsAllow = @("kernel32.dll", "advapi32.dll", "ws2_32.dll", "psapi.dll", "user32.dll", "shell32.dll", "ole32.dll", "ntdll.dll", "ucrtbase.dll")
+# vulkan-1.dll ships with every GPU driver (Vulkan loader); without it the Vulkan engines simply do not start and GPU Assist stays locked
+$OsAllow = @("kernel32.dll", "advapi32.dll", "ws2_32.dll", "psapi.dll", "user32.dll", "shell32.dll", "ole32.dll", "ntdll.dll", "ucrtbase.dll", "vulkan-1.dll")
 $Missing = @()
 foreach ($exe in (Get-ChildItem $EngineDir -Filter "*.exe")) {
     $imports = & $ObjDump -p $exe.FullName | Select-String "DLL Name:" | ForEach-Object {

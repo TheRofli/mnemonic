@@ -10,12 +10,30 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/TheRofli/mnemonic/releases/latest"><img src="https://img.shields.io/badge/DOWNLOAD-v6.6.1-2EE6C5?style=for-the-badge&labelColor=111015" alt="Download v6.6.1" /></a>
+  <a href="https://github.com/TheRofli/mnemonic/releases/latest"><img src="https://img.shields.io/badge/DOWNLOAD-v6.7.0-2EE6C5?style=for-the-badge&labelColor=111015" alt="Download v6.7.0" /></a>
   <img src="https://img.shields.io/badge/GPU%20REQUIRED-NONE%20(PURE%20CPU)-FFB800?style=for-the-badge&labelColor=111015" alt="No GPU Required" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/LICENSE-MIT-18D860?style=for-the-badge&labelColor=111015" alt="MIT License" /></a>
 </p>
 
-**Free, open source, 100% local, and zero GPU.** Streams cold MoE experts straight from NVMe SSD via Windows Direct I/O (bypassing OS `mmap` freezes), pre-pins hot experts from `.prof` profiles on Turn 1, fuses multi-token `Q4_K`/`Q3_K` AVX2 dot products (`kq256`, bit-exact), keeps Windows smooth with `EcoQoS`, and scales to `4K–256K` context via [`mneme-kv`](https://github.com/TheRofli/mneme-kv) with Walsh-Hadamard `K8V4` (`-7.5%..-11.7%` KLD).
+**Free, open source, 100% local, and no GPU required** (optional GPU Assist uses a small slice of any Vulkan GPU). Streams cold MoE experts straight from NVMe SSD via Windows Direct I/O (bypassing OS `mmap` freezes), pre-pins hot experts from `.prof` profiles on Turn 1, fuses multi-token `Q4_K`/`Q3_K` AVX2 dot products (`kq256`, bit-exact), keeps Windows smooth with `EcoQoS`, and scales to `4K–256K` context via [`mneme-kv`](https://github.com/TheRofli/mneme-kv) with Walsh-Hadamard `K8V4` (`-7.5%..-11.7%` KLD).
+
+## New in v6.7 — GPU Assist (optional, off by default)
+
+- **Any Vulkan GPU, a VRAM budget you choose.** CFG → *GPU Assist*; the slider under RAM ALLOCATION sets how much VRAM it
+  may use (from ~300 MB). No CUDA, no SDK: the GPU driver is enough. Integrated GPUs stay locked.
+- **Prompts read through the GPU.** The model's weights are streamed through the budget batch by batch. The LM head now
+  stays on the CPU and the reserve is sized for 80 output rows, so streaming needs far less VRAM (MiniCPM5 ub 512:
+  613 → 318 MB; Qwen4: 1097 → 367 MB). Measured on an RTX 4070 SUPER, 2K-token prompt: MiniCPM5 112 → 1050 tok/s at
+  ub 1024 (~420 MB), Qwen4 78 → 348 tok/s at ub 512 (~370 MB); with `mneme-kv` active the gain is ×2 (95 → 197 tok/s),
+  because its attention stays on the CPU.
+- **Dense mode when the budget allows:** attention, router, shared expert and the KV cache on the GPU, routed experts on the
+  CPU. MiniCPM5, 16K context, 3 GB budget (~1.8 GB used, ub 2048): prompt 2090–3150 tok/s, generation 23 tok/s; at depth
+  8K / 16K generation 28.3 / 26.1 tok/s vs 16.9 / 13.7 on `mneme-kv` Balanced (CPU).
+- **GPU IdleBoost:** while a fullscreen game runs or you work in another app, the engine frees its VRAM budget (MiniCPM5
+  streaming: 318 → 111 MB) and reads prompts on the CPU; after 4 s idle, or while you chat in mnemonic, it uses the GPU again.
+- **Less RAM on the CPU path too:** the same output cap shrinks the compute buffer (MiniCPM5 276 → 137 MiB, Qwen4 516 → 111 MiB).
+- Weak GPUs (GTX 1050 Ti / 1650, 2–4 GB) are not measured yet: the app's speed estimate scales the RTX 4070 SUPER numbers
+  by GPU class.
 
 ## New in v6.6
 
@@ -148,11 +166,11 @@ More models (`80B`, hybrid GPU): [Models Guide](docs/MODELS.md).
 
 ### Desktop App
 
-**[Download mnemonic v6.6.1 for Windows →](https://github.com/TheRofli/mnemonic/releases/latest)**
+**[Download mnemonic v6.7.0 for Windows →](https://github.com/TheRofli/mnemonic/releases/latest)**
 
 1-click installer — no GPU, no Python, no Visual Studio. Ships with 4 curated MoE models, `4K–256K` context picker, `Lossless / Balanced / Turbo` switch, built-in chat, and Windows `EcoQoS` zero-lag mode.
 
-<sub>Files: `mnemonic-setup-v6.6.1.exe` · `mnemonic-win64-v6.6.1.zip` · `SHA256SUMS.txt`</sub>
+<sub>Files: `mnemonic-setup-v6.7.0.exe` · `mnemonic-win64-v6.7.0.zip` · `SHA256SUMS.txt`</sub>
 
 ### Terminal CLI
 

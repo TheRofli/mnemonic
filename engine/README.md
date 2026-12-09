@@ -12,8 +12,9 @@ Source files and patch implementing Win32 Direct I/O IOCP MoE expert streaming, 
 - `prompt_cache_disk.patch` — `--cache-disk` NVMe tier of the llama-server prompt cache (persistent, LCP lookup across restarts).
 - `mneme_kv_state.patch` — persistent mneme-kv state for llama-server slot save/restore (prefix snapshots); apply after the main patch.
 - `slot_pin_cache_fix.patch` — llama-server consults the prompt cache for an empty slot pinned with `id_slot`; apply after `prompt_cache_disk.patch`.
+- `gpu_mode.patch` — GPU Assist (Vulkan): the LM head is never op-offloaded and `LLAMA_N_OUTPUTS_MAX` caps the worst-case outputs per batch, which cuts the GPU compute buffer of prompt weight streaming (MiniCPM5 ub 512: 613 -> 318 MiB peak; Qwen4: 1097 -> 367 MiB) and the CPU compute buffer (MiniCPM5 276 -> 137 MiB, Qwen4 516 -> 111 MiB); `llama_set_op_offload()` + `POST /mnemo/gpu {"enabled": bool}` switch weight streaming between batches and free the GPU buffers and the Vulkan scratch buffers (GPU IdleBoost); expert tail-skip keeps exact routing for batches of 32+ tokens while they can be streamed to the GPU.
 
-Apply order: `moe_ssd_llama_b12499.patch`, `kq256_avx2.patch`, `mneme_kv_state.patch`, `prompt_cache_disk.patch`, `slot_pin_cache_fix.patch`, `prefill_only_tail_skip.patch`.
+Apply order: `moe_ssd_llama_b12499.patch`, `kq256_avx2.patch`, `mneme_kv_state.patch`, `prompt_cache_disk.patch`, `slot_pin_cache_fix.patch`, `prefill_only_tail_skip.patch`, `gpu_mode.patch`.
 - `moe_ssd_llama_b12499.patch` — Unified patch against upstream `llama.cpp` commit `b12499` (Dynamic Tail-Skip, Cache-Aware Cold Tail-Skip, `k2 = k_train` renormalization, `FR-Spec 65k d2t`, split-GGUF `mmap` isolation, `op_offload` guard).
 
 ## Build from Source (Windows x64, LLVM `clang-cl` + Ninja)
@@ -30,3 +31,4 @@ Apply order: `moe_ssd_llama_b12499.patch`, `kq256_avx2.patch`, `mneme_kv_state.p
 4. Compile both optimal profiles:
    - **`build-mnemo-noomp`** (`-DGGML_OPENMP=OFF`) — fastest on narrow-expert models (`MiniCPM5-15B-A2.5B`, use `-nr --prio -1 --poll 50 -t 4`).
    - **`build-mnemo-clang`** (`-DGGML_OPENMP=ON`, run with `KMP_BLOCKTIME=1 -t 5`) — fastest on speculative / wide-dense models (`Qwen4-35B-A3B`, `LFM2.5-24B-A2B`).
+5. GPU Assist builds (optional): the same two profiles with `-DGGML_VULKAN=ON` (Vulkan SDK on the build machine; at run time only the GPU driver's `vulkan-1.dll` is needed), shipped as `llama-server-{noomp,clang}-vulkan.exe`. Prompt weight streaming: `-ngl 0 -ub <128..2048>` with `LLAMA_N_OUTPUTS_MAX=80`; dense layers + KV on the GPU: `-ngl 99 -ot exps=CPU -fa on`.

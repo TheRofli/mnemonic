@@ -1157,6 +1157,28 @@ input[type="range"]:focus-visible {
   border: 1px solid var(--border-hair);
   cursor: pointer;
 }
+.cfg-gpu-name {
+  font-weight: 400;
+  font-size: 10.5px;
+  color: var(--ink-muted);
+  margin-left: 4px;
+}
+.vram-wrap {
+  margin-top: 8px;
+  padding-top: 7px;
+  border-top: 1px solid var(--border-hair);
+}
+.vram-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.gpu-forecast {
+  margin-top: 4px;
+  font-size: 10.5px;
+  color: var(--arc-cyan);
+}
 .cfg-toggle-row.cfg-hazard {
   cursor: not-allowed;
   border-color: rgba(255, 136, 0, 0.5);

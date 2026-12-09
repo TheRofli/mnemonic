@@ -52,11 +52,16 @@ public sealed class EngineManager : IDisposable
     private readonly object _lock = new();
     private readonly SemaphoreSlim _lifecycleGate = new(1, 1);
     private readonly HttpClient _healthHttp = new() { Timeout = TimeSpan.FromSeconds(2) };
+    // the GPU gate is answered between two engine batches, so it may wait for up to one batch of prompt processing
+    private readonly HttpClient _gateHttp = new() { Timeout = TimeSpan.FromSeconds(120) };
     private Win32JobObject? _serverJob;
     private Process? _serverProc;
 
     /// <summary>CFG toggle (AppSettings.IdleBoost); read on every IdleBoost poll, so switching it applies immediately.</summary>
     public bool IdleBoostEnabled { get; set; } = true;
+
+    /// <summary>CFG toggle (AppSettings.GpuIdleBoost); read on every poll of the GPU IdleBoost loop.</summary>
+    public bool GpuIdleBoostEnabled { get; set; } = true;
     private CancellationTokenSource? _monitorCts;
     private string _lastStderrLine = "";
     private string? _lastMnemeKvDir;
@@ -198,15 +203,43 @@ public sealed class EngineManager : IDisposable
             }
 
             SampleMemory(proc);
+            if (plan.GpuMode != "off")
+            {
+                // Vulkan compiles its large-batch pipelines on first use: the first prompt after a launch ran 2.4-2.8x slower
+                // (RTX 4070 SUPER: 74 vs 206 tok/s streaming, 170 vs 481 tok/s dense). One short prompt here moves that into loading.
+                UpdateTelemetry(Current with { LastLogLine = "Warming up GPU kernels..." });
+                await WarmUpGpuAsync(port, plan, ct).ConfigureAwait(false);
+            }
             UpdateTelemetry(Current with { State = "ready", LastLogLine = $"READY on http://127.0.0.1:{port}" });
 
             _ = Task.Run(() => MonitorLoopAsync(proc, monCts.Token));
             // lift the zero-lag mask + EcoQoS while nobody is using the PC (see IdleBoost)
             _ = Task.Run(() => IdleBoost.RunAsync(proc, plan, () => IdleBoostEnabled, null, monCts.Token));
+            // GPU Assist: give the GPU back to games / other apps while the user works there (see GpuIdleBoost)
+            if (plan.GpuMode != "off")
+            {
+                _ = Task.Run(() => GpuIdleBoost.RunAsync(proc, port, () => GpuIdleBoostEnabled, null, _gateHttp, monCts.Token));
+            }
         }
         finally
         {
             _lifecycleGate.Release();
+        }
+    }
+
+    private async Task WarmUpGpuAsync(int port, EngineRunPlan plan, CancellationToken ct)
+    {
+        try
+        {
+            int ub = plan.Gpu?.Ubatch ?? 512;
+            string prompt = string.Join(" ", Enumerable.Repeat("warm up the gpu kernels now", Math.Max(16, (ub + 64) / 6)));
+            string body = JsonSerializer.Serialize(new { prompt, n_predict = 2, temperature = 0, cache_prompt = false });
+            using var content = new StringContent(body, Encoding.UTF8, "application/json");
+            using var resp = await _gateHttp.PostAsync($"http://127.0.0.1:{port}/completion", content, ct).ConfigureAwait(false);
+        }
+        catch
+        {
+            // a failed warm-up only means the first real prompt compiles the kernels itself
         }
     }
 
@@ -489,7 +522,10 @@ public sealed class EngineManager : IDisposable
             .Where(k => k.StartsWith("LLAMA_MOE_", StringComparison.OrdinalIgnoreCase)
                      || k.StartsWith("LLAMA_MNEME_KV", StringComparison.OrdinalIgnoreCase)
                      || k.StartsWith("OMP_", StringComparison.OrdinalIgnoreCase)
-                     || k.StartsWith("KMP_", StringComparison.OrdinalIgnoreCase))
+                     || k.StartsWith("KMP_", StringComparison.OrdinalIgnoreCase)
+                     || k.StartsWith("GGML_VK_", StringComparison.OrdinalIgnoreCase)
+                     || k.StartsWith("LLAMA_N_OUTPUTS", StringComparison.OrdinalIgnoreCase)
+                     || k.StartsWith("LLAMA_OFFLOAD", StringComparison.OrdinalIgnoreCase))
             .ToList();
         foreach (var k in toRemove) psi.Environment.Remove(k);
 
@@ -549,6 +585,7 @@ public sealed class EngineManager : IDisposable
     {
         StopServerAsync().GetAwaiter().GetResult();
         _healthHttp.Dispose();
+        _gateHttp.Dispose();
         _lifecycleGate.Dispose();
     }
 }

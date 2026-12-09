@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>mnemonic v6.6.1</title>
+  <title>mnemonic v6.7.0</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
@@ -13,7 +13,7 @@
       <div class="brand" id="drag-zone" title="Drag panel">
         <div class="brand-text">
           <span class="brand-name">mnemonic</span>
-          <span class="brand-ver" id="app-ver">v6.6.1</span>
+          <span class="brand-ver" id="app-ver">v6.7.0</span>
         </div>
       </div>
 
@@ -187,6 +187,21 @@
           <span><i class="dot dot-cyan"></i>Dense+KV <b id="leg-dense">1.1G</b></span>
           <span><i class="dot dot-green"></i>Hot MoE <b id="leg-cache">4.4G (60%)</b></span>
           <span><i class="dot dot-dim"></i>Win Free <b id="leg-free">10.5G</b></span>
+        </div>
+
+        <!-- GPU Assist VRAM budget (shown while GPU Assist is on in CFG) -->
+        <div class="vram-wrap hidden" id="vram-wrap">
+          <div class="vram-head mono">
+            <span class="t-key">VRAM &middot; <span id="vram-mode">PROMPT STREAM</span></span>
+            <span class="ram-readout" id="vram-readout">512 / 12288 MB</span>
+          </div>
+          <label class="sr-only" for="vram-slider">GPU Assist VRAM budget in MB</label>
+          <input type="range" id="vram-slider" min="256" max="4096" step="32" value="512" />
+          <div class="slider-bounds mono">
+            <span id="vram-min-lbl">256M min</span>
+            <span id="vram-dense-lbl">GPU decode from 1.6G</span>
+          </div>
+          <div class="gpu-forecast mono" id="gpu-forecast">PROMPT ~580 tok/s (&times;5.2)</div>
         </div>
 
         <!-- Direct Context Window Selector (syncs with CHAT CTX & mneme-kv auto >=16K) -->
@@ -386,6 +401,20 @@
             <span class="cfg-toggle-sub">After 4 s without mouse/keyboard the engine uses every core at full clocks (+24% prompt, +5–11% generation); your first input restores zero-lag mode</span>
           </div>
         </label>
+        <label class="cfg-toggle-row" id="row-gpu">
+          <input type="checkbox" id="chk-gpu" />
+          <div class="cfg-toggle-text">
+            <span class="cfg-toggle-title">GPU Assist (Vulkan) <span class="mono cfg-gpu-name" id="gpu-name"></span></span>
+            <span class="cfg-toggle-sub" id="gpu-sub">Streams the model through a small slice of VRAM so prompts are read several times faster; with enough VRAM it also runs attention + KV on the GPU. Set the VRAM budget under RAM ALLOCATION. Off by default.</span>
+          </div>
+        </label>
+        <label class="cfg-toggle-row" id="row-gpu-idle">
+          <input type="checkbox" id="chk-gpu-idle" checked />
+          <div class="cfg-toggle-text">
+            <span class="cfg-toggle-title">GPU IdleBoost (give the GPU back while you work or play)</span>
+            <span class="cfg-toggle-sub">While a fullscreen game runs or you work in another app, the engine frees its VRAM budget and reads prompts on the CPU; after 4 s idle, or while you chat here, it uses the GPU again</span>
+          </div>
+        </label>
       </section>
 
       <!-- Long Context & mneme-kv Tier (Context Window lives directly on CTRL & CHAT) -->
@@ -427,7 +456,7 @@
       <section class="card">
         <div class="card-head">
           <span class="section-label">APP UPDATES (GITHUB RELEASES)</span>
-          <span class="mono cfg-free" id="cfg-cur-ver">v6.6.1</span>
+          <span class="mono cfg-free" id="cfg-cur-ver">v6.7.0</span>
         </div>
         <div class="cfg-update-status mono" id="cfg-update-status">
           Click CHECK UPDATES to query github.com/TheRofli/mnemonic/releases.

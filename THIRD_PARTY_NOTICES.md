@@ -47,3 +47,4 @@ Prebuilt Windows desktop releases (`mnemonic-setup-*.exe` and `mnemonic-win64-*.
 - **.NET 9 Runtime & Libraries** — MIT License, Copyright (c) .NET Foundation and Contributors (https://github.com/dotnet/runtime).
 - **Microsoft Edge WebView2 SDK** — Microsoft WebView2 SDK License (https://www.nuget.org/packages/Microsoft.Web.WebView2).
 - **Microsoft Visual C++ / OpenMP Redistributable DLLs** (`msvcp140.dll`, `vcruntime140.dll`, `vcruntime140_1.dll`, `libomp140.x86_64.dll`) — redistributed under the Visual Studio Redistributable License terms.
+- **Vulkan headers** (`Vulkan-Headers` / `Vulkan-Hpp`, compiled into the `*-vulkan.exe` GPU Assist engines) — Apache-2.0 OR MIT, Copyright (c) 2015-2026 The Khronos Group Inc. (https://github.com/KhronosGroup/Vulkan-Headers). The Vulkan loader (`vulkan-1.dll`) is not redistributed; it comes with the GPU driver.

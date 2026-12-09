@@ -33,6 +33,9 @@ public sealed class BridgeController : IDisposable
     private readonly AppUpdater _updater = new();
 
     private HardwareInfo _hardware;
+    private IReadOnlyList<GpuInfo> _gpus = Array.Empty<GpuInfo>();
+    private GpuInfo? _gpu;
+    private bool _gpuProbed;
     private List<CatalogModelStatus> _catalog = new();
     private readonly ConcurrentDictionary<string, CancellationTokenSource> _activeDownloads = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, DownloadProgress> _activeDownloadProgress = new(StringComparer.OrdinalIgnoreCase);
@@ -67,6 +70,7 @@ public sealed class BridgeController : IDisposable
         _extraModelRoots = extraModelRoots;
         _engine = engine;
         _engine.IdleBoostEnabled = settings.IdleBoost;
+        _engine.GpuIdleBoostEnabled = settings.GpuIdleBoost;
         _chat = chat;
         _downloader = downloader;
         _postToUi = postToUi;
@@ -79,6 +83,16 @@ public sealed class BridgeController : IDisposable
 
         _hardware = HardwareProbe.Probe(_settings.ModelsDir);
         RefreshCatalog();
+        // GPU Assist: list Vulkan devices through the engine binary in the background (initialising Vulkan takes ~0.3-1 s);
+        // without a Vulkan engine there is nothing to probe
+        if (File.Exists(RunPlanCalculator.ResolveAnyVulkanServer(_engineDir)))
+        {
+            _ = Task.Run(ProbeGpu);
+        }
+        else
+        {
+            _gpuProbed = true;
+        }
 
         _engine.TelemetryChanged += OnEngineTelemetry;
         _chat.DeltaReceived += OnChatDelta;
@@ -94,6 +108,24 @@ public sealed class BridgeController : IDisposable
     }
 
     public void SetPendingTab(string tab) => _pendingTab = tab;
+
+    private void ProbeGpu()
+    {
+        try
+        {
+            _gpus = GpuProbe.Probe(RunPlanCalculator.ResolveAnyVulkanServer(_engineDir));
+            _gpu = GpuProbe.PickBest(_gpus);
+        }
+        catch
+        {
+            _gpus = Array.Empty<GpuInfo>();
+            _gpu = null;
+        }
+        _gpuProbed = true;
+        // a small event of its own: a full state push here could consume a pending initial tab
+        var plan = BuildPlanFor(_settings.SelectedModelId, _settings.RamTargetGib, _settings.Mode, _settings.ContextSize, allowPreview: true);
+        PostObject(new { @event = "gpu", gpuProbed = true, gpuDevice = _gpu, gpuDevices = _gpus, plan = SerializePlan(plan) });
+    }
 
     public async Task HandleMessageAsync(string rawJson)
     {
@@ -381,7 +413,8 @@ public sealed class BridgeController : IDisposable
             info ??= GgufInspector.Inspect(mainPath!);
             return RunPlanCalculator.Compute(
                 info, _hardware, ramTargetGib, mode, ctxSize, draftPath, _engineDir, _settings.ThreadsOverride,
-                _settings.MnemeKvEnabled, _settings.MnemeKvRamFraction, _settings.ModelsDir, isInstalled);
+                _settings.MnemeKvEnabled, _settings.MnemeKvRamFraction, _settings.ModelsDir, isInstalled,
+                _gpu, _settings.GpuEnabled, _settings.GpuVramMb);
         }
         catch
         {
@@ -396,6 +429,7 @@ public sealed class BridgeController : IDisposable
         double ramTarget = root.TryGetProperty("ramTargetGib", out var r) ? r.GetDouble() : _settings.RamTargetGib;
         string mode = root.TryGetProperty("mode", out var md) ? AppSettings.ValidateMode(md.GetString()) : _settings.Mode;
         int ctx = root.TryGetProperty("ctxSize", out var cx) ? AppSettings.ValidateContextSize(cx.GetInt32()) : _settings.ContextSize;
+        if (root.TryGetProperty("gpuVramMb", out var gv)) _settings.GpuVramMb = AppSettings.ValidateGpuVramMb(gv.GetInt32());
 
         _settings.SelectedModelId = modelId;
         _settings.RamTargetGib = ramTarget;
@@ -415,6 +449,9 @@ public sealed class BridgeController : IDisposable
         if (root.TryGetProperty("ramTargetGib", out var rt)) _settings.RamTargetGib = rt.GetDouble();
         if (root.TryGetProperty("autoE5", out var e5)) _settings.AutoE5 = e5.GetBoolean();
         if (root.TryGetProperty("idleBoost", out var ib)) { _settings.IdleBoost = ib.GetBoolean(); _engine.IdleBoostEnabled = _settings.IdleBoost; }
+        if (root.TryGetProperty("gpuEnabled", out var ge)) _settings.GpuEnabled = ge.GetBoolean();
+        if (root.TryGetProperty("gpuVramMb", out var gvm)) _settings.GpuVramMb = AppSettings.ValidateGpuVramMb(gvm.GetInt32());
+        if (root.TryGetProperty("gpuIdleBoost", out var gib)) { _settings.GpuIdleBoost = gib.GetBoolean(); _engine.GpuIdleBoostEnabled = _settings.GpuIdleBoost; }
         if (root.TryGetProperty("mnemeKvEnabled", out var mk)) _settings.MnemeKvEnabled = mk.GetBoolean();
         if (root.TryGetProperty("mnemeKvRamFraction", out var mf))
         {
@@ -620,6 +657,7 @@ public sealed class BridgeController : IDisposable
         double ramTarget = root.TryGetProperty("ramTargetGib", out var r) ? r.GetDouble() : _settings.RamTargetGib;
         string mode = root.TryGetProperty("mode", out var md) ? AppSettings.ValidateMode(md.GetString()) : _settings.Mode;
         int ctx = root.TryGetProperty("ctxSize", out var cx) ? AppSettings.ValidateContextSize(cx.GetInt32()) : _settings.ContextSize;
+        if (root.TryGetProperty("gpuVramMb", out var gv)) _settings.GpuVramMb = AppSettings.ValidateGpuVramMb(gv.GetInt32());
 
         _settings.SelectedModelId = modelId;
         _settings.RamTargetGib = ramTarget;
@@ -781,6 +819,9 @@ public sealed class BridgeController : IDisposable
             defaultModelsDir = AppSettings.SuggestedDefaultModelsDir(),
             initialTab = tabToSend,
             hardware = _hardware,
+            gpuProbed = _gpuProbed,
+            gpuDevice = _gpu,
+            gpuDevices = _gpus,
             settings = _settings,
             catalog = catDto,
             customModels,
@@ -842,6 +883,25 @@ public sealed class BridgeController : IDisposable
             estimatedDdr5TokPerSec = p.EstimatedDdr5TokPerSec,
             isInstalled = p.IsInstalled,
             binaryFound = File.Exists(p.BinaryServerPath),
+            gpu = p.Gpu == null ? null : new
+            {
+                available = p.Gpu.Available,
+                lockReason = p.Gpu.LockReason,
+                deviceName = p.Gpu.DeviceName,
+                totalMib = p.Gpu.TotalMib,
+                enabled = p.Gpu.Enabled,
+                mode = p.Gpu.Mode,
+                budgetMib = p.Gpu.BudgetMib,
+                minMib = p.Gpu.MinMib,
+                maxMib = p.Gpu.MaxMib,
+                denseNeedMib = p.Gpu.DenseNeedMib,
+                ubatch = p.Gpu.Ubatch,
+                estVramMib = p.Gpu.EstVramMib,
+                estPrefillTps = p.Gpu.EstPrefillTps,
+                estCpuPrefillTps = p.Gpu.EstCpuPrefillTps,
+                prefillSpeedup = p.Gpu.PrefillSpeedup,
+                decodeTpsGpu = p.Gpu.DecodeTpsGpu,
+            },
         };
     }
 
