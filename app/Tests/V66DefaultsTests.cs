@@ -136,4 +136,24 @@ o-such-engine");
         Assert.Equal(lossless.PromptCacheDir, again.PromptCacheDir);       // same settings -> same cache across restarts
         Assert.NotEqual(lossless.PromptCacheDir, turbo.PromptCacheDir);    // turbo KV never restored into lossless
     }
+
+    [Fact]
+    public void IdleBoostIsOnByDefaultAndPersists()
+    {
+        Assert.True(new AppSettings().IdleBoost);
+        string dir = Path.Combine(Path.GetTempPath(), "mnemonic_idleboost_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            string path = Path.Combine(dir, "settings.json");
+            new AppSettings { IdleBoost = false }.Save(path);
+            Assert.False(AppSettings.Load(path).IdleBoost);
+            using var engine = new EngineManager();
+            Assert.True(engine.IdleBoostEnabled);
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
 }
