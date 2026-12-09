@@ -1,0 +1,170 @@
+diff --git a/include/mneme_kv/quest_index.hpp b/include/mneme_kv/quest_index.hpp
+index 77b397e..ca5e01d 100644
+--- a/include/mneme_kv/quest_index.hpp
++++ b/include/mneme_kv/quest_index.hpp
+@@ -247,7 +247,7 @@ public:
+         const float alpha      = cfg_.quest_alpha;
+ 
+         mt_q_ptr_ = q_rot_fp32;
+-        mt_use_q8_active_ = use_q8_quest_ && (alpha < 0.999f) && (d <= 512);
++        mt_use_q8_active_ = !force_exact_ && use_q8_quest_ && (alpha < 0.999f) && (d <= 512);
+         mt_use_hier_ = mt_use_q8_active_ && cfg_.enable_hierarchical_quest && (num_complete_pages >= 1024);
+         mt_num_sb_   = (num_complete_pages + SUPER_PAGES - 1) / SUPER_PAGES;
+ 
+@@ -685,6 +685,15 @@ public:
+                         if (u > max_ls[q_off]) max_ls[q_off] = u;
+                     }
+                 }
++                if (force_exact_) {
++                    softmax_probs_accum_exact(
++                        my_logits, max_ls.data(), n_q, num_complete_pages, my_dst,
++                        mt_head_top1_idx_.data()  + qh0,
++                        mt_head_top1_prob_.data() + qh0,
++                        mt_head_top2_idx_.data()  + qh0,
++                        mt_head_top2_prob_.data() + qh0
++                    );
++                } else
+                 quest_softmax_probs_accum_avx2(
+                     my_logits, max_ls.data(), n_q, num_complete_pages, my_dst,
+                     mt_head_top1_idx_.data()  + qh0,
+@@ -1181,6 +1190,59 @@ public:
+         finalize_select_mt(num_complete_pages, budget_pages, out_selected_per_group, max_ram_cap);
+     }
+ 
++    // ---- M0 shadow selector (measurement only): exact FP32 scoring from the FP16 min/max index, flat,
++    //      std::exp softmax -- the numerics a GPU selector would use. Off unless set_force_exact(true).
++    void set_force_exact(bool v) const { force_exact_ = v; }
++    // Mean over the group's query heads of the probability mass that `pages` carries, using the
++    // probabilities of the last FLAT run (valid right after a force_exact select).
++    double group_mass_flat(int32_t g, const std::vector<int32_t>& pages, int32_t num_complete_pages) const {
++        if (mt_use_hier_) return -1.0;
++        const int32_t hgs = cfg_.head_group_size, gqa = cfg_.gqa_group_size();
++        double sum = 0.0;
++        int32_t nq = 0;
++        for (int32_t lk = 0; lk < hgs; ++lk) {
++            const int32_t kh = g * hgs + lk;
++            for (int32_t q_off = 0; q_off < gqa; ++q_off) {
++                const float* row = mt_logits_.data() + static_cast<size_t>(kh * gqa + q_off) * num_complete_pages;
++                double m = 0.0;
++                for (int32_t p : pages) if (p >= 0 && p < num_complete_pages) m += row[p];
++                sum += m;
++                nq++;
++            }
++        }
++        return nq > 0 ? sum / nq : 0.0;
++    }
++    static void softmax_probs_accum_exact(float* logits_io, const float* max_ls, int32_t n_q, int32_t num_pages,
++                                          float* dst_scores, int32_t* t1i, float* t1p, int32_t* t2i, float* t2p) {
++        for (int32_t q = 0; q < n_q; ++q) {
++            float* row = logits_io + static_cast<size_t>(q) * num_pages;
++            const float ml = max_ls[q];
++            double s = 0.0;
++            for (int32_t p = 0; p < num_pages; ++p) {
++                const float diff = row[p] - ml;
++                const float ev = (diff > -20.0f) ? static_cast<float>(std::exp(static_cast<double>(diff))) : 0.0f;
++                row[p] = ev;
++                s += ev;
++            }
++            int32_t i1 = -1, i2 = -1;
++            float v1 = -1.0f, v2 = -1.0f;
++            if (s <= 0.0) {
++                t1i[q] = -1; t1p[q] = 0.0f; t2i[q] = -1; t2p[q] = 0.0f;
++                continue;
++            }
++            const double inv = 1.0 / s;
++            for (int32_t p = 0; p < num_pages; ++p) {
++                const float pv = static_cast<float>(row[p] * inv);
++                row[p] = pv;
++                dst_scores[p] += pv;
++                if (pv > v1) { v2 = v1; i2 = i1; v1 = pv; i1 = p; }
++                else if (pv > v2) { v2 = pv; i2 = p; }
++            }
++            t1i[q] = i1; t1p[q] = (i1 >= 0) ? v1 : 0.0f;
++            t2i[q] = i2; t2p[q] = (i2 >= 0) ? v2 : 0.0f;
++        }
++    }
++
+     // Direct access for unit testing the exact Quest upper-bound invariant
+     const uint16_t* k_min_ptr(int32_t layer, int32_t kv_head, int32_t page_id) const {
+         return k_min_[layer].data() + (static_cast<size_t>(kv_head) * cfg_.max_pages() + page_id) * cfg_.head_dim;
+@@ -1209,6 +1271,7 @@ private:
+ 
+     // v3.0 / v4.0 Persistent zero-alloc scratch buffers for cooperative MT execution
+     mutable const float* mt_q_ptr_ = nullptr;
++    mutable bool     force_exact_ = false;
+     mutable bool     mt_use_q8_active_ = false;
+     mutable bool     mt_use_hier_ = false;
+     mutable int32_t  mt_num_sb_ = 0;
+diff --git a/kv_engine.cpp b/kv_engine.cpp
+index e918c5f..9006cc6 100644
+--- a/kv_engine.cpp
++++ b/kv_engine.cpp
+@@ -3,6 +3,8 @@
+ #include <algorithm>
+ #include <chrono>
+ #include <cmath>
++#include <cstdio>
++#include <cstdlib>
+ #include <cstring>
+ #include <numeric>
+ #include <thread>
+@@ -54,6 +56,10 @@ MnemeKVEngine::MnemeKVEngine(const EngineConfig& cfg) : cfg_(cfg) {
+ 
+     pool_ = std::make_unique<SpinThreadPool>(cfg_.num_threads);
+     quest_.init(cfg_);
++    // M0 (measurement only): MNEME_KV_SELECT_EXACT=1 drives every page selection with GPU-style numerics.
++    if (const char* ex = std::getenv("MNEME_KV_SELECT_EXACT")) {
++        if (ex[0] == '1') quest_.set_force_exact(true);
++    }
+ 
+     const int32_t max_p = cfg_.max_pages();
+     const int32_t n_grp = cfg_.num_head_groups();
+@@ -1229,6 +1235,48 @@ int MnemeKVEngine::step_batch_mt_impl(
+                         sparse_select_pages_sum_ += static_cast<uint64_t>(mt_sel_pages_[0].size());
+                         stats_.avg_selected_pages = static_cast<double>(sparse_select_pages_sum_) / static_cast<double>(sparse_select_steps_);
+                     }
++                    // ---- M0 shadow (measurement only, MNEME_KV_SHADOW_LOG=<csv path>): rerun the selection with
++                    //      GPU-style numerics (flat exact FP32 scores from the FP16 index, std::exp) and log both.
++                    {
++                        static std::FILE* s_shadow = nullptr;
++                        static int s_shadow_init = 0;
++                        if (!s_shadow_init) {
++                            s_shadow_init = 1;
++                            const char* sp = std::getenv("MNEME_KV_SHADOW_LOG");
++                            if (sp && *sp) {
++                                s_shadow = std::fopen(sp, "a");
++                                if (s_shadow) std::fprintf(s_shadow, "pos,n_tok,layer,n_complete,budget,cpu_hier,group,n_cpu,n_gpu,n_inter,mass_cpu,mass_gpu,cpu_expand,gpu_expand,cpu_uncov,gpu_uncov\n");
++                            }
++                        }
++                        if (s_shadow && n_tokens <= 4) {
++                            const float* q_eff_s = cfg_.enable_hadamard ? had_q_.data() : q_rot_fp32;
++                            const float* q_last_s = q_eff_s + static_cast<size_t>(n_tokens - 1) * q_tok_stride;
++                            const int cpu_hier = quest_.is_hierarchical_active() ? 1 : 0;
++                            const int cpu_exp = quest_.last_did_expand() ? 1 : 0;
++                            const double cpu_unc = quest_.last_uncovered_mean();
++                            std::vector<std::vector<int32_t>> alt;
++                            quest_.set_force_exact(true);
++                            quest_.select_pages_per_group(layer, mt_prior_complete_, q_last_s, mt_budget_p_, alt, nullptr, ram_cap);
++                            quest_.set_force_exact(false);
++                            const int gpu_exp = quest_.last_did_expand() ? 1 : 0;
++                            const double gpu_unc = quest_.last_uncovered_mean();
++                            for (int32_t g = 0; g < n_grp && g < static_cast<int32_t>(alt.size()); ++g) {
++                                const auto& a = mt_sel_pages_[g];
++                                const auto& b = alt[g];
++                                size_t ia = 0, ib = 0, inter = 0;
++                                while (ia < a.size() && ib < b.size()) {
++                                    if (a[ia] == b[ib]) { inter++; ia++; ib++; }
++                                    else if (a[ia] < b[ib]) ia++;
++                                    else ib++;
++                                }
++                                std::fprintf(s_shadow, "%d,%d,%d,%d,%d,%d,%d,%zu,%zu,%zu,%.6f,%.6f,%d,%d,%.5f,%.5f\n",
++                                    pos0, n_tokens, layer, mt_prior_complete_, mt_budget_p_, cpu_hier, g, a.size(), b.size(), inter,
++                                    quest_.group_mass_flat(g, a, mt_prior_complete_), quest_.group_mass_flat(g, b, mt_prior_complete_),
++                                    cpu_exp, gpu_exp, cpu_unc, gpu_unc);
++                            }
++                            std::fflush(s_shadow);
++                        }
++                    }
+                     if (n_tokens >= 16) {
+                         std::vector<std::vector<int32_t>> sel_first;
+                         quest_.select_pages_per_group(layer, mt_prior_complete_, cfg_.enable_hadamard ? had_q_.data() : q_rot_fp32, mt_budget_p_, sel_first, nullptr, ram_cap);

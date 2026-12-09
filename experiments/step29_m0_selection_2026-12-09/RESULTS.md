@@ -56,6 +56,31 @@ estimate, so it is not unbiased toward the CPU set).
   toward the GPU, neither strongly. The two selectors differ from each other by about half of what sparse attention
   costs against dense (0.070 vs 0.150), so boundary pages matter per token but neither choice is better on average.
 
+## Quality at 128K (teacher-forced, 128 tokens, vs dense FP16 KV on the GPU) — `m0_kld128.py`
+
+- Arms in the Vulkan build: `dense_gpu128` (`-ngl 99 -ot exps=CPU -fa on`, FP16 KV in VRAM: a dense CPU reference at
+  128K would take hours), `mkv_cpu128` and `mkv_gpu128` exactly as the app's 128K plan `M128k_p3` (PROMPT streaming,
+  ub 1024, 20% of pages in RAM with a 256-page cap, the rest on NVMe, budget 12.5%); 125,000-token prefix.
+- Reference control at 32K: the GPU dense reference against the CPU dense reference of the 32K run: KLD 0.032 (median
+  0.005), top-1 96.1%, about a quarter of the 0.125 between the two selectors at 128K; both selectors are compared
+  with the same reference, so the paired difference is unaffected.
+- Caveat: the step24 corpus is 324K characters, so the 128K prefix repeats it 1.6 times (the second half is a verbatim
+  copy of the first); the three planted notes appear once each.
+
+| arm (vs dense_gpu) | KLD mean (median) | text | retrieval | top-1 all / text / retrieval | perplexity |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| mkv_cpu128 | 0.575 (0.119) | 0.452 | 0.699 | 79.7 / 75.0 / 84.4% | +54.1% |
+| mkv_gpu128 | 0.504 (0.142) | 0.485 | 0.524 | 84.4 / 78.1 / 90.6% | +45.3% |
+| mkv_gpu vs mkv_cpu | 0.125 | 0.122 | 0.128 | 85.9% | |
+
+- Paired GPU − CPU: all −0.071 [−0.194, +0.023]; text +0.033 [−0.022, +0.108]; retrieval −0.175 [−0.407, −0.006].
+  The GPU selection is lower on 55 of 128 tokens (sign test p = 0.13): slightly worse on many tokens, much better on a
+  few retrieval tokens (e.g. 5.16 → 0.17, 4.89 → 0.74, 1.53 → 0.41). Without the single largest difference: −0.032
+  [−0.119, +0.036].
+- Both sparse arms are far from dense at 128K: KLD 0.50–0.58, perplexity +45–54%, top-1 80–84%, against 0.15 and
+  +4.6% at 32K. 18 of 128 tokens have KL > 1 in at least one arm. This is the app's current 128K Balanced setup on this
+  (partly repeated) text; it needs its own look.
+
 ## Verdict
 
 - The design doc's criterion "same page sets on ≥ 99% of steps" does not hold and is the wrong test: even at 32K,
@@ -63,10 +88,14 @@ estimate, so it is not unbiased toward the CPU set).
   KLD vs dense equal within noise.
 - At 32K a GPU selector with an FP16 index, FP32 math and flat scoring matches the CPU selector's quality. It does not
   need to copy the Q8 index or `fast_exp`.
-- At 128K flat scoring (cheap on a GPU) picks clearly different pages than the CPU's two-level index and covers more
-  estimated mass. Whether that is better or worse for output quality needs the same KLD run at 128K (dense FP16
-  reference at 128K on the CPU: about 1–1.5 h). Not run.
-- Side finding for the CPU path: the two-level index at 128K leaves ~5 points of estimated mass that a flat scan finds.
+- At 128K flat scoring (cheap on a GPU) picks clearly different pages than the CPU's two-level index, covers more
+  estimated mass, and is not worse for quality: overall −0.071 [−0.194, +0.023], better on retrieval tokens
+  (−0.175 [−0.407, −0.006]), slightly worse on more tokens than it is better on. M0 passes: the GPU selector can use an
+  FP16 index and a flat scan.
+- Side findings for the CPU path: (1) the two-level index at 128K leaves ~5 points of estimated mass that a flat scan
+  finds, and the flat scan helped retrieval tokens here; (2) the app's 128K Balanced setup is far from dense on this
+  test (KLD 0.50–0.58, perplexity +45–54%), much further than at 32K. Both are worth a dedicated test with
+  non-repeated text and more tokens before any change.
 
 ## Incidents
 
@@ -74,6 +103,8 @@ estimate, so it is not unbiased toward the CPU set).
   connect timeout, no error in the server log, last request completed normally). Rerun from scratch with retries:
   all 128 requests passed without a retry. Cause unknown; logs kept as `kld_mkv_cpu_attempt1.log`,
   `m0_kld_stderr_attempt1.txt`.
+- 128K `mkv_gpu128` prefill slowed from ~180 to ~4–11 tok/s for two ubatches (around 102K–106K tokens) while total CPU
+  load was 97%, then recovered; it does not affect the logits. Prefill speeds of these arms are not a benchmark.
 - The greedy decode in the agreement runs became repetitive (same backend name repeated); the selections are still
   real decode steps over the real context, but the decoded text is not a typical answer.
 
@@ -81,4 +112,6 @@ estimate, so it is not unbiased toward the CPU set).
 
 `m0_shadow.patch` (engine change, env-gated, not shipped), `build_noomp.bat`, `m0_run.py`, `shadow_c32k.csv`,
 `shadow_c128k.csv`, `run_c32k.json`, `run_c128k.json`, `server_c32k.log`, `server_c128k.log`, `m0_kld.py`,
-`arm_*.json`, `m0_kld.jsonl`, `m0_kld_tokens.json`, `kld_*.log`.
+`arm_*.json`, `m0_kld.jsonl`, `m0_kld_tokens.json`, `kld_*.log`, `m0_kld128.py`, `build_vulkan.bat`,
+`m0_shadow_rel.patch`, `m0_kld128.jsonl`, `m0_kld128_tokens.json`, `m0_kld_ref_control*.json*`. Both engine builds were
+rebuilt without the M0 code afterwards.
