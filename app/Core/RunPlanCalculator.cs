@@ -279,11 +279,11 @@ public static class RunPlanCalculator
         {
             mnemeKvActive = false;
         }
-        else if (gpuPlan.Mode == "stream" && mnemeKvActive && gpuPlan.Ubatch > 512)
+        else if (gpuPlan.Mode == "stream" && mnemeKvActive && gpuPlan.Ubatch > 1024)
         {
-            // mneme-kv attention runs on the CPU between the streamed matmuls; its causal block is O(ub^2), so ub 512 stays best
-            // (MiniCPM5 prompt 197 / 180 / 147 tok/s at ub 512 / 1024 / 2048, RTX 4070 SUPER)
-            gpuPlan = gpuPlan with { Ubatch = 512, EstVramMib = GpuPlanner.StreamVramMib(info, 512) };
+            // mneme-kv attention runs on the CPU between the streamed matmuls. With the v4.3 prompt tiles ub 1024 is best:
+            // MiniCPM5 prompt 132 / 210 / 292 / 366 / 360 tok/s at ub 128 / 256 / 512 / 1024 / 2048 (RTX 4070 SUPER)
+            gpuPlan = gpuPlan with { Ubatch = 1024, EstVramMib = GpuPlanner.StreamVramMib(info, 1024) };
         }
 
         // v6.3.1 (Step 24): On LFM2.5 (lfm2moe) at >=32K, DSpark uses dense KV outside mneme-kv and drags decode
@@ -676,9 +676,11 @@ public static class RunPlanCalculator
         }
         else if (gpuPlan.Mode == "stream" && mnemeKvActive)
         {
-            // mneme-kv attention stays on the CPU between streamed matmuls: measured x2.07 (MiniCPM5 ub 512: 95 -> 197 tok/s)
-            double cpuMkv = gpuPlan.EstCpuPrefillTps * 0.85;
-            gpuPlan = gpuPlan with { EstCpuPrefillTps = Math.Round(cpuMkv, 0), EstPrefillTps = Math.Round(Math.Min(gpuPlan.EstPrefillTps, cpuMkv * 2.05), 0) };
+            // mneme-kv attention stays on the CPU between streamed matmuls. v4.3 prompt tiles, MiniCPM5 Balanced, 2K prompt:
+            // CPU 109 tok/s; streamed x1.2 / x1.9 / x2.7 / x3.4 at ub 128 / 256 / 512 / 1024+
+            double cpuMkv = gpuPlan.EstCpuPrefillTps * 0.97;
+            double mkvGain = gpuPlan.Ubatch >= 1024 ? 3.3 : gpuPlan.Ubatch >= 512 ? 2.65 : gpuPlan.Ubatch >= 256 ? 1.9 : 1.2;
+            gpuPlan = gpuPlan with { EstCpuPrefillTps = Math.Round(cpuMkv, 0), EstPrefillTps = Math.Round(Math.Min(gpuPlan.EstPrefillTps, cpuMkv * mkvGain), 0) };
         }
 
         var activePred = mode == "turbo" ? predTurbo : (mode == "balanced" ? predBalanced : predLossless);

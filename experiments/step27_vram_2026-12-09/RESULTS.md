@@ -101,3 +101,40 @@ CPU compute buffer (gpu_cpu_outcap.jsonl, ub512): MiniCPM5 276 → 137 MiB, Qwen
 - L3 Qwen4 Balanced, ctx 4K, бюджет 512 MB (stream, ub512): prompt 681–766 t/s (гейт выкл: 74), decode 10.0, VRAM 375–395 MiB.
 - SSD-режим + стрим: 84 → 96 t/s (эксперты из пула не стримятся).
 - ngram-mod копирование со капом 80: 154/154 драфтов приняты (MiniCPM5 CPU 71 t/s, L1 108, L2 150; Qwen4 CPU 47, L3 65).
+
+## Phase 2: mneme-kv v4.3 prompt tiles (2026-12-09)
+
+Kernel: prefill attention in 32-key blocks, transposed-K scoring (2 queries x 32 keys per step), V dequantized once per
+block, P.V in 8 YMM accumulators per 64 dims. Library tests 28/28 (test 28: FP16, nth 4, chunks 256/200/77/67 vs FP64
+reference, max err 2.8e-7).
+
+bench_prefill (mneme-kv repo, MSVC, 8 threads, T 2048, 32Q/2KV d128, K8V4), ms per layer:
+ub 128 / 256 / 512 / 1024 / 2048 = 140 / 101 / 112 / 142 / 154.
+
+llama-bench, MiniCPM5 Balanced + mneme-kv, prefill 2048, -t 8, clang-vulkan build, prompt tok/s
+(V2 = v4.2 in gpu_verify_bench.jsonl, T1 = tiles without kT in gpu_mkv_tiles.jsonl, T2/T3 = final in gpu_mkv_tiles2/3.jsonl):
+
+| arm | v4.2 (V2) | T1 | v4.3 (T2/T3) | VRAM MiB |
+| --- | ---: | ---: | ---: | ---: |
+| CPU ub 512 | 95.0 | 104.6 | 108.9 | 0 |
+| CPU ub 1024 | | | 113.8 | 0 |
+| CPU ub 512, noomp, --repack 0 | | | 130.5 | 0 |
+| stream ub 128 | | | 131.8 | 233 |
+| stream ub 256 | | | 210.3 | 266 |
+| stream ub 512 | 196.8 | 256.8 | 292.3 | 318 |
+| stream ub 1024 | 180.2 | 314.0 | 365.9 | 417 |
+| stream ub 1024, noomp, --repack 0 | | | 374.3 | 417 |
+| stream ub 2048 | 146.6 | 302.8 | 360.4 | 626 |
+
+Live server, the app's L1 plan (noomp-vulkan, -nr, -lm dio), 1677-token prompt (gpu_live_v43.jsonl; v4.2 = gpu_live_check.jsonl L1):
+- ub 512: prompt 471 tok/s (v4.2: 278-285), gate off (CPU) 156 (v4.2: 121), decode 18.8-19.5, VRAM 334 / gate off 127 MB.
+- ub 1024: prompt 456-500 tok/s, gate off 149, decode 19.2-20.7, VRAM 432 / gate off 127 MB.
+
+Planner (v6.7.1): with mneme-kv, stream ub capped at 1024 (was 512); CPU mkv estimate = 0.97 x CPU stock; stream mkv
+estimate = CPU mkv x 1.2 / 1.9 / 2.65 / 3.3 at ub 128 / 256 / 512 / 1024+ (capped by the stock stream estimate).
+
+Friend kit (friend_kit/mnemonic_gpu_check.ps1), checked here on the packaged v6.7.1 engine, 1782-token prompt:
+cpu_mneme_kv 135.6, gpu_stream_mkv_ub512 426.9 (334 MB), gpu_stream_mkv_ub1024 465.7 (432 MB) tok/s.
+On the v6.7.0 engine the same kit gave gpu_stream_mkv_ub512 307.5 tok/s. The first kit draft (no -lm dio, -tb = logical
+threads, no Balanced env) gave 214.9 tok/s there; which flag mattered was not isolated. The kit now uses the app's flags
+(-lm dio, --moe-ssd-mb 0, -tb = physical cores, Balanced env).

@@ -100,10 +100,30 @@ public sealed class V67GpuTests
             Assert.EndsWith("-vulkan.exe", plan.BinaryServerPath);
             var args = plan.BuildServerArgs("127.0.0.1", 11435);
             Assert.Equal("0", ArgAfter(args, "-ngl"));
-            Assert.Equal("512", ArgAfter(args, "-ub")); // mneme-kv attention is O(ub^2) on the CPU: ub 512 stays best
+            Assert.Equal(GpuPlanner.LargestUbatchWithin(MiniCpm5(), 512).ToString(), ArgAfter(args, "-ub"));
             Assert.Equal("0", plan.EnvVars["GGML_VK_VISIBLE_DEVICES"]);
             Assert.Equal("80", plan.EnvVars["LLAMA_N_OUTPUTS_MAX"]);
             Assert.DoesNotContain("-ot", args);
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    [Fact]
+    public void MnemeKvStreamCapsUbatchAt1024AndScalesThePromptEstimate()
+    {
+        string dir = FakeEngineDir();
+        try
+        {
+            // v4.3 prompt tiles: ub 1024 is the best streamed ubatch with mneme-kv (366 vs 292 / 360 tok/s at ub 512 / 2048)
+            var plan = RunPlanCalculator.Compute(MiniCpm5(), Ryzen5600, 12.0, "balanced", 4096, null, dir,
+                gpu: Rtx4070S, gpuEnabled: true, gpuVramMb: 1024);
+            Assert.Equal("stream", plan.GpuMode);
+            Assert.True(plan.MnemeKvActive);
+            Assert.True(GpuPlanner.LargestUbatchWithin(MiniCpm5(), 1024) > 1024);
+            Assert.Equal("1024", ArgAfter(plan.BuildServerArgs("127.0.0.1", 11435), "-ub"));
+            Assert.Equal(GpuPlanner.StreamVramMib(MiniCpm5(), 1024), plan.Gpu!.EstVramMib);
+            double ratio = plan.Gpu!.EstPrefillTps / plan.Gpu.EstCpuPrefillTps;
+            Assert.InRange(ratio, 3.0, 3.4);
         }
         finally { Directory.Delete(dir, true); }
     }

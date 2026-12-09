@@ -1,0 +1,7 @@
+v6.7.1: mneme-kv v4.3 prompt tiles - faster prompt reading with mneme-kv on the CPU and with GPU streaming
+
+- engine/mneme_kv: v4.3 prefill attention in 32-key tiles (transposed-K scoring, V dequantized once per block,
+  P.V in registers); exact attention, 28/28 library tests
+- GPU Assist planner: with mneme-kv, streaming uses ub up to 1024 (was 512) and the prompt estimate follows the
+  new measurements
+- UI: mneme-kv v4.3 labels; version 6.7.1

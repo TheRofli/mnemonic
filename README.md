@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/TheRofli/mnemonic/releases/latest"><img src="https://img.shields.io/badge/DOWNLOAD-v6.7.0-2EE6C5?style=for-the-badge&labelColor=111015" alt="Download v6.7.0" /></a>
+  <a href="https://github.com/TheRofli/mnemonic/releases/latest"><img src="https://img.shields.io/badge/DOWNLOAD-v6.7.1-2EE6C5?style=for-the-badge&labelColor=111015" alt="Download v6.7.1" /></a>
   <img src="https://img.shields.io/badge/GPU%20REQUIRED-NONE%20(PURE%20CPU)-FFB800?style=for-the-badge&labelColor=111015" alt="No GPU Required" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/LICENSE-MIT-18D860?style=for-the-badge&labelColor=111015" alt="MIT License" /></a>
 </p>
@@ -19,13 +19,17 @@
 
 ## New in v6.7 — GPU Assist (optional, off by default)
 
+- **v6.7.1: faster prompts with `mneme-kv`.** `mneme-kv` v4.3 reads the prompt in tiles of 32 keys (attention stays
+  exact). MiniCPM5 Balanced, 2K-token prompt: CPU 95 → 109 tok/s; GPU streaming 197 → 366 tok/s (ub 1024, ~420 MB).
+  In the app (1.7K-token prompt, ub 512, ~330 MB): 280 → 470 tok/s with the GPU, 121 → 156 tok/s on the CPU. With
+  `mneme-kv` the app now streams with ub up to 1024 when the VRAM budget allows.
 - **Any Vulkan GPU, a VRAM budget you choose.** CFG → *GPU Assist*; the slider under RAM ALLOCATION sets how much VRAM it
   may use (from ~300 MB). No CUDA, no SDK: the GPU driver is enough. Integrated GPUs stay locked.
 - **Prompts read through the GPU.** The model's weights are streamed through the budget batch by batch. The LM head now
   stays on the CPU and the reserve is sized for 80 output rows, so streaming needs far less VRAM (MiniCPM5 ub 512:
   613 → 318 MB; Qwen4: 1097 → 367 MB). Measured on an RTX 4070 SUPER, 2K-token prompt: MiniCPM5 112 → 1050 tok/s at
-  ub 1024 (~420 MB), Qwen4 78 → 348 tok/s at ub 512 (~370 MB); with `mneme-kv` active the gain is ×2 (95 → 197 tok/s),
-  because its attention stays on the CPU.
+  ub 1024 (~420 MB), Qwen4 78 → 348 tok/s at ub 512 (~370 MB); with `mneme-kv` active the gain is smaller (×3.4 in
+  v6.7.1, 109 → 366 tok/s), because its attention stays on the CPU.
 - **Dense mode when the budget allows:** attention, router, shared expert and the KV cache on the GPU, routed experts on the
   CPU. MiniCPM5, 16K context, 3 GB budget (~1.8 GB used, ub 2048): prompt 2090–3150 tok/s, generation 23 tok/s; at depth
   8K / 16K generation 28.3 / 26.1 tok/s vs 16.9 / 13.7 on `mneme-kv` Balanced (CPU).
@@ -166,11 +170,11 @@ More models (`80B`, hybrid GPU): [Models Guide](docs/MODELS.md).
 
 ### Desktop App
 
-**[Download mnemonic v6.7.0 for Windows →](https://github.com/TheRofli/mnemonic/releases/latest)**
+**[Download mnemonic v6.7.1 for Windows →](https://github.com/TheRofli/mnemonic/releases/latest)**
 
 1-click installer — no GPU, no Python, no Visual Studio. Ships with 4 curated MoE models, `4K–256K` context picker, `Lossless / Balanced / Turbo` switch, built-in chat, and Windows `EcoQoS` zero-lag mode.
 
-<sub>Files: `mnemonic-setup-v6.7.0.exe` · `mnemonic-win64-v6.7.0.zip` · `SHA256SUMS.txt`</sub>
+<sub>Files: `mnemonic-setup-v6.7.1.exe` · `mnemonic-win64-v6.7.1.zip` · `SHA256SUMS.txt`</sub>
 
 ### Terminal CLI
 
