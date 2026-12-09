@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 648" width="1000" height="648" role="img" aria-label="One layer of one token" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif">
+<title>One layer of one token</title>
+<defs><marker id="ah" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0,0.8 L10,5 L0,9.2 z" fill="#8c959f"/></marker></defs>
+<text x="20" y="36" font-size="20" font-weight="700" fill="#1f2328">One layer of one token</text>
+<rect x="20" y="60" width="960" height="178" rx="12" fill="#f6f8fa" stroke="#d8dee4" stroke-width="1.2"/>
+<text x="44" y="90" font-size="13.5" font-weight="600" fill="#59636e">Attention and routing · on the CPU, or on the GPU with GENERATE / MAX</text>
+<rect x="20" y="266" width="960" height="160" rx="12" fill="#f6f8fa" stroke="#d8dee4" stroke-width="1.2"/>
+<text x="44" y="296" font-size="13.5" font-weight="600" fill="#59636e">Routed experts · always on the CPU, from RAM</text>
+<rect x="20" y="454" width="960" height="174" rx="12" fill="#f6f8fa" stroke="#d8dee4" stroke-width="1.2"/>
+<text x="44" y="484" font-size="13.5" font-weight="600" fill="#59636e">NVMe SSD</text>
+<path d="M251,162 L279,162" fill="none" stroke="#8c959f" stroke-width="1.5" marker-end="url(#ah)"/>
+<path d="M486,162 L514,162" fill="none" stroke="#8c959f" stroke-width="1.5" marker-end="url(#ah)"/>
+<path d="M721,162 L749,162" fill="none" stroke="#8c959f" stroke-width="1.5" marker-end="url(#ah)"/>
+<path d="M852.5,216 L852.5,314" fill="none" stroke="#8c959f" stroke-width="1.5" marker-end="url(#ah)"/>
+<text x="840.5" y="291" text-anchor="end" font-size="12.5" fill="#59636e">chosen experts</text>
+<path d="M749,359 L721,359" fill="none" stroke="#8c959f" stroke-width="1.5" marker-end="url(#ah)"/>
+<path d="M514,359 L486,359" fill="none" stroke="#8c959f" stroke-width="1.5" marker-end="url(#ah)"/>
+<path d="M279,359 L251,359" fill="none" stroke="#8c959f" stroke-width="1.5" marker-end="url(#ah)"/>
+<path d="M852.5,516 L852.5,404" fill="none" stroke="#8c959f" stroke-width="1.5" marker-end="url(#ah)"/>
+<text x="840.5" y="477" text-anchor="end" font-size="12.5" fill="#59636e">on a miss: read with Direct I/O,</text>
+<text x="840.5" y="493" text-anchor="end" font-size="12.5" fill="#59636e">the LFU pool keeps the expert</text>
+<rect x="44" y="108" width="207" height="108" rx="10" fill="#ffffff" stroke="#c8d1da" stroke-width="1.2"/>
+<text x="147.5" y="149.0" text-anchor="middle" font-size="15.5" font-weight="700" fill="#1f2328">Hidden state</text>
+<text x="147.5" y="171.0" text-anchor="middle" font-size="13" fill="#59636e">the token's vector from</text>
+<text x="147.5" y="189.0" text-anchor="middle" font-size="13" fill="#59636e">the previous layer</text>
+<rect x="279" y="108" width="207" height="108" rx="10" fill="#ffffff" stroke="#c8d1da" stroke-width="1.2"/>
+<text x="382.5" y="149.0" text-anchor="middle" font-size="15.5" font-weight="700" fill="#1f2328">Attention</text>
+<text x="382.5" y="171.0" text-anchor="middle" font-size="13" fill="#59636e">mneme-kv reads only</text>
+<text x="382.5" y="189.0" text-anchor="middle" font-size="13" fill="#59636e">the pages that matter</text>
+<rect x="514" y="108" width="207" height="108" rx="10" fill="#ffffff" stroke="#c8d1da" stroke-width="1.2"/>
+<text x="617.5" y="149.0" text-anchor="middle" font-size="15.5" font-weight="700" fill="#1f2328">Router</text>
+<text x="617.5" y="171.0" text-anchor="middle" font-size="13" fill="#59636e">scores every expert,</text>
+<text x="617.5" y="189.0" text-anchor="middle" font-size="13" fill="#59636e">keeps the top k</text>
+<rect x="749" y="108" width="207" height="108" rx="10" fill="#ffffff" stroke="#c8d1da" stroke-width="1.2"/>
+<text x="852.5" y="140.0" text-anchor="middle" font-size="15.5" font-weight="700" fill="#1f2328">Mode</text>
+<text x="852.5" y="162.0" text-anchor="middle" font-size="13" fill="#59636e">Lossless: all k run</text>
+<text x="852.5" y="180.0" text-anchor="middle" font-size="13" fill="#59636e">Balanced: weak tail dropped</text>
+<text x="852.5" y="198.0" text-anchor="middle" font-size="13" fill="#59636e">Turbo: cold tail dropped too</text>
+<rect x="749" y="314" width="207" height="90" rx="10" fill="#ddf4ff" stroke="#0969da" stroke-width="2"/>
+<text x="852.5" y="346.0" text-anchor="middle" font-size="15.5" font-weight="700" fill="#1f2328">Expert pool</text>
+<text x="852.5" y="368.0" text-anchor="middle" font-size="13" fill="#59636e">hot experts in RAM:</text>
+<text x="852.5" y="386.0" text-anchor="middle" font-size="13" fill="#59636e">most lookups hit here</text>
+<rect x="514" y="314" width="207" height="90" rx="10" fill="#ffffff" stroke="#c8d1da" stroke-width="1.2"/>
+<text x="617.5" y="346.0" text-anchor="middle" font-size="15.5" font-weight="700" fill="#1f2328">Compute</text>
+<text x="617.5" y="368.0" text-anchor="middle" font-size="13" fill="#59636e">4–5 CPU threads,</text>
+<text x="617.5" y="386.0" text-anchor="middle" font-size="13" fill="#59636e">AVX2 Q4_K / Q3_K kernels</text>
+<rect x="279" y="314" width="207" height="90" rx="10" fill="#ffffff" stroke="#c8d1da" stroke-width="1.2"/>
+<text x="382.5" y="346.0" text-anchor="middle" font-size="15.5" font-weight="700" fill="#1f2328">Weighted sum</text>
+<text x="382.5" y="368.0" text-anchor="middle" font-size="13" fill="#59636e">router-weighted sum,</text>
+<text x="382.5" y="386.0" text-anchor="middle" font-size="13" fill="#59636e">plus any shared expert</text>
+<rect x="44" y="314" width="207" height="90" rx="10" fill="#ffffff" stroke="#c8d1da" stroke-width="1.2"/>
+<text x="147.5" y="346.0" text-anchor="middle" font-size="15.5" font-weight="700" fill="#1f2328">Next layer</text>
+<text x="147.5" y="368.0" text-anchor="middle" font-size="13" fill="#59636e">same steps for every layer,</text>
+<text x="147.5" y="386.0" text-anchor="middle" font-size="13" fill="#59636e">then the next token</text>
+<rect x="749" y="516" width="207" height="90" rx="10" fill="#ffffff" stroke="#c8d1da" stroke-width="1.2"/>
+<text x="852.5" y="548.0" text-anchor="middle" font-size="15.5" font-weight="700" fill="#1f2328">GGUF model file</text>
+<text x="852.5" y="570.0" text-anchor="middle" font-size="13" fill="#59636e">unmodified; holds every</text>
+<text x="852.5" y="588.0" text-anchor="middle" font-size="13" fill="#59636e">routed expert</text>
+</svg>

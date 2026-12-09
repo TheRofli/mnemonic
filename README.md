@@ -6,7 +6,7 @@
 <p align="center">Pure CPU + NVMe SSD · No graphics card required · 4K–256K context · Zero UI freezes.</p>
 
 <p align="center">
-  <a href="#modes">Modes</a> · <a href="#models">Models</a> · <a href="#install"><b>Install</b></a> · <a href="#benchmarks">Benchmarks</a> · <a href="#docs">Docs</a>
+  <a href="#how-it-works">How it works</a> · <a href="#modes">Modes</a> · <a href="#models">Models</a> · <a href="#install"><b>Install</b></a> · <a href="#benchmarks">Benchmarks</a> · <a href="UPDATES.md">Updates</a> · <a href="#docs">Docs</a>
 </p>
 
 <p align="center">
@@ -17,72 +17,26 @@
 
 **Free, open source, 100% local, and no GPU required** (optional GPU Assist uses a small slice of any Vulkan GPU). Streams cold MoE experts straight from NVMe SSD via Windows Direct I/O (bypassing OS `mmap` freezes), pre-pins hot experts from `.prof` profiles on Turn 1, fuses multi-token `Q4_K`/`Q3_K` AVX2 dot products (`kq256`, bit-exact), keeps Windows smooth with `EcoQoS`, and scales to `4K–256K` context via [`mneme-kv`](https://github.com/TheRofli/mneme-kv) with Walsh-Hadamard `K8V4` (`-7.5%..-11.7%` KLD).
 
-## New in v6.8 — GPU Assist presets: generation on the GPU, never more than 2 GB of VRAM
+## How it works
 
-- **Four presets instead of a VRAM slider** (CFG → *GPU Assist*), sized for the selected model and context. GPU Assist
-  never takes more than 2 GB of VRAM on any card (v6.8.1), so it fits office laptops and 4 GB GPUs next to everything
-  else: LITE ≤ 0.4 GB and PROMPT ≤ 0.75 GB read the prompt through the GPU; GENERATE ≤ 1.5 GB also keeps attention,
-  router, shared expert and the KV cache in VRAM; MAX ≤ 2 GB does the same for longer contexts. Routed experts stay in RAM.
-- **Compressed KV cache in VRAM.** GENERATE keeps a 16-bit KV cache when it fits and switches to 8 bits when it does not;
-  MAX uses 8 bits, or 8-bit K and 4-bit V. Speed is unchanged, and the 8-bit cache is lossless on MiniCPM5 (KLD 0.003,
-  same top token 96.8%, perplexity unchanged; 8/4-bit: KLD 0.021, +1.3% perplexity).
-- Measured on an RTX 4070 SUPER + Ryzen 7 5800XT, Balanced, 1.7K-token prompt, llama-server started exactly as the app
-  starts it (prompt / generation tok/s, VRAM the engine used):
+A MoE model uses only a few of its experts for each token. `mnemonic` keeps what every token needs in RAM, keeps the
+experts it uses most in a fixed RAM pool, and reads the rest straight from the unmodified GGUF file on NVMe (with enough RAM, Full-RAM
+mode keeps the whole model in RAM). GPU Assist is optional and never takes more than 2 GB of VRAM.
 
-| MiniCPM5-15B-A2.5B | Context | Prompt / generation | VRAM |
-| --- | --- | ---: | ---: |
-| CPU only | 4K | ~124 / ~18 | – |
-| PROMPT | 4K | ~450 / ~18 | 0.3 GB |
-| GENERATE (16-bit KV) | 4K | ~2050 / **~27.5** | 1.2 GB |
-| MAX (8-bit KV) | 4K | ~2800 / **~27** | 1.3 GB |
-| GENERATE (8-bit KV) | 16K | ~1290 / **~26** | 1.2 GB |
-| MAX (8-bit KV) | 32K | ~2010 / **~26.7** | 1.6 GB |
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/mnemonic-where-it-lives-dark.svg">
+  <img src="assets/diagrams/mnemonic-where-it-lives-light.svg" alt="Where mnemonic keeps the model: optional GPU Assist up to 2 GB; dense weights, expert pool, KV cache and CPU threads in RAM; the GGUF file, cold KV pages and the prompt cache on NVMe" width="100%">
+</picture>
 
-- Longer contexts (MiniCPM5 at 128K needs ~2.9 GB even with an 8/4-bit cache) and Qwen4 (~2.3 GB for its dense weights)
-  stay on LITE / PROMPT: the next `mneme-kv` step moves its sparse attention to the GPU so that only the page index, the
-  recent window and hot pages need VRAM. Qwen4 PROMPT: ~1000 / ~8.7 tok/s in 0.4 GB (CPU ~78 / ~9.4).
-- **VRAM overflow check.** Windows can give the engine less VRAM than Vulkan reports free and silently move the rest to
-  shared memory, which slows generation down. After each GENERATE / MAX start the app reads the engine's dedicated and
-  shared GPU memory; on overflow it remembers what the engine really got (for a day) and relaunches once with a plan that
-  fits.
-- SSD mode: experts served from the NVMe pool are not streamed, so the prompt estimate there is ~×1.15.
-- No scrolling: CTRL fits with the engine running (live stats sit in the telemetry line) and CFG fits in one screen.
+For every token, each layer attends over the KV pages that matter, the router picks experts, the mode decides which of
+them run, and the CPU computes them from the RAM pool; a miss reads that one expert from NVMe.
 
-## New in v6.7 — GPU Assist (optional, off by default)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/mnemonic-one-token-dark.svg">
+  <img src="assets/diagrams/mnemonic-one-token-light.svg" alt="One layer of one token: hidden state, attention with mneme-kv, router, mode; then the expert pool in RAM, CPU compute, weighted sum and the next layer; misses are read from the GGUF file on NVMe" width="100%">
+</picture>
 
-- **v6.7.1: faster prompts with `mneme-kv`.** `mneme-kv` v4.3 reads the prompt in tiles of 32 keys (attention stays
-  exact). MiniCPM5 Balanced, 2K-token prompt: CPU 95 → 109 tok/s; GPU streaming 197 → 366 tok/s (ub 1024, ~420 MB).
-  In the app (1.7K-token prompt, ub 512, ~330 MB): 280 → 470 tok/s with the GPU, 121 → 156 tok/s on the CPU. With
-  `mneme-kv` the app now streams with ub up to 1024 when the VRAM budget allows.
-- **Any Vulkan GPU.** CFG → *GPU Assist* (v6.8: four presets from ~0.2 GB). No CUDA, no SDK: the GPU driver is
-  enough. Integrated GPUs stay locked.
-- **Prompts read through the GPU.** The model's weights are streamed through the budget batch by batch. The LM head now
-  stays on the CPU and the reserve is sized for 80 output rows, so streaming needs far less VRAM (MiniCPM5 ub 512:
-  613 → 318 MB; Qwen4: 1097 → 367 MB). Measured on an RTX 4070 SUPER, 2K-token prompt: MiniCPM5 112 → 1050 tok/s at
-  ub 1024 (~420 MB), Qwen4 78 → 348 tok/s at ub 512 (~370 MB); with `mneme-kv` active the gain is smaller (×3.4 in
-  v6.7.1, 109 → 366 tok/s), because its attention stays on the CPU.
-- **Dense mode when the budget allows:** attention, router, shared expert and the KV cache on the GPU, routed experts on the
-  CPU. MiniCPM5, 16K context, 3 GB budget (~1.8 GB used, ub 2048): prompt 2090–3150 tok/s, generation 23 tok/s; at depth
-  8K / 16K generation 28.3 / 26.1 tok/s vs 16.9 / 13.7 on `mneme-kv` Balanced (CPU).
-- **GPU IdleBoost:** while a fullscreen game runs or you work in another app, the engine frees its VRAM budget (MiniCPM5
-  streaming: 318 → 111 MB) and reads prompts on the CPU; after 4 s idle, or while you chat in mnemonic, it uses the GPU again.
-- **Less RAM on the CPU path too:** the same output cap shrinks the compute buffer (MiniCPM5 276 → 137 MiB, Qwen4 516 → 111 MiB).
-- Weak GPUs (GTX 1050 Ti / 1650, 2–4 GB) are not measured yet: the app's speed estimate scales the RTX 4070 SUPER numbers
-  by GPU class.
-
-## New in v6.6
-
-- **Agents resume instantly:** the engine keeps prompt states in RAM and writes long ones to NVMe (`--cache-disk`), so a
-  harness's 7–16K-token system prompt is restored bit-exactly in ~0.1–0.3 s, also after a restart. Measured on a Ryzen 7
-  5800XT: Codex CLI new session 105 s → **2.9 s**; MCP lookups on a 9.8K-token file 158 s → **~6 s**.
-- **2× faster code edits:** draft-free n-gram speculation (`ngram-mod`) — agent-style file rewrites 2.28× (Full-RAM) /
-  2.08× (SSD), identical output; ordinary answers unchanged.
-- **Faster prompt processing:** batch threads use every hardware thread the engine may run on (`+23–26%` on the
-  `mneme-kv` path at 8K depth); `ub 512` for `mneme-kv`.
-- **IdleBoost** (CFG toggle, on by default): zero-lag mode keeps the desktop smooth while you work; after 4 s without
-  input the engine gets all cores and full clocks (`+24%` prompt, `+5–11%` generation), and gives them back on your first keystroke.
-- **Lossless = K8V8 KV** (`≈FP16` quality); the prompt cache is keyed by mode, so Turbo states never enter Lossless.
-- MCP worker for Claude Code / Codex / OpenCode (`gateway/mnemo_mcp.py`) — see [`gateway/HARNESSES.md`](gateway/HARNESSES.md).
+What changed in each version: [Updates](UPDATES.md). More detail: [How it works](docs/HOW_IT_WORKS.md).
 
 ## Modes
 
@@ -237,4 +191,4 @@ OpenAI-compatible API on **`http://127.0.0.1:11435/v1`** — works with **Contin
 
 ## Docs
 
-[Benchmarks](docs/BENCHMARKS.md) · [Models](docs/MODELS.md) · [How It Works](docs/HOW_IT_WORKS.md) · [Engine Source](engine/README.md) · [`mneme-kv`](https://github.com/TheRofli/mneme-kv) · [Contribute](CONTRIBUTING.md) · [MIT License](LICENSE) · [Notices](THIRD_PARTY_NOTICES.md)
+[Updates](UPDATES.md) · [Benchmarks](docs/BENCHMARKS.md) · [Models](docs/MODELS.md) · [How It Works](docs/HOW_IT_WORKS.md) · [Engine Source](engine/README.md) · [`mneme-kv`](https://github.com/TheRofli/mneme-kv) · [Contribute](CONTRIBUTING.md) · [MIT License](LICENSE) · [Notices](THIRD_PARTY_NOTICES.md)
