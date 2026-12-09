@@ -3,6 +3,25 @@
 What changed in each version of `mnemonic`, newest first. Installers and checksums for every version are on the
 [Releases](https://github.com/TheRofli/mnemonic/releases) page; the app updates itself from there (CFG → *Updates*).
 
+## v6.8.2 — better answers at long contexts
+
+*2026-12-10*
+
+- `mneme-kv` now scores every KV page when it picks what to attend to. Before, from 32K on, it first scored groups of 8
+  pages and only looked inside the best groups, and that dropped pages that mattered. MiniCPM5 at 128K with the app's
+  Balanced setup, 495 tokens of held-out text and of recalling facts placed in the context, against an uncompressed
+  KV cache:
+
+| MiniCPM5, 125K-token context | v6.8.1 | v6.8.2 |
+| --- | ---: | ---: |
+| KL divergence from the uncompressed cache | 0.378 | **0.119** |
+| same top token, all / recall part | 82.0 / 82.4% | **89.1 / 95.8%** |
+| perplexity vs uncompressed | +45% | **+8%** |
+| generation / prompt speed (tok/s) | 11.2 / 162 | 10.8 / 164 |
+
+- Contexts below 32K are unchanged. Prompt states saved by earlier versions for `mneme-kv` contexts are not reused
+  (the KV settings are part of their key), so the first long prompt after the update is read again once.
+
 ## v6.8 — GPU Assist presets: generation on the GPU, never more than 2 GB of VRAM
 
 *v6.8.0, v6.8.1 · 2026-12-09*
