@@ -1,0 +1,147 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : enable
+// M1 v2: one dispatch per layer. Same math and page layout as paged_attn.comp, plus
+//  - each K row (136 B, 4-byte aligned) is read as 34 words once and unpacked in registers,
+//  - queries live in shared memory as vec4, the page slot ids of the workgroup are cached in shared memory,
+//  - the last workgroup to finish (atomic counter) merges the split-softmax partials, so no second pass.
+
+#ifndef PAGES_PER_WG
+#define PAGES_PER_WG 4
+#endif
+#define PAGE_TOKENS 32
+#define KEYS (PAGES_PER_WG * PAGE_TOKENS)
+#define D 128
+#define NB 4
+#define GQA 16
+#define WG 256
+#define HPT (GQA * KEYS / WG)
+#define K_ROW 136u
+#define V_ROW 72u
+
+layout(local_size_x = WG) in;
+
+layout(std430, binding = 0) readonly buffer Store { uint store[]; };
+layout(std430, binding = 1) readonly buffer Q     { vec4 q4[]; };        // [layer][n_q_heads][D/4]
+layout(std430, binding = 2) readonly buffer Pages { uint page_slot[]; };
+layout(std430, binding = 3) coherent buffer Part  { float part[]; };     // [layer][kvh][chunk][GQA][2 + D]
+layout(std430, binding = 4) coherent buffer Cnt   { uint cnt[]; };       // [layer], back to 0 after the merge
+layout(std430, binding = 5) writeonly buffer Out  { float outv[]; };     // [layer][n_q_heads][D]
+
+layout(push_constant) uniform PC {
+    uint layer; uint n_pages; uint tail_tokens; uint n_kv_heads; uint chunk_bytes; uint n_chunks; float kq_scale;
+} pc;
+
+shared vec4  sq4[GQA * (D / 4)];
+shared float ss[GQA * KEYS];
+shared float red[GQA * 16];
+shared float smax[GQA];
+shared float ssum[GQA];
+shared uint  sslot[PAGES_PER_WG];
+shared bool  s_last;
+
+float sbyte(uint w, uint byte_in_word) { return float(int(bitfieldExtract(w, int(byte_in_word * 8u), 8) << 24) >> 24); }
+
+void main() {
+    const uint tid = gl_LocalInvocationID.x, chunk = gl_WorkGroupID.x, kvh = gl_WorkGroupID.y;
+    const uint n_qh = pc.n_kv_heads * GQA;
+    for (uint i = tid; i < GQA * (D / 4); i += WG) sq4[i] = q4[(pc.layer * n_qh + kvh * GQA) * (D / 4) + i] * pc.kq_scale;
+    if (tid < PAGES_PER_WG) {
+        const uint p = chunk * PAGES_PER_WG + tid;
+        sslot[tid] = p < pc.n_pages ? page_slot[pc.layer * pc.n_pages + p] : 0u;
+    }
+    barrier();
+
+    // ---- scores
+    {
+        const uint key = tid % KEYS, hset = tid / KEYS;
+        const uint pl = key / PAGE_TOKENS, tok = key % PAGE_TOKENS, p = chunk * PAGES_PER_WG + pl;
+        const bool valid = p < pc.n_pages && (p + 1u < pc.n_pages || tok < pc.tail_tokens);
+        float acc[HPT];
+        [[unroll]] for (uint j = 0u; j < HPT; ++j) acc[j] = 0.0;
+        if (valid) {
+            const uint wbase = (sslot[pl] * pc.chunk_bytes + (kvh * PAGE_TOKENS + tok) * K_ROW) >> 2;
+            uint w[34];
+            [[unroll]] for (uint i = 0u; i < 34u; ++i) w[i] = store[wbase + i];
+            [[unroll]] for (uint b = 0u; b < NB; ++b) {
+                const uint off = b * 34u;                                   // even: scale sits in one word
+                const float sc = unpackHalf2x16(w[off >> 2] >> ((off & 2u) * 8u)).x;
+                [[unroll]] for (uint i4 = 0u; i4 < 8u; ++i4) {
+                    const uint a = off + 2u + i4 * 4u;
+                    const vec4 kv = vec4(sbyte(w[a >> 2], a & 3u), sbyte(w[(a + 1u) >> 2], (a + 1u) & 3u),
+                                         sbyte(w[(a + 2u) >> 2], (a + 2u) & 3u), sbyte(w[(a + 3u) >> 2], (a + 3u) & 3u)) * sc;
+                    [[unroll]] for (uint j = 0u; j < HPT; ++j) acc[j] += dot(kv, sq4[(hset * HPT + j) * (D / 4) + b * 8u + i4]);
+                }
+            }
+        }
+        [[unroll]] for (uint j = 0u; j < HPT; ++j) ss[(hset * HPT + j) * KEYS + key] = valid ? acc[j] : -1.0e30;
+    }
+    barrier();
+
+    // ---- softmax per head over this chunk (16 threads per head)
+    const uint sh = tid / 16u, sj = tid % 16u;
+    float m = -1.0e30;
+    for (uint k = sj; k < KEYS; k += 16u) m = max(m, ss[sh * KEYS + k]);
+    red[sh * 16u + sj] = m;
+    barrier();
+    if (sj == 0u) { float mm = red[sh * 16u]; for (uint i = 1u; i < 16u; ++i) mm = max(mm, red[sh * 16u + i]); smax[sh] = mm; }
+    barrier();
+    float s = 0.0;
+    const float mh = smax[sh];
+    for (uint k = sj; k < KEYS; k += 16u) {
+        const float x = ss[sh * KEYS + k];
+        const float e = (x > -1.0e29) ? exp(x - mh) : 0.0;
+        ss[sh * KEYS + k] = e; s += e;
+    }
+    red[sh * 16u + sj] = s;
+    barrier();
+    if (sj == 0u) { float t = 0.0; for (uint i = 0u; i < 16u; ++i) t += red[sh * 16u + i]; ssum[sh] = t; }
+    barrier();
+
+    // ---- P.V
+    {
+        const uint d = tid % D, hh = tid / D, b = d / 32u, i = d % 32u;
+        float acc[8];
+        [[unroll]] for (uint j = 0u; j < 8u; ++j) acc[j] = 0.0;
+        const uint vplane = pc.n_kv_heads * PAGE_TOKENS * K_ROW;
+        for (uint key = 0u; key < KEYS; ++key) {
+            const uint pl = key / PAGE_TOKENS, tok = key % PAGE_TOKENS, p = chunk * PAGES_PER_WG + pl;
+            if (p >= pc.n_pages || (p + 1u == pc.n_pages && tok >= pc.tail_tokens)) break;
+            const uint vb = sslot[pl] * pc.chunk_bytes + vplane + (kvh * PAGE_TOKENS + tok) * V_ROW + b * 18u;
+            const float sc = unpackHalf2x16(store[vb >> 2] >> ((vb & 2u) * 8u)).x;
+            const uint ba = vb + 2u + (i & 15u);
+            const uint qb = bitfieldExtract(store[ba >> 2], int((ba & 3u) * 8u), 8);
+            const float v = float(int(i < 16u ? (qb & 15u) : (qb >> 4)) - 8) * sc;
+            [[unroll]] for (uint j = 0u; j < 8u; ++j) acc[j] += ss[(hh * 8u + j) * KEYS + key] * v;
+        }
+        const uint ob = ((pc.layer * pc.n_kv_heads + kvh) * pc.n_chunks + chunk) * GQA;
+        [[unroll]] for (uint j = 0u; j < 8u; ++j) {
+            const uint h = hh * 8u + j, o = (ob + h) * (2u + D);
+            part[o + 2u + d] = acc[j];
+            if (d == 0u) { part[o] = smax[h]; part[o + 1u] = ssum[h]; }
+        }
+    }
+
+    // ---- the last workgroup of this layer merges all partials
+    memoryBarrierBuffer();
+    barrier();
+    if (tid == 0u) s_last = atomicAdd(cnt[pc.layer], 1u) == pc.n_chunks * pc.n_kv_heads - 1u;
+    barrier();
+    if (!s_last) return;
+    memoryBarrierBuffer();
+    {
+        const uint d = tid % D;
+        for (uint qh = tid / D; qh < n_qh; qh += WG / D) {
+            const uint kv = qh / GQA, h = qh % GQA, base = (pc.layer * pc.n_kv_heads + kv) * pc.n_chunks;
+            float M = -1.0e30;
+            for (uint c = 0u; c < pc.n_chunks; ++c) M = max(M, part[((base + c) * GQA + h) * (2u + D)]);
+            float L = 0.0, acc = 0.0;
+            for (uint c = 0u; c < pc.n_chunks; ++c) {
+                const uint o = ((base + c) * GQA + h) * (2u + D);
+                const float wgt = exp(part[o] - M);
+                L += part[o + 1u] * wgt; acc += part[o + 2u + d] * wgt;
+            }
+            outv[(pc.layer * n_qh + qh) * D + d] = acc / L;
+        }
+    }
+    if (tid == 0u) cnt[pc.layer] = 0u;
+}

@@ -1,0 +1,154 @@
+#version 450
+// M1: paged decode attention over mneme-kv K8V4 pages (one layer, one token, all query heads).
+// Pass 1 (this shader): one workgroup = one KV head x PAGES_PER_WG pages; writes split-softmax partials
+// (max, sum, acc[128]) for the GQA query heads that share this KV head.
+// Page chunk layout = mneme-kv's: K plane [kv head][token][4 x BlockQ8KV(34 B)], then
+// V plane [kv head][token][4 x BlockQ4KV(18 B)]; one chunk per page holds all kv heads of the group.
+
+#ifndef PAGES_PER_WG
+#define PAGES_PER_WG 4
+#endif
+#define PAGE_TOKENS 32
+#define KEYS (PAGES_PER_WG * PAGE_TOKENS)
+#define D 128
+#define NB (D / 32)
+#define GQA 16
+#define WG 256
+#define HEADS_PER_QK_THREAD (GQA * KEYS / WG)   // query heads one thread scores for its key
+
+layout(local_size_x = WG) in;
+
+layout(std430, binding = 0) readonly buffer Store   { uint store[]; };    // page chunks, byte-addressed
+layout(std430, binding = 1) readonly buffer Q       { float q[]; };       // [layer][n_q_heads][D]
+layout(std430, binding = 2) readonly buffer Pages   { uint page_slot[]; };// [layer][n_pages] slot ids
+layout(std430, binding = 3) writeonly buffer Part   { float part[]; };    // [layer][kvh][chunk][GQA][2 + D]
+
+layout(push_constant) uniform PC {
+    uint layer;
+    uint n_pages;        // pages attended (sinks + selected + recent + tail)
+    uint tail_tokens;    // valid tokens in the last page (1..32)
+    uint n_kv_heads;     // kv heads per page chunk (head_group_size)
+    uint chunk_bytes;    // bytes per page chunk in the store
+    uint n_chunks;       // workgroups along x = ceil(n_pages / PAGES_PER_WG)
+    float kq_scale;
+} pc;
+
+shared float sq[GQA * D];          // queries of this KV head's group
+shared float ss[GQA * KEYS];       // scores, then probabilities
+shared float red[GQA * 16];
+shared float smax[GQA];
+shared float ssum[GQA];
+
+uint byte_at(uint addr) {
+    return bitfieldExtract(store[addr >> 2], int((addr & 3u) * 8u), 8);
+}
+float half_at(uint addr) {           // little-endian fp16
+    uint lo = byte_at(addr), hi = byte_at(addr + 1u);
+    return unpackHalf2x16(lo | (hi << 8)).x;
+}
+float i8_at(uint addr) {
+    return float(int(byte_at(addr) << 24) >> 24);
+}
+
+void main() {
+    const uint tid   = gl_LocalInvocationID.x;
+    const uint chunk = gl_WorkGroupID.x;
+    const uint kvh   = gl_WorkGroupID.y;
+    const uint n_qh  = pc.n_kv_heads * GQA;
+
+    for (uint i = tid; i < GQA * D; i += WG) {
+        uint h = i / D, d = i % D;
+        sq[i] = q[(pc.layer * n_qh + kvh * GQA + h) * D + d] * pc.kq_scale;
+    }
+    barrier();
+
+    // ---- scores: thread = one key x HEADS_PER_QK_THREAD heads; each K value dequantized once
+    {
+        const uint key  = tid % KEYS;
+        const uint hset = tid / KEYS;
+        const uint p_local = key / PAGE_TOKENS, tok = key % PAGE_TOKENS;
+        const uint p = chunk * PAGES_PER_WG + p_local;
+        const bool valid = p < pc.n_pages && (p + 1u < pc.n_pages || tok < pc.tail_tokens);
+        float acc[HEADS_PER_QK_THREAD];
+        for (uint j = 0u; j < HEADS_PER_QK_THREAD; ++j) acc[j] = 0.0;
+        if (valid) {
+            const uint base = page_slot[pc.layer * pc.n_pages + p] * pc.chunk_bytes
+                            + (kvh * PAGE_TOKENS + tok) * (NB * 34u);
+            for (uint b = 0u; b < NB; ++b) {
+                const uint blk = base + b * 34u;
+                const float sc = half_at(blk);
+                for (uint i = 0u; i < 32u; i += 4u) {
+                    const float k0 = i8_at(blk + 2u + i) * sc;
+                    const float k1 = i8_at(blk + 3u + i) * sc;
+                    const float k2 = i8_at(blk + 4u + i) * sc;
+                    const float k3 = i8_at(blk + 5u + i) * sc;
+                    const uint d0 = b * 32u + i;
+                    for (uint j = 0u; j < HEADS_PER_QK_THREAD; ++j) {
+                        const uint o = (hset * HEADS_PER_QK_THREAD + j) * D + d0;
+                        acc[j] += k0 * sq[o] + k1 * sq[o + 1u] + k2 * sq[o + 2u] + k3 * sq[o + 3u];
+                    }
+                }
+            }
+        }
+        for (uint j = 0u; j < HEADS_PER_QK_THREAD; ++j) {
+            const uint h = hset * HEADS_PER_QK_THREAD + j;
+            ss[h * KEYS + key] = valid ? acc[j] : -1.0e30;
+        }
+    }
+    barrier();
+
+    // ---- softmax over this chunk's keys, per head: 16 threads per head
+    const uint sh = tid / 16u, sj = tid % 16u;
+    float m = -1.0e30;
+    for (uint k = sj; k < KEYS; k += 16u) m = max(m, ss[sh * KEYS + k]);
+    red[sh * 16u + sj] = m;
+    barrier();
+    if (sj == 0u) {
+        float mm = red[sh * 16u];
+        for (uint i = 1u; i < 16u; ++i) mm = max(mm, red[sh * 16u + i]);
+        smax[sh] = mm;
+    }
+    barrier();
+    float s = 0.0;
+    const float mh = smax[sh];
+    for (uint k = sj; k < KEYS; k += 16u) {
+        const float x = ss[sh * KEYS + k];
+        const float e = (x > -1.0e29) ? exp(x - mh) : 0.0;
+        ss[sh * KEYS + k] = e;
+        s += e;
+    }
+    red[sh * 16u + sj] = s;
+    barrier();
+    if (sj == 0u) {
+        float t = 0.0;
+        for (uint i = 0u; i < 16u; ++i) t += red[sh * 16u + i];
+        ssum[sh] = t;
+    }
+    barrier();
+
+    // ---- P.V: thread = one dim x 8 heads; each V value dequantized once per key
+    {
+        const uint d = tid % D, hh = tid / D;
+        const uint b = d / 32u, i = d % 32u;
+        float acc[8];
+        for (uint j = 0u; j < 8u; ++j) acc[j] = 0.0;
+        for (uint key = 0u; key < KEYS; ++key) {
+            const uint p = chunk * PAGES_PER_WG + key / PAGE_TOKENS, tok = key % PAGE_TOKENS;
+            if (p >= pc.n_pages || (p + 1u == pc.n_pages && tok >= pc.tail_tokens)) break;
+            const uint vbase = page_slot[pc.layer * pc.n_pages + p] * pc.chunk_bytes
+                             + pc.n_kv_heads * PAGE_TOKENS * (NB * 34u)
+                             + (kvh * PAGE_TOKENS + tok) * (NB * 18u) + b * 18u;
+            const float sc = half_at(vbase);
+            const uint qb = byte_at(vbase + 2u + (i & 15u));
+            const float v = float(int(i < 16u ? (qb & 15u) : (qb >> 4)) - 8) * sc;
+            for (uint j = 0u; j < 8u; ++j) acc[j] += ss[(hh * 8u + j) * KEYS + key] * v;
+        }
+        const uint out_base = ((pc.layer * pc.n_kv_heads + kvh) * pc.n_chunks + chunk) * GQA;
+        for (uint j = 0u; j < 8u; ++j) {
+            const uint h = hh * 8u + j;
+            const uint o = (out_base + h) * (2u + D);
+            part[o + 2u + d] = acc[j];
+            if (d == 0u) { part[o] = smax[h]; part[o + 1u] = ssum[h]; }
+        }
+    }
+}

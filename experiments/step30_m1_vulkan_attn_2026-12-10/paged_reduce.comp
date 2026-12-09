@@ -1,0 +1,31 @@
+#version 450
+// M1 pass 2: merge the split-softmax partials of all chunks into the attention output of each query head.
+#define D 128
+#define GQA 16
+layout(local_size_x = D) in;
+
+layout(std430, binding = 0) readonly buffer Part { float part[]; };   // [layer][kvh][chunk][GQA][2 + D]
+layout(std430, binding = 1) writeonly buffer Out { float outv[]; };   // [layer][n_q_heads][D]
+
+layout(push_constant) uniform PC {
+    uint layer;
+    uint n_kv_heads;
+    uint n_chunks;
+} pc;
+
+void main() {
+    const uint qh = gl_WorkGroupID.x;          // global query head
+    const uint d  = gl_LocalInvocationID.x;
+    const uint kvh = qh / GQA, h = qh % GQA;
+    const uint base = (pc.layer * pc.n_kv_heads + kvh) * pc.n_chunks;
+    float M = -1.0e30;
+    for (uint c = 0u; c < pc.n_chunks; ++c) M = max(M, part[((base + c) * GQA + h) * (2u + D)]);
+    float L = 0.0, acc = 0.0;
+    for (uint c = 0u; c < pc.n_chunks; ++c) {
+        const uint o = ((base + c) * GQA + h) * (2u + D);
+        const float w = exp(part[o] - M);
+        L += part[o + 1u] * w;
+        acc += part[o + 2u + d] * w;
+    }
+    outv[(pc.layer * pc.n_kv_heads * GQA + qh) * D + d] = acc / L;
+}

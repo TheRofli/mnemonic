@@ -81,21 +81,55 @@ estimate, so it is not unbiased toward the CPU set).
   +4.6% at 32K. 18 of 128 tokens have KL > 1 in at least one arm. This is the app's current 128K Balanced setup on this
   (partly repeated) text; it needs its own look.
 
+## Recheck at 128K on non-repeated text, 495 tokens — `m0_kld128b.py` (2026-12-10)
+
+- Prefix: llama.cpp docs and sources interleaved, no file repeated, 125,000 tokens with 8 planted notes at 5–89%.
+  Eval: 256 tokens of held-out prose (`docs/HOW_IT_WORKS.md`, not in the prefix) + 239 tokens restating the notes.
+- Arms as in the first 128K run (Vulkan build, app plan `M128k_p3`, GPU dense FP16 reference), plus `mkv_cpu_flat`:
+  the shipped CPU selector with `LLAMA_MNEME_KV_HIER=0` (flat scan of the Q8 index).
+
+| arm (vs dense_gpu) | KLD all (median) | text | retrieval | KL > 1 | top-1 all / text / retrieval | perplexity |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| mkv_cpu (shipped, two-level index) | 0.378 (0.053) | 0.138 | 0.634 | 50 | 82.0 / 81.6 / 82.4% | +45.4% |
+| mkv_cpu_flat (`HIER=0`) | 0.119 (0.024) | 0.104 | 0.136 | 7 | 89.1 / 82.8 / 95.8% | +8.1% |
+| mkv_gpu (FP16 index, exp, flat) | 0.148 (0.029) | 0.114 | 0.185 | 9 | 88.7 / 82.4 / 95.4% | +10.8% |
+
+Paired differences of KLD vs dense (bootstrap 95% CI; sign test):
+
+| B − A | all | text | retrieval |
+| --- | ---: | ---: | ---: |
+| cpu_flat − cpu | −0.258 [−0.362, −0.166], lower on 353 / 495, p ≈ 1e-21 | −0.034 [−0.051, −0.019] | −0.499 [−0.711, −0.318] |
+| gpu − cpu | −0.229 [−0.328, −0.142], lower on 336 / 495, p ≈ 1e-15 | −0.024 [−0.040, −0.011] | −0.449 [−0.648, −0.276] |
+| gpu − cpu_flat | +0.029 [+0.005, +0.062], lower on 199 / 495, p ≈ 2e-5 | +0.010 [+0.001, +0.020] | +0.049 [+0.002, +0.117] |
+
+- The large 128K loss is real and comes from the two-level index: the flat scan cuts KLD to a third, retrieval KLD to a
+  fifth, and the perplexity gap from +45% to +8%. With 1,021–4,093 complete pages the two-level index is active only
+  from 1,024 pages (≥ 32K), which is why 32K looked fine.
+- Cost in this run: CPU attention 10.86 ms/token flat vs 10.96 ms/token two-level (LIVE line during the teacher-forced
+  steps, 28 layers); NVMe wait ~21 ms/token in both (77% RAM hits with the 256-page cap). Steady free-running decode
+  speed was not measured.
+- The GPU-style selector (FP16 index, `exp`) is slightly worse than the flat Q8 CPU scan (+0.029). For the GPU tier,
+  the Q8 mid/radius index (also 1.9× smaller) is the better choice; only the two-level pass has to go.
+
 ## Verdict
 
 - The design doc's criterion "same page sets on ≥ 99% of steps" does not hold and is the wrong test: even at 32K,
   where both selectors score the same pages, the sets differ at the boundary on 91% of steps. Replace it with quality:
   KLD vs dense equal within noise.
-- At 32K a GPU selector with an FP16 index, FP32 math and flat scoring matches the CPU selector's quality. It does not
-  need to copy the Q8 index or `fast_exp`.
+- At 32K a GPU selector with an FP16 index, FP32 math and flat scoring matches the CPU selector's quality (the 128K
+  recheck below later favours keeping the Q8 index).
 - At 128K flat scoring (cheap on a GPU) picks clearly different pages than the CPU's two-level index, covers more
   estimated mass, and is not worse for quality: overall −0.071 [−0.194, +0.023], better on retrieval tokens
-  (−0.175 [−0.407, −0.006]), slightly worse on more tokens than it is better on. M0 passes: the GPU selector can use an
-  FP16 index and a flat scan.
+  (−0.175 [−0.407, −0.006]), slightly worse on more tokens than it is better on. M0 passes: the GPU selector can use a
+  flat scan. The recheck on non-repeated text (495 tokens) makes this clear-cut (−0.229) and shows that the Q8 index
+  is slightly better than FP16 (+0.029 for FP16), so the GPU tier should keep the Q8 index and drop only the two-level
+  pass.
+- Recheck finding for the shipped CPU path: at 128K the two-level index causes most of the quality loss
+  (KLD 0.378 → 0.119 with `LLAMA_MNEME_KV_HIER=0`, perplexity gap +45% → +8%) at the same attention time.
 - Side findings for the CPU path: (1) the two-level index at 128K leaves ~5 points of estimated mass that a flat scan
   finds, and the flat scan helped retrieval tokens here; (2) the app's 128K Balanced setup is far from dense on this
-  test (KLD 0.50–0.58, perplexity +45–54%), much further than at 32K. Both are worth a dedicated test with
-  non-repeated text and more tokens before any change.
+  test (KLD 0.50–0.58, perplexity +45–54%), much further than at 32K. Both were rechecked on non-repeated text with
+  495 tokens (section above): confirmed, and the two-level index is the main cause.
 
 ## Incidents
 
