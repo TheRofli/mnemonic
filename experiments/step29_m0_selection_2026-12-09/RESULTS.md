@@ -1,0 +1,84 @@
+# M0 — page selection with GPU numerics vs the CPU selector (MiniCPM5, 2026-12-09)
+
+Question (design doc *mneme-kv: three-tier KV cache*, milestone M0): if the GPU picks KV pages itself, with an FP16
+min/max index, FP32 dot products and an exact `exp`, does it pick the same pages as mneme-kv on the CPU (Q8 index,
+two-level superblock index at ≥ 1024 pages, `fast_exp`) — and if not, does quality change?
+
+## Setup
+
+- Engine: `build-mnemo-noomp` llama-server, MiniCPM5-15B-A2.5B Q4_K, CPU only, `-t 6 -tb 12`, Full-RAM experts,
+  mneme-kv env exactly as the app's Balanced plan (`preset_plans_v681.json`, plan `M_cpu`: K8V4, Hadamard, max 96 →
+  expand 144 pages, coverage 0.90, reuse 4 steps at cos ≥ 0.85 / head ≥ 0.70, RAM fraction 1.0).
+- Shadow selector (`m0_shadow.patch`, measurement only, env-gated): after each fresh CPU selection in decode, the same
+  selection code runs again with `force_exact` (flat scoring of every page from the FP16 index, FP32, `std::exp`), and
+  both sets are logged per layer. `MNEME_KV_SELECT_EXACT=1` makes the engine *use* that selector everywhere.
+- Agreement runs (`m0_run.py`): llama.cpp docs + sources as the prompt, 32,448 tokens at 32K and 130,752 tokens at
+  128K, then 256 greedy decode tokens. Logs `shadow_c32k.csv` (4,902 selections), `shadow_c128k.csv` (5,095).
+- Quality run (`m0_kld.py`): the step24 teacher-forced deep-KLD harness at 32K, 26,000-token prefix with three planted
+  notes, 128 eval tokens (64 text + 64 retrieval), experts lossless in every arm; arms `dense_fp16` (reference),
+  `mkv_cpu`, `mkv_gpu`. Per-token KL in `m0_kld_tokens.json`, summaries in `m0_kld.jsonl`.
+
+## Agreement of the page sets
+
+`mass` = mean over the group's query heads of the selected pages' share of the exact-index softmax (the GPU-style
+estimate, so it is not unbiased toward the CPU set).
+
+| | 32K | 128K |
+| --- | ---: | ---: |
+| complete pages | 1014–1021 | 4086–4093 |
+| CPU uses the two-level index | no | yes |
+| fresh selections / (positions × layers) | 0.69 | 0.71 |
+| identical sets | 8.8% | 0.2% |
+| Jaccard mean (p5) | 0.962 (0.892) | 0.687 (0.477) |
+| pages differing, median (p95) | 4 (14) | 50 (97) |
+| pages selected, CPU / GPU | 136.9 / 136.9 | 141.5 / 138.1 |
+| mass, CPU / GPU | 0.8355 / 0.8356 | 0.7108 / 0.7616 |
+| mass GPU − CPU, mean [95% CI, by position] | +0.00005 [+0.00001, +0.00010] | +0.051 [+0.043, +0.059] |
+| GPU mass ≥ CPU mass | 56% | 93% |
+
+- 32K: the sets differ only at the selection boundary (Q8 vs FP16 index, `fast_exp` vs `exp`); estimated coverage is
+  the same.
+- 128K: the CPU's superblock pass drops candidates before page scoring; flat scoring of all ~4K pages covers about 5
+  points more of the estimated mass (uncovered 0.279 → 0.238). This is the GPU selector's own estimate, so it favours
+  the GPU set; quality at 128K is not measured yet.
+
+## Quality at 32K (teacher-forced, 128 tokens, vs dense FP16 KV)
+
+| arm | KLD mean (median) | top-1 match | perplexity vs dense |
+| --- | ---: | ---: | ---: |
+| mkv_cpu | 0.150 (0.054) | 89.1% | +4.6% |
+| mkv_gpu | 0.161 (0.028) | 87.5% | −1.6% |
+| mkv_gpu vs mkv_cpu | 0.070 | 94.5% | |
+
+- Paired per-token difference (GPU − CPU), bootstrap over tokens: all +0.011 [−0.010, +0.035]; text +0.035
+  [+0.0004, +0.079]; retrieval −0.013 [−0.034, +0.010]. GPU lower on 73 of 128 tokens (sign test p = 0.13).
+- No difference overall within the noise of 128 tokens; the text half leans toward the CPU and the retrieval half
+  toward the GPU, neither strongly. The two selectors differ from each other by about half of what sparse attention
+  costs against dense (0.070 vs 0.150), so boundary pages matter per token but neither choice is better on average.
+
+## Verdict
+
+- The design doc's criterion "same page sets on ≥ 99% of steps" does not hold and is the wrong test: even at 32K,
+  where both selectors score the same pages, the sets differ at the boundary on 91% of steps. Replace it with quality:
+  KLD vs dense equal within noise.
+- At 32K a GPU selector with an FP16 index, FP32 math and flat scoring matches the CPU selector's quality. It does not
+  need to copy the Q8 index or `fast_exp`.
+- At 128K flat scoring (cheap on a GPU) picks clearly different pages than the CPU's two-level index and covers more
+  estimated mass. Whether that is better or worse for output quality needs the same KLD run at 128K (dense FP16
+  reference at 128K on the CPU: about 1–1.5 h). Not run.
+- Side finding for the CPU path: the two-level index at 128K leaves ~5 points of estimated mass that a flat scan finds.
+
+## Incidents
+
+- First quality attempt: in the `mkv_cpu` arm the server stopped answering after 81 teacher-forced requests (client
+  connect timeout, no error in the server log, last request completed normally). Rerun from scratch with retries:
+  all 128 requests passed without a retry. Cause unknown; logs kept as `kld_mkv_cpu_attempt1.log`,
+  `m0_kld_stderr_attempt1.txt`.
+- The greedy decode in the agreement runs became repetitive (same backend name repeated); the selections are still
+  real decode steps over the real context, but the decoded text is not a typical answer.
+
+## Files
+
+`m0_shadow.patch` (engine change, env-gated, not shipped), `build_noomp.bat`, `m0_run.py`, `shadow_c32k.csv`,
+`shadow_c128k.csv`, `run_c32k.json`, `run_c128k.json`, `server_c32k.log`, `server_c128k.log`, `m0_kld.py`,
+`arm_*.json`, `m0_kld.jsonl`, `m0_kld_tokens.json`, `kld_*.log`.

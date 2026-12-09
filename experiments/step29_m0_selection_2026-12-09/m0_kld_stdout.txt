@@ -1,0 +1,7 @@
+prefix=26000 eval_text=64 eval_retrieval=64
+-> dense_fp16
+-> mkv_cpu
+-> mkv_gpu
+{"ref": "dense_fp16", "arm": "mkv_cpu", "kld_all": {"mean": 0.14997, "median": 0.05439, "p95": 0.56334, "max": 1.82306}, "top1_all_pct": 89.06, "ppl_delta_pct": 4.603, "prefill_tps": 88.4, "kv_live": ["134.5", "3074", "2980", "0.149", "0.303"]}
+{"ref": "dense_fp16", "arm": "mkv_gpu", "kld_all": {"mean": 0.161, "median": 0.02832, "p95": 0.67074, "max": 2.27006}, "top1_all_pct": 87.5, "ppl_delta_pct": -1.622, "prefill_tps": 91.9, "kv_live": ["134.3", "3061", "2980", "0.137", "0.305"]}
+{"ref": "mkv_cpu", "arm": "mkv_gpu", "kld_all": {"mean": 0.0703, "median": 0.04059, "p95": 0.23408, "max": 0.51309}, "top1_all_pct": 94.53, "ppl_delta_pct": -5.971, "prefill_tps": 91.9, "kv_live": ["134.3", "3061", "2980", "0.137", "0.305"]}

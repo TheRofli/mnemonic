@@ -1,0 +1,49 @@
+warning: no usable GPU found, --gpu-layers option will be ignored
+warning: one possible reason is that llama.cpp was compiled without GPU support
+warning: consult docs/build.md for compilation instructions
+0.00.003.612 I srv  llama_server: initializing ...
+0.00.003.622 I cmn  common_param: common_params_print_info: verbosity = 3 (adjust with the `-lv N` CLI arg)
+0.00.003.696 I srv  init_listene: The UI is disabled
+0.00.003.696 I srv  init_listene: Use --ui/--no-ui (or deprecated --webui/--no-webui) to enable/disable
+0.00.003.754 W srv  server_setup: security: no API key is set and CORS allows all origins (see https://github.com/ggml-org/llama.cpp/pull/25655)
+0.00.020.856 I srv    load_model: loading model 'D:\mnemonic-models\minicpm5\MiniCPM5-15B-A2.5B-Q4_K_exps.gguf'
+[mneme-kv v4.1] ACTIVE: 28L 32Q/2KV d=128 ctx=32768 quant=K8V4 page=16KiB ram=100%(cap=0) B=25.0%(maxP=96,expP=144,minP=16) cov=0.90 adapt=0.85 hier=1 reuse=4(cos=0.85,minC=0.70) alpha=0.25 | RAM~476.0MiB (vs 896.0MiB FP16) | slab=PURE-RAM
+0.04.933.166 I cmn          init: llama threadpool init, n_threads = 6
+0.05.024.734 I srv    load_model: initializing, n_slots = 1, n_ctx_slot = 32768, kv_unified = 'false'
+0.05.028.984 W srv          init: chat template supports preserving reasoning, it is enabled by default (may use more tokens, disable via --no-reasoning-preserve)
+0.05.029.021 I srv  server_run_i: model loaded
+0.05.029.031 I srv  server_on_li: listening on http://127.0.0.1:18129
+0.05.638.741 I slot       select: id  0 | task -1 | selected slot by LRU, n_tokens = 0, t_last = -1
+0.05.638.802 I slot launch_slot_: id  0 | task 0 | processing task, is_child = 0
+0.18.280.638 I slot print_timing: id  0 | task 0 | prompt processing, n_tokens =   2048, progress = 0.06, t =  12.64 s / 162.00 tokens per second
+0.32.374.430 I slot print_timing: id  0 | task 0 | prompt processing, n_tokens =   4096, progress = 0.13, t =  26.74 s / 153.20 tokens per second
+0.48.762.378 I slot print_timing: id  0 | task 0 | prompt processing, n_tokens =   6144, progress = 0.19, t =  43.12 s / 142.47 tokens per second
+1.08.472.453 I slot print_timing: id  0 | task 0 | prompt processing, n_tokens =   8192, progress = 0.25, t =  62.83 s / 130.38 tokens per second
+1.28.405.330 I slot print_timing: id  0 | task 0 | prompt processing, n_tokens =  10240, progress = 0.32, t =  82.77 s / 123.72 tokens per second
+1.47.079.317 I slot print_timing: id  0 | task 0 | prompt processing, n_tokens =  12288, progress = 0.38, t = 101.44 s / 121.14 tokens per second
+2.05.517.365 I slot print_timing: id  0 | task 0 | prompt processing, n_tokens =  14336, progress = 0.44, t = 119.88 s / 119.59 tokens per second
+2.25.204.399 I slot print_timing: id  0 | task 0 | prompt processing, n_tokens =  16384, progress = 0.50, t = 139.57 s / 117.39 tokens per second
+2.45.168.139 I slot print_timing: id  0 | task 0 | prompt processing, n_tokens =  18432, progress = 0.57, t = 159.53 s / 115.54 tokens per second
+3.03.076.027 I slot print_timing: id  0 | task 0 | prompt processing, n_tokens =  20480, progress = 0.63, t = 177.44 s / 115.42 tokens per second
+3.21.903.298 I slot print_timing: id  0 | task 0 | prompt processing, n_tokens =  22528, progress = 0.69, t = 196.26 s / 114.78 tokens per second
+3.40.550.156 I slot print_timing: id  0 | task 0 | prompt processing, n_tokens =  24576, progress = 0.76, t = 214.91 s / 114.35 tokens per second
+3.59.433.079 I slot print_timing: id  0 | task 0 | prompt processing, n_tokens =  26624, progress = 0.82, t = 233.79 s / 113.88 tokens per second
+4.19.537.825 I slot print_timing: id  0 | task 0 | prompt processing, n_tokens =  28672, progress = 0.88, t = 253.90 s / 112.93 tokens per second
+4.37.884.285 I slot print_timing: id  0 | task 0 | prompt processing, n_tokens =  30720, progress = 0.95, t = 272.25 s / 112.84 tokens per second
+[mneme-kv LIVE] ctx=32480 ram_hit=100.0% pf_rd=0 sync_rd=0 ssd_rd=0.0MiB ssd_wr=0.0MiB attn=13.66ms/t io_wait=0.00ms/t avgP=126.7 cov_exp=2180 cov_warn=2175 uncov=0.175/0.410
+[mneme-kv LIVE] ctx=32512 ram_hit=100.0% pf_rd=0 sync_rd=0 ssd_rd=0.0MiB ssd_wr=0.0MiB attn=13.58ms/t io_wait=0.00ms/t avgP=129.6 cov_exp=2711 cov_warn=2717 uncov=0.079/0.383
+[mneme-kv LIVE] ctx=32544 ram_hit=100.0% pf_rd=0 sync_rd=0 ssd_rd=0.0MiB ssd_wr=0.0MiB attn=13.41ms/t io_wait=0.00ms/t avgP=131.0 cov_exp=3292 cov_warn=3330 uncov=0.059/0.239
+5.00.681.432 I slot print_timing: id  0 | task 0 | n_gen =    100, tg =  13.45 t/s, tg_3s =  13.58 t/s
+[mneme-kv LIVE] ctx=32576 ram_hit=100.0% pf_rd=0 sync_rd=0 ssd_rd=0.0MiB ssd_wr=0.0MiB attn=13.46ms/t io_wait=0.00ms/t avgP=131.7 cov_exp=3874 cov_warn=3955 uncov=0.032/0.238
+5.03.690.641 I slot print_timing: id  0 | task 0 | n_gen =    138, tg =  13.21 t/s, tg_3s =  12.63 t/s
+[mneme-kv LIVE] ctx=32608 ram_hit=100.0% pf_rd=0 sync_rd=0 ssd_rd=0.0MiB ssd_wr=0.0MiB attn=13.42ms/t io_wait=0.00ms/t avgP=132.2 cov_exp=4459 cov_warn=4589 uncov=0.053/0.270
+5.06.696.697 I slot print_timing: id  0 | task 0 | n_gen =    177, tg =  13.16 t/s, tg_3s =  12.97 t/s
+[mneme-kv LIVE] ctx=32640 ram_hit=100.0% pf_rd=0 sync_rd=0 ssd_rd=0.0MiB ssd_wr=0.0MiB attn=13.44ms/t io_wait=0.00ms/t avgP=132.3 cov_exp=5055 cov_warn=5244 uncov=0.073/0.230
+5.09.739.877 I slot print_timing: id  0 | task 0 | n_gen =    216, tg =  13.09 t/s, tg_3s =  12.82 t/s
+[mneme-kv LIVE] ctx=32672 ram_hit=100.0% pf_rd=0 sync_rd=0 ssd_rd=0.0MiB ssd_wr=0.0MiB attn=13.40ms/t io_wait=0.00ms/t avgP=132.7 cov_exp=5659 cov_warn=5890 uncov=0.049/0.235
+5.12.701.587 I slot print_timing: id  0 | task 0 | prompt eval time =  287680.13 ms / 32448 tokens (    8.87 ms per token,   112.79 tokens per second)
+5.12.701.594 I slot print_timing: id  0 | task 0 |        eval time =   19382.62 ms /   256 tokens (   76.01 ms per token,    13.16 tokens per second)
+5.12.701.595 I slot print_timing: id  0 | task 0 |       total time =  307062.75 ms / 32704 tokens
+5.12.701.597 I slot print_timing: id  0 | task 0 |    graphs reused =        317
+5.12.701.597 I slot print_timing: id  0 | task 0 |   graph reallocs =          0    /     0        (same size) / (changed size)
+5.12.702.825 I slot      release: id  0 | task 0 | stop processing: n_tokens = 32703, truncated = 0
