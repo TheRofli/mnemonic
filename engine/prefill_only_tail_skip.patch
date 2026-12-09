@@ -1,4 +1,4 @@
-# step26: LLAMA_MOE_TAIL_PREFILL_ONLY=1 applies the hot tail-skip only to prefill batches (nt > 8); decode keeps exact top-k.
+# mnemonic v6.6: LLAMA_MOE_TAIL_PREFILL_ONLY=1 applies the hot tail-skip only to prefill batches (nt > 8); decode keeps exact top-k.
 # Apply inside third_party/llama.cpp after moe_ssd_llama_b12499.patch.
 --- a/src/llama-graph.cpp
 +++ b/src/llama-graph.cpp
@@ -6,7 +6,7 @@
              int   min_k      = 0;    // minimum hot experts always kept (0 -> max(2, n_expert_used/2))
              int   cold_min_k = 0;    // minimum cold experts always kept (0 -> min_k)
              bool  cold_all   = false;// if true, also apply cold_top_p on prefill (for KLD measurement)
-+            bool  prefill_only = false; // step26: skip tail experts only on prefill batches (nt > 8); decode keeps all k
++            bool  prefill_only = false; // skip tail experts only on prefill batches (nt > 8); decode keeps all k
              bool  enabled    = false;
          };
          static const moe_tail_skip_cfg ts_cfg = []() {
@@ -23,7 +23,7 @@
                                            (nt <= 8 || ts_cfg.cold_all);
  
 +                if (ts_cfg.prefill_only && nt <= 8) {
-+                    // step26: decode (and short verification batches) keep the exact top-k routing
++                    // decode (and short verification batches) keep the exact top-k routing
 +                    for (int64_t t = 0; t < nt; ++t) {
 +                        const char * a_row = (const char *) a->data + t * a->nb[1];
 +                        char       * d_row = (char *) dst->data     + t * dst->nb[1];

@@ -1,7 +1,7 @@
-# Connecting agent harnesses to mnemonic (step26 draft, 2026-12-09)
+# Connecting agent harnesses to mnemonic
 
 Two ways to use the local model. Both rely on the engine's persistent prompt cache (`--cache-ram` + `--cache-disk`,
-see `engine/step26_prompt_cache_disk.patch`): without it every agent turn re-reads a 15-25K-token system prompt
+see `engine/prompt_cache_disk.patch`): without it every agent turn re-reads a 15-25K-token system prompt
 (Claude Code: 15,960 tokens = ~5 min of CPU prefill). With it, a repeated prefix is restored from NVMe in ~0.2-0.3 s.
 
 ## A. Delegation (recommended): frontier model orchestrates, mnemonic is an MCP worker
@@ -10,20 +10,19 @@ The frontier decides what to delegate from the tool descriptions (no trained rou
 Server: `python gateway/mnemo_mcp.py` (stdio). Env: `MNEMO_URL` (engine or gateway, default `http://127.0.0.1:11435`),
 `MNEMO_ROOTS` (allowed folders, `;`-separated on Windows), `MNEMO_DELEGATION_LOG` (jsonl dataset of every delegation).
 
-- **Claude Code**: `claude mcp add mnemonic --env MNEMO_ROOTS=D:\work -- python D:\Research\moe-ssd-cpu\gateway\mnemo_mcp.py`
+- **Claude Code**: `claude mcp add mnemonic --env MNEMO_ROOTS=D:\work -- python C:\path\to\mnemonic\gateway\mnemo_mcp.py`
 - **Codex CLI** (`%USERPROFILE%\.codex\config.toml`):
   ```toml
   [mcp_servers.mnemonic]
   command = "python"
-  args = ['D:\Research\moe-ssd-cpu\gateway\mnemo_mcp.py']
+  args = ['C:\path\to\mnemonic\gateway\mnemo_mcp.py']
   env = { MNEMO_ROOTS = 'D:\work', MNEMO_URL = "http://127.0.0.1:11435" }
   ```
-- **OpenCode** (`opencode.json`): `"mcp": { "mnemonic": { "type": "local", "command": ["python", "D:/Research/moe-ssd-cpu/gateway/mnemo_mcp.py"] } }`
+- **OpenCode** (`opencode.json`): `"mcp": { "mnemonic": { "type": "local", "command": ["python", "C:/path/to/mnemonic/gateway/mnemo_mcp.py"] } }`
 - **ZCode**, **DeepSeek Harness (dsh)**: both list MCP support (dsh: "Everything is a Plugin", mcp package); register the same
-  stdio command in their MCP settings. Exact config keys not verified yet (both are desktop apps on this PC; not driven
-  unattended). The `deepseek` command on this PC is `hermes -p deepseek` (Hermes agent profile): same stdio command.
+  stdio command in their MCP settings. Exact config keys not verified yet.
 
-Verified 2026-12-09 (`experiments/step26_overnight_2026-12-09/mcp_e2e.py`): two questions about a 9.8K-token source file,
+Verified 2026-12-09: two questions about a 9.8K-token source file,
 answers correct with `path:line` citations, 6.6 s and 5.8 s per question once the file's prefix is cached (also after an
 engine restart, via `--cache-disk`). The worker disables the model's thinking (`enable_thinking=false`): short factual
 answers, no reasoning budget burnt.
@@ -59,7 +58,7 @@ Suggested line for the frontier's instructions (CLAUDE.md / AGENTS.md):
 For harnesses that cannot be configured to keep their prefix stable. Strips known per-request dynamic lines (Claude Code
 billing header), optionally (`--hoist`, off by default) moves SessionStart-hook context placed after the user turn into
 the system prefix, pins requests to slots, and logs the first divergent position of consecutive prompts
-(LCP logger) so new cache breakers can be found. Pinning needs `engine/step26_slot_pin_cache_fix.patch` (without it an
+(LCP logger) so new cache breakers can be found. Pinning needs `engine/slot_pin_cache_fix.patch` (without it an
 empty pinned slot never consults the prompt cache). Not needed for Codex. Claude Code: run the engine with `--cache-disk`
 and `CLAUDE_CODE_ATTRIBUTION_HEADER=0`; do not hoist: its SessionStart-hook message embeds the per-session MCP connection
 status ("servers still connecting / require authentication"), so it is not constant (measured 2026-12-09). Fewer MCP

@@ -1,6 +1,6 @@
-# step26 (2026-12-09): NVMe tier for llama-server's prompt cache: --cache-disk DIR, --cache-disk-gb N, --cache-disk-min-new N.
+# mnemonic v6.6: NVMe tier for llama-server's prompt cache: --cache-disk DIR, --cache-disk-gb N, --cache-disk-min-new N.
 # States are written through to DIR and looked up by longest common token prefix, also after a restart.
-# Apply inside third_party/llama.cpp after moe_ssd_llama_b12499.patch and step26_mneme_kv_state.patch.
+# Apply inside third_party/llama.cpp after moe_ssd_llama_b12499.patch and mneme_kv_state.patch.
 diff --git a/common/arg.cpp b/common/arg.cpp
 index 192f706..5629398 100644
 --- a/common/arg.cpp
@@ -41,9 +41,9 @@ index 9b9e892..162b54f 100644
      int32_t checkpoint_min_step = 8192;  // minimum spacing between context checkpoints
      int32_t cache_ram_mib       = 8192;  // -1 = no limit, 0 - disable, 1 = 1 MiB, etc.
      bool    cache_ram_explicit  = false; // set by --cache-ram, decision models disable the cache otherwise
-+    std::string cache_disk_dir;            // step26: NVMe tier of the prompt cache ("" = off)
-+    int32_t cache_disk_gb       = 20;    // step26: size limit of the NVMe tier, GiB
-+    int32_t cache_disk_min_new  = 2048;  // step26: persist a slot after a task that computed >= N new prompt tokens (0 = only via cache saves)
++    std::string cache_disk_dir;            // NVMe tier of the prompt cache ("" = off)
++    int32_t cache_disk_gb       = 20;    // size limit of the NVMe tier, GiB
++    int32_t cache_disk_min_new  = 2048;  // persist a slot after a task that computed >= N new prompt tokens (0 = only via cache saves)
  
      // llama-connect params
      bool        server_connect      = false;
@@ -55,7 +55,7 @@ index 0cdc022..8459c6b 100644
              return false;
          }
  
-+        prompt_cache.disk_persist(*cur); // step26: NVMe tier write-through (no-op when --cache-disk is off)
++        prompt_cache.disk_persist(*cur); // NVMe tier write-through (no-op when --cache-disk is off)
 +
          return true;
      }
@@ -75,7 +75,7 @@ index 0cdc022..8459c6b 100644
      }
  
      // call only when the task is sure to launch on the slot
-+    // step26: after a task that computed many new prompt tokens, persist the slot so a restart can resume it
++    // after a task that computed many new prompt tokens, persist the slot so a restart can resume it
 +    void maybe_persist_slot(server_slot & slot) {
 +        if (!prompt_cache || prompt_cache->disk_dir.empty() || params_base.cache_disk_min_new <= 0) {
 +            return;
@@ -127,7 +127,7 @@ index 5f8aa5c..1dd029f 100644
          }
      }
  
-+    // step26: NVMe tier - a persisted state can beat the RAM candidates (e.g. right after a restart)
++    // NVMe tier - a persisted state can beat the RAM candidates (e.g. right after a restart)
 +    auto it_disk = disk.end();
 +    if (!disk.empty() && ctx_dft == nullptr && lora_new.empty() && !tokens_new.has_mtmd) {
 +        const llama_tokens & tn = tokens_new.get_tokens();
@@ -187,7 +187,7 @@ index 5f8aa5c..1dd029f 100644
  }
 +
 +//
-+// step26: NVMe tier of server_prompt_cache
++// NVMe tier of server_prompt_cache
 +//
 +
 +static size_t common_prefix_len(const llama_tokens & a, const llama_tokens & b) {
@@ -319,7 +319,7 @@ index fc0099d..e6c89b8 100644
  
      void update();
 +
-+    // ---- step26: NVMe tier (persists states across restarts; looked up by longest common token prefix) ----
++    // ---- NVMe tier (persists states across restarts; looked up by longest common token prefix) ----
 +    struct disk_entry {
 +        llama_tokens tokens;
 +        std::string  path;        // state blob (.kv); tokens live in a sibling .tok file

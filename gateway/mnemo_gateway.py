@@ -6,7 +6,7 @@ resend a large, mostly-stable prefix (system prompt + tool schemas) every turn a
   1. Prefix snapshots on NVMe: key = sha256(model | normalized system | tools). After the first full prefill of a key
      the slot KV is saved (llama-server /slots?action=save). On a cold server or a slot holding another key, the
      snapshot is restored before forwarding, so llama-server's LCP reuse skips the shared prefix. KV is exact
-     (bit-identical outputs, verified in experiments/step26.../prefix_snapshot.jsonl).
+     (bit-identical outputs).
   2. Slot routing: requests are pinned to a slot by key (id_slot) so a harness's side-requests (title generation,
      haiku/subagent calls) do not evict the main conversation's KV.
   3. LCP logger: per client, logs prompt reuse from llama-server timings and the first divergent position of the
@@ -285,9 +285,9 @@ def main():
     p.add_argument("--min-save-tokens", type=int, default=2048)
     p.add_argument("--no-snapshots", dest="snapshots", action="store_false")
     p.add_argument("--no-normalize", dest="normalize", action="store_false")
-    # step26: OFF by default. Measured with real Claude Code: the SessionStart-hook message is NOT constant (it embeds the
-    # per-session MCP connection status at ~char 5,200), so hoisting it moves the first difference from the END of the
-    # prompt (LCP 10.7K tokens, restored) into the system prompt (LCP ~2.7K, f_keep < 0.25, nothing restored).
+    # OFF by default: Claude Code's SessionStart-hook message is not constant (it embeds the per-session MCP connection
+    # status), so hoisting it moves the first difference from the end of the prompt into the system prompt, and the
+    # prompt cache then restores almost nothing.
     p.add_argument("--hoist", action="store_true", help="hoist SessionStart-hook context into the system prefix")
     p.add_argument("--force-cache-prompt", action="store_true")
     p.add_argument("--timeout", type=float, default=3600)

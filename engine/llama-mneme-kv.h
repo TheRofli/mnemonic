@@ -31,7 +31,7 @@ public:
     void reset();
     void truncate(int32_t new_seq_len);
 
-    // step26: persistent KV state (slot save/restore, prefix snapshots). Return true on success.
+    // persistent KV state (slot save/restore, prefix snapshots). Return true on success.
     bool state_save(std::vector<uint8_t> & out) const;
     bool state_load(const uint8_t * data, size_t size);
 

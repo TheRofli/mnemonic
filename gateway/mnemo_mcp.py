@@ -2,7 +2,7 @@
 mnemo-mcp v0 — one MCP server (stdio, JSON-RPC 2.0, zero dependencies) that lets ANY harness (Claude Code, Codex CLI,
 ZCode, DeepSeek Harness, OpenCode...) delegate work to the local mnemonic model behind mnemo-gateway.
 
-Design (step26, see JOURNAL.md):
+Design:
   * The frontier model stays the orchestrator and decides what to delegate (no trained router: our own pilot showed
     pre-start self-assessment AUROC 0.52-0.56; Delegent (arXiv 2611.33098) got 3x frontier-cost reduction with
     instructions only). The tool descriptions are the routing policy.
@@ -143,7 +143,7 @@ def call_tool(name, args):
 
 def main():
     # MCP stdio is UTF-8 by spec; on Windows a piped stdout defaults to the ANSI code page and any non-ASCII answer
-    # would fail to encode (found in step26 e2e).
+    # would fail to encode.
     for stream in (sys.stdin, sys.stdout):
         try: stream.reconfigure(encoding="utf-8")
         except Exception: pass

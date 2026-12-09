@@ -4,9 +4,9 @@ using Xunit;
 namespace Mnemonic.Tests;
 
 /// <summary>
-/// step26 (2026-12-09) measured defaults: experiments/step26_overnight_2026-12-09/JOURNAL.md
+/// v6.6 measured defaults (MiniCPM5-15B-A2.5B, Ryzen 7 5800XT, DDR4-3200)
 /// </summary>
-public sealed class Step26DefaultsTests
+public sealed class V66DefaultsTests
 {
     private static readonly HardwareInfo Ryzen5600 =
         new("AMD Ryzen 5 5600 6-Core", 6, 12, 16.0, 10.5, 34, "DDR4", 3200, @"D:\", 120.0, false);
@@ -125,5 +125,15 @@ o-such-engine");
         nint narrow = HardwareProbe.ComputeBackgroundAffinityMask(8, 16, 4);
         Assert.Equal((nint)0xFF00, narrow);                       // app default on 8C/16T: upper 4 cores (8 logical)
         Assert.Equal(narrow, narrow & IdleBoost.FullMask(16));    // boost only widens, never moves the engine
+    }
+
+    [Fact]
+    public void PromptCacheDirSeparatesModesAndIsStable()
+    {
+        var lossless = RunPlanCalculator.Compute(MiniCpm5(), Ryzen5600, 12.0, "lossless", 8192, null, @"D:\engine", mnemeKvEnabled: true);
+        var again    = RunPlanCalculator.Compute(MiniCpm5(), Ryzen5600, 12.0, "lossless", 8192, null, @"D:\engine", mnemeKvEnabled: true);
+        var turbo    = RunPlanCalculator.Compute(MiniCpm5(), Ryzen5600, 12.0, "turbo", 8192, null, @"D:\engine", mnemeKvEnabled: true);
+        Assert.Equal(lossless.PromptCacheDir, again.PromptCacheDir);       // same settings -> same cache across restarts
+        Assert.NotEqual(lossless.PromptCacheDir, turbo.PromptCacheDir);    // turbo KV never restored into lossless
     }
 }

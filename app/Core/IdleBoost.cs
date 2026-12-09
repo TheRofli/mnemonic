@@ -4,7 +4,7 @@ using System.Runtime.InteropServices;
 namespace Mnemonic.App.Core;
 
 /// <summary>
-/// Idle-aware boost for the zero-lag process policy (step26).
+/// Idle-aware boost for the zero-lag process policy (v6.6).
 /// The zero-lag policy (EngineManager.ApplyZeroLagProcessPolicy) keeps the engine on the upper half of the cores and in
 /// EcoQoS so the desktop never stutters while the user works. UI lag only matters while someone is using the PC; when
 /// there has been no keyboard/mouse input for <see cref="IdleThresholdMs"/> (typically: the user is waiting for an agent
