@@ -606,7 +606,10 @@ public static class RunPlanCalculator
             env["LLAMA_MNEME_KV_QUANT"] = mode == "lossless" ? "q8_0" : "k8v4";
             env["LLAMA_MNEME_KV_ALPHA"] = "0.25";
             env["LLAMA_MNEME_KV_RAM_FRAC"] = effectiveKvRamFrac.ToString("F2", CultureInfo.InvariantCulture);
-            env["LLAMA_MNEME_KV_HIER"] = "1";
+            // v6.8.2: flat page scan at every context. The two-level (8-page superblock) index, active from 1024 pages
+            // (>= 32K), dropped pages that mattered: MiniCPM5 at 128K, KLD vs dense 0.378 -> 0.119 with the flat scan,
+            // perplexity gap +45% -> +8%, same CPU attention time (step29 recheck, 495 teacher-forced tokens).
+            env["LLAMA_MNEME_KV_HIER"] = "0";
             if (info.Arch != "qwen4exp")
             {
                 // v6.5: Orthogonal Walsh-Hadamard KV rotation (-7.5% overall / -11.7% natural 16K K8V4 KLD, ~0 ms overhead)

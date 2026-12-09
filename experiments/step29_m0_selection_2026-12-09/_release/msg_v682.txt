@@ -1,0 +1,7 @@
+v6.8.2: mneme-kv scans every page at long contexts (two-level index off)
+
+- planner sets LLAMA_MNEME_KV_HIER=0 in every mode: the 8-page superblock pass, active from 1024 pages (>= 32K),
+  dropped pages that mattered; MiniCPM5 at 128K KLD vs dense 0.378 -> 0.119, perplexity gap +45% -> +8%,
+  generation 11.2 -> 10.8 tok/s
+- test: long contexts use the flat page scan in every mode
+- UPDATES.md: v6.8.2; version 6.8.2

@@ -23,7 +23,7 @@ public sealed class V56FeaturesTests
     [Fact]
     public void AppSettings_V56Defaults_VersionMnemeKvOnAndSetupIncomplete()
     {
-        Assert.Equal("v6.8.1", AppSettings.AppVersion);
+        Assert.Equal("v6.8.2", AppSettings.AppVersion);
 
         var cfg = new AppSettings();
         Assert.True(cfg.MnemeKvEnabled);
@@ -51,6 +51,20 @@ public sealed class V56FeaturesTests
     }
 
     [Fact]
+    public void RunPlanCalculator_LongContextsUseTheFlatPageScan()
+    {
+        // v6.8.2: the two-level superblock index lost quality at 128K (KLD 0.378 vs 0.119 flat); every mode scans flat.
+        var mini = MakeMiniCpm5Info();
+        foreach (var mode in new[] { "lossless", "balanced", "turbo" })
+            foreach (var ctx in new[] { 32768, 131072, 262144 })
+            {
+                var plan = RunPlanCalculator.Compute(mini, SampleDdr4Host, 6.0, mode, ctx, null, @"D:\engine", mnemeKvEnabled: true);
+                if (!plan.MnemeKvActive) continue;
+                Assert.Equal("0", plan.EnvVars["LLAMA_MNEME_KV_HIER"]);
+            }
+    }
+
+    [Fact]
     public void RunPlanCalculator_DefaultOnMnemeKv_AutoActivatesAt16KAndStaysOffAt4K()
     {
         var mini = MakeMiniCpm5Info();
@@ -63,7 +77,7 @@ public sealed class V56FeaturesTests
         Assert.Equal("1.00", plan4k.EnvVars["LLAMA_MNEME_KV_BUDGET"]);
         Assert.Equal("32768", plan4k.EnvVars["LLAMA_MNEME_KV_DENSE_THRESH"]);
         Assert.Equal("1", plan4k.EnvVars["LLAMA_MNEME_KV_STEP_REUSE"]);
-        Assert.Equal("1", plan4k.EnvVars["LLAMA_MNEME_KV_HIER"]);
+        Assert.Equal("0", plan4k.EnvVars["LLAMA_MNEME_KV_HIER"]);
         Assert.Equal("0.0", plan4k.EnvVars["LLAMA_MNEME_KV_COV_TARGET"]);
         Assert.Equal("0", plan4k.EnvVars["LLAMA_MNEME_KV_EXPAND_MAX"]);
         Assert.False(plan4k.EnvVars.ContainsKey("LLAMA_MNEME_KV_DIR"));
@@ -240,7 +254,7 @@ public sealed class V56FeaturesTests
             await bridge.HandleMessageAsync("{\"cmd\":\"get_state\"}");
             using (var before = JsonDocument.Parse(sent[^1]))
             {
-                Assert.Equal("v6.8.1", before.RootElement.GetProperty("version").GetString());
+                Assert.Equal("v6.8.2", before.RootElement.GetProperty("version").GetString());
                 var sEl = before.RootElement.GetProperty("settings");
                 Assert.False(sEl.GetProperty("setupCompleted").GetBoolean());
                 Assert.True(sEl.GetProperty("mnemeKvEnabled").GetBoolean());
@@ -330,8 +344,8 @@ public sealed class V56FeaturesTests
         string css = File.ReadAllText(Path.Combine(wwwroot, "styles.css"));
 
         // 1. Version bump & 3-way Runtime Mode + 0->max KV range + CTRL Context Window + live Thinking Trace
-        Assert.Contains("v6.8.1", html);
-        Assert.Contains("v6.8.1", js);
+        Assert.Contains("v6.8.2", html);
+        Assert.Contains("v6.8.2", js);
         Assert.Contains("id=\"mode-turbo\"", html);
         Assert.Contains("id=\"ctrl-sel-ctx\"", html);
         Assert.DoesNotContain("id=\"cfg-sel-ctx\"", html);
