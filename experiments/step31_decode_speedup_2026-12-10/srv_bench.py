@@ -5,12 +5,20 @@ import json, os, subprocess, sys, time, urllib.request
 from pathlib import Path
 OUT = Path(__file__).parent
 PLANS = {p["name"]: p for p in json.load(open(OUT.parent / "step27_vram_2026-12-09" / "preset_plans_v681.json", encoding="utf-8-sig"))["plans"]}
+if os.environ.get("SRV_PLANS"):   # extra plans exported from the app (step32 export_plans.fsx)
+    PLANS.update({p["name"]: p for p in json.load(open(os.environ["SRV_PLANS"], encoding="utf-8-sig"))["plans"]})
+CTX = os.environ.get("SRV_CTX", "8192")
+PROMPT_CHUNKS = int(os.environ.get("SRV_PROMPT_CHUNKS", "1"))   # 6500-char chunks per prompt (~1.5-2.4K tokens each)
 PORT = 18097
 REPO = Path(r"D:\Research\moe-ssd-cpu")
 DOCS = [(REPO / "README.md").read_text(encoding="utf-8"), (REPO / "UPDATES.md").read_text(encoding="utf-8")]
 def prompt(i):
-    d = DOCS[i % 2]; s = (i // 2) * 2500 % max(1, len(d) - 7000)
-    return d[s:s + 6500] + "\n\nWrite a detailed explanation of the text above for a new user:\n"
+    parts = []
+    for c in range(PROMPT_CHUNKS):
+        j = i * PROMPT_CHUNKS + c
+        d = DOCS[j % 2]; s = (j // 2) * 2500 % max(1, len(d) - 7000)
+        parts.append(d[s:s + 6500])
+    return "\n\n".join(parts) + "\n\nWrite a detailed explanation of the text above for a new user:\n"
 DENSE = ["-ngl", "99", "-ot", "exps=CPU"]
 ARMS = {  # name: (plan, extra args, threads)
     "m_cpu_t3": ("M4k_p0", ["-ngl", "0"], 3), "m_cpu_t4": ("M4k_p0", ["-ngl", "0"], 4),
@@ -57,6 +65,17 @@ ARMS = {  # name: (plan, extra args, threads)
     "q_app_max": ("Q4k_p0", ["-ngl", "27", "-ub", "512", "-ot", "exps=CPU,^output\\.weight=Vulkan0"], 4),
     "m_app_prompt": ("M4k_p0", ["-ngl", "0", "-ub", "1024", "-ot", "^output\\.weight=Vulkan0"], 4),
     "m_app_prompt_nohead": ("M4k_p0", ["-ngl", "0", "-ub", "1024"], 4),
+    # step32b, 128K context (SRV_PLANS=plans_128k.json, SRV_CTX=131072): app CPU plans (mneme-kv on) vs weights-only GPU
+    # layers with the KV cache and attention left in RAM (-nkvo), which keeps mneme-kv on
+    "m128_cpu": ("M128_cpu", [], 3),
+    "m128_dense_nkvo": ("M128_vk", ["-ngl", "99", "-nkvo", "-ot", "exps=CPU"], 3),
+    "m128_max_nkvo": ("M128_vk", ["-ngl", "99", "-ub", "1024", "-nkvo", "-ot", "exps=CPU"], 3),
+    "q128_cpu": ("Q128_cpu", [], 4),
+    # what the v6.8.5 planner gives Qwen4 at 32K for MAX: last 18 blocks + head, f16 KV in VRAM (run with X_LLAMA_MNEME_KV=0)
+    "q32_app_max": ("Q128_vk", ["-ngl", "19", "-ub", "512", "-fa", "on", "-ot", "exps=CPU,^output\\.weight=Vulkan0"], 4),
+    "q128_lite": ("Q128_vk", ["-ub", "256"], 4),
+    "q128_L30_nkvo": ("Q128_vk", ["-ngl", "31", "-nkvo", "-ot", "exps=CPU,^output\\.weight=Vulkan0"], 4),
+    "q128_L41_nkvo": ("Q128_vk", ["-ngl", "99", "-nkvo", "-ot", "exps=CPU"], 4),
 }
 def http(path, body=None, timeout=900):
     req = urllib.request.Request(f"http://127.0.0.1:{PORT}{path}", data=None if body is None else json.dumps(body).encode(),
@@ -81,7 +100,7 @@ def run(arm):
     for k in ("--cache-disk", "--cache-disk-gb", "--cache-disk-min-new", "--cache-ram"):
         if k in args:
             i = args.index(k); del args[i:i + 2]
-    set_opt(args, "--port", str(PORT)); set_opt(args, "-t", str(t)); set_opt(args, "-c", "8192")
+    set_opt(args, "--port", str(PORT)); set_opt(args, "-t", str(t)); set_opt(args, "-c", CTX)
     i = 0
     while i < len(extra):
         if extra[i].startswith("-") and i + 1 < len(extra) and not extra[i + 1].startswith("-"):

@@ -1,0 +1,10 @@
+v6.8.5: GPU Assist GENERATE / MAX at long contexts (KV cache in RAM with mneme-kv), honest locked presets
+
+- planner: when the KV cache no longer fits next to the dense weights (MiniCPM5 from ~24K GENERATE / ~64K MAX), the
+  dense weights alone go to the GPU (-ngl 99 -ot exps=CPU -nkvo) and the KV cache + attention stay in RAM with mneme-kv;
+  VRAM ~1.05 GB at any context. MiniCPM5 at 128K, 20/80 tier: 23.5 vs 18.3 tok/s, prompt 411 vs 128 tok/s
+- locked GENERATE / MAX show the preset's ceiling and the longest context that unlocks them ("CONTEXT <=8K") instead of
+  the size of a plan that does not fit ("NEEDS ~4.5 GB")
+- Qwen4 partial generate only up to an 8K context (a 32K run generated 3.1 tok/s; cause not found); not with the KV
+  cache in RAM either (7.2 vs 9.9 tok/s at 128K)
+- tests: V684PartialGpuTests (8), 71/71 pass; UPDATES.md: v6.8.5; version 6.8.5; engine unchanged

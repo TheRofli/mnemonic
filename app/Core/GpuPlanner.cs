@@ -28,7 +28,8 @@ public sealed record GpuPlan(
     int HostWeightsMib = 0,       // weights left in RAM, which llama.cpp keeps in pinned (GPU-shared) host memory
     string KvType = "f16",        // generate / max: KV cache type in VRAM ("f16", "q8_0", "q8_0/q4_0")
     int DenseLayers = 0,          // dense: 0 = the dense part of every block; N = only that of the last N blocks (+ the LM head)
-    bool HeadOnGpu = false)       // the LM head (output.weight) in VRAM (dense mode)
+    bool HeadOnGpu = false,       // the LM head (output.weight) in VRAM (dense mode)
+    bool KvOnGpu = true)          // dense: false = KV cache and attention stay in RAM (-nkvo, mneme-kv kept on)
 {
     public static GpuPlan Locked(string reason, GpuInfo? gpu = null) => new(
         false, reason, gpu?.Name ?? "", gpu?.Index ?? -1, gpu?.TotalMib ?? 0, false, "off", 0, 0, 0, 0, 0, 0, 0, 0, 0);
@@ -38,12 +39,16 @@ public sealed record GpuPlan(
     /// <summary>Dense mode with only the last DenseLayers blocks (and the LM head) on the GPU.</summary>
     public bool PartialDense => Mode == "dense" && DenseLayers > 0;
 
+    /// <summary>Dense / hybrid mode with the KV cache in VRAM (mneme-kv off); false for the long-context weights-only plan.</summary>
+    public bool KvInVram => ResidentLayers && KvOnGpu;
+
     public double PrefillSpeedup => EstCpuPrefillTps > 0 && EstPrefillTps > 0 ? Math.Round(EstPrefillTps / EstCpuPrefillTps, 1) : 1.0;
 }
 
 /// <summary>One of the four CFG presets, sized for the current model and context.</summary>
 public sealed record GpuPresetInfo(int Index, string Key, string Mode, int Ubatch, int VramMib, int ExpertLayers, bool Available, string Lock,
-    double PromptTps = 0, double DecodeTps = 0, string KvType = "f16", int DenseLayers = 0, bool HeadOnGpu = false);
+    double PromptTps = 0, double DecodeTps = 0, string KvType = "f16", int DenseLayers = 0, bool HeadOnGpu = false,
+    bool KvOnGpu = true);
 
 /// <summary>
 /// GPU Assist planning (v6.7). Calibrated on an RTX 4070 SUPER (MiniCPM5-15B-A2.5B Q4_K, Qwen4 e6 Q3_K):
@@ -147,10 +152,28 @@ public static class GpuPlanner
     /// depth, so its stock CPU attention stays cheap. Measured Qwen4 e6 (8K, 2.4K prompt, -t 4): CPU 10.7 tok/s, head + the
     /// last 9 / 19 / 33 of 41 blocks 12.3 / 14.7 / 20.5, all blocks 32.6 (2.4 GiB).
     /// </summary>
-    public static bool PartialDenseAllowed(GgufModelInfo info, bool mnemeKv) =>
-        info.OutputBytes > 0 && (!mnemeKv || info.Arch == "qwen4exp");
+    public static bool PartialDenseAllowed(GgufModelInfo info, bool mnemeKv, int ctx = 4096) =>
+        info.OutputBytes > 0 && (!mnemeKv || info.Arch == "qwen4exp") && ctx <= PartialDenseMaxCtx;
+
+    /// <summary>
+    /// Partial generate only up to this context: Qwen4 e6 with the last 18 blocks + head and f16 KV in VRAM at a 32K context
+    /// generated 3.1 tok/s and read prompts at 54 tok/s (8K: 17.1 and 698 with 26 blocks); the cause is not isolated yet.
+    /// </summary>
+    public const int PartialDenseMaxCtx = 8192;
 
     public static int MinPartialLayers(GgufModelInfo info) => Math.Max(4, (info.NLayer + 3) / 4);
+
+    /// <summary>
+    /// Long contexts, where the KV cache does not fit next to the dense weights: the dense weights alone in VRAM, KV cache and
+    /// attention in RAM (llama.cpp -nkvo), which keeps mneme-kv on. VRAM no longer depends on the context. MiniCPM5 at 128K
+    /// (20% RAM / 80% NVMe tier, 2.4K prompt, -t 3): 23.5 tok/s at 1054 MiB vs 18.3 on the CPU, prompt 411 vs 128 tok/s.
+    /// Only for mneme-kv paths and not for Qwen4, whose linear-attention states would then sit in RAM too (7.2 vs 9.9).
+    /// </summary>
+    public static bool KvInRamDenseAllowed(GgufModelInfo info, bool mnemeKv) => mnemeKv && info.Arch != "qwen4exp";
+
+    /// <summary>Dense weights (head included) + the streaming budget at this ubatch: MiniCPM5 ub 512 measured 1054 MiB (est 1075).</summary>
+    public static int KvInRamDenseVramMib(GgufModelInfo info, int ubatch) =>
+        (int)Math.Ceiling(StreamVramMib(info, ubatch) + DenseGpuMib(info));
 
     // ---- coarse GPU class (FP32 TFLOPS, effective host->device GiB/s, memory GB/s) ----------------------------------
     private static readonly (Regex Re, double Tflops)[] TflopsTable =
@@ -287,31 +310,50 @@ public static class GpuPlanner
         presets.Add(new(1, "prompt", "stream", ubPrompt, vPrompt, 0, promptOk, promptOk ? "" : Need(StreamVramMib(info, mnemeKv ? 1024 : 2048))));
 
         // generate: lossless f16 KV first, q8_0 (KLD 0.003 on MiniCPM5) when f16 does not fit; when no full dense part fits,
-        // the dense part of the last blocks + the head (f16 KV: the CPU blocks keep theirs in RAM, where quantized KV is slow)
-        bool partialOk = PartialDenseAllowed(info, mnemeKv);
-        GpuPresetInfo Resident(int index, string key, (string Kv, int Ub)[] order, int partialUb)
+        // the dense part of the last blocks + the head (f16 KV: the CPU blocks keep theirs in RAM, where quantized KV is slow);
+        // at long contexts, where the KV cache leaves no room, the dense weights alone with KV and attention in RAM (mneme-kv)
+        bool kvInRamOk = KvInRamDenseAllowed(info, mnemeKv);
+        GpuPresetInfo? Resident(int index, string key, int ctx, (string Kv, int Ub)[] order, int partialUb, int[] kvInRamUbs)
         {
             foreach (var (kv, ub) in order)
             {
-                int v = DenseVramMib(info, ctxSize, ub, kv);
+                int v = DenseVramMib(info, ctx, ub, kv);
                 if (v <= Room(index)) return new(index, key, "dense", ub, v, 0, true, "", KvType: kv, HeadOnGpu: true);
             }
-            int layers = partialOk ? LargestPartialLayers(info, ctxSize, partialUb, Room(index)) : 0;
+            int layers = PartialDenseAllowed(info, mnemeKv, ctx) ? LargestPartialLayers(info, ctx, partialUb, Room(index)) : 0;
             if (layers >= MinPartialLayers(info))
             {
-                return new(index, key, "dense", partialUb, PartialDenseVramMib(info, ctxSize, partialUb, layers), 0, true, "",
+                return new(index, key, "dense", partialUb, PartialDenseVramMib(info, ctx, partialUb, layers), 0, true, "",
                     KvType: "f16", DenseLayers: layers, HeadOnGpu: true);
             }
-            var (lastKv, lastUb) = order.Last();
-            return new(index, key, "dense", lastUb, DenseVramMib(info, ctxSize, lastUb, lastKv), 0, false,
-                Need(DenseVramMib(info, ctxSize, lastUb, lastKv)), KvType: lastKv);
+            if (kvInRamOk)
+            {
+                foreach (int ub in kvInRamUbs)
+                {
+                    int v = KvInRamDenseVramMib(info, ub);
+                    if (v <= Room(index)) return new(index, key, "dense", ub, v, 0, true, "", HeadOnGpu: true, KvOnGpu: false);
+                }
+            }
+            return null;
         }
         // partial at ub 512: 58 MiB (1.5 blocks) more than ub 256 for +59% prompt speed (Qwen4, the last 28 blocks: 707 vs
         // 446 tok/s prompt, 18.6 vs 18.4 generation, 1924 vs 1866 MiB)
-        var gen = Resident(2, "gen", new[] { ("f16", 1024), ("f16", 512), ("q8_0", 1024), ("q8_0", 512) }, 512);
+        var genOrder = new[] { ("f16", 1024), ("f16", 512), ("q8_0", 1024), ("q8_0", 512) };
+        var maxOrder = new[] { ("q8_0", 2048), ("q8_0", 1024), ("q8_0/q4_0", 2048), ("q8_0/q4_0", 1024), ("q8_0", 512), ("q8_0/q4_0", 512) };
+        GpuPresetInfo ResidentOrLocked(int index, string key, (string Kv, int Ub)[] order, int[] kvInRamUbs)
+        {
+            var p = Resident(index, key, ctxSize, order, 512, kvInRamUbs);
+            if (p != null) return p;
+            // locked: say what would unlock it (a shorter context) instead of how much a full-size plan would need, which read
+            // as if GPU Assist wanted 4 GB; the button shows the preset's own ceiling
+            int fitsAt = new[] { 65536, 32768, 16384, 8192, 4096 }.FirstOrDefault(c => c < ctxSize && Resident(index, key, c, order, 512, kvInRamUbs) != null);
+            int cap = (int)Math.Min(PresetCapMib[index], maxMib);
+            return new(index, key, "dense", order.Last().Ub, cap, 0, false,
+                fitsAt > 0 ? $"CONTEXT ≤{fitsAt / 1024}K" : $"NOT IN {cap / 1024.0:0.#} GB");
+        }
+        var gen = ResidentOrLocked(2, "gen", genOrder, new[] { 512 });   // KV in RAM: ub 1024 measured no faster (418 vs 411)
         presets.Add(gen);
-        presets.Add(Resident(3, "max", new[] { ("q8_0", 2048), ("q8_0", 1024), ("q8_0/q4_0", 2048), ("q8_0/q4_0", 1024),
-            ("q8_0", 512), ("q8_0/q4_0", 512) }, 512));
+        presets.Add(ResidentOrLocked(3, "max", maxOrder, new[] { 512 }));
 
         int want = Math.Clamp(preset, 0, 3);
         var chosen = presets.Take(want + 1).LastOrDefault(x => x.Available) ?? presets.FirstOrDefault(x => x.Available);
@@ -325,7 +367,7 @@ public static class GpuPlanner
         return new GpuPlan(true, "", gpu.Name, gpu.Index, gpu.TotalMib, enabled, enabled ? chosen.Mode : "off", chosen.VramMib, minMib, maxMib,
             (int)Math.Ceiling(genNeed / SafetyFraction / 32.0) * 32, chosen.Ubatch, chosen.VramMib, Math.Round(gpuTps, 0), Math.Round(cpuTps, 0), 0.0,
             chosen.Index, chosen.ExpertLayers, moeLayers, presets, capMib, KvType: chosen.KvType,
-            DenseLayers: chosen.DenseLayers, HeadOnGpu: chosen.HeadOnGpu);
+            DenseLayers: chosen.DenseLayers, HeadOnGpu: chosen.HeadOnGpu, KvOnGpu: chosen.KvOnGpu);
     }
 
     /// <summary>Plan of another (lower) preset of the same list, e.g. when the model does not fit in RAM for max.</summary>
@@ -356,7 +398,7 @@ public static class GpuPlanner
         {
             Presets = list, Preset = p.Index, Mode = plan.Enabled ? p.Mode : "off", Ubatch = p.Ubatch, EstVramMib = p.VramMib,
             BudgetMib = p.VramMib, GpuExpertLayers = p.ExpertLayers, EstPrefillTps = Math.Round(gpuTps, 0), KvType = p.KvType,
-            DenseLayers = p.DenseLayers, HeadOnGpu = p.HeadOnGpu,
+            DenseLayers = p.DenseLayers, HeadOnGpu = p.HeadOnGpu, KvOnGpu = p.KvOnGpu,
         };
     }
 

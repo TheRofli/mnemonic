@@ -106,8 +106,9 @@ public sealed class V67GpuTests
         Assert.NotEqual("f16", g32.Presets[3].KvType);
         Assert.Equal(g32.Presets[3].KvType, g32.KvType);
         var g128 = GpuPlanner.Plan(info, Rtx4070S, true, 3, 131072, 8, true);
-        Assert.False(g128.Presets![3].Available);           // 128K needs the three-tier cache (mneme-kv), not more VRAM
-        Assert.StartsWith("NEEDS", g128.Presets[3].Lock);
+        Assert.False(g128.Presets![3].Available);           // 128K without mneme-kv: the KV cache does not fit 2 GB
+        Assert.Equal("CONTEXT ≤32K", g128.Presets[3].Lock);  // what unlocks it, not what a plan that does not fit would need
+        Assert.True(g128.Presets[3].VramMib <= GpuPlanner.HardCapMib);
         Assert.Equal("stream", g128.Mode);                   // falls back to prompt streaming
         // a 4 GB card gets the same presets; a 2 GB card only the streaming ones
         Assert.True(GpuPlanner.Plan(info, Gtx1650, true, 2, 4096, 8, true).Presets![2].Available);

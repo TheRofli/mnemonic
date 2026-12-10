@@ -56,3 +56,28 @@ GgufModelInfo.OutputBytes; GpuPlanner partial dense (PartialDenseVramMib, Larges
 MinPartialLayers = n/4), ub 512; args `-ngl L+1 -ot exps=CPU,^output\.weight=Vulkan0`, f16 KV; RAM accounting for the
 CPU blocks' dense part and KV; decode forecast PredictPartialDenseTps; partial preset locked "CPU AS FAST" when the
 forecast is under 1.10 x the CPU path. Tests: V684PartialGpuTests (7), 70/70 pass.
+
+## step32b — long contexts (v6.8.5)
+
+User report: at a 128K context Qwen4's GENERATE / MAX stayed locked and the buttons read "~4.1 GB · NEEDS ~4.5 GB".
+Cause: resident modes keep the KV cache in VRAM; at 128K it alone is ~2.5 GB (Qwen4) / 3.5 GB (MiniCPM5 f16).
+
+llama-server, plans exported from the app at 128K (plans_128k.json: Balanced, mneme-kv 20% RAM / 80% NVMe), 2.4K
+prompts. Rows: srv_128k.jsonl.
+
+| run | VRAM MiB | gen tok/s | prompt tok/s |
+| --- | ---: | ---: | ---: |
+| MiniCPM5 CPU (-t 3) | 0 | 18.32 | 128 |
+| MiniCPM5 -ngl 99 -nkvo, mneme-kv on, ub 512 | 1054 | 23.49 | 411 |
+| MiniCPM5 same, ub 1024 | 1156 | 23.41 | 418 |
+| Qwen4 CPU (-t 4) | 0 | 9.86 | 73 |
+| Qwen4 last 30 blocks + head, -nkvo, mneme-kv | 1856 | 7.22 | 389 |
+| same + recurrent states on the GPU (rs_offload.diff) | 1908 | 7.22 (noisy) | 424 |
+| same at a 16K context | 1854 | 14.18 | 437 |
+| Qwen4 last 18 + head, f16 KV in VRAM, 32K context | 246 (!) | 3.14 | 57 |
+
+-nkvo keeps mneme-kv on (it disables itself only when a layer's KV is offloaded). llama-bench at depth 2048 (small
+context): Qwen4 CPU mkv 11.16, last 30 -nkvo mkv 13.87, + recurrent states on the GPU 18.20, last 30 KV in VRAM 21.25.
+So Qwen4's GPU paths degrade with the context size (16K 14.2, 128K 7.2; the 32K KV-in-VRAM run 3.1 with only 246 MiB of
+VRAM in use): not isolated. Shipped: MiniCPM5 KV-in-RAM plan at long contexts, Qwen4 partial only up to 8K, locked
+buttons show their ceiling and "CONTEXT ≤nK". Engine unchanged (rs_offload.diff not shipped).

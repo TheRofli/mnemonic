@@ -1,0 +1,34 @@
+﻿diff --git a/src/llama-memory-recurrent.cpp b/src/llama-memory-recurrent.cpp
+index 2bb8ef1..24e8e9d 100644
+--- a/src/llama-memory-recurrent.cpp
++++ b/src/llama-memory-recurrent.cpp
+@@ -8,6 +8,7 @@
+ 
+ #include <algorithm>
+ #include <cassert>
++#include <cstdlib>
+ #include <cstring>
+ #include <limits>
+ #include <map>
+@@ -75,6 +76,12 @@ llama_memory_recurrent::llama_memory_recurrent(
+     s_l.resize(n_layer);
+     p_l.resize(n_layer);
+ 
++    // mnemonic: with the attention KV cache kept in RAM (-nkvo, so that mneme-kv can serve it), the recurrent states of
++    // GPU layers can still live with their layer: they are a few MiB, independent of the context, and in RAM every
++    // linear-attention layer on the GPU would hand off to the CPU and back for its state update
++    const char * rs_env = std::getenv("LLAMA_RS_OFFLOAD");
++    const bool offload_rs = offload || (rs_env != nullptr && std::atoi(rs_env) != 0);
++
+     for (int i = 0; i < n_layer; i++) {
+         if (filter && !filter(i)) {
+             LLAMA_LOG_DEBUG("%s: layer %3d: skipped\n", __func__, i);
+@@ -85,7 +92,7 @@ llama_memory_recurrent::llama_memory_recurrent(
+ 
+         ggml_backend_buffer_type_t buft = ggml_backend_cpu_buffer_type();
+ 
+-        if (offload) {
++        if (offload_rs) {
+             auto * dev = model.dev_layer(i);
+             buft = ggml_backend_dev_buffer_type(dev);
+ 

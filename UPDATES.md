@@ -3,6 +3,31 @@
 What changed in each version of `mnemonic`, newest first. Installers and checksums for every version are on the
 [Releases](https://github.com/TheRofli/mnemonic/releases) page; the app updates itself from there (CFG → *Updates*).
 
+## v6.8.5 — GENERATE and MAX at long contexts, honest preset buttons
+
+*2026-12-10*
+
+- **MiniCPM5 GENERATE and MAX now work at long contexts.** Both kept the KV cache in VRAM, so from about 24K (GENERATE)
+  and 64K (MAX) it no longer fit in 2 GB and the presets locked. At such contexts they now put only the dense weights on
+  the GPU (attention, router, shared expert, output head: about 1.05 GB at any context) and leave the KV cache and
+  attention in RAM, where `mneme-kv` keeps serving them, NVMe tier included. Measured at a 128K context (20% RAM / 80%
+  NVMe tier, 2.4K-token prompts, 160 new tokens):
+
+| MiniCPM5-15B-A2.5B, 128K context | VRAM | Generation | Prompt |
+| --- | ---: | ---: | ---: |
+| GPU Assist off | — | 18.3 | 128 |
+| GENERATE / MAX, KV cache in RAM | 1.0 GB | **23.5** | 411 |
+
+- **Locked buttons no longer show sizes over 2 GB.** A locked GENERATE or MAX showed what a plan that does not fit would
+  need ("~4.1 GB · NEEDS ~4.5 GB"), which read as if GPU Assist wanted 4 GB. It never takes more than 2 GB. The button
+  now shows the preset's own ceiling (≤1.5 GB, ≤2.0 GB) and the longest context at which it would be offered, for
+  example *CONTEXT ≤8K*.
+- **Qwen4 GENERATE and MAX are offered up to an 8K context only.** At 8K they give 13.6 and 17.1 tok/s (v6.8.4). With a
+  32K context the same layout generated 3.1 tok/s, far below the CPU; the cause is not found yet, so v6.8.4's offer at
+  16K–32K is withdrawn. Keeping Qwen4's KV cache in RAM does not help it at 128K either: 30 of its 41 layers are linear
+  attention, whose states then also stay in RAM (7.2 vs 9.9 tok/s on the CPU).
+- The engine is the same as in v6.8.3.
+
 ## v6.8.4 — GENERATE and MAX for Qwen4
 
 *2026-12-10*

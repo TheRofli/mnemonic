@@ -700,7 +700,7 @@ public sealed class BridgeController : IDisposable
         _settings.Save(_settingsPath);
         var fitted = BuildPlanFor(modelId, ramTarget, mode, ctx);
         if (fitted == null || (fitted.GpuMode == plan.GpuMode && fitted.Gpu?.GpuExpertLayers == plan.Gpu.GpuExpertLayers
-                                && fitted.Gpu?.DenseLayers == plan.Gpu.DenseLayers))
+                                && fitted.Gpu?.DenseLayers == plan.Gpu.DenseLayers && fitted.Gpu?.KvOnGpu == plan.Gpu.KvOnGpu))
         {
             PushFullState();
             return;
@@ -938,6 +938,7 @@ public sealed class BridgeController : IDisposable
                 kvType = p.Gpu.KvType,
                 denseLayers = p.Gpu.DenseLayers,
                 headOnGpu = p.Gpu.HeadOnGpu,
+                kvOnGpu = p.Gpu.KvOnGpu,
                 nLayer = p.Info.NLayer,
                 hardCapMib = GpuPlanner.HardCapMib,
                 presets = p.Gpu.Presets?.Select(x => new
@@ -945,7 +946,7 @@ public sealed class BridgeController : IDisposable
                     index = x.Index, key = x.Key, mode = x.Mode, ubatch = x.Ubatch, vramMib = x.VramMib,
                     expertLayers = x.ExpertLayers, available = x.Available, lockReason = x.Lock,
                     promptTps = x.PromptTps, decodeTps = x.DecodeTps, kvType = x.KvType,
-                    denseLayers = x.DenseLayers, headOnGpu = x.HeadOnGpu,
+                    denseLayers = x.DenseLayers, headOnGpu = x.HeadOnGpu, kvOnGpu = x.KvOnGpu,
                 }).ToList(),
             },
         };
