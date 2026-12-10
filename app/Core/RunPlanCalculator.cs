@@ -483,6 +483,13 @@ public static class RunPlanCalculator
         {
             env["GGML_VK_VISIBLE_DEVICES"] = gpuPlan.DeviceIndex.ToString(CultureInfo.InvariantCulture);
         }
+        if (gpuPlan.Mode == "dense" && !gpuPlan.KvOnGpu)
+        {
+            // KV cache in RAM (-nkvo): linear-attention states (Qwen4) stay with their GPU layer instead of following the KV
+            // cache to RAM, where every GPU layer handed off to the CPU and back for its state update (128K, 30 GPU layers:
+            // 7.0 -> 8.0 tok/s, then 17.2 with the QSA indexer kept in RAM by the same engine patch)
+            env["LLAMA_RS_OFFLOAD"] = "1";
+        }
         if (EngineCapabilities.HasAsciiFlag(srvBin, "LLAMA_N_OUTPUTS_MAX"))
         {
             // a batch needs at most n_draft + 1 = 65 rows of logits (ngram-mod drafts <= 64), not n_batch: the worst-case reserve
@@ -774,6 +781,21 @@ public static class RunPlanCalculator
                 double f = gpuPlan.GpuExpertLayers / (double)Math.Max(1, gpuPlan.MoeLayers);
                 dL = dB = dT = PredictHybridGpuTps(info, dL, f, tf);
             }
+            else if (!gpuPlan.KvOnGpu)
+            {
+                // dense weights in VRAM (all, or the head and those of the last blocks), attention on the CPU: every GPU layer
+                // hands off twice more than in dense mode and the attention cost is the CPU path's, so it is scaled from the CPU
+                // path (128K: MiniCPM5 all blocks 1.28x, Qwen4 30 of 41 1.50x)
+                double g = GpuPlanner.KvInRamGain(info, gpuPlan.PartialDense ? gpuPlan.DenseLayers / (double)Math.Max(1, info.NLayer) : 1.0);
+                dL = Math.Round(predLossless.NetHostTps * g, 1);
+                dB = balancedSupported ? Math.Round(predBalanced.NetHostTps * g, 1) : dL;
+                dT = balancedSupported ? Math.Round(predTurbo.NetHostTps * g, 1) : dL;
+                // prompts: attention stays on the CPU between the resident matmuls (ub 512, 128K: MiniCPM5 411 vs 128 tok/s with
+                // mneme-kv; Qwen4, whose sparse attention reads ~2K cells, 455 vs 79)
+                double cpuPp = gpuPlan.EstCpuPrefillTps * 0.97;
+                double ppGain = info.Arch == "qwen4exp" ? 5.5 : gpuPlan.Ubatch >= 1024 ? 3.3 : gpuPlan.Ubatch >= 512 ? 2.65 : 1.9;
+                gpuPlan = gpuPlan with { EstPrefillTps = Math.Round(Math.Min(gpuPlan.EstPrefillTps, cpuPp * ppGain), 0) };
+            }
             else if (gpuPlan.PartialDense)
             {
                 // the CPU blocks run as without GPU Assist, the GPU ones as in dense mode
@@ -781,18 +803,6 @@ public static class RunPlanCalculator
                 dL = PredictPartialDenseTps(predLossless.NetHostTps, dL, f);
                 dB = balancedSupported ? PredictPartialDenseTps(predBalanced.NetHostTps, dB, f) : dL;
                 dT = balancedSupported ? PredictPartialDenseTps(predTurbo.NetHostTps, dT, f) : dL;
-            }
-            else if (!gpuPlan.KvOnGpu)
-            {
-                // weights in VRAM, mneme-kv attention on the CPU: every layer hands off twice more than in dense mode and the
-                // attention cost is the CPU path's, so it is scaled from the CPU path (MiniCPM5 at 128K measured 1.28x)
-                dL = Math.Round(predLossless.NetHostTps * KvInRamDenseGain, 1);
-                dB = balancedSupported ? Math.Round(predBalanced.NetHostTps * KvInRamDenseGain, 1) : dL;
-                dT = balancedSupported ? Math.Round(predTurbo.NetHostTps * KvInRamDenseGain, 1) : dL;
-                // prompts: mneme-kv attention stays on the CPU between the resident matmuls (measured 411 vs 128 tok/s, ub 512)
-                double cpuMkv = gpuPlan.EstCpuPrefillTps * 0.97;
-                double mkvGain = gpuPlan.Ubatch >= 1024 ? 3.3 : gpuPlan.Ubatch >= 512 ? 2.65 : 1.9;
-                gpuPlan = gpuPlan with { EstPrefillTps = Math.Round(Math.Min(gpuPlan.EstPrefillTps, cpuMkv * mkvGain), 0) };
             }
             predLossless = (dL, dL, 0.0, dL);
             predBalanced = (dB, dB, 0.0, dB);
@@ -863,8 +873,8 @@ public static class RunPlanCalculator
 
         if (gpuPlan.PartialDense && gpuPlan.Enabled)
         {
-            // partial generate turns mneme-kv off for the CPU blocks too: keep it only where it beats the CPU path clearly
-            // (Qwen4 at 32K+ forecasts no gain: mneme-kv on the CPU vs stock attention in the first blocks)
+            // a few GPU blocks (and, with the KV cache in VRAM, mneme-kv off for the CPU blocks too) may not pay: keep partial
+            // generate only where it beats the CPU path clearly
             var cpuPath = Compute(info, host, ramTargetGib, mode, ctxSize, draftPath, engineDir, threadsOverride, mnemeKvEnabled,
                 mnemeKvRamFrac, mnemeKvDir, isInstalled, gpu, gpuEnabled: false, gpuPreset: gpuPreset, gpuCapMib: gpuCapMib,
                 presetForecasts: false);
@@ -1075,12 +1085,6 @@ public static class RunPlanCalculator
         double ms = GpuPlanner.EstimateDenseDecodeMs(info, routedMs, ssdWaitMs, tflops, ctxSize);
         return Math.Round(1000.0 / Math.Max(4.0, ms), 1);
     }
-
-    /// <summary>
-    /// Generation with the dense weights in VRAM and the KV cache + mneme-kv attention in RAM, relative to the CPU path at the
-    /// same context: MiniCPM5 at 128K measured 23.5 vs 18.3 tok/s (1.28x, 1054 MiB); 1.25 keeps the forecast on the safe side.
-    /// </summary>
-    public const double KvInRamDenseGain = 1.25;
 
     /// <summary>Partial generate is offered only when it forecasts at least this much more than the CPU path.</summary>
     public const double PartialDenseMinGain = 1.10;
