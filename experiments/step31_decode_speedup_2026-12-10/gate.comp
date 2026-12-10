@@ -1,0 +1,23 @@
+#version 450
+// Gated hand-off: (spin=1) wait in the shader until the CPU publishes a new sequence number in host memory, then do the
+// "layer" work on host-visible input, then publish completion by copying the sequence number to `done` (CPU polls it).
+layout(local_size_x = 256) in;
+layout(std430, binding = 0) coherent volatile buffer Flags { uint go; uint done; } f;
+layout(std430, binding = 1) coherent readonly buffer A { float a[]; };
+layout(std430, binding = 2) coherent writeonly buffer B { float b[]; };
+layout(push_constant) uniform PC { uint spin; } pc;
+shared uint seq;
+void main() {
+    uint tid = gl_LocalInvocationIndex;
+    if (tid == 0u) {
+        uint s = f.go;
+        if (pc.spin != 0u) { uint n = 0u; while (s == f.done && n < 2000000u) { s = f.go; n++; } }
+        seq = s;
+    }
+    barrier();
+    memoryBarrierBuffer();
+    for (uint i = tid; i < 2048u; i += 256u) b[i] = a[i] * 1.0001 + 1.0;
+    memoryBarrierBuffer();
+    barrier();
+    if (tid == 0u) f.done = seq;
+}

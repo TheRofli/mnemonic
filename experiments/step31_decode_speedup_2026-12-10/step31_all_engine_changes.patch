@@ -1,0 +1,415 @@
+﻿diff --git "a/D:\\Research\\moe-ssd-cpu\\experiments\\step31_decode_speedup_2026-12-10\\_orig_ggml-backend.cpp" b/ggml/src/ggml-backend.cpp
+index 75ba64a..9dc0cf0 100644
+--- "a/D:\\Research\\moe-ssd-cpu\\experiments\\step31_decode_speedup_2026-12-10\\_orig_ggml-backend.cpp"
++++ b/ggml/src/ggml-backend.cpp
+@@ -2225,16 +2225,26 @@ static void ggml_backend_sched_prefetch_inputs(ggml_backend_sched_t sched, int s
+     }
+ }
+ 
++// step31 profiling (experiment only): GGML_SCHED_PROF=N prints, every N graphs, the mean time per graph spent copying the
++// inputs of each backend's splits (waits for the other backend included) and in graph_compute_async, and outside the graph
++static struct { double copy_us[GGML_SCHED_MAX_BACKENDS], comp_us[GGML_SCHED_MAX_BACKENDS], wall_us, out_us, last_end; long splits[GGML_SCHED_MAX_BACKENDS], graphs; } g_sp;
++static int sp_every() { static int v = [] { const char * e = getenv("GGML_SCHED_PROF"); return e ? atoi(e) : 0; }(); return v; }
++static double sp_now() { LARGE_INTEGER f, c; QueryPerformanceFrequency(&f); QueryPerformanceCounter(&c); return c.QuadPart * 1e6 / f.QuadPart; }
++
+ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t sched) {
+     GGML_ASSERT(sched);
+     struct ggml_backend_sched_split * splits = sched->splits;
+ 
+     int prev_backend_id = -1;
++    const bool sp = sp_every() > 0;
++    const double sp_t0 = sp ? sp_now() : 0;
++    if (sp && g_sp.last_end > 0) g_sp.out_us += sp_t0 - g_sp.last_end;
+ 
+     for (int split_id = 0; split_id < sched->n_splits; split_id++) {
+         struct ggml_backend_sched_split * split = &splits[split_id];
+         int split_backend_id = split->backend_id;
+         ggml_backend_t split_backend = sched->backends[split_backend_id];
++        const double sp_a = sp ? sp_now() : 0;
+ 
+         // ensure the previous split's async work has completed before we start
+         // this split, the allocator may have reused buffer regions across splits
+@@ -2246,12 +2256,59 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
+             }
+         }
+ 
++        // mnemonic: a split whose backend cannot copy asynchronously (the CPU) read each input computed on a GPU with its
++        // own synchronous round trip. In MoE decode with the experts on the CPU that is 3 round trips per layer (expert ids,
++        // weights, hidden state), ~60-90 us each after the first (step31). Queue those reads and synchronize once.
++        bool batched_in[GGML_SCHED_MAX_SPLIT_INPUTS] = { false };
++        static const bool batch_reads = [] { const char * e = getenv("GGML_SCHED_BATCH_READS"); return e == NULL || atoi(e) != 0; }();
++        if (batch_reads && split->n_inputs > 1 && split_backend->iface.cpy_tensor_async == NULL) {
++            ggml_backend_t src_be = NULL;
++            int n_queued = 0;
++            for (int input_id = 0; input_id < split->n_inputs && input_id < GGML_SCHED_MAX_SPLIT_INPUTS; input_id++) {
++                struct ggml_tensor * input = split->inputs[input_id];
++                if (ggml_backend_sched_is_host_weight(input) || !sched->hv_tensor_requires_copy[hash_id(input)] ||
++                    (input->flags & GGML_TENSOR_FLAG_INPUT)) {
++                    continue;
++                }
++                ggml_backend_t ib = ggml_backend_sched_get_tensor_backend(sched, input);
++                if (ib == NULL || ib == split_backend || ib->iface.get_tensor_async == NULL || (src_be != NULL && ib != src_be)) {
++                    continue;
++                }
++                bool prefetched = false;
++                if (split == &sched->splits[sched->prefetch_split]) {
++                    for (int i = 0; i < sched->n_prefetched; i++) {
++                        prefetched = prefetched || sched->prefetched[i] == input;
++                    }
++                }
++                struct ggml_tensor * input_cpy = tensor_copy(input, split_backend_id, sched->cur_copy);
++                if (prefetched || input_cpy->buffer == NULL || !ggml_backend_buffer_is_host(input_cpy->buffer) ||
++                    !ggml_is_contiguous(input)) {
++                    continue;
++                }
++                src_be = ib;
++                ggml_backend_tensor_get_async(ib, input, input_cpy->data, 0, ggml_nbytes(input));
++                batched_in[input_id] = true;
++                n_queued++;
++            }
++            if (n_queued > 0) {
++                ggml_backend_synchronize(src_be);
++            }
++        }
++
+         // copy the input tensors to the split backend
+         // the weights in host memory are copied last, so that the copy callback can read the other inputs of the split
+         for (int input_id = 0; input_id < split->n_inputs; input_id++) {
+             struct ggml_tensor * input = split->inputs[input_id];
++            if (input_id < GGML_SCHED_MAX_SPLIT_INPUTS && batched_in[input_id]) {
++                continue;
++            }
+             if (!ggml_backend_sched_is_host_weight(input) && sched->hv_tensor_requires_copy[hash_id(input)]) {
++                const double sp_i0 = sp ? sp_now() : 0;
+                 ggml_backend_sched_copy_input(sched, split, input);
++                if (sp && g_sp.graphs == 40 && split_id < 6) {   // once: the inputs of the first splits and their copy time
++                    fprintf(stderr, "SCHED_PROF split %d (%s) input %d %s [%s] %zu B from %s: %.1f us\n", split_id, ggml_backend_name(split_backend), input_id,
++                            input->name, ggml_op_desc(input), ggml_nbytes(input), ggml_backend_name(ggml_backend_sched_get_tensor_backend(sched, input)), sp_now() - sp_i0);
++                }
+             }
+         }
+         // after the copies above, which may read host memory reused by the copies of the next split
+@@ -2264,11 +2321,18 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
+             }
+         }
+ 
++        const double sp_b = sp ? sp_now() : 0;
+         if (!sched->callback_eval) {
+             enum ggml_status ec = ggml_backend_graph_compute_async(split_backend, &split->graph);
+             if (ec != GGML_STATUS_SUCCESS) {
+                 return ec;
+             }
++            if (sp) { const double sp_c = sp_now(); g_sp.copy_us[split_backend_id] += sp_b - sp_a; g_sp.comp_us[split_backend_id] += sp_c - sp_b; g_sp.splits[split_backend_id]++;
++                if (g_sp.graphs == 40 && split_backend_id != sched->n_backends - 1) {   // once: what the non-CPU splits hold
++                    fprintf(stderr, "SCHED_PROF split %d on %s, %d nodes:", split_id, ggml_backend_name(split_backend), split->graph.n_nodes);
++                    for (int j = 0; j < split->graph.n_nodes && j < 6; j++) fprintf(stderr, " %s(%s)", ggml_op_desc(split->graph.nodes[j]), split->graph.nodes[j]->name);
++                    fprintf(stderr, "\n");
++                } }
+         } else {
+             // similar to ggml_backend_compare_graph_backend
+             for (int j0 = 0; j0 < split->graph.n_nodes; j0++) {
+@@ -2311,6 +2375,20 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
+         prev_backend_id = split_backend_id;
+     }
+ 
++    if (sp) {
++        const double sp_e = sp_now();
++        g_sp.wall_us += sp_e - sp_t0; g_sp.last_end = sp_e;
++        if (++g_sp.graphs % sp_every() == 0) {
++            const double n = (double) sp_every();
++            fprintf(stderr, "SCHED_PROF graphs=%ld n_splits=%d wall=%.0fus out=%.0fus", g_sp.graphs, sched->n_splits, g_sp.wall_us / n, g_sp.out_us / n);
++            for (int b = 0; b < sched->n_backends; b++) {
++                fprintf(stderr, " | %s: splits=%.1f copy=%.0fus comp=%.0fus", ggml_backend_name(sched->backends[b]), g_sp.splits[b] / n, g_sp.copy_us[b] / n, g_sp.comp_us[b] / n);
++            }
++            fprintf(stderr, "\n");
++            const double keep = g_sp.last_end; const long graphs = g_sp.graphs;
++            memset(&g_sp, 0, sizeof(g_sp)); g_sp.last_end = keep; g_sp.graphs = graphs;
++        }
++    }
+     return GGML_STATUS_SUCCESS;
+ }
+ 
+@@ -2515,6 +2593,11 @@ void ggml_backend_sched_synchronize(ggml_backend_sched_t sched) {
+     }
+ }
+ 
++// mnemonic: op offload on or off for the next graph splits (llama turns it off for ubatches below the offload batch size)
++void ggml_backend_sched_set_op_offload(ggml_backend_sched_t sched, bool op_offload) {
++    sched->op_offload = op_offload;
++}
++
+ void ggml_backend_sched_set_eval_callback(ggml_backend_sched_t sched, ggml_backend_sched_eval_callback callback, void * user_data) {
+     GGML_ASSERT(sched);
+     sched->callback_eval = callback;
+diff --git "a/D:\\Research\\moe-ssd-cpu\\experiments\\step31_decode_speedup_2026-12-10\\_orig_ggml-cpu.c" b/ggml/src/ggml-cpu/ggml-cpu.c
+index 4b1fa8a..0eea41c 100644
+--- "a/D:\\Research\\moe-ssd-cpu\\experiments\\step31_decode_speedup_2026-12-10\\_orig_ggml-cpu.c"
++++ b/ggml/src/ggml-cpu/ggml-cpu.c
+@@ -3292,9 +3292,43 @@ static int ggml_cpu_try_fuse_ops(
+     return 0;
+ }
+ 
++// step31 profiling (experiment only): GGML_CPU_PROF=N, thread 0 times every node (until the barrier after it, so the wait
++// for the slowest thread is included) and prints, every N graphs, the mean time per graph by op + weight type + name
++#define CPROF_SLOTS 1024
++static struct { char key[112]; double us; double n; int used; } g_cprof[CPROF_SLOTS];
++static long g_cprof_graphs = 0;
++static int cprof_every(void) { static int v = -1; if (v < 0) { const char * e = getenv("GGML_CPU_PROF"); v = e ? atoi(e) : 0; } return v; }
++static void cprof_add(const struct ggml_tensor * node, double us) {
++    const struct ggml_tensor * w = node->src[0];
++    const bool wop = w && (node->op == GGML_OP_MUL_MAT || node->op == GGML_OP_MUL_MAT_ID || node->op == GGML_OP_GET_ROWS);
++    const char * src = wop ? w->name : node->name;
++    char key[112]; int j = snprintf(key, sizeof(key), "%s %s ", ggml_op_desc(node), wop ? ggml_type_name(w->type) : "");
++    for (int i = 0; src[i] && j < (int) sizeof(key) - 1; i++) { if (src[i] < '0' || src[i] > '9') key[j++] = src[i]; }
++    key[j] = 0;
++    uint32_t h = 2166136261u; for (const char * p = key; *p; p++) { h = (h ^ (uint8_t) *p) * 16777619u; }
++    for (int k = 0; k < CPROF_SLOTS; k++) {
++        int s = (h + k) % CPROF_SLOTS;
++        if (!g_cprof[s].used) { g_cprof[s].used = 1; memcpy(g_cprof[s].key, key, j + 1); }
++        if (strcmp(g_cprof[s].key, key) == 0) { g_cprof[s].us += us; g_cprof[s].n += 1; return; }
++    }
++}
++static void cprof_print(void) {
++    const double n = (double) cprof_every();
++    int idx[CPROF_SLOTS]; int m = 0; double tot = 0;
++    for (int s = 0; s < CPROF_SLOTS; s++) if (g_cprof[s].used) { idx[m++] = s; tot += g_cprof[s].us; }
++    for (int a = 0; a < m; a++) for (int b = a + 1; b < m; b++) if (g_cprof[idx[b]].us > g_cprof[idx[a]].us) { int t = idx[a]; idx[a] = idx[b]; idx[b] = t; }
++    fprintf(stderr, "CPU_PROF graphs=%ld total=%.0fus/graph\n", g_cprof_graphs, tot / n);
++    for (int a = 0; a < m && a < 40; a++) {
++        fprintf(stderr, "CPU_PROF %8.0fus %5.1f%% x%6.1f  %s\n", g_cprof[idx[a]].us / n, 100.0 * g_cprof[idx[a]].us / tot, g_cprof[idx[a]].n / n, g_cprof[idx[a]].key);
++    }
++    memset(g_cprof, 0, sizeof(g_cprof));
++}
++
+ static thread_ret_t ggml_graph_compute_thread(void * data) {
+     struct ggml_compute_state * state = (struct ggml_compute_state *) data;
+     struct ggml_threadpool    * tp    = state->threadpool;
++    const bool cprof = state->ith == 0 && cprof_every() > 0;
++    int64_t cprof_t = cprof ? ggml_time_us() : 0;
+ 
+     const struct ggml_cgraph * cgraph = tp->cgraph;
+     const struct ggml_cplan  * cplan  = tp->cplan;
+@@ -3353,6 +3387,10 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
+                 ggml_moe_ssd_maybe_prefetch_hidden(node);
+             }
+         }
++        if (cprof) { const int64_t t = ggml_time_us(); cprof_add(node, (double) (t - cprof_t)); cprof_t = t; }
++    }
++    if (cprof && ++g_cprof_graphs % cprof_every() == 0) {
++        cprof_print();
+     }
+ 
+ #ifdef GGML_USE_OPENMP
+diff --git "a/D:\\Research\\moe-ssd-cpu\\experiments\\step31_decode_speedup_2026-12-10\\_orig_ggml-vulkan.cpp" b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+index 7f2ca3c..73fa6b6 100644
+--- "a/D:\\Research\\moe-ssd-cpu\\experiments\\step31_decode_speedup_2026-12-10\\_orig_ggml-vulkan.cpp"
++++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+@@ -14201,6 +14201,12 @@ static bool ggml_backend_vk_cpy_tensor_async(ggml_backend_t backend_src, ggml_ba
+     return false;
+ }
+ 
++// step31 timeline helpers (defined with the timeline below)
++static bool s31_active();
++static vk::Buffer s31_buffer();
++static uint32_t s31_last_seq();
++static void s31_got();
++
+ void ggml_vk_synchronize(ggml_backend_vk_context * ctx) {
+     VK_LOG_DEBUG("ggml_vk_synchronize()");
+ 
+@@ -14270,6 +14276,7 @@ void ggml_vk_synchronize(ggml_backend_vk_context * ctx) {
+         }
+         ctx->compute_ctx.reset();
+     }
++    if (s31_active()) s31_got();
+ }
+ 
+ static void ggml_backend_vk_synchronize(ggml_backend_t backend) {
+@@ -15045,6 +15052,65 @@ static int32_t find_first_set(uint32_t x) {
+     return ret;
+ }
+ 
++// step31 timeline (experiment only): GGML_VK_TIMELINE=N. Each graph_compute writes its sequence number to a host-visible
++// word at the start of its GPU work, and the next event record writes it to a second word after the work; a thread spins
++// on both words and stamps when they change. With the CPU times of graph_compute entry/exit and of the consumer's event
++// wait, every N graphs it prints the mean: record (entry->exit), submit->GPU start, GPU span, GPU end->consumer has it.
++struct step31_tl_t {
++    vk_buffer buf;
++    std::atomic<uint32_t> seq{0};
++    std::atomic<bool> stop{false};
++    std::thread mon;
++    static constexpr int R = 8192;
++    double t_enter[R] = {}, t_exit[R] = {}, t_start[R] = {}, t_end[R] = {}, t_got[R] = {};
++    int every = 0;
++};
++static step31_tl_t * g_s31 = nullptr;
++static uint32_t g_s31_last_seq = 0;
++static double s31_now() { return std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
++static step31_tl_t * s31_get(ggml_backend_vk_context * ctx) {
++    static int every = [] { const char * e = getenv("GGML_VK_TIMELINE"); return e ? atoi(e) : 0; }();
++    if (every <= 0) return nullptr;
++    if (!g_s31) {
++        g_s31 = new step31_tl_t;
++        g_s31->every = every;
++        g_s31->buf = ggml_vk_create_buffer_check(ctx->device, 256, vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent);
++        volatile uint32_t * w = (volatile uint32_t *) g_s31->buf->ptr; w[0] = 0; w[1] = 0;
++        g_s31->mon = std::thread([] {
++            volatile uint32_t * w = (volatile uint32_t *) g_s31->buf->ptr;
++            uint32_t ls = 0, le = 0;
++            while (!g_s31->stop.load(std::memory_order_relaxed)) {
++                const uint32_t s = w[0], e = w[1];
++                if (s != ls) { const double t = s31_now(); for (uint32_t k = ls + 1; k <= s; k++) g_s31->t_start[k % step31_tl_t::R] = t; ls = s; }
++                if (e != le) { const double t = s31_now(); for (uint32_t k = le + 1; k <= e; k++) g_s31->t_end[k % step31_tl_t::R] = t; le = e; }
++                YIELD();
++            }
++        });
++        g_s31->mon.detach();
++    }
++    return g_s31;
++}
++static bool s31_active() { return g_s31 != nullptr && g_s31_last_seq != 0; }
++static vk::Buffer s31_buffer() { return g_s31->buf->buffer; }
++static uint32_t s31_last_seq() { return g_s31_last_seq; }
++static void s31_got() {
++    double & tg = g_s31->t_got[g_s31_last_seq % step31_tl_t::R];
++    if (tg <= 0 || tg < g_s31->t_enter[g_s31_last_seq % step31_tl_t::R]) tg = s31_now();
++}
++static void s31_print(uint32_t upto) {
++    const int n = g_s31->every; double rec = 0, lat_start = 0, span = 0, lat_got = 0; int m = 0, ns = 0, ne = 0, ng = 0;
++    for (uint32_t k = upto - n + 1; k <= upto; k++) {
++        const int i = k % step31_tl_t::R;
++        ns += g_s31->t_start[i] > 0; ne += g_s31->t_end[i] > 0; ng += g_s31->t_got[i] > 0;
++        if (g_s31->t_start[i] <= 0 || g_s31->t_end[i] <= 0 || g_s31->t_got[i] <= 0) continue;
++        rec += g_s31->t_exit[i] - g_s31->t_enter[i]; lat_start += g_s31->t_start[i] - g_s31->t_exit[i];
++        span += g_s31->t_end[i] - g_s31->t_start[i]; lat_got += g_s31->t_got[i] - g_s31->t_end[i]; m++;
++    }
++    fprintf(stderr, "VK_TIMELINE stamps: start %d end %d got %d of %d\n", ns, ne, ng, n);
++    if (m > 0) fprintf(stderr, "VK_TIMELINE seq=%u n=%d | record %.1f us | exit->GPU start %.1f us | GPU span %.1f us | GPU end->consumer %.1f us\n",
++                             upto, m, rec / m, lat_start / m, span / m, lat_got / m);
++}
++
+ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cgraph * cgraph) {
+     VK_LOG_DEBUG("ggml_backend_vk_graph_compute(" << cgraph->n_nodes << " nodes)");
+     ggml_backend_vk_context * ctx = (ggml_backend_vk_context *)backend->context;
+@@ -15080,6 +15146,18 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
+ 
+     ggml_vk_submit_transfer_ctx(ctx);
+ 
++    step31_tl_t * s31 = s31_get(ctx);
++    uint32_t s31_seq = 0;
++    const double s31_t_enter = s31 ? s31_now() : 0;
++    if (s31) {
++        s31_seq = ++s31->seq;
++        g_s31_last_seq = s31_seq;
++        if (s31_seq % s31->every == 0) s31_print(s31_seq - 1);
++        vk_context cc = ggml_vk_get_compute_ctx(ctx);
++        cc->s->buffer->buf.fillBuffer(s31->buf->buffer, 0, 4, s31_seq);
++        ggml_vk_sync_buffers(ctx, cc);
++    }
++
+     vk_context compute_ctx;
+     if (vk_perf_logger_enabled) {
+         // allocate/resize the query pool
+@@ -15456,7 +15534,9 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
+         }
+ 
+         // Signal the almost_ready fence when the graph is mostly complete (< 20% remaining)
+-        bool almost_ready = (cgraph->n_nodes - i) < cgraph->n_nodes / 5;
++        // step31 experiment: GGML_VK_NO_ALMOST_READY=1 turns it off (one submit per small split, no OS-blocking wait)
++        static const bool step31_no_almost_ready = getenv("GGML_VK_NO_ALMOST_READY") != nullptr;
++        bool almost_ready = !step31_no_almost_ready && (cgraph->n_nodes - i) < cgraph->n_nodes / 5;
+         bool submit = (submitted_nodes >= ctx->device->max_nodes_per_submit) ||
+                       (flops_per_submit != 0 && batch_flops >= flops_per_submit) ||
+                       (i + ctx->num_additional_fused_ops >= last_node) ||
+@@ -15556,6 +15636,19 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
+         ggml_vk_synchronize(ctx);
+     }
+ 
++    if (s31) {
++        // end marker in its own small submit right after the split's work (same queue, barrier first)
++        vk_context ec = ggml_vk_get_compute_ctx(ctx);
++        ggml_vk_sync_buffers(ctx, ec);
++        ec->s->buffer->buf.fillBuffer(s31->buf->buffer, 4, 4, s31_seq);
++        ggml_vk_ctx_end(ec);
++        ggml_vk_submit(ec, {});
++        ctx->submit_pending = true;
++        ctx->compute_ctx.reset();
++        s31->t_enter[s31_seq % step31_tl_t::R] = s31_t_enter;
++        s31->t_exit[s31_seq % step31_tl_t::R]  = s31_now();
++    }
++
+     return GGML_STATUS_SUCCESS;
+ 
+     UNUSED(backend);
+@@ -15973,6 +16066,11 @@ static void ggml_backend_vk_event_record(ggml_backend_t backend, ggml_backend_ev
+ 
+     vkev->has_event = true;
+ 
++    if (g_s31 && g_s31_last_seq) {
++        ggml_vk_sync_buffers(ctx, compute_ctx);
++        compute_ctx->s->buffer->buf.fillBuffer(g_s31->buf->buffer, 4, 4, g_s31_last_seq);
++    }
++
+     ggml_vk_set_event(compute_ctx, vkev->event);
+ 
+     vkev->tl_semaphore.value++;
+@@ -16979,8 +17077,23 @@ static void ggml_backend_vk_device_event_synchronize(ggml_backend_dev_t dev, ggm
+     if (vkev->has_event) {
+         vk::Semaphore sem = vkev->tl_semaphore.s;
+         uint64_t val = vkev->tl_semaphore.value;
++        // step31 experiment: GGML_VK_EVENT_SPIN=<us> polls the semaphore for up to that long before the blocking wait
++        // (a decode layer's GPU part is ~0.1-0.4 ms, and a blocking wait adds the OS wake-up latency to each of them)
++        static const int step31_spin_us = [] { const char * e = getenv("GGML_VK_EVENT_SPIN"); return e ? atoi(e) : 0; }();
++        bool done = false;
++        if (step31_spin_us > 0) {
++            const auto t0 = std::chrono::steady_clock::now();
++            do {
++                if (device->device.getSemaphoreCounterValue(sem) >= val) { done = true; break; }
++                YIELD();
++            } while (std::chrono::steady_clock::now() - t0 < std::chrono::microseconds(step31_spin_us));
++        }
+         vk::SemaphoreWaitInfo swi{vk::SemaphoreWaitFlags{}, sem, val};
+-        VK_CHECK(device->device.waitSemaphores(swi, UINT64_MAX), "event_synchronize", device);
++        if (!done) VK_CHECK(device->device.waitSemaphores(swi, UINT64_MAX), "event_synchronize", device);
++        if (g_s31 && g_s31_last_seq) {
++            double & tg = g_s31->t_got[g_s31_last_seq % step31_tl_t::R];
++            if (tg <= 0 || tg < g_s31->t_enter[g_s31_last_seq % step31_tl_t::R]) tg = s31_now();
++        }
+ 
+         // Reset and move submitted events
+         for (auto& event : vkev->events_submitted) {
+diff --git "a/D:\\Research\\moe-ssd-cpu\\experiments\\step31_decode_speedup_2026-12-10\\_orig_ggml-backend.h" b/ggml/include/ggml-backend.h
+index afb8633..bdebda3 100644
+--- "a/D:\\Research\\moe-ssd-cpu\\experiments\\step31_decode_speedup_2026-12-10\\_orig_ggml-backend.h"
++++ b/ggml/include/ggml-backend.h
+@@ -385,6 +385,8 @@ extern "C" {
+     GGML_API void                 ggml_backend_sched_reset(ggml_backend_sched_t sched);
+ 
+     // Set a callback to be called for each resulting node during graph compute
++    // mnemonic: op offload on or off for the graphs split after this call
++    GGML_API void                 ggml_backend_sched_set_op_offload(ggml_backend_sched_t sched, bool op_offload);
+     GGML_API void                 ggml_backend_sched_set_eval_callback(ggml_backend_sched_t sched, ggml_backend_sched_eval_callback callback, void * user_data);
+ 
+     // Set a callback to be called when the inputs weights of a split are being copied
+diff --git "a/D:\\Research\\moe-ssd-cpu\\experiments\\step31_decode_speedup_2026-12-10\\_orig_llama-context.cpp" b/src/llama-context.cpp
+index 9f94bfa..b9240f8 100644
+--- "a/D:\\Research\\moe-ssd-cpu\\experiments\\step31_decode_speedup_2026-12-10\\_orig_llama-context.cpp"
++++ b/src/llama-context.cpp
+@@ -1907,7 +1907,16 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
+             return nullptr;
+         }
+ 
+-        if (!ggml_backend_sched_alloc_graph(sched.get(), gf)) {
++        // mnemonic: op offload only for ubatches of 32 tokens or more. Below that, an op whose weight is in host memory went
++        // to the GPU when its rows (heads x tokens) reached 32: e.g. the per-head gated norm of Qwen4's linear-attention
++        // layers, so a CPU decode token made 30 CPU<->GPU round trips (step31). Env LLAMA_OP_OFFLOAD_MIN_TOKENS=0 restores it.
++        {
++            static const int min_tokens = [] { const char * e = getenv("LLAMA_OP_OFFLOAD_MIN_TOKENS"); return e ? atoi(e) : 32; }();
++            ggml_backend_sched_set_op_offload(sched.get(), cparams.op_offload && (int) ubatch.n_tokens >= min_tokens);
++        }
++        const bool alloc_ok = ggml_backend_sched_alloc_graph(sched.get(), gf);
++        ggml_backend_sched_set_op_offload(sched.get(), cparams.op_offload);   // the reserves keep the context's setting
++        if (!alloc_ok) {
+             LLAMA_LOG_ERROR("%s: failed to allocate graph\n", __func__);
+             ret = GGML_STATUS_ALLOC_FAILED;
+             return nullptr;

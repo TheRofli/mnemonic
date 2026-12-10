@@ -1,0 +1,18 @@
+using: NVIDIA GeForce RTX 4070 SUPER
+submit at trigger, fence spin      gap     0 us | median    44.1  p10    42.8  p90    53.2  p99   247.3  mean    52.9 us  bad 0
+submit at trigger, poll done       gap     0 us | median    20.1  p10    19.3  p90    23.9  p99   194.6  mean    25.3 us  bad 0
+pre-armed, host event              gap     0 us | median    12.4  p10    11.5  p90    13.2  p99   171.3  mean    14.7 us  bad 0
+  pre-armed, spin shader: iteration 84 timed out (done=6384 seq=6385)
+submit at trigger, fence spin      gap   300 us | median    51.1  p10    46.1  p90    90.3  p99   243.8  mean    64.8 us  bad 0
+submit at trigger, poll done       gap   300 us | median    20.1  p10    19.1  p90    32.6  p99   197.0  mean    31.2 us  bad 0
+pre-armed, host event              gap   300 us | median    19.6  p10    16.4  p90    21.2  p99   351.1  mean    32.8 us  bad 0
+  pre-armed, spin shader: iteration 0 timed out (done=12685 seq=12686)
+submit at trigger, fence spin      gap   600 us | median    64.3  p10    58.2  p90   138.5  p99   256.1  mean    79.6 us  bad 0
+submit at trigger, poll done       gap   600 us | median    41.7  p10    32.8  p90   180.8  p99   825.3  mean    80.0 us  bad 0
+pre-armed, host event              gap   600 us | median    25.4  p10    23.0  p90   197.3  p99   769.0  mean    67.6 us  bad 0
+  pre-armed, spin shader: iteration 0 timed out (done=18986 seq=18987)
+submit at trigger, fence spin      gap  1000 us | median    69.0  p10    59.8  p90   147.7  p99   546.4  mean    94.8 us  bad 0
+submit at trigger, poll done       gap  1000 us | median    45.7  p10    39.9  p90   312.9  p99   970.9  mean   127.4 us  bad 0
+pre-armed, host event              gap  1000 us | median    38.6  p10    23.1  p90   725.4  p99  2980.4  mean   235.6 us  bad 0
+  pre-armed, spin shader: iteration 1 timed out (done=25288 seq=25289)
+done

@@ -1,0 +1,16 @@
+﻿llama-bench.exe : ggml_vulkan: Found 1 Vulkan devices:
+At line:1 char:390
++ ... _DEBUG='2'; & D:\Research\moe-ssd-cpu\third_party\llama.cpp\build-mne ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (ggml_vulkan: Found 1 Vulkan devices::String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+ggml_vulkan: 0 = NVIDIA GeForce RTX 4070 SUPER (NVIDIA) | uma: 0 | rebar: 1 | fp16: 1 | bf16: 1 | fp4: 0 | warp size: 
+32 | shared memory: 49152 | int dot: 1 | matrix cores: NV_coopmat2v
+| model                          |       size |     params | backend    | ngl | threads |  fa |         lm |            test |                  t/s |
+| ------------------------------ | ---------: | ---------: | ---------- | --: | ------: | --: | ---------: | --------------: | -------------------: |
+| qwen4exp 35B.A3B Q4_K - Medium |  26.09 GiB |    56.38 B | Vulkan     |   0 |       4 |   1 |        dio |             tg2 |          8.89 ┬▒ 0.00 |
+[moe-tail-skip] tau=0.000 top_p=0.880 cold_p=0.000 min_k=4 cold_min=0 | avg_k=6.92 / 8 (pruned=13.4%, cold_pruned=0, 
+kept=831/960)
+
+build: 401563f (1)

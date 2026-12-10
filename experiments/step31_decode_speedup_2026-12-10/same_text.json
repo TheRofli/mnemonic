@@ -1,0 +1,74 @@
+{
+ "m_dense_t4": {
+  "fix_env_off": "GGML_SCHED_BATCH_READS=0",
+  "same_text": [
+   true,
+   true,
+   true
+  ],
+  "max_abs_diff_top5_prob": 0.0,
+  "gen_tps_new": [
+   35.83,
+   34.62,
+   34.9
+  ],
+  "gen_tps_old": [
+   27.67,
+   26.49,
+   27.87
+  ],
+  "first_chars": [
+   "\n<picture>\n  <source media=\"(prefers-color-scheme: dark)\" srcset=\"assets/diagram",
+   "\n1. What the app does (mnemonic, `mneme-kv`, `mneme-kv` agents, `mneme-kv` agent",
+   "\n1. What is mnemonic?\n2. What does it do?\n3. How does it work?\n4. What are the m"
+  ]
+ },
+ "q_dense_t4": {
+  "fix_env_off": "GGML_SCHED_BATCH_READS=0",
+  "same_text": [
+   true,
+   true,
+   true
+  ],
+  "max_abs_diff_top5_prob": 0.0,
+  "gen_tps_new": [
+   29.3,
+   30.99,
+   30.61
+  ],
+  "gen_tps_old": [
+   21.08,
+   22.53,
+   22.92
+  ],
+  "first_chars": [
+   "- Explain what the project does in simple terms\n- Mention the key features (no G",
+   "- Explain what the text is about and what it is for.\n- Explain the key terms and",
+   "```\n\n</details>\n\n## FAQ\n\n<details>\n<summary><b>Why is it faster than stock llama"
+  ]
+ },
+ "q_cpu_t4": {
+  "fix_env_off": "LLAMA_OP_OFFLOAD_MIN_TOKENS=0",
+  "same_text": [
+   false,
+   false,
+   false
+  ],
+  "max_abs_diff_top5_prob": 0.0,
+  "gen_tps_new": [
+   9.58,
+   9.91,
+   9.84
+  ],
+  "gen_tps_old": [
+   8.41,
+   8.36,
+   8.71
+  ],
+  "first_chars": [
+   "- Explain what the project does in simple terms\n- Mention the key features and b",
+   "- Explain what the app is and what it does\n- Explain what changed in each versio",
+   "```\n\n</details>\n\n## FAQ\n\n<details>\n<summary><b>Does it need a GPU?</b></summary>"
+  ]
+ }
+}

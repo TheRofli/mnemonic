@@ -1,0 +1,20 @@
+﻿using: NVIDIA GeForce RTX 4070 SUPER | dispatches 1, spinners 0, rerecord 0
+gap     0 us | round trip median   47.8 mean   50.1 | GPU span median    1.9 mean    1.9 | record median   0.1 | latency (mean rt - mean span - record)   48.1 us
+gap   300 us | round trip median   49.6 mean   55.1 | GPU span median    1.9 mean    1.9 | record median   0.1 | latency (mean rt - mean span - record)   53.1 us
+gap   600 us | round trip median   57.7 mean   81.0 | GPU span median    1.9 mean    1.9 | record median   0.2 | latency (mean rt - mean span - record)   79.0 us
+gap  1000 us | round trip median   65.0 mean  105.9 | GPU span median    2.1 mean    2.1 | record median   0.2 | latency (mean rt - mean span - record)  103.6 us
+using: NVIDIA GeForce RTX 4070 SUPER | dispatches 20, spinners 0, rerecord 0
+gap     0 us | round trip median   62.4 mean   65.7 | GPU span median   19.5 mean   19.5 | record median   0.1 | latency (mean rt - mean span - record)   46.1 us
+gap   300 us | round trip median   68.8 mean   74.5 | GPU span median   19.4 mean   19.4 | record median   0.1 | latency (mean rt - mean span - record)   54.9 us
+gap   600 us | round trip median   73.0 mean   92.1 | GPU span median   19.4 mean   19.4 | record median   0.1 | latency (mean rt - mean span - record)   72.5 us
+gap  1000 us | round trip median   94.9 mean  105.2 | GPU span median   30.1 mean   29.6 | record median   0.2 | latency (mean rt - mean span - record)   75.5 us
+using: NVIDIA GeForce RTX 4070 SUPER | dispatches 20, spinners 4, rerecord 0
+gap     0 us | round trip median   61.3 mean   65.3 | GPU span median   19.4 mean   19.4 | record median   0.2 | latency (mean rt - mean span - record)   45.8 us
+gap   300 us | round trip median   62.7 mean   68.0 | GPU span median   19.4 mean   19.4 | record median   0.1 | latency (mean rt - mean span - record)   48.4 us
+gap   600 us | round trip median   65.5 mean   71.2 | GPU span median   19.5 mean   19.4 | record median   0.1 | latency (mean rt - mean span - record)   51.6 us
+gap  1000 us | round trip median   75.3 mean  100.6 | GPU span median   19.4 mean   19.5 | record median   0.2 | latency (mean rt - mean span - record)   80.9 us
+using: NVIDIA GeForce RTX 4070 SUPER | dispatches 20, spinners 4, rerecord 1
+gap     0 us | round trip median   83.3 mean   92.1 | GPU span median   19.4 mean   19.4 | record median  17.9 | latency (mean rt - mean span - record)   52.6 us
+gap   300 us | round trip median   85.9 mean  100.4 | GPU span median   19.4 mean   19.4 | record median  18.5 | latency (mean rt - mean span - record)   59.2 us
+gap   600 us | round trip median   97.4 mean  125.8 | GPU span median   19.4 mean   19.4 | record median  22.1 | latency (mean rt - mean span - record)   79.2 us
+gap  1000 us | round trip median  136.4 mean  158.3 | GPU span median   21.0 mean   23.1 | record median  40.8 | latency (mean rt - mean span - record)   92.6 us

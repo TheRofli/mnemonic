@@ -1,0 +1,22 @@
+{
+ "fix_vs_cpu_ref_same": [
+  false,
+  false,
+  false
+ ],
+ "old_vs_cpu_ref_same": [
+  false,
+  false,
+  false
+ ],
+ "old_vs_cpu_ref_first_diff_char": [
+  75,
+  15,
+  47
+ ],
+ "text_len": [
+  407,
+  576,
+  447
+ ]
+}

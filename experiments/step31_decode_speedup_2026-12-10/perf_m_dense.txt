@@ -1,0 +1,104 @@
+﻿llama-bench.exe : ggml_vulkan: Found 1 Vulkan devices:
+At line:1 char:450
++ ... EVICES='0'; & $bin -m D:\mnemonic-models\minicpm5\MiniCPM5-15B-A2.5B- ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (ggml_vulkan: Found 1 Vulkan devices::String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+ggml_vulkan: 0 = NVIDIA GeForce RTX 4070 SUPER (NVIDIA) | uma: 0 | rebar: 1 | fp16: 1 | bf16: 1 | fp4: 0 | warp size: 
+32 | shared memory: 49152 | int dot: 1 | matrix cores: NV_coopmat2v
+| model                          |       size |     params | backend    | ngl | threads |  fa | ot                    |         lm |            test |                  t/s |
+| ------------------------------ | ---------: | ---------: | ---------- | --: | ------: | --: | --------------------- | ---------: | --------------: | -------------------: |
+----------------
+Vulkan Timings:
+ADD: 32 x 3.104 us = 99.328 us
+FLASH_ATTN_EXT dst(128,32,1,1),  q(128,1,32,1),  k(128,256,2,1),  v(128,256,2,1),  m(256,1,1,1): 896 x 15.645 us = 
+14018.6 us (268.08 GFLOPS/s)
+GET_ROWS: 64 x 2.432 us = 155.648 us
+GLU: 896 x 4.431 us = 3970.72 us
+MUL: 1760 x 3.97 us = 6988.1 us
+MULTI_ADD ADD: 1728 x 3.155 us = 5452.8 us
+MUL_MAT_ADD MUL_MAT_VEC q4_K m=2048 n=1 k=4096: 864 x 92.261 us = 79714.3 us (181.821 GFLOPS/s)
+MUL_MAT_ADD MUL_MAT_VEC q6_K m=2048 n=1 k=8192: 32 x 313.024 us = 10016.8 us (107.188 GFLOPS/s)
+MUL_MAT_ADD_ADD MUL_MAT_VEC q4_K m=2048 n=1 k=512: 448 x 14.475 us = 6484.99 us (144.735 GFLOPS/s)
+MUL_MAT_ADD_ADD MUL_MAT_VEC q6_K m=2048 n=1 k=512: 416 x 19.821 us = 8245.6 us (105.7 GFLOPS/s)
+MUL_MAT_VEC f32 m=160 n=1 k=2048: 864 x 34.77 us = 30041.9 us (18.8434 GFLOPS/s)
+MUL_MAT_VEC q4_K m=2048 n=1 k=4096: 32 x 83.168 us = 2661.38 us (201.702 GFLOPS/s)
+MUL_MAT_VEC q4_K m=256 n=1 k=2048: 1344 x 9.35 us = 12566.5 us (112.119 GFLOPS/s)
+MUL_MAT_VEC q4_K m=4096 n=1 k=2048: 1792 x 95.122 us = 170460 us (176.331 GFLOPS/s)
+MUL_MAT_VEC q4_K m=512 n=1 k=2048: 1728 x 14.77 us = 25524.2 us (141.943 GFLOPS/s)
+MUL_MAT_VEC q4_K m=8192 n=1 k=2048: 64 x 194.592 us = 12453.9 us (172.393 GFLOPS/s)
+MUL_MAT_VEC q6_K m=130560 n=1 k=2048: 32 x 4239.98 us = 135679 us (126.096 GFLOPS/s)
+MUL_MAT_VEC q6_K m=256 n=1 k=2048: 448 x 12.486 us = 5594.11 us (83.9539 GFLOPS/s)
+RMS_NORM_MUL RMS_NORM(2048,1,1,1): 1824 x 5.82 us = 10616.5 us
+ROPE: 896 x 2.489 us = 2230.27 us
+ROPE_VIEW_SET_ROWS ROPE: 896 x 2.536 us = 2272.26 us
+SET_ROWS: 896 x 2.157 us = 1933.31 us
+SIGMOID: 896 x 2.028 us = 1817.6 us
+TOPK_MOE_SIGMOID_NORM_BIAS SIGMOID: 864 x 29.263 us = 25283.4 us
+Total time: 574282 us.
+SCHED_PROF graphs=32 n_splits=56 wall=46428us out=282us | Vulkan0: splits=28.0 copy=461us comp=25712us | CPU: 
+splits=28.0 copy=5119us comp=15131us
+----------------
+Vulkan Timings:
+ADD: 32 x 1.792 us = 57.344 us
+FLASH_ATTN_EXT dst(128,32,1,1),  q(128,1,32,1),  k(128,256,2,1),  v(128,256,2,1),  m(256,1,1,1): 896 x 6.442 us = 
+5772.29 us (651.058 GFLOPS/s)
+GET_ROWS: 64 x 1.568 us = 100.352 us
+GLU: 896 x 1.869 us = 1675.3 us
+MUL: 1760 x 2.682 us = 4721.06 us
+MULTI_ADD ADD: 1728 x 1.921 us = 3319.81 us
+MUL_MAT_ADD MUL_MAT_VEC q4_K m=2048 n=1 k=4096: 864 x 12.233 us = 10569.7 us (1371.25 GFLOPS/s)
+MUL_MAT_ADD MUL_MAT_VEC q6_K m=2048 n=1 k=8192: 32 x 32.448 us = 1038.34 us (1034.04 GFLOPS/s)
+MUL_MAT_ADD_ADD MUL_MAT_VEC q4_K m=2048 n=1 k=512: 448 x 3.318 us = 1486.85 us (631.273 GFLOPS/s)
+MUL_MAT_ADD_ADD MUL_MAT_VEC q6_K m=2048 n=1 k=512: 416 x 4.223 us = 1757.15 us (496.009 GFLOPS/s)
+MUL_MAT_VEC f32 m=160 n=1 k=2048: 864 x 10.895 us = 9413.76 us (60.1346 GFLOPS/s)
+MUL_MAT_VEC q4_K m=2048 n=1 k=4096: 32 x 12.16 us = 389.12 us (1379.54 GFLOPS/s)
+MUL_MAT_VEC q4_K m=256 n=1 k=2048: 1344 x 2.695 us = 3622.91 us (388.898 GFLOPS/s)
+MUL_MAT_VEC q4_K m=4096 n=1 k=2048: 1792 x 12.186 us = 21838.8 us (1376.33 GFLOPS/s)
+MUL_MAT_VEC q4_K m=512 n=1 k=2048: 1728 x 3.485 us = 6022.14 us (601.612 GFLOPS/s)
+MUL_MAT_VEC q4_K m=8192 n=1 k=2048: 64 x 21.792 us = 1394.69 us (1539.38 GFLOPS/s)
+MUL_MAT_VEC q6_K m=130560 n=1 k=2048: 32 x 469.481 us = 15023.4 us (1138.8 GFLOPS/s)
+MUL_MAT_VEC q6_K m=256 n=1 k=2048: 448 x 3.268 us = 1464.32 us (320.727 GFLOPS/s)
+RMS_NORM_MUL RMS_NORM(2048,1,1,1): 1824 x 2.756 us = 5027.42 us
+ROPE: 896 x 1.587 us = 1422.34 us
+ROPE_VIEW_SET_ROWS ROPE: 896 x 1.621 us = 1453.06 us
+SET_ROWS: 896 x 1.386 us = 1242.11 us
+SIGMOID: 896 x 1.336 us = 1197.06 us
+TOPK_MOE_SIGMOID_NORM_BIAS SIGMOID: 864 x 15.918 us = 13753.4 us
+Total time: 113763 us.
+SCHED_PROF graphs=64 n_splits=56 wall=29403us out=173us | Vulkan0: splits=28.0 copy=260us comp=8419us | CPU: 
+splits=28.0 copy=5232us comp=15488us
+| minicpm5_moe ?B Q4_K - Medium  |   7.96 GiB |    15.00 B | Vulkan     |  99 |       4 |   1 | exps=CPU              |        dio |            tg64 |         27.26 ┬▒ 0.00 |
+----------------
+Vulkan Timings:
+ADD: 1 x 2.048 us = 2.048 us
+FLASH_ATTN_EXT dst(128,32,1,1),  q(128,1,32,1),  k(128,256,2,1),  v(128,256,2,1),  m(256,1,1,1): 28 x 6.509 us = 
+182.272 us (644.315 GFLOPS/s)
+GET_ROWS: 2 x 1.024 us = 2.048 us
+GLU: 28 x 1.865 us = 52.224 us
+MUL: 55 x 2.558 us = 140.736 us
+MULTI_ADD ADD: 54 x 1.896 us = 102.4 us
+MUL_MAT_ADD MUL_MAT_VEC q4_K m=2048 n=1 k=4096: 27 x 12.363 us = 333.824 us (1356.79 GFLOPS/s)
+MUL_MAT_ADD MUL_MAT_VEC q6_K m=2048 n=1 k=8192: 1 x 30.72 us = 30.72 us (1092.2 GFLOPS/s)
+MUL_MAT_ADD_ADD MUL_MAT_VEC q4_K m=2048 n=1 k=512: 14 x 3.145 us = 44.032 us (666.14 GFLOPS/s)
+MUL_MAT_ADD_ADD MUL_MAT_VEC q6_K m=2048 n=1 k=512: 13 x 5.198 us = 67.584 us (403 GFLOPS/s)
+MUL_MAT_VEC f32 m=160 n=1 k=2048: 27 x 8.037 us = 217.024 us (81.5136 GFLOPS/s)
+MUL_MAT_VEC q4_K m=2048 n=1 k=4096: 1 x 12.288 us = 12.288 us (1365.17 GFLOPS/s)
+MUL_MAT_VEC q4_K m=256 n=1 k=2048: 42 x 2.657 us = 111.616 us (394.472 GFLOPS/s)
+MUL_MAT_VEC q4_K m=4096 n=1 k=2048: 56 x 12.05 us = 674.816 us (1391.93 GFLOPS/s)
+MUL_MAT_VEC q4_K m=512 n=1 k=2048: 54 x 3.584 us = 193.536 us (585 GFLOPS/s)
+MUL_MAT_VEC q4_K m=8192 n=1 k=2048: 2 x 21.504 us = 43.008 us (1560 GFLOPS/s)
+MUL_MAT_VEC q6_K m=130560 n=1 k=2048: 1 x 462.464 us = 462.464 us (1156.08 GFLOPS/s)
+MUL_MAT_VEC q6_K m=256 n=1 k=2048: 14 x 3.291 us = 46.08 us (318.5 GFLOPS/s)
+RMS_NORM_MUL RMS_NORM(2048,1,1,1): 57 x 2.686 us = 153.12 us
+ROPE: 28 x 1.572 us = 44.032 us
+ROPE_VIEW_SET_ROWS ROPE: 28 x 1.645 us = 46.08 us
+SET_ROWS: 28 x 1.426 us = 39.936 us
+SIGMOID: 28 x 1.389 us = 38.912 us
+TOPK_MOE_SIGMOID_NORM_BIAS SIGMOID: 27 x 13.559 us = 366.112 us
+Total time: 3406.91 us.
+[moe-tail-skip] tau=0.000 top_p=0.850 cold_p=0.000 min_k=8 cold_min=0 | avg_k=11.76 / 16 (pruned=26.5%, cold_pruned=0, 
+kept=20644/28080)
+
+build: 401563f (1)
