@@ -1,0 +1,9 @@
+v6.8.3: faster generation with GPU Assist (batched GPU reads, op offload only for prompt batches)
+
+- engine/decode_sync.patch: a CPU split reads all its GPU-computed inputs with async reads and one synchronize
+  (was one synchronous round trip per input, 3 per layer in MoE decode); op offload only for ubatches of 32+ tokens
+  (Qwen4's per-head gated norm went to the GPU on every generated token, 30 round trips per token)
+- llama-server as the app starts it, 2.2-2.8K prompt, 160 new tokens: MiniCPM5 GENERATE 26.2 -> 36.4 tok/s,
+  Qwen4 dense part on the GPU 23.5 -> 32.6, Qwen4 LITE 9.1 -> 10.4; same output with the batched reads
+- planner: dense-mode hand-off 0.74 -> 0.40 ms per layer
+- UPDATES.md: v6.8.3; version 6.8.3

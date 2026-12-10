@@ -1,0 +1,106 @@
+diff --git a/ggml/include/ggml-backend.h b/ggml/include/ggml-backend.h
+index 8f341af..797478b 100644
+--- a/ggml/include/ggml-backend.h
++++ b/ggml/include/ggml-backend.h
+@@ -384,6 +384,9 @@ extern "C" {
+     // The correct way to use this API is to discard the deallocated tensors and create new ones.
+     GGML_API void                 ggml_backend_sched_reset(ggml_backend_sched_t sched);
+ 
++    // mnemonic: op offload on or off for the graphs split after this call
++    GGML_API void                 ggml_backend_sched_set_op_offload(ggml_backend_sched_t sched, bool op_offload);
++
+     // Set a callback to be called for each resulting node during graph compute
+     GGML_API void                 ggml_backend_sched_set_eval_callback(ggml_backend_sched_t sched, ggml_backend_sched_eval_callback callback, void * user_data);
+ 
+diff --git a/ggml/src/ggml-backend.cpp b/ggml/src/ggml-backend.cpp
+index e4b0834..9420944 100644
+--- a/ggml/src/ggml-backend.cpp
++++ b/ggml/src/ggml-backend.cpp
+@@ -2246,10 +2246,53 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
+             }
+         }
+ 
++        // mnemonic: a split whose backend cannot copy asynchronously (the CPU) read each input computed on a GPU with its
++        // own synchronous round trip. In MoE decode with the experts on the CPU that is 3 round trips per layer (expert
++        // ids, weights, hidden state), 60-90 us each after the first. Queue those reads and synchronize once.
++        // GGML_SCHED_BATCH_READS=0 turns this off.
++        bool batched_in[GGML_SCHED_MAX_SPLIT_INPUTS] = { false };
++        static const bool batch_reads = [] { const char * e = getenv("GGML_SCHED_BATCH_READS"); return e == NULL || atoi(e) != 0; }();
++        if (batch_reads && split->n_inputs > 1 && split_backend->iface.cpy_tensor_async == NULL) {
++            ggml_backend_t src_be = NULL;
++            int n_queued = 0;
++            for (int input_id = 0; input_id < split->n_inputs && input_id < GGML_SCHED_MAX_SPLIT_INPUTS; input_id++) {
++                struct ggml_tensor * input = split->inputs[input_id];
++                if (ggml_backend_sched_is_host_weight(input) || !sched->hv_tensor_requires_copy[hash_id(input)] ||
++                    (input->flags & GGML_TENSOR_FLAG_INPUT)) {
++                    continue;
++                }
++                ggml_backend_t ib = ggml_backend_sched_get_tensor_backend(sched, input);
++                if (ib == NULL || ib == split_backend || ib->iface.get_tensor_async == NULL || (src_be != NULL && ib != src_be)) {
++                    continue;
++                }
++                bool prefetched = false;
++                if (split == &sched->splits[sched->prefetch_split]) {
++                    for (int i = 0; i < sched->n_prefetched; i++) {
++                        prefetched = prefetched || sched->prefetched[i] == input;
++                    }
++                }
++                struct ggml_tensor * input_cpy = tensor_copy(input, split_backend_id, sched->cur_copy);
++                if (prefetched || input_cpy->buffer == NULL || !ggml_backend_buffer_is_host(input_cpy->buffer) ||
++                    !ggml_is_contiguous(input)) {
++                    continue;
++                }
++                src_be = ib;
++                ggml_backend_tensor_get_async(ib, input, input_cpy->data, 0, ggml_nbytes(input));
++                batched_in[input_id] = true;
++                n_queued++;
++            }
++            if (n_queued > 0) {
++                ggml_backend_synchronize(src_be);
++            }
++        }
++
+         // copy the input tensors to the split backend
+         // the weights in host memory are copied last, so that the copy callback can read the other inputs of the split
+         for (int input_id = 0; input_id < split->n_inputs; input_id++) {
+             struct ggml_tensor * input = split->inputs[input_id];
++            if (input_id < GGML_SCHED_MAX_SPLIT_INPUTS && batched_in[input_id]) {
++                continue;
++            }
+             if (!ggml_backend_sched_is_host_weight(input) && sched->hv_tensor_requires_copy[hash_id(input)]) {
+                 ggml_backend_sched_copy_input(sched, split, input);
+             }
+@@ -2515,6 +2558,11 @@ void ggml_backend_sched_synchronize(ggml_backend_sched_t sched) {
+     }
+ }
+ 
++// mnemonic: op offload on or off for the next graph splits (llama turns it off for ubatches below the offload batch size)
++void ggml_backend_sched_set_op_offload(ggml_backend_sched_t sched, bool op_offload) {
++    sched->op_offload = op_offload;
++}
++
+ void ggml_backend_sched_set_eval_callback(ggml_backend_sched_t sched, ggml_backend_sched_eval_callback callback, void * user_data) {
+     GGML_ASSERT(sched);
+     sched->callback_eval = callback;
+diff --git a/src/llama-context.cpp b/src/llama-context.cpp
+index ffa61af..f3249a7 100644
+--- a/src/llama-context.cpp
++++ b/src/llama-context.cpp
+@@ -1907,7 +1907,16 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
+             return nullptr;
+         }
+ 
+-        if (!ggml_backend_sched_alloc_graph(sched.get(), gf)) {
++        // mnemonic: op offload only for ubatches of 32 tokens or more. Below that, an op whose weight is in host memory went
++        // to the GPU when its rows (heads x tokens) reached 32: e.g. the per-head gated norm of Qwen4's linear-attention
++        // layers, so a CPU decode token made 30 CPU<->GPU round trips. Env LLAMA_OP_OFFLOAD_MIN_TOKENS=0 restores it.
++        {
++            static const int min_tokens = [] { const char * e = getenv("LLAMA_OP_OFFLOAD_MIN_TOKENS"); return e ? atoi(e) : 32; }();
++            ggml_backend_sched_set_op_offload(sched.get(), cparams.op_offload && (int) ubatch.n_tokens >= min_tokens);
++        }
++        const bool alloc_ok = ggml_backend_sched_alloc_graph(sched.get(), gf);
++        ggml_backend_sched_set_op_offload(sched.get(), cparams.op_offload);   // the reserves keep the context's setting
++        if (!alloc_ok) {
+             LLAMA_LOG_ERROR("%s: failed to allocate graph\n", __func__);
+             ret = GGML_STATUS_ALLOC_FAILED;
+             return nullptr;

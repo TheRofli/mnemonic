@@ -3,6 +3,31 @@
 What changed in each version of `mnemonic`, newest first. Installers and checksums for every version are on the
 [Releases](https://github.com/TheRofli/mnemonic/releases) page; the app updates itself from there (CFG → *Updates*).
 
+## v6.8.3 — faster generation with GPU Assist
+
+*2026-12-10*
+
+- **GENERATE generates about 40% faster** (MAX uses the same path). In these presets the GPU runs attention, router and
+  shared expert of every layer and the CPU runs the routed experts. On every layer the CPU read three small results back
+  from the GPU (which experts, their weights, the hidden state), each in its own synchronous round trip of 60–90 µs. It
+  now reads them in one go. The output is the same, token for token and probability for probability.
+- **Qwen4 in LITE and PROMPT generates about 14% faster.** A small per-head norm of Qwen4's linear-attention layers was
+  sent to the GPU while generating, because its 32 heads counted as a batch of 32, so every token went to the GPU and
+  back 30 times. Weights in RAM are now streamed to the GPU only for prompt batches of 32 tokens or more; generation
+  stays on the CPU. Answers are as close to a CPU-only run as before (KL divergence 0.016 both ways).
+- Measured on an RTX 4070 SUPER + Ryzen 7 5800XT, Balanced, 2.2–2.8K-token prompts of natural text, 160 new tokens,
+  llama-server started as the app starts it (generation tok/s):
+
+| Model, preset | VRAM | v6.8.2 | v6.8.3 |
+| --- | ---: | ---: | ---: |
+| MiniCPM5-15B-A2.5B, GENERATE | 1.1 GB | 26.2 | **36.4** |
+| Qwen4-35B-A3B, dense part on the GPU | 2.4 GB | 23.5 | **32.6** |
+| Qwen4-35B-A3B, LITE | 0.3 GB | 9.1 | **10.4** |
+
+- Qwen4's dense part still needs more than the 2 GB cap, so its GENERATE and MAX presets stay locked; the row above
+  shows what they will give once it fits. Prompt reading speed and VRAM are unchanged. Engine patch:
+  `engine/decode_sync.patch`.
+
 ## v6.8.2 — better answers at long contexts
 
 *2026-12-10*

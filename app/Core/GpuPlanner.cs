@@ -62,7 +62,10 @@ public static class GpuPlanner
     public const int HardCapMib = 2048;
     public static readonly int[] PresetCapMib = { 384, 768, 1536, 2048 };
     public const double SafetyFraction = 0.92;     // plan within 92% of the budget (sampled peaks can miss short spikes)
-    public const double HandoffMsPerLayer = 0.74;  // dense mode: two CPU<->GPU splits per layer (measured, Windows/Vulkan)
+    // dense mode: two CPU<->GPU splits per layer (measured, Windows/Vulkan). 0.74 before v6.8.3, when the CPU split read its
+    // three inputs from the GPU one synchronous round trip at a time; with one batched read a dense-mode token is 10.7 ms
+    // (MiniCPM5, 28 layers) and 12.0 ms (Qwen4, 41 layers) shorter, i.e. 0.38 / 0.29 ms less per layer.
+    public const double HandoffMsPerLayer = 0.40;
     /// <summary>
     /// The app loads with -lm dio, so llama.cpp keeps the RAM-side weights in pinned host memory: llama-server prompts run
     /// 1.3-2.0x the llama-bench (mmap) calibration (Qwen4 stream ub 2048 1190 vs 853; MiniCPM5 generation preset ~2900 vs

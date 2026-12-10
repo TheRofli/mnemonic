@@ -14,6 +14,7 @@ def prompt(i):
 DENSE = ["-ngl", "99", "-ot", "exps=CPU"]
 ARMS = {  # name: (plan, extra args, threads)
     "m_cpu_t3": ("M4k_p0", ["-ngl", "0"], 3), "m_cpu_t4": ("M4k_p0", ["-ngl", "0"], 4),
+    "m_noomp_cpu": ("M_cpu", ["-ngl", "0"], 3),   # the CPU-only noomp build the app uses with GPU Assist off
     "m_dense_t3": ("M4k_p0", DENSE, 3), "m_dense_t4": ("M4k_p0", DENSE, 4),
     "m_dense_c512_s1": ("M4k_p0", DENSE + ["--moe-cache-mib", "512", "--moe-cache-cpu-share", "1"], 4),
     "m_dense_c512_s0": ("M4k_p0", DENSE + ["--moe-cache-mib", "512", "--moe-cache-cpu-share", "0"], 4),
