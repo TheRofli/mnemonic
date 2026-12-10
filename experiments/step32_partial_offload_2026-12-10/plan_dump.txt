@@ -1,0 +1,50 @@
+﻿== MiniCPM5: NLayer 28, head 209 MiB, block 18.7 MiB, dense 733 MiB
+  ctx   4096  CPU gen 24.4 tok/s (mneme-kv true)
+    lite   stream ub  256   283 MiB  layers  0 head false kv f16       avail true                   prompt   157 gen  24.4
+    prompt stream ub 1024   670 MiB  layers  0 head true  kv f16       avail true                   prompt   272 gen  24.4
+    gen    dense  ub 1024  1272 MiB  layers  0 head true  kv f16       avail true                   prompt  1640 gen  33.6
+    max    dense  ub 2048  1351 MiB  layers  0 head true  kv q8_0      avail true                   prompt  2482 gen  33.6
+    max args: -ngl 99 -ot exps=CPU -ub 2048 -ctk q8_0
+  ctx   8192  CPU gen 23.9 tok/s (mneme-kv true)
+    lite   stream ub  256   283 MiB  layers  0 head false kv f16       avail true                   prompt   157 gen  23.9
+    prompt stream ub 1024   670 MiB  layers  0 head true  kv f16       avail true                   prompt   272 gen  23.9
+    gen    dense  ub 1024  1400 MiB  layers  0 head true  kv f16       avail true                   prompt  1640 gen  33.4
+    max    dense  ub 2048  1434 MiB  layers  0 head true  kv q8_0      avail true                   prompt  2482 gen  33.4
+    max args: -ngl 99 -ot exps=CPU -ub 2048 -ctk q8_0
+  ctx  32768  CPU gen 22.8 tok/s (mneme-kv true)
+    lite   stream ub  256   283 MiB  layers  0 head false kv f16       avail true                   prompt   157 gen  22.8
+    prompt stream ub 1024   670 MiB  layers  0 head true  kv f16       avail true                   prompt   272 gen  22.8
+    gen    dense  ub  512  1656 MiB  layers  0 head false kv q8_0      avail false NEEDS ~1.8 GB    prompt     0 gen   0.0
+    max    dense  ub 1024  1750 MiB  layers  0 head true  kv q8_0      avail true                   prompt  1640 gen  31.9
+    max args: -ngl 99 -ot exps=CPU -ub 1024 -ctk q8_0
+  ctx  65536  CPU gen 22.5 tok/s (mneme-kv true)
+    lite   stream ub  256   283 MiB  layers  0 head false kv f16       avail true                   prompt   157 gen  22.5
+    prompt stream ub 1024   670 MiB  layers  0 head true  kv f16       avail true                   prompt   272 gen  22.5
+    gen    dense  ub  512  2230 MiB  layers  0 head false kv q8_0      avail false NEEDS ~2.4 GB    prompt     0 gen   0.0
+    max    dense  ub  512  2006 MiB  layers  0 head false kv q8_0/q4_0 avail false NEEDS ~2.2 GB    prompt     0 gen   0.0
+    max args: -ngl 0 -ot ^output\.weight=Vulkan0 -ub 1024 -ctk -
+== Qwen4 e6: NLayer 41, head 398 MiB, block 35.8 MiB, dense 1867 MiB
+  ctx   4096  CPU gen 12.4 tok/s (mneme-kv false)
+    lite   stream ub  256   338 MiB  layers  0 head false kv f16       avail true                   prompt   251 gen  12.4
+    prompt stream ub 1024   515 MiB  layers  0 head false kv f16       avail true                   prompt   734 gen  12.4
+    gen    dense  ub  512  1377 MiB  layers 15 head true  kv f16       avail true                   prompt   494 gen  15.4
+    max    dense  ub  512  1871 MiB  layers 28 head true  kv f16       avail true                   prompt   494 gen  19.6
+    max args: -ngl 29 -ot exps=CPU,^output\.weight=Vulkan0 -ub 512 -ctk -
+  ctx   8192  CPU gen 11.5 tok/s (mneme-kv false)
+    lite   stream ub  256   338 MiB  layers  0 head false kv f16       avail true                   prompt   251 gen  11.5
+    prompt stream ub 1024   515 MiB  layers  0 head false kv f16       avail true                   prompt   734 gen  11.5
+    gen    dense  ub  512  1381 MiB  layers 14 head true  kv f16       avail true                   prompt   494 gen  14.2
+    max    dense  ub  512  1863 MiB  layers 26 head true  kv f16       avail true                   prompt   494 gen  17.9
+    max args: -ngl 27 -ot exps=CPU,^output\.weight=Vulkan0 -ub 512 -ctk -
+  ctx  32768  CPU gen 12.1 tok/s (mneme-kv true)
+    lite   stream ub  256   338 MiB  layers  0 head false kv f16       avail true                   prompt   109 gen  12.1
+    prompt stream ub 1024   515 MiB  layers  0 head false kv f16       avail true                   prompt   189 gen  12.1
+    gen    dense  ub  512  2743 MiB  layers  0 head false kv q8_0      avail false NEEDS ~3.0 GB    prompt     0 gen   0.0
+    max    dense  ub  512  1847 MiB  layers 18 head true  kv f16       avail true                   prompt   494 gen  13.5
+    max args: -ngl 19 -ot exps=CPU,^output\.weight=Vulkan0 -ub 512 -ctk -
+  ctx  65536  CPU gen 12.0 tok/s (mneme-kv true)
+    lite   stream ub  256   338 MiB  layers  0 head false kv f16       avail true                   prompt   109 gen  12.0
+    prompt stream ub 1024   515 MiB  layers  0 head false kv f16       avail true                   prompt   189 gen  12.0
+    gen    dense  ub  512  3215 MiB  layers  0 head false kv q8_0      avail false NEEDS ~3.5 GB    prompt     0 gen   0.0
+    max    dense  ub  512  1832 MiB  layers 12 head true  kv f16       avail false CPU AS FAST      prompt     0 gen   0.0
+    max args: -ngl 0 -ot - -ub 1024 -ctk -

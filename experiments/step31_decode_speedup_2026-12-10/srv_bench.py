@@ -1,4 +1,4 @@
-"""Decode speed of llama-server launched like the app (plan args/env from the v6.8.1 planner), with placement changes per arm.
+﻿"""Decode speed of llama-server launched like the app (plan args/env from the v6.8.1 planner), with placement changes per arm.
 Prompts are natural text (this repo's README/UPDATES), 160 new tokens, temp 0, no speculative drafts, no prompt cache.
 Usage: python srv_bench.py <arm,arm,...>; appends to srv.jsonl."""
 import json, os, subprocess, sys, time, urllib.request
@@ -33,15 +33,30 @@ ARMS = {  # name: (plan, extra args, threads)
     # VRAM tiers: only the output head, or the last N layers (dense part + their KV) and the head, on the GPU.
     # -ngl N offloads the last N layers; the head goes with -ot output.weight=Vulkan0 (with -ngl 99 alone and -ot blk=CPU
     # the KV of every layer stays on the GPU and every layer ping-pongs, which is not a tier)
-    "m_lm": ("M4k_p0", ["-ngl", "0", "-ot", "output\\.weight=Vulkan0"], 4),
-    "m_last8": ("M4k_p0", ["-ngl", "8", "-ot", "exps=CPU,output\\.weight=Vulkan0"], 4),
-    "m_last14": ("M4k_p0", ["-ngl", "14", "-ot", "exps=CPU,output\\.weight=Vulkan0"], 4),
+    "m_lm": ("M4k_p0", ["-ngl", "0", "-ot", "^output\\.weight=Vulkan0"], 4),
+    "m_last8": ("M4k_p0", ["-ngl", "8", "-ot", "exps=CPU,^output\\.weight=Vulkan0"], 4),
+    "m_last14": ("M4k_p0", ["-ngl", "14", "-ot", "exps=CPU,^output\\.weight=Vulkan0"], 4),
     "m_dense_c4k_q8": ("M4k_p0", DENSE + ["-c", "4096", "-ctk", "q8_0", "-ctv", "q8_0"], 4),
-    "q_lm": ("Q4k_p0", ["-ngl", "0", "-ot", "output\\.weight=Vulkan0"], 4),
-    "q_last10": ("Q4k_p0", ["-ngl", "10", "-ot", "exps=CPU,output\\.weight=Vulkan0"], 4),
-    "q_last20": ("Q4k_p0", ["-ngl", "20", "-ot", "exps=CPU,output\\.weight=Vulkan0"], 4),
-    "q_last34": ("Q4k_p0", ["-ngl", "34", "-ot", "exps=CPU,output\\.weight=Vulkan0"], 4),
+    "q_lm": ("Q4k_p0", ["-ngl", "0", "-ot", "^output\\.weight=Vulkan0"], 4),
+    "q_last10": ("Q4k_p0", ["-ngl", "10", "-ot", "exps=CPU,^output\\.weight=Vulkan0"], 4),
+    "q_last20": ("Q4k_p0", ["-ngl", "20", "-ot", "exps=CPU,^output\\.weight=Vulkan0"], 4),
+    "q_last34": ("Q4k_p0", ["-ngl", "34", "-ot", "exps=CPU,^output\\.weight=Vulkan0"], 4),
     "q_dense_c4k_q8": ("Q4k_p0", DENSE + ["-c", "4096", "-ctk", "q8_0", "-ctv", "q8_0"], 4),
+    # step32: what the app runs in resident modes (mneme-kv off -> -fa on); run with X_LLAMA_MNEME_KV=0
+    "m_fa_cpu": ("M4k_p0", ["-ngl", "0", "-fa", "on"], 4),
+    "m_fa_lm": ("M4k_p0", ["-ngl", "0", "-fa", "on", "-ot", "^output\\.weight=Vulkan0"], 4),
+    "m_fa_last8": ("M4k_p0", ["-ngl", "8", "-fa", "on", "-ot", "exps=CPU,^output\\.weight=Vulkan0"], 4),
+    "m_fa_last14": ("M4k_p0", ["-ngl", "14", "-fa", "on", "-ot", "exps=CPU,^output\\.weight=Vulkan0"], 4),
+    "m_fa_last20": ("M4k_p0", ["-ngl", "20", "-fa", "on", "-ot", "exps=CPU,^output\\.weight=Vulkan0"], 4),
+    "m_fa_dense": ("M4k_p0", DENSE + ["-fa", "on"], 4),
+    "q_last24": ("Q4k_p0", ["-ngl", "24", "-ot", "exps=CPU,^output\\.weight=Vulkan0"], 4),
+    "q_last29": ("Q4k_p0", ["-ngl", "29", "-ot", "exps=CPU,^output\\.weight=Vulkan0"], 4),
+    "q_last29_ub512": ("Q4k_p0", ["-ngl", "29", "-ub", "512", "-ot", "exps=CPU,^output\\.weight=Vulkan0"], 4),
+    # what the step32 planner emits at 8K: generate 14 blocks, max 26 blocks (ub 512); MiniCPM5 prompt + head (mneme-kv on)
+    "q_app_gen": ("Q4k_p0", ["-ngl", "15", "-ub", "512", "-ot", "exps=CPU,^output\\.weight=Vulkan0"], 4),
+    "q_app_max": ("Q4k_p0", ["-ngl", "27", "-ub", "512", "-ot", "exps=CPU,^output\\.weight=Vulkan0"], 4),
+    "m_app_prompt": ("M4k_p0", ["-ngl", "0", "-ub", "1024", "-ot", "^output\\.weight=Vulkan0"], 4),
+    "m_app_prompt_nohead": ("M4k_p0", ["-ngl", "0", "-ub", "1024"], 4),
 }
 def http(path, body=None, timeout=900):
     req = urllib.request.Request(f"http://127.0.0.1:{PORT}{path}", data=None if body is None else json.dumps(body).encode(),
@@ -112,3 +127,4 @@ def run(arm):
 if __name__ == "__main__":
     for a in sys.argv[1].split(","): run(a)
     print("DONE", flush=True)
+

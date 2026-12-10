@@ -3,6 +3,32 @@
 What changed in each version of `mnemonic`, newest first. Installers and checksums for every version are on the
 [Releases](https://github.com/TheRofli/mnemonic/releases) page; the app updates itself from there (CFG → *Updates*).
 
+## v6.8.4 — GENERATE and MAX for Qwen4
+
+*2026-12-10*
+
+- **Qwen4-35B-A3B gets GENERATE and MAX.** Its dense part (attention, linear attention, hyper-connections and a 398 MiB
+  output head) takes 2.4 GB of VRAM, more than the 2 GB cap, so both presets were locked. They now put the output head
+  and the dense part of the last layers on the GPU, as many layers as fit: at 8K context, 14 of 41 in GENERATE and 26 in
+  MAX. The first layers run on the CPU as before. Each layer moved to the GPU takes about 1.3 ms off every token.
+- Measured on an RTX 4070 SUPER + Ryzen 7 5800XT, 8K context, Balanced, 2.4K-token prompts of natural text, 160 new
+  tokens, llama-server started with the arguments the app now gives it (tok/s):
+
+| Qwen4-35B-A3B preset | VRAM | Generation | Prompt |
+| --- | ---: | ---: | ---: |
+| LITE (generation on the CPU) | 0.3 GB | 10.7 | 355 |
+| GENERATE, last 14 of 41 layers | 1.3 GB | **13.6** | 628 |
+| MAX, last 26 of 41 layers | 1.8 GB | **17.1** | 698 |
+
+- The app only offers such a preset when its forecast is at least 10% faster than generating on the CPU. At long
+  contexts the KV cache leaves room for fewer layers and `mneme-kv` makes the CPU path faster, so from about 32K on
+  Qwen4's GENERATE (and from about 64K its MAX) shows *CPU AS FAST* instead. The preset tooltip shows how many layers
+  are on the GPU.
+- MiniCPM5 is unchanged: its whole dense part fits GENERATE (1.1 GB, 36 tok/s). Moving only some of its layers does not
+  pay: the CPU layers would lose `mneme-kv` attention, and with stock attention they are slower (MiniCPM5 on the CPU
+  alone: 14.7 vs 22.3 tok/s).
+- The engine is the same as in v6.8.3.
+
 ## v6.8.3 — faster generation with GPU Assist
 
 *2026-12-10*

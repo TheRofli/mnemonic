@@ -48,6 +48,16 @@ public sealed record EngineRunPlan(
     /// <summary>"off" | "stream" (prompt weights streamed through a small VRAM budget) | "dense" (non-expert layers + KV on the GPU).</summary>
     public string GpuMode => Gpu?.Mode ?? "off";
 
+    /// <summary>The LM head on the GPU device (GGML_VK_VISIBLE_DEVICES leaves the planned card as Vulkan0).</summary>
+    public const string HeadOnGpuPattern = @"^output\.weight=Vulkan0";
+
+    /// <summary>
+    /// -ngl: 0 off / stream, 99 dense, partial dense: llama.cpp offloads its last ngl - 1 layers (the slot left is the
+    /// output layer, kept on the CPU while ngl &lt;= n_layer), and it counts an MTP / nextn block after the last one as a layer.
+    /// </summary>
+    public string GpuLayersArg => Gpu is not { ResidentLayers: true } ? "0"
+        : Gpu.PartialDense ? (Gpu.DenseLayers + GpuPlanner.NextnLayers(Info) + 1).ToString(CultureInfo.InvariantCulture) : "99";
+
     /// <summary>
     /// GPU Assist generate / max under the 2 GiB ceiling: the KV cache in VRAM as q8_0 (MiniCPM5 KLD 0.003 vs f16, same
     /// decode speed) or q8_0 K + q4_0 V (KLD 0.021) when f16 does not fit; Vulkan flash attention reads both.
@@ -170,7 +180,7 @@ public sealed record EngineRunPlan(
         var args = new List<string>
         {
             "-m", Info.Path,
-            "-ngl", Gpu != null && Gpu.ResidentLayers ? "99" : "0",
+            "-ngl", GpuLayersArg,
             "-t", Threads.ToString(),
             // prefill profile (MiniCPM5): prefill is compute-bound and the user is waiting for the first token anyway,
             // so batches use every hardware thread the engine may run on: -tb 8 vs 6 = +20% pp; SMT -tb 16 vs 8 = +4..9% on the
@@ -188,9 +198,10 @@ public sealed record EngineRunPlan(
         if (GpuMode == "dense")
         {
             // every non-expert tensor (attention, router, shared expert, LM head) and the KV cache on the GPU, routed experts
-            // stay in RAM / on the NVMe pool and keep their CPU kernels
+            // stay in RAM / on the NVMe pool and keep their CPU kernels. Partial: -ngl places the last blocks (+ their KV),
+            // the head goes by name (anchored: an unanchored "output\.weight" also matches every blk.N.attn_output.weight)
             args.Add("-ot");
-            args.Add("exps=CPU");
+            args.Add(Gpu!.PartialDense ? "exps=CPU," + HeadOnGpuPattern : "exps=CPU");
             AddKvCacheType(args);
         }
         else if (GpuMode == "hybrid" && Gpu != null && Gpu.GpuExpertLayers < Gpu.MoeLayers)
@@ -289,7 +300,8 @@ public static class RunPlanCalculator
         bool gpuEnabled = false,
         int gpuPreset = 1,
         int gpuCapMib = 0,
-        bool presetForecasts = true)
+        bool presetForecasts = true,
+        int lockedPresets = 0)   // presets (bit = index) whose partial generate was found no faster than the CPU path
     {
         mode = AppSettings.ValidateMode(mode);
         ctxSize = AppSettings.ValidateContextSize(ctxSize);
@@ -314,6 +326,7 @@ public static class RunPlanCalculator
         string vulkanSrv = ResolveVulkanServer(engineDir, preferNoompEarly);
         var gpuPlan = GpuPlanner.Plan(info, gpu, gpuEnabled, gpuPreset, ctxSize, Math.Max(2, host.LogicalCores / 2), File.Exists(vulkanSrv),
             mnemeKvActive, gpuCapMib);
+        gpuPlan = GpuPlanner.WithLockedPresets(gpuPlan, info, gpuPreset, lockedPresets, PartialDenseNoGainLock);
         if (gpuPlan.ResidentLayers)
         {
             mnemeKvActive = false;
@@ -353,13 +366,19 @@ public static class RunPlanCalculator
         }
 
         long residentDense = info.DenseBytes + (resolvedDraft != null ? 0L : info.BlkNextnBytes);
+        // blocks whose dense part (and KV) stays on the CPU: none in dense / hybrid mode, the first ones in partial dense
+        int cpuDenseBlocks = gpuPlan.PartialDense ? Math.Max(0, info.NLayer - gpuPlan.DenseLayers) : 0;
         if (gpuPlan.ResidentLayers)
         {
-            residentDense -= (long)(GpuPlanner.DenseGpuMib(info) * 1024 * 1024); // those weights live in VRAM now
+            // those weights live in VRAM now
+            residentDense -= gpuPlan.PartialDense
+                ? (long)((GpuPlanner.HeadMib(info) + gpuPlan.DenseLayers * GpuPlanner.LayerDenseMib(info)) * 1024 * 1024)
+                : (long)(GpuPlanner.DenseGpuMib(info) * 1024 * 1024);
         }
         int kvMaxRamPages = effectiveKvRamFrac < 0.999 ? 256 : 0;
         long stockKvBytes = info.ComputeKvBytes(ctxSize, useMnemeKv: false, effectiveKvRamFrac, maxRamPages: 0);
-        long kvBytes = gpuPlan.ResidentLayers ? 0L // the KV cache is in VRAM
+        long kvBytes = gpuPlan.ResidentLayers
+            ? stockKvBytes * cpuDenseBlocks / Math.Max(1, info.NLayer) // in VRAM, except that of the CPU blocks
             : info.ComputeKvBytes(ctxSize, useMnemeKv: mnemeKvActive, effectiveKvRamFrac, maxRamPages: kvMaxRamPages);
         long extraCtx = (info.Arch == "qwen4exp" && resolvedDraft != null)
             ? 520L * 1024 * 1024
@@ -421,7 +440,11 @@ public static class RunPlanCalculator
         {
             long gpuRouted = gpuPlan.Mode == "hybrid"
                 ? Math.Min(info.RoutedBytes, (long)(gpuPlan.GpuExpertLayers * GpuPlanner.ExpertLayerMib(info) * 1024 * 1024)) : 0L;
-            gpuPlan = gpuPlan with { HostWeightsMib = (int)((info.RoutedBytes - gpuRouted + info.DenseBytes * 0.15) / (1024.0 * 1024)) };
+            gpuPlan = gpuPlan with
+            {
+                HostWeightsMib = (int)((info.RoutedBytes - gpuRouted + info.DenseBytes * 0.15) / (1024.0 * 1024)
+                    + cpuDenseBlocks * GpuPlanner.LayerDenseMib(info)),
+            };
         }
 
         // Golden Rule #3: narrow <=512-row experts with small dense (<1.2 GiB) OR Flint v1.1 (512-row + AMAX_SKIP + Naive1L) win with noomp + -nr
@@ -742,6 +765,14 @@ public static class RunPlanCalculator
                 double f = gpuPlan.GpuExpertLayers / (double)Math.Max(1, gpuPlan.MoeLayers);
                 dL = dB = dT = PredictHybridGpuTps(info, dL, f, tf);
             }
+            else if (gpuPlan.PartialDense)
+            {
+                // the CPU blocks run as without GPU Assist, the GPU ones as in dense mode
+                double f = gpuPlan.DenseLayers / (double)Math.Max(1, info.NLayer);
+                dL = PredictPartialDenseTps(predLossless.NetHostTps, dL, f);
+                dB = balancedSupported ? PredictPartialDenseTps(predBalanced.NetHostTps, dB, f) : dL;
+                dT = balancedSupported ? PredictPartialDenseTps(predTurbo.NetHostTps, dT, f) : dL;
+            }
             predLossless = (dL, dL, 0.0, dL);
             predBalanced = (dB, dB, 0.0, dB);
             predTurbo = (dT, dT, 0.0, dT);
@@ -808,6 +839,21 @@ public static class RunPlanCalculator
             TurboMinRamGib: turboMinRamGib,
             Gpu: gpuPlan
         );
+
+        if (gpuPlan.PartialDense && gpuPlan.Enabled)
+        {
+            // partial generate turns mneme-kv off for the CPU blocks too: keep it only where it beats the CPU path clearly
+            // (Qwen4 at 32K+ forecasts no gain: mneme-kv on the CPU vs stock attention in the first blocks)
+            var cpuPath = Compute(info, host, ramTargetGib, mode, ctxSize, draftPath, engineDir, threadsOverride, mnemeKvEnabled,
+                mnemeKvRamFrac, mnemeKvDir, isInstalled, gpu, gpuEnabled: false, gpuPreset: gpuPreset, gpuCapMib: gpuCapMib,
+                presetForecasts: false);
+            if (result.EstimatedTokPerSec < cpuPath.EstimatedTokPerSec * PartialDenseMinGain)
+            {
+                return Compute(info, host, ramTargetGib, mode, ctxSize, draftPath, engineDir, threadsOverride, mnemeKvEnabled,
+                    mnemeKvRamFrac, mnemeKvDir, isInstalled, gpu, gpuEnabled, gpuPreset, gpuCapMib, presetForecasts,
+                    lockedPresets | (1 << gpuPlan.Preset));
+            }
+        }
 
         if (presetForecasts && gpuPlan.Available && gpuPlan.Presets != null)
         {
@@ -992,6 +1038,22 @@ public static class RunPlanCalculator
         }
         double ms = GpuPlanner.EstimateDenseDecodeMs(info, routedMs, ssdWaitMs, tflops, ctxSize);
         return Math.Round(1000.0 / Math.Max(4.0, ms), 1);
+    }
+
+    /// <summary>Partial generate is offered only when it forecasts at least this much more than the CPU path.</summary>
+    public const double PartialDenseMinGain = 1.10;
+    public const string PartialDenseNoGainLock = "CPU AS FAST";
+
+    /// <summary>
+    /// Partial dense: each block moved to the GPU saves 0.9 of its share of the CPU -> dense-mode difference. Qwen4 e6 at 8K
+    /// (2.4K prompt, -t 4): CPU 10.7, all blocks 32.6 tok/s; head + the last 9 / 19 / 23 / 33 of 41 blocks measured
+    /// 12.3 / 14.7 / 16.3 / 20.5, this gives 12.4 / 14.9 / 16.2 / 20.9.
+    /// </summary>
+    public static double PredictPartialDenseTps(double cpuTps, double denseTps, double gpuBlockFrac)
+    {
+        if (cpuTps <= 0 || denseTps <= cpuTps) return Math.Round(Math.Max(cpuTps, 0.0), 1);
+        double msCpu = 1000.0 / cpuTps, msDense = 1000.0 / denseTps;
+        return Math.Round(1000.0 / (msCpu - 0.9 * Math.Clamp(gpuBlockFrac, 0.0, 1.0) * (msCpu - msDense)), 1);
     }
 
     /// <summary>

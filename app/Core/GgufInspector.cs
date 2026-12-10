@@ -26,7 +26,8 @@ public sealed record GgufModelInfo(
     long KvQ84kBytes,
     int NAttnLayers = 0,
     int MaxContext = 131072,
-    int MoeLayers = 0       // layers that hold routed experts (0 = unknown: treat every layer as MoE)
+    int MoeLayers = 0,      // layers that hold routed experts (0 = unknown: treat every layer as MoE)
+    long OutputBytes = 0    // LM head (output.weight), part of DenseBytes; 0 when it is tied to the token embeddings
 )
 {
     public double RoutedPct => 100.0 * RoutedBytes / Math.Max(1L, RoutedBytes + DenseBytes);
@@ -208,7 +209,7 @@ public static class GgufInspector
         int headDim = GetInt(kv, $"{arch}.attention.key_length", nHead > 0 && nEmbd > 0 ? Math.Max(64, nEmbd / nHead) : 128);
         int maxCtx = GetInt(kv, $"{arch}.context_length", 131072);
 
-        long totalB = 0, routedB = 0, denseB = 0, lazyB = 0, nextnB = 0, tokEmbdB = 0;
+        long totalB = 0, routedB = 0, denseB = 0, lazyB = 0, nextnB = 0, tokEmbdB = 0, outputB = 0;
         bool hasRouterBias = false;
         bool hasAttnNorm = false;
         var moeLayerIds = new HashSet<int>();
@@ -218,6 +219,7 @@ public static class GgufInspector
             long sz = TensorNBytes(dims, gtype);
             totalB += sz;
             if (tname == "token_embd.weight") tokEmbdB += sz;
+            if (tname == "output.weight") outputB += sz;
 
             if (tname.Contains("per_layer_token_embd", StringComparison.Ordinal))
             {
@@ -278,7 +280,8 @@ public static class GgufInspector
             KvQ84kBytes: kvQ84k,
             NAttnLayers: nAttnLayers,
             MaxContext: maxCtx,
-            MoeLayers: moeLayerIds.Count
+            MoeLayers: moeLayerIds.Count,
+            OutputBytes: outputB
         );
     }
 

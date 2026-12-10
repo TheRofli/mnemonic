@@ -1,0 +1,20 @@
+﻿diff --git "D:\\Research\\moe-ssd-cpu\\experiments\\step32_partial_offload_2026-12-10\\_clean_llama-context.cpp" "src\\llama-context.cpp"
+index bad09af..1a82f3b 100644
+--- "D:\\Research\\moe-ssd-cpu\\experiments\\step32_partial_offload_2026-12-10\\_clean_llama-context.cpp"
++++ "src\\llama-context.cpp"
+@@ -2753,6 +2753,15 @@ uint32_t llama_context::output_reserve(int32_t n_outputs) {
+         auto * buft = ggml_backend_cpu_buffer_type();
+         // try to use the host buffer of the device where the output tensor is allocated for faster transfer to system memory
+         auto * output_dev = model.dev_output();
++        // mnemonic: a tensor override (-ot "^output\.weight=Vulkan0") can put the LM head on a GPU while the output layer
++        // stays on the CPU (partial offload): the logits then come from that GPU, so read them into its pinned host memory
++        // (an asynchronous copy) instead of plain RAM (a staging copy that waits for the GPU on every token)
++        if (model.output != nullptr && model.output->buffer != nullptr) {
++            ggml_backend_dev_t head_dev = ggml_backend_buft_get_device(ggml_backend_buffer_get_type(model.output->buffer));
++            if (head_dev != nullptr && ggml_backend_dev_type(head_dev) != GGML_BACKEND_DEVICE_TYPE_CPU) {
++                output_dev = head_dev;
++            }
++        }
+         auto * output_dev_host_buft = output_dev ? ggml_backend_dev_host_buffer_type(output_dev) : nullptr;
+         if (output_dev_host_buft) {
+             buft = output_dev_host_buft;

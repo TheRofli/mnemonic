@@ -1,0 +1,10 @@
+v6.8.4: GPU Assist GENERATE and MAX for Qwen4 (output head + dense part of the last layers)
+
+- planner: when a model's whole dense part does not fit the preset (Qwen4: 2.4 GB), generate and max put the LM head and
+  the dense part + KV of as many last layers as fit (-ngl L+1 -ot exps=CPU,^output\.weight=Vulkan0, f16 KV, ub 512);
+  offered only where the forecast beats the CPU path by 10% (else locked "CPU AS FAST"), and not where the CPU path
+  relies on mneme-kv attention (MiniCPM5)
+- llama-server with the app's arguments, Qwen4 e6, 8K context: LITE 10.7 tok/s, GENERATE 14 of 41 layers 13.6 (1.3 GB),
+  MAX 26 of 41 layers 17.1 (1.8 GB); the VRAM estimate is within -12..+33 MiB of 8 measured points
+- GgufModelInfo.OutputBytes; RAM plan counts the CPU layers' dense part and KV; tests in V684PartialGpuTests
+- UPDATES.md: v6.8.4; version 6.8.4; engine unchanged

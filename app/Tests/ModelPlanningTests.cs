@@ -102,6 +102,7 @@ public sealed class ModelPlanningTests
             long expectedBias = 160L * 4L;
             Assert.Equal(expectedRouted, info.RoutedBytes);
             Assert.Equal(expectedOutput + expectedBias, info.DenseBytes);
+            Assert.Equal(expectedOutput, info.OutputBytes); // the LM head, which GPU Assist can place on its own
         }
         finally
         {
