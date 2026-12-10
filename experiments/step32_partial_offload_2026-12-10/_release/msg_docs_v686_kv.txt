@@ -1,0 +1,5 @@
+docs: mneme-kv next to GPU Assist in mnemonic v6.8.5-v6.8.6
+
+- README: "With a GPU" - mneme-kv stays on the CPU, the dense weights go to the GPU, the KV cache stays in RAM / NVMe, so
+  VRAM does not grow with the context; 128K generation for MiniCPM5 and Qwen4
+- UPDATES.md: integration note (no library change); docs/BENCHMARKS.md: 128K GPU Assist table

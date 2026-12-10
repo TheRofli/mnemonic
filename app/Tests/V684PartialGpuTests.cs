@@ -285,6 +285,31 @@ public sealed class V684PartialGpuTests
     }
 
     [Fact]
+    public void TheDraftModelStaysInRamWithGpuAssist()
+    {
+        string dir = FakeEngineDir();
+        try
+        {
+            // llama.cpp's default -ngld auto put Qwen4's 1.1 GB MTP draft in VRAM: LITE measured 1748 MiB instead of <= 384
+            var q = Qwen4E6();
+            foreach (int? preset in new int?[] { null, 0, 3 })
+            {
+                var plan = preset == null
+                    ? RunPlanCalculator.Compute(q, Ryzen5600Ram80, 40.0, "balanced", 8192, @"D:\models\qwen4\mtp-Qwen4-35B-A3B-Q4_0.gguf", dir)
+                    : RunPlanCalculator.Compute(q, Ryzen5600Ram80, 40.0, "balanced", 8192, @"D:\models\qwen4\mtp-Qwen4-35B-A3B-Q4_0.gguf", dir,
+                        gpu: Rtx4070S, gpuEnabled: true, gpuPreset: preset.Value);
+                var args = plan.BuildServerArgs("127.0.0.1", 11435);
+                Assert.Contains("-md", args);
+                Assert.Equal("none", ArgAfter(args, "-devd"));
+                Assert.Equal("0", ArgAfter(args, "-ngld"));
+                if (preset != null)
+                    Assert.True(plan.Gpu!.EstVramMib <= GpuPlanner.PresetCapMib[preset.Value] * GpuPlanner.SafetyFraction);
+            }
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    [Fact]
     public void Qwen4LongContextsKeepTheKvCacheInRamAndTheLinearStatesOnTheGpu()
     {
         string dir = FakeEngineDir();

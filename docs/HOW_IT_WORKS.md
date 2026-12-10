@@ -1,6 +1,6 @@
 # How `mnemonic` Works
 
-`mnemonic` is engineered for one underserved hardware target: **running 15B–80B+ Mixture-of-Experts models on a regular 16 GB Windows PC using pure CPU + NVMe SSD, with zero GPU load and zero UI freezes while your browser and IDE stay open.**
+`mnemonic` is engineered for one underserved hardware target: **running 15B–80B+ Mixture-of-Experts models on a regular 16 GB Windows PC using CPU + NVMe SSD, with zero UI freezes while your browser and IDE stay open.** A GPU is optional: GPU Assist uses at most 2 GB of any Vulkan GPU ([section 3](#3-gpu-assist-optional-never-more-than-2-gb-of-vram)).
 
 ---
 
@@ -29,10 +29,49 @@ When a `20–45 GB` GGUF model spills out of RAM, stock `llama.cpp` and `mmap`-b
 
 ---
 
-## 3. What Did NOT Work (Falsified Approaches)
+## 3. GPU Assist (Optional, Never More Than 2 GB of VRAM)
+
+`mnemonic` runs on the CPU alone. With a discrete Vulkan GPU (any vendor) the CFG screen offers four presets. Each has
+a ceiling well below the card's size, so the desktop, 3D work or a game keep the rest of the card:
+
+| Preset | Ceiling | What the GPU does |
+| --- | ---: | --- |
+| `LITE` | `384 MiB` | Reads prompts: batches of 128–256 tokens stream each layer's expert weights through the GPU. Generation stays on the CPU. |
+| `PROMPT` | `768 MiB` | The same with batches of 1024–2048 tokens: faster prompts. |
+| `GENERATE` | `1.5 GiB` | Holds the dense part of the model (attention, router, shared expert, output head). Routed experts stay in RAM / on NVMe and run on the CPU. |
+| `MAX` | `2 GiB` | The same with more room: bigger prompt batches, more layers, or the KV cache as well. |
+
+`GENERATE` and `MAX` take the first of these layouts that fits in 92% of the preset's ceiling:
+
+1. **All dense weights and the KV cache in VRAM** (`f16`, else `q8_0`), attention on the GPU. `mneme-kv` is a CPU
+   kernel, so it is off here. Short contexts, small dense parts (MiniCPM5: up to 16K in `GENERATE`, 32K in `MAX`).
+2. **All dense weights in VRAM, KV cache and attention in RAM** (`-nkvo`), where `mneme-kv` keeps serving them, NVMe
+   tier included. VRAM no longer depends on the context (MiniCPM5: `~1.05 GiB` at any context).
+3. **The output head and the dense part of the last layers**, as many as fit, for models whose dense part does not fit
+   (Qwen4: `2.4 GiB`). Their KV cache goes to VRAM where the CPU path runs without `mneme-kv` and that still keeps at least
+   80% of the layers; otherwise it stays in RAM with `mneme-kv`. Qwen4: the last 26 of 41 layers with the KV cache in
+   VRAM up to 8K, the last 27 with the KV cache in RAM from 16K on.
+4. **Nothing fits:** the preset is locked, shows its own ceiling and, if a shorter context would fit, that context
+   (`CONTEXT ≤8K`).
+
+A layout is offered only when its forecast is at least 10% faster than generating on the CPU; otherwise the preset reads
+`CPU AS FAST`. Each preset shows its forecast, and its tooltip says which layers are on the GPU.
+
+The engine changes behind it are in [`engine/`](../engine/README.md): `gpu_mode.patch` (the output head is never
+streamed, `LLAMA_N_OUTPUTS_MAX` cuts the worst-case output buffers, streaming can be switched off between batches),
+`decode_sync.patch` (one CPU↔GPU wait per split instead of one per input; single-token batches stay where their weights
+are) and `kv_in_ram.patch` (with the KV cache in RAM, Qwen4's linear-attention states stay on the GPU with their layer and
+its QSA indexer runs on the CPU next to its cache: `7.0 → 17.2 tok/s` at 128K). Measurements:
+[Benchmarks, section 9](BENCHMARKS.md#9-gpu-assist-mnemonic-v67-v686).
+
+---
+
+## 4. What Did NOT Work (Falsified Approaches)
 
 We deliberately avoid complexity that failed controlled tests:
 - **Neural MoE Prefetchers / Evictors:** Trained MLP prefetchers (`67.8–68.7%`) lost to zero-cost `Naive1L` (`76.5%` ID / `77.4%` OOD), and a FlashMoE-style MLP evictor added `~0.0 ms` over `LFU-decay`.
 - **Dense Ultra-Low-Bit Models vs. Sparse MoE:** Dense ternary `27B` (`7.17 GiB/tok` active) ran at `3.3–3.9 tok/s` on DDR4-3200 — **`3.1×–4.5×` slower** than `MiniCPM5` in `4.0 GiB` RAM.
 - **Online `Q4_K_8x8` Repacking on IOCP Misses:** Added `+24.6 ms/tok` under `LLVM 23.1.7 clang-cl` where native `Q4_K` already hits `98.4%` of `8x8` speed.
 - **External 1B Dense Drafter on `top-16` Ultra-Sparse MoE:** Slowed `MiniCPM5` (`20.3 → 14.5 tok/s`) due to unique-expert explosion across batched draft verification.
+- **Output Head in the Streaming Presets:** `+6%` generation for `489 MiB` at `ub 256` and `+2%` for `399 MiB` more at `ub 1024` (MiniCPM5): not worth a light preset's room.
+- **Pinned Host Buffer for the Logits:** no measurable gain with the head on the GPU (Qwen4 `17.65` vs `17.12 tok/s`, within noise).

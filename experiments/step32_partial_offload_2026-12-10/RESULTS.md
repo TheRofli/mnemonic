@@ -131,3 +131,27 @@ The app's own plans at 128K (export_plans_v686.fsx -> plans_v686.json, srv_v686_
 MiniCPM5 KV-in-RAM now 30-31 tok/s on the idle PC (the 23.5 of step32b was taken under load); no fresh CPU baseline
 at 128K, so not reported in UPDATES. Tests: V684PartialGpuTests (10), 73/73 pass; engines rebuilt, check_bins ALL OK
 (LLAMA_RS_OFFLOAD present in every llama-server / llama-cli).
+
+## step32d - v6.8.6 release test, the MTP-draft VRAM bug (v6.8.7), quality
+
+**Matrix** (export_plans_matrix.fsx -> plans_matrix.json, the app's own plans with the dist engines, srv_matrix.jsonl,
+idle PC): both models x 8K / 32K / 128K x CPU / GENERATE / MAX; tables in docs/BENCHMARKS.md section 9 (docs_tables.py /
+fill_docs.py). All GENERATE / MAX runs within their ceilings; largest estimate miss MiniCPM5 MAX 8K (ub 2048) 1653 vs 1434.
+MiniCPM5 at 32K: KV in VRAM (MAX) 38.6 vs KV in RAM (GENERATE) 29.5: attention on the CPU costs ~8 ms/token.
+Ceiling (srv_matrix_ceiling.jsonl): Qwen4 128K, all 41 dense layers + head on the GPU, KV in RAM: 24.9 tok/s at 2407 MiB
+(MAX 18.2 at 1845).
+
+**MTP draft bug** (Qwen4 with mtp-Qwen4-35B-A3B-Q4_0.gguf, plans_mtp.json, SRV_KEEP_SPEC=1): no -ngld -> llama.cpp's
+-ngld auto put the draft on the GPU: Q8 LITE 1748 MiB (cap 384), MAX 3132 MiB at 25.5 tok/s (srv_mtp.jsonl). -ngld 0
+alone: LITE 668 MiB, the draft context's Vulkan compute buffer 187 MiB (-lv 4, mtp_loadlog.py). -devd none -ngld 0:
+LITE 339 MiB = no draft. After the fix (srv_mtp_fixed.jsonl): 8K LITE 14.6 / GEN 14.0 / MAX 20.8, 128K 14.8 / 14.0 / 18.8;
+CPU + MTP 13.5 / 14.2 (no MTP: 11.8 / 12.4). GENERATE + MTP no faster than CPU + MTP: the planner does not model the draft.
+
+**LITE at 128K (Qwen4)**, with or without the draft: 413 MiB vs 384 target (compute buffer 159 -> 233 MiB from 8K to
+128K; PROMPT ub 1024: 408 -> 455, within 768). Likely the QSA indexer ops op-offloaded during prompt streaming (the
+kv_in_ram.patch keeps them on the CPU only under -nkvo). Not fixed in v6.8.7.
+
+**Quality** (kld_v686.py, llama-perplexity --kl-divergence, wiki_demo.txt, ctx 4096, base -dev none, test the app's
+128K MAX layout, same env; kld_v686.jsonl): MiniCPM5 Balanced + mneme-kv PPL 15.67 vs 16.33, KLD 0.093, top-1 84.6%;
+Qwen4 5.99 vs 6.07, 0.199, 83.1%; MiniCPM5 Lossless without mneme-kv 14.76 vs 14.86, 0.013, 93.5%. Greedy text at 128K
+(text_check_v686.log): Qwen4 coherent both; MiniCPM5 diverges at token 2, one GPU answer loops (single sample).

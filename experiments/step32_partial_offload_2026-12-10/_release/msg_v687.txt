@@ -1,0 +1,12 @@
+v6.8.7: the speculative draft model stays on the CPU, GPU Assist within its VRAM ceiling; docs: GPU Assist
+
+- fix: with Qwen4's MTP draft installed (-md), llama.cpp's default -ngld auto put the 1.1 GB draft on the GPU next to
+  GPU Assist's budget (8K: LITE 1748 MiB instead of <= 384, MAX 3132 MiB); -ngld 0 alone still left the draft context a
+  187 MiB Vulkan compute buffer; the plan now passes -devd none -ngld 0 (LITE + MTP: 339 MiB)
+- release test with the v6.8.6 engines: MiniCPM5 / Qwen4 x 8K / 32K / 128K x CPU / GENERATE / MAX, every run within its
+  ceiling (planner estimate vs measured VRAM); Qwen4 with all dense layers on the GPU at 128K 24.9 tok/s at 2407 MiB (the
+  cost of the 2 GB ceiling); Qwen4 + MTP draft per preset; quality: llama-perplexity GPU layout vs CPU path (PPL
+  MiniCPM5 15.67 vs 16.33, Qwen4 5.99 vs 6.07; Lossless without mneme-kv KLD 0.013)
+- docs: README GPU Assist section; docs/HOW_IT_WORKS.md section 3; docs/BENCHMARKS.md section 9 + raw JSON
+  (docs/benchmarks/v686_gpu_assist_*.jsonl); docs/MODELS.md GPU Assist notes; UPDATES.md v6.8.7
+- tests: TheDraftModelStaysInRamWithGpuAssist; 74/74 pass; version 6.8.7

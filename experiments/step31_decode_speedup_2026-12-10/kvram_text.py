@@ -6,13 +6,15 @@ import srv_bench as sb
 from pathlib import Path
 OUT = Path(__file__).parent
 def collect(arm):
-    plan, extra, t = sb.ARMS[arm]
+    plan, extra, t = sb.ARMS[arm] if arm in sb.ARMS else (arm, [], None)   # a plan name: run it as planned
     p = sb.PLANS[plan]; args = list(p["args"])
     if "--spec-type" in args:
         i = args.index("--spec-type"); del args[i:i + 2]
     for k in ("--cache-disk", "--cache-disk-gb", "--cache-disk-min-new", "--cache-ram"):
         if k in args: i = args.index(k); del args[i:i + 2]
-    sb.set_opt(args, "--port", str(sb.PORT)); sb.set_opt(args, "-t", str(t)); sb.set_opt(args, "-c", sb.CTX)
+    sb.set_opt(args, "--port", str(sb.PORT))
+    if t: sb.set_opt(args, "-t", str(t))
+    if sb.CTX: sb.set_opt(args, "-c", sb.CTX)
     i = 0
     while i < len(extra):
         if extra[i].startswith("-") and i + 1 < len(extra) and not extra[i + 1].startswith("-"): sb.set_opt(args, extra[i], extra[i + 1]); i += 2

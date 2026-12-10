@@ -7,7 +7,7 @@ OUT = Path(__file__).parent
 PLANS = {p["name"]: p for p in json.load(open(OUT.parent / "step27_vram_2026-12-09" / "preset_plans_v681.json", encoding="utf-8-sig"))["plans"]}
 if os.environ.get("SRV_PLANS"):   # extra plans exported from the app (step32 export_plans.fsx)
     PLANS.update({p["name"]: p for p in json.load(open(os.environ["SRV_PLANS"], encoding="utf-8-sig"))["plans"]})
-CTX = os.environ.get("SRV_CTX", "8192")
+CTX = os.environ.get("SRV_CTX")   # unset: the plan's own -c
 PROMPT_CHUNKS = int(os.environ.get("SRV_PROMPT_CHUNKS", "1"))   # 6500-char chunks per prompt (~1.5-2.4K tokens each)
 PORT = 18097
 REPO = Path(r"D:\Research\moe-ssd-cpu")
@@ -98,15 +98,16 @@ def set_opt(args, k, v):
     if k in args: args[args.index(k) + 1] = v
     else: args += [k, v]
 def run(arm):
-    plan, extra, t = ARMS[arm]
+    plan, extra, t = ARMS[arm] if arm in ARMS else (arm, [], None)   # a plan name: run it as planned
     p = PLANS[plan]
     args = list(p["args"])
-    if "--spec-type" in args:
+    if "--spec-type" in args and not os.environ.get("SRV_KEEP_SPEC"):   # SRV_KEEP_SPEC=1: keep the plan's speculative decoding
         i = args.index("--spec-type"); del args[i:i + 2]
     for k in ("--cache-disk", "--cache-disk-gb", "--cache-disk-min-new", "--cache-ram"):
         if k in args:
             i = args.index(k); del args[i:i + 2]
-    set_opt(args, "--port", str(PORT)); set_opt(args, "-c", CTX)
+    set_opt(args, "--port", str(PORT))
+    if CTX: set_opt(args, "-c", CTX)
     if t: set_opt(args, "-t", str(t))   # t None: the plan's own threads
     i = 0
     while i < len(extra):
