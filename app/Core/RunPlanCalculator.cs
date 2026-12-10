@@ -42,7 +42,9 @@ public sealed record EngineRunPlan(
     double EstimatedKvPenaltyTokPerSec = 0.0,
     bool TurboSupported = true,
     double TurboMinRamGib = 0.0,
-    GpuPlan? Gpu = null
+    GpuPlan? Gpu = null,
+    bool SelfMtp = false,      // draft-mtp against the model's own MTP block (no -md): shares its embeddings and LM head
+    int MtpUbatch = 0          // physical batch of the MTP context (its compute buffer scales with it)
 )
 {
     /// <summary>"off" | "stream" (prompt weights streamed through a small VRAM budget) | "dense" (non-expert layers + KV on the GPU).</summary>
@@ -211,6 +213,14 @@ public sealed record EngineRunPlan(
                 // long contexts: KV cache and attention stay in RAM, where mneme-kv serves them (it turns itself off when a
                 // layer's KV is offloaded); VRAM then holds the weights alone, whatever the context
                 args.Add("-nkvo");
+                if (Gpu.KvGpuLayers > 0)
+                {
+                    // three-tier KV: the KV cache of the last KvGpuLayers blocks stays in VRAM all the same (q8_0, flash
+                    // attention on the GPU; LLAMA_KV_GPU_LAYERS), mneme-kv serves the others from RAM / NVMe
+                    AddKvCacheType(args);
+                    args.Add("-fa");
+                    args.Add("on");
+                }
             }
         }
         else if (GpuMode == "hybrid" && Gpu != null && Gpu.GpuExpertLayers < Gpu.MoeLayers)
@@ -282,6 +292,23 @@ public sealed record EngineRunPlan(
             args.Add("--spec-draft-p-min");
             args.Add(DraftPMin.ToString("F1", CultureInfo.InvariantCulture));
         }
+        else if (SelfMtp)
+        {
+            // Qwen4's own MTP block (blk.40) drafts one token per step against the target model: no separate draft file, and
+            // in GPU Assist it uses the LM head and MTP block weights already in VRAM (8K MAX: 24.3 vs 19.3 tok/s without MTP,
+            // 20.8 with the separate draft on the CPU)
+            args.Add("--spec-type");
+            args.Add("draft-mtp");
+            args.Add("--spec-draft-n-max");
+            args.Add("1");
+            args.Add("--spec-draft-p-min");
+            args.Add("0.0");
+            if (MtpUbatch > 0)
+            {
+                args.Add("--spec-draft-n-ubatch");
+                args.Add(MtpUbatch.ToString(CultureInfo.InvariantCulture));
+            }
+        }
         else if (EngineCapabilities.HasAsciiFlag(BinaryServerPath, "ngram-mod"))
         {
             // n-gram speculation benchmark (MiniCPM5, greedy, bit-identical output): agent-style file rewrite with draft-free n-gram
@@ -342,8 +369,11 @@ public static class RunPlanCalculator
         bool preferNoompEarly = info.Arch == "flint" || (info.IsNarrowExperts && (info.DenseBytes < 1300L * 1024 * 1024));
         string vulkanSrv = ResolveVulkanServer(engineDir, preferNoompEarly);
         var gpuPlan = GpuPlanner.Plan(info, gpu, gpuEnabled, gpuPreset, ctxSize, Math.Max(2, host.LogicalCores / 2), File.Exists(vulkanSrv),
-            mnemeKvActive, gpuCapMib);
+            mnemeKvActive, gpuCapMib, selfMtp: SelfMtpSupported(info),
+            engineKvSplit: File.Exists(vulkanSrv) && EngineCapabilities.HasAsciiFlag(vulkanSrv, "LLAMA_KV_GPU_LAYERS"));
         gpuPlan = GpuPlanner.WithLockedPresets(gpuPlan, info, gpuPreset, lockedPresets, PartialDenseNoGainLock);
+        // the chosen resident preset had no room for the built-in MTP next to its layers: it runs without it
+        bool mtpOffByGpu = gpuPlan.Enabled && gpuPlan.ResidentLayers && gpuPlan.MtpOff;
         if (gpuPlan.KvInVram)
         {
             mnemeKvActive = false;
@@ -362,8 +392,17 @@ public static class RunPlanCalculator
         {
             resolvedDraft = null;
         }
-        string draftType = "";
-        int draftN = 0;
+        // v6.8.8: Qwen4 carries its own MTP block (nextn_predict_layers): draft-mtp against the target model needs no
+        // separate 1.1 GB draft (its own copy of the embeddings and LM head) and runs where the model's layers run
+        bool selfMtp = SelfMtpSupported(info) && !mtpOffByGpu;
+        if (SelfMtpSupported(info))
+        {
+            // the file carries its MTP block: the separate draft is never needed (nor loaded), with or without MTP in this plan
+            resolvedDraft = null;
+        }
+        bool qwenMtp = info.Arch == "qwen4exp" && (selfMtp || resolvedDraft != null);
+        string draftType = selfMtp ? "draft-mtp" : "";
+        int draftN = selfMtp ? 1 : 0;
         double draftP = 0.0;
         long draftBytes = 0;
 
@@ -397,7 +436,7 @@ public static class RunPlanCalculator
         long kvBytes = gpuPlan.KvInVram
             ? stockKvBytes * cpuDenseBlocks / Math.Max(1, info.NLayer) // in VRAM, except that of the CPU blocks
             : info.ComputeKvBytes(ctxSize, useMnemeKv: mnemeKvActive, effectiveKvRamFrac, maxRamPages: kvMaxRamPages);
-        long extraCtx = (info.Arch == "qwen4exp" && resolvedDraft != null)
+        long extraCtx = qwenMtp
             ? 520L * 1024 * 1024
             : (resolvedDraft != null ? 200L * 1024 * 1024 : 0L);
         long computeOverhead = 320L * 1024 * 1024 + extraCtx;
@@ -497,6 +536,11 @@ public static class RunPlanCalculator
             // cache to RAM, where every GPU layer handed off to the CPU and back for its state update (128K, 30 GPU layers:
             // 7.0 -> 8.0 tok/s, then 17.2 with the QSA indexer kept in RAM by the same engine patch)
             env["LLAMA_RS_OFFLOAD"] = "1";
+            if (gpuPlan.KvGpuLayers > 0)
+            {
+                env["LLAMA_KV_GPU_LAYERS"] = gpuPlan.KvGpuLayers.ToString(CultureInfo.InvariantCulture);
+                env["LLAMA_MNEME_KV_SPLIT"] = "1";
+            }
         }
         if (EngineCapabilities.HasAsciiFlag(srvBin, "LLAMA_N_OUTPUTS_MAX"))
         {
@@ -540,9 +584,15 @@ public static class RunPlanCalculator
         }
 
         string prefetchMode = "auto";
-        if (info.Arch == "qwen4exp" && resolvedDraft != null)
+        if (qwenMtp)
         {
             prefetchMode = "off";
+            if (selfMtp)
+            {
+                // the built-in MTP context keeps its ops where their weights are: with op offload its own scheduler reserved
+                // another set of expert staging and compute buffers in VRAM (286 MiB at ub 64, ~0.5 GB at ub 512)
+                env["LLAMA_MTP_OP_OFFLOAD"] = "0";
+            }
         }
         else if (info.Arch == "lfm2moe" && resolvedDraft != null)
         {
@@ -743,7 +793,7 @@ public static class RunPlanCalculator
             "minicpm5_moe" => 1.03, // Narrow 512-row -nr noomp achieves ~22.2 / 25.7 tok/s @ DDR4-3200
             "lfm2moe" => resolvedDraft != null ? 0.92 : 0.74, // Auto-E5 C2 + DSpark-Q4: 18.2 Full-RAM / 11.5 SSD
             "flint" => 0.95, // AMAX_SKIP + Naive1L -nr noomp -t 4: 12.8-13.4 Full-RAM / 8.6-9.4 SSD
-            "qwen4exp" => resolvedDraft != null ? 1.16 : 0.90,
+            "qwen4exp" => 0.90 * (qwenMtp ? QwenMtpCpuGain : 1.0),
             _ => resolvedDraft != null ? 1.12 : 1.0,
         };
 
@@ -780,9 +830,12 @@ public static class RunPlanCalculator
             // GPU Assist dense mode: attention + KV on the GPU, so decode no longer slows down with context (RTX 4070 SUPER: MiniCPM5
             // 23.1 tok/s at 0, 28.3 at 8K, 26.1 at 16K, 26.2 at 32K)
             double tf = GpuPlanner.EstimateTflops(gpuPlan.DeviceName, gpuPlan.TotalMib);
-            double dL = PredictDenseGpuTps(info, poolMb, cachePct, info.KTrain, hostBwGbs, archEff, 1.0, tf, ctxSize);
-            double dB = balancedSupported ? PredictDenseGpuTps(info, poolMb, cachePct, kBalEff, hostBwGbs, archEff, 0.88, tf, ctxSize) : dL;
-            double dT = balancedSupported ? PredictDenseGpuTps(info, poolMb, cachePct, kTurboEff, hostBwGbs, archEff * turboExtraEff, 0.50, tf, ctxSize) : dL;
+            // MTP: the CPU predictions carry the CPU path's gain; GPU Assist gets its own (the built-in MTP step runs on the GPU)
+            double mtpRescale = qwenMtp ? (selfMtp ? QwenMtpGpuGainSelf(ctxSize) : QwenMtpGpuGainDraft) / QwenMtpCpuGain : 1.0;
+            double archEffGpu = archEff * mtpRescale;
+            double dL = PredictDenseGpuTps(info, poolMb, cachePct, info.KTrain, hostBwGbs, archEffGpu, 1.0, tf, ctxSize);
+            double dB = balancedSupported ? PredictDenseGpuTps(info, poolMb, cachePct, kBalEff, hostBwGbs, archEffGpu, 0.88, tf, ctxSize) : dL;
+            double dT = balancedSupported ? PredictDenseGpuTps(info, poolMb, cachePct, kTurboEff, hostBwGbs, archEffGpu * turboExtraEff, 0.50, tf, ctxSize) : dL;
             if (gpuPlan.Mode == "hybrid")
             {
                 // experts of the last layers in VRAM, exact routing in every mode
@@ -794,10 +847,11 @@ public static class RunPlanCalculator
                 // dense weights in VRAM (all, or the head and those of the last blocks), attention on the CPU: every GPU layer
                 // hands off twice more than in dense mode and the attention cost is the CPU path's, so it is scaled from the CPU
                 // path (128K: MiniCPM5 all blocks 1.28x, Qwen4 30 of 41 1.50x)
-                double g = GpuPlanner.KvInRamGain(info, gpuPlan.PartialDense ? gpuPlan.DenseLayers / (double)Math.Max(1, info.NLayer) : 1.0);
-                dL = Math.Round(predLossless.NetHostTps * g, 1);
-                dB = balancedSupported ? Math.Round(predBalanced.NetHostTps * g, 1) : dL;
-                dT = balancedSupported ? Math.Round(predTurbo.NetHostTps * g, 1) : dL;
+                double g = GpuPlanner.KvInRamGain(info, gpuPlan.PartialDense ? gpuPlan.DenseLayers / (double)Math.Max(1, info.NLayer) : 1.0)
+                    * GpuPlanner.KvSplitGain(info, gpuPlan.KvGpuLayers);
+                dL = Math.Round(predLossless.NetHostTps * g * mtpRescale, 1);
+                dB = balancedSupported ? Math.Round(predBalanced.NetHostTps * g * mtpRescale, 1) : dL;
+                dT = balancedSupported ? Math.Round(predTurbo.NetHostTps * g * mtpRescale, 1) : dL;
                 // prompts: attention stays on the CPU between the resident matmuls (ub 512, 128K: MiniCPM5 411 vs 128 tok/s with
                 // mneme-kv; Qwen4, whose sparse attention reads ~2K cells, 455 vs 79)
                 double cpuPp = gpuPlan.EstCpuPrefillTps * 0.97;
@@ -808,9 +862,9 @@ public static class RunPlanCalculator
             {
                 // the CPU blocks run as without GPU Assist, the GPU ones as in dense mode
                 double f = gpuPlan.DenseLayers / (double)Math.Max(1, info.NLayer);
-                dL = PredictPartialDenseTps(predLossless.NetHostTps, dL, f);
-                dB = balancedSupported ? PredictPartialDenseTps(predBalanced.NetHostTps, dB, f) : dL;
-                dT = balancedSupported ? PredictPartialDenseTps(predTurbo.NetHostTps, dT, f) : dL;
+                dL = PredictPartialDenseTps(predLossless.NetHostTps * mtpRescale, dL, f);
+                dB = balancedSupported ? PredictPartialDenseTps(predBalanced.NetHostTps * mtpRescale, dB, f) : dL;
+                dT = balancedSupported ? PredictPartialDenseTps(predTurbo.NetHostTps * mtpRescale, dT, f) : dL;
             }
             predLossless = (dL, dL, 0.0, dL);
             predBalanced = (dB, dB, 0.0, dB);
@@ -876,7 +930,9 @@ public static class RunPlanCalculator
             EstimatedKvPenaltyTokPerSec: activePred.KvPenaltyHostTps,
             TurboSupported: turboSupported,
             TurboMinRamGib: turboMinRamGib,
-            Gpu: gpuPlan
+            Gpu: gpuPlan,
+            SelfMtp: selfMtp,
+            MtpUbatch: selfMtp ? QwenMtpUbatch : 0
         );
 
         if (gpuPlan.PartialDense && gpuPlan.Enabled)
@@ -1093,6 +1149,24 @@ public static class RunPlanCalculator
         double ms = GpuPlanner.EstimateDenseDecodeMs(info, routedMs, ssdWaitMs, tflops, ctxSize);
         return Math.Round(1000.0 / Math.Max(4.0, ms), 1);
     }
+
+    /// <summary>Qwen4 built-in MTP (draft-mtp against its own MTP block) when the file has one and the engine supports it.</summary>
+    public static bool SelfMtpSupported(GgufModelInfo info) => info.Arch == "qwen4exp" && info.MtpLayers > 0;
+
+    /// <summary>
+    /// Qwen4 generation with MTP over the same layout without it (2.4K prompts, 160 new tokens, v6.8.8 engines). CPU path:
+    /// 1.12 (built-in) / 1.15 (separate draft) at 8K, 1.13 / 1.14 at 128K; LITE 1.22 / 1.18. GPU Assist with the built-in
+    /// MTP: GENERATE 1.28 / 1.17, MAX 1.26 / 1.19 at 8K / 128K; with the separate draft kept on the CPU 1.03-1.08.
+    /// </summary>
+    public const double QwenMtpCpuGain = 1.13;
+    public const double QwenMtpGpuGainDraft = 1.05;
+
+    /// <summary>GPU Assist gain of the built-in MTP: 1.27 up to 8K, 1.18 at 128K (log-linear in the context).</summary>
+    public static double QwenMtpGpuGainSelf(int ctx) =>
+        1.27 - 0.09 * Math.Clamp(Math.Log2(Math.Max(8192, ctx) / 8192.0) / 4.0, 0.0, 1.5);
+
+    /// <summary>Physical batch of the built-in MTP context: at ub 512 its compute buffer took ~500 MiB of VRAM.</summary>
+    public const int QwenMtpUbatch = 64;
 
     /// <summary>Partial generate is offered only when it forecasts at least this much more than the CPU path.</summary>
     public const double PartialDenseMinGain = 1.10;

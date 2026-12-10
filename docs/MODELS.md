@@ -28,7 +28,7 @@
 - **Auto E5 (`C2`):** Requantizes only the 13 `Q6_K` `ffn_down_exps` tensors to `Q4_K` (`-536 MiB`, `ΔPPL +0.40%`, `KLD 0.026`). Keep `output.weight` at `Q6_K`!
 - **Turbo Safety Rule:** Cache-Aware Turbo enforces `cold_min_k >= 8` (never dips below 8 experts on cold start).
 - **Long Context (`mneme-kv v4.0 K8V4`):** `14.7 tok/s` @ `32K`, **`15.1 tok/s` @ `64K`** (`100%` S-NIAH/MK-NIAH/VT-4hop), and **`16.0 tok/s` @ `128K` inside `6.23 GiB` RAM** (`2.78 ms/t` KV, `0` UI drops!).
-- **GPU Assist (`v6.8.6`, RTX 4070 SUPER):** its whole dense part fits; `GENERATE` 38.7 tok/s at 8K (CPU 23.7); at 128K the KV cache stays with `mneme-kv` in RAM: 29.2 vs 23.3 tok/s in 1.0 GB of VRAM.
+- **GPU Assist (`v6.8.8`, RTX 4070 SUPER):** its whole dense part fits; `GENERATE` 39.5 tok/s at 8K (CPU 23.7); at long contexts the KV cache of the last layers stays in VRAM and `mneme-kv` serves the rest from RAM / NVMe: 34.1 tok/s at 32K in `GENERATE` (1.3 GB), 32.1 at 128K in `MAX` (1.6 GB), CPU 23.3-23.6.
 - **Source:** [openbmb/MiniCPM5-15B-A2.5B-GGUF](https://huggingface.co/openbmb/MiniCPM5-15B-A2.5B-GGUF)
 
 ### 2. `Flint v1.1 (40B-A2.5B)` (Recursive SI, Apache 2.0)
@@ -44,7 +44,7 @@
 - **Auto E5 (`V2a`):** `-617.5 MiB` dense savings with **`PPL -0.89%`** (keeps `hc_*` at `Q8_0`).
 - **v6.3 SSD Turbo-3% (`Q4`):** Uses `TAIL_TOPP=0.84, MIN_K=4, COLD_TOPP=0.68, COLD_MIN_K=4` (`ΔPPL = +2.85%`, `KLD 0.1183`) for **`10.0 tok/s` in `7.84 GiB` RAM** (Full-RAM keeps gentler `0.90/5` to maximize MTP acceptance).
 - **Long Context (`mneme-kv v4.0 Native QSA K8V4 + MTP`):** `9.0 tok/s` @ `4K`, **`9.1 tok/s` @ `16K`**, **`8.92 tok/s` @ `32K`** (`+48.7%` vs Stock `6.0`, `1.71 ms/t` KV, `100%` S-NIAH/MK-NIAH, `0` UI drops).
-- **GPU Assist (`v6.8.6`, RTX 4070 SUPER):** the dense part (`2.4 GiB`) is over the 2 GB ceiling, so `GENERATE` / `MAX` hold the output head and the dense part of the last layers: `MAX` 19.3 tok/s at 8K (CPU 11.8) and 18.2 at 128K (CPU 12.4), 1.8 GB of VRAM.
+- **GPU Assist (`v6.8.8`, RTX 4070 SUPER):** the dense part (`2.4 GiB`) is over the 2 GB ceiling, so Qwen4's `MAX` may take 2.5 GB, and `GENERATE` / `MAX` hold the output head and the dense part of the last 11 / 32-36 layers. Speculative decoding uses the MTP block in the model file itself (no separate draft): `MAX` 27.7 tok/s at 8K and 24.9 at 128K (2.2 GB), CPU with MTP 13.4 / 14.7.
 - **Source:** [unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF)
 
 ### 4. `LFM2.5-24B-A2B` (Liquid AI)

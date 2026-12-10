@@ -1,6 +1,6 @@
 # How `mnemonic` Works
 
-`mnemonic` is engineered for one underserved hardware target: **running 15B–80B+ Mixture-of-Experts models on a regular 16 GB Windows PC using CPU + NVMe SSD, with zero UI freezes while your browser and IDE stay open.** A GPU is optional: GPU Assist uses at most 2 GB of any Vulkan GPU ([section 3](#3-gpu-assist-optional-never-more-than-2-gb-of-vram)).
+`mnemonic` is engineered for one underserved hardware target: **running 15B–80B+ Mixture-of-Experts models on a regular 16 GB Windows PC using CPU + NVMe SSD, with zero UI freezes while your browser and IDE stay open.** A GPU is optional: GPU Assist uses at most 2 GB of any Vulkan GPU ([section 3](#3-gpu-assist-optional-a-slice-of-vram)).
 
 ---
 
@@ -29,40 +29,71 @@ When a `20–45 GB` GGUF model spills out of RAM, stock `llama.cpp` and `mmap`-b
 
 ---
 
-## 3. GPU Assist (Optional, Never More Than 2 GB of VRAM)
+## 3. GPU Assist (Optional, a Slice of VRAM)
 
-`mnemonic` runs on the CPU alone. With a discrete Vulkan GPU (any vendor) the CFG screen offers four presets. Each has
-a ceiling well below the card's size, so the desktop, 3D work or a game keep the rest of the card:
+`mnemonic` runs on the CPU alone. With a discrete Vulkan GPU (any vendor), the CFG screen offers four presets. Each has a
+ceiling well below the card's size, so the desktop, 3D work or a game keep the rest of the card:
 
 | Preset | Ceiling | What the GPU does |
 | --- | ---: | --- |
-| `LITE` | `384 MiB` | Reads prompts: batches of 128–256 tokens stream each layer's expert weights through the GPU. Generation stays on the CPU. |
-| `PROMPT` | `768 MiB` | The same with batches of 1024–2048 tokens: faster prompts. |
+| `LITE` | `384 MiB` | Reads prompts: batches of 128-256 tokens stream each layer's expert weights through the GPU. Generation stays on the CPU. |
+| `PROMPT` | `768 MiB` | The same with batches of 1024-2048 tokens: faster prompts. |
 | `GENERATE` | `1.5 GiB` | Holds the dense part of the model (attention, router, shared expert, output head). Routed experts stay in RAM / on NVMe and run on the CPU. |
-| `MAX` | `2 GiB` | The same with more room: bigger prompt batches, more layers, or the KV cache as well. |
+| `MAX` | `2 GiB` (Qwen4: `2.5 GiB`) | The same with more room: bigger prompt batches, more layers, more of the KV cache. |
+
+Qwen4's `MAX` alone may take 2.5 GiB. Its dense part is 2.4 GiB, so with 2 GiB it left 14 of its 41 layers on the CPU.
 
 `GENERATE` and `MAX` take the first of these layouts that fits in 92% of the preset's ceiling:
 
 1. **All dense weights and the KV cache in VRAM** (`f16`, else `q8_0`), attention on the GPU. `mneme-kv` is a CPU
-   kernel, so it is off here. Short contexts, small dense parts (MiniCPM5: up to 16K in `GENERATE`, 32K in `MAX`).
-2. **All dense weights in VRAM, KV cache and attention in RAM** (`-nkvo`), where `mneme-kv` keeps serving them, NVMe
-   tier included. VRAM no longer depends on the context (MiniCPM5: `~1.05 GiB` at any context).
+   kernel, so it is off here. Short contexts, small dense parts (MiniCPM5: up to 8K in `GENERATE`, 32K in `MAX`).
+2. **All dense weights in VRAM, the KV cache in three tiers.** The KV cache of the last layers stays in VRAM as
+   `q8_0`, with attention on the GPU. `mneme-kv` keeps serving the other layers' KV cache from RAM and NVMe. Every
+   layer still computes on the GPU; only the KV placement differs (engine: `-nkvo`, `LLAMA_KV_GPU_LAYERS=N`,
+   `LLAMA_MNEME_KV_SPLIT=1`). The preset's leftover room decides N. MiniCPM5: 14 of 28 layers at 32K in
+   `GENERATE` (34.1 instead of 29.5 tok/s), 7 at 128K in `MAX` (32.1 instead of 29.2). When no room is left, all of the
+   KV cache stays in RAM and VRAM no longer depends on the context (MiniCPM5: `~1.05 GiB` at any context).
 3. **The output head and the dense part of the last layers**, as many as fit, for models whose dense part does not fit
-   (Qwen4: `2.4 GiB`). Their KV cache goes to VRAM where the CPU path runs without `mneme-kv` and that still keeps at least
-   80% of the layers; otherwise it stays in RAM with `mneme-kv`. Qwen4: the last 26 of 41 layers with the KV cache in
-   VRAM up to 8K, the last 27 with the KV cache in RAM from 16K on.
+   (Qwen4: `2.4 GiB`). Their KV cache goes to VRAM if two conditions hold: the CPU path runs without `mneme-kv`, and
+   this still keeps at least 80% of the layers. Otherwise it stays in RAM with `mneme-kv`. Qwen4: in `GENERATE` the
+   last 11 of 41 layers next to its MTP context; in `MAX` the last 32 with the KV cache in VRAM up to 8K, the last 36
+   with the KV cache in RAM from 16K on.
 4. **Nothing fits:** the preset is locked, shows its own ceiling and, if a shorter context would fit, that context
    (`CONTEXT ≤8K`).
 
-A layout is offered only when its forecast is at least 10% faster than generating on the CPU; otherwise the preset reads
-`CPU AS FAST`. Each preset shows its forecast, and its tooltip says which layers are on the GPU.
+**Speculative decoding with the model's own MTP block (Qwen4).** Qwen4's GGUF carries a multi-token-prediction layer
+(`blk.40`, `nextn_predict_layers = 1`). `mnemonic` runs `draft-mtp` against the model itself (no `-md`). The drafter
+shares the model's embeddings and output head and runs where the model's layers run. A separate 1.1 GB draft model is
+no longer loaded. The MTP context takes 0.2 GB of VRAM where the output head is on the GPU (`GENERATE` / `MAX`), and
+none in `LITE` / `PROMPT`. Three engine changes keep it that small:
 
-The engine changes behind it are in [`engine/`](../engine/README.md): `gpu_mode.patch` (the output head is never
-streamed, `LLAMA_N_OUTPUTS_MAX` cuts the worst-case output buffers, streaming can be switched off between batches),
-`decode_sync.patch` (one CPU↔GPU wait per split instead of one per input; single-token batches stay where their weights
-are) and `kv_in_ram.patch` (with the KV cache in RAM, Qwen4's linear-attention states stay on the GPU with their layer and
-its QSA indexer runs on the CPU next to its cache: `7.0 → 17.2 tok/s` at 128K). Measurements:
-[Benchmarks, section 9](BENCHMARKS.md#9-gpu-assist-mnemonic-v67-v686).
+- its ops stay where their weights are (`LLAMA_MTP_OP_OFFLOAD=0`): with op offload its own scheduler reserved a second
+  set of expert staging buffers;
+- its attention runs next to a KV cache kept in RAM; the flash-attention path used to copy the whole cache view to the
+  GPU (286 → 9.5 MiB of compute buffer at 128K);
+- it drops the rows that produce no output before its MoE, as the model does in its last layer, so a prompt does not
+  run the MTP block's experts for every token.
+
+If a preset has no room for the MTP context next to enough layers, it runs without it.
+
+A layout is offered only when its forecast beats generating on the CPU by at least 10%. The CPU path is counted with
+MTP too where the model has it (CPU path ×1.13, GPU Assist ×1.27 at 8K to ×1.18 at 128K, measured). Otherwise the
+preset reads `CPU AS FAST`. Each preset shows its forecast, and its tooltip says which layers and how much of the KV
+cache are on the GPU.
+
+The engine changes behind it are in [`engine/`](../engine/README.md):
+
+- `gpu_mode.patch`: the output head is never streamed, `LLAMA_N_OUTPUTS_MAX` cuts the worst-case output buffers, and
+  streaming can be switched off between batches.
+- `decode_sync.patch`: one CPU↔GPU wait per split instead of one per input; single-token batches stay where their
+  weights are.
+- `kv_in_ram.patch`: with the KV cache in RAM, Qwen4's linear-attention states stay on the GPU with their layer, and its
+  QSA indexer runs on the CPU next to its cache (`7.0 → 17.2 tok/s` at 128K).
+- `kv_split_mtp.patch`: the three-tier KV cache, attention next to a KV cache in RAM on the flash-attention path, Qwen4's
+  index pooling next to its cache (`LITE` at 128K: 413 → 335 MiB), and the MTP context above.
+
+Measurements: [Benchmarks, section 10](BENCHMARKS.md#10-gpu-assist-v688-qwen4s-own-mtp-25-gb-max-for-qwen4-three-tier-kv)
+and [section 9](BENCHMARKS.md#9-gpu-assist-mnemonic-v67-v686).
 
 ---
 

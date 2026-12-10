@@ -1,4 +1,4 @@
-// mnemonic v6.8.7 — WebView2 Frontend Controller (zero external deps, safe DOM rendering)
+// mnemonic v6.8.8 — WebView2 Frontend Controller (zero external deps, safe DOM rendering)
 
 const post = (payload) => {
   if (window.chrome?.webview) {
@@ -550,6 +550,8 @@ function renderGpuBudget(p) {
       : (x.kvOnGpu === false
         ? (x.denseLayers > 0 && g.nLayer > 0
           ? `Output head plus attention, router and shared expert weights of the last ${x.denseLayers} of ${g.nLayer} layers in VRAM; the KV cache and attention stay in RAM, so VRAM does not grow with the context; experts and the first layers stay in RAM`
+          : x.kvGpuLayers > 0 && g.nLayer > 0
+          ? `Attention, router and shared expert weights in VRAM, with the ${kvLabel} cache of the last ${x.kvGpuLayers} of ${g.nLayer} layers; mneme-kv keeps the other layers' KV cache in RAM and on the NVMe; experts stay in RAM`
           : `Attention, router and shared expert weights in VRAM; the KV cache and attention stay in RAM, so VRAM does not grow with the context; experts stay in RAM`)
         : x.denseLayers > 0 && g.nLayer > 0
         ? `Output head plus attention, router, shared expert and ${kvLabel} cache of the last ${x.denseLayers} of ${g.nLayer} layers in VRAM: faster generation; experts and the first layers stay in RAM`
@@ -569,7 +571,8 @@ function renderGpuBudget(p) {
     const resident = cur && cur.mode !== "stream";
     const gen = resident
       ? `GEN ~${decodeTps.toFixed(1)} tok/s (CPU ~${cpuDecode.toFixed(1)}) \u00b7 ${KV_LABELS[cur.kvType] || "KV"}` +
-        (cur.denseLayers > 0 && g.nLayer > 0 ? ` \u00b7 ${cur.denseLayers}/${g.nLayer} layers` : "")
+        (cur.denseLayers > 0 && g.nLayer > 0 ? ` \u00b7 ${cur.denseLayers}/${g.nLayer} layers` : "") +
+        (cur.kvGpuLayers > 0 && g.nLayer > 0 ? ` \u00b7 KV ${cur.kvGpuLayers}/${g.nLayer} layers in VRAM` : "")
       : "GEN on CPU";
     const cap = g.capMib > 0 ? ` \u00b7 VRAM limit ~${(g.capMib / 1024).toFixed(1)} GB (measured)` : "";
     fc.textContent = `${on ? "" : "OFF \u00b7 "}PROMPT ~${Math.round(promptTps)} tok/s (CPU ~${cpuPrompt}) \u00b7 ${gen}${cap}`;

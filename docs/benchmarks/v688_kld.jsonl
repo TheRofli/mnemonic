@@ -1,0 +1,2 @@
+{"model": "MiniCPM5", "plan": "M128_max", "gpu_args": "-ngl 99 -ot exps=CPU -ctk q8_0 -ctv q8_0 -fa on -nkvo", "rc": [0, 0], "ppl": 15.477386, "ppl_base": 16.330046, "kld_mean": 0.101284, "kld_p99": 0.688136, "same_top1": 84.196}
+{"model": "Qwen4", "plan": "Q128_max", "gpu_args": "-ngl 37 -ot exps=CPU,^output\\.weight=Vulkan0 -nkvo", "rc": [0, 0], "ppl": 5.992692, "ppl_base": 6.069033, "kld_mean": 0.198714, "kld_p99": 1.858864, "same_top1": 83.146}
