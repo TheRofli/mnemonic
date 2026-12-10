@@ -420,3 +420,85 @@ inference engine, more than 40 GB of RAM free).
 | MiniCPM5, `Balanced`, `mneme-kv` | 15.67 / 16.33 | 0.093 | 0.656 | 84.6% |
 | Qwen4, `Balanced`, `mneme-kv` QSA | 5.99 / 6.07 | 0.199 | 1.859 | 83.1% |
 | MiniCPM5, `Lossless`, stock attention | 14.76 / 14.86 | 0.013 | 0.082 | 93.5% |
+
+## 10. GPU Assist v6.8.8: Qwen4's Own MTP, 2.5 GB MAX for Qwen4, Three-Tier KV
+
+**Raw JSON:** [`benchmarks/v688_gpu_assist_matrix.jsonl`](benchmarks/v688_gpu_assist_matrix.jsonl) ·
+[`benchmarks/v688_mtp.jsonl`](benchmarks/v688_mtp.jsonl) · [`benchmarks/v688_mtp_off.jsonl`](benchmarks/v688_mtp_off.jsonl) ·
+[`benchmarks/v688_kv_tiers.jsonl`](benchmarks/v688_kv_tiers.jsonl) · [`benchmarks/v688_kld.jsonl`](benchmarks/v688_kld.jsonl)
+
+**Host and method:** as in section 9. `llama-server` was started with the arguments and environment that
+`mnemonic v6.8.8` builds, using the release engines, with one arm at a time on an otherwise idle PC. Qwen4 runs keep
+its speculative decoding (`draft-mtp` against its own MTP block); MiniCPM5 runs have none. Generation and prompt speed
+are the mean of runs 2-4. VRAM is the process's dedicated GPU memory after the runs (its peak), next to the planner's
+estimate.
+
+| Model | Context | Preset | Layout | VRAM est. / measured | Generation tok/s | Prompt tok/s |
+| --- | ---: | --- | --- | ---: | ---: | ---: |
+| MiniCPM5-15B-A2.5B | 8K | GENERATE | all dense weights, KV cache (`q8_0`) in VRAM | 1295 / 1415 MiB | 39.5 | 1908 |
+| MiniCPM5-15B-A2.5B | 8K | MAX | all dense weights, KV cache (`q8_0`) in VRAM | 1434 / 1653 MiB | 39.5 | 2515 |
+| MiniCPM5-15B-A2.5B | 32K | GENERATE | all dense weights, KV of the last 14 of 28 layers in VRAM, the rest with `mneme-kv` | 1398 / 1325 MiB | 34.1 | 637 |
+| MiniCPM5-15B-A2.5B | 32K | MAX | all dense weights, KV cache (`q8_0`) in VRAM | 1750 / 1733 MiB | 39.7 | 1812 |
+| MiniCPM5-15B-A2.5B | 128K | GENERATE | all dense weights, KV cache in RAM | 1076 / 1054 MiB | 29.8 | 434 |
+| MiniCPM5-15B-A2.5B | 128K | MAX | all dense weights, KV of the last 7 of 28 layers in VRAM | 1828 / 1660 MiB | 32.1 | 515 |
+| Qwen4-35B-A3B | 8K | off | CPU only, MTP | - | 13.4 | 81 |
+| Qwen4-35B-A3B | 8K | LITE | prompt streaming (ub 256), MTP on the CPU | 338 / 335 MiB | 14.3 | 318 |
+| Qwen4-35B-A3B | 8K | PROMPT | prompt streaming (ub 1024), MTP on the CPU | 515 / 419 MiB | 15.1 | 610 |
+| Qwen4-35B-A3B | 8K | GENERATE | head + last 11 of 41 layers, KV cache in RAM, MTP | 1379 / 1314 MiB | 16.2 | 413 |
+| Qwen4-35B-A3B | 8K | MAX | head + last 32 of 41 layers, KV cache in VRAM, MTP | 2328 / 2292 MiB | 27.7 | 711 |
+| Qwen4-35B-A3B | 32K | GENERATE | head + last 11 layers, KV cache in RAM, MTP | 1379 / 1315 MiB | 16.5 | 406 |
+| Qwen4-35B-A3B | 32K | MAX | head + last 36 layers, KV cache in RAM, MTP | 2325 / 2261 MiB | 24.7 | 462 |
+| Qwen4-35B-A3B | 128K | off | CPU only, MTP | - | 14.7 | 74 |
+| Qwen4-35B-A3B | 128K | LITE | prompt streaming (ub 256), MTP on the CPU | 338 / 335 MiB | 15.2 | 265 |
+| Qwen4-35B-A3B | 128K | GENERATE | head + last 11 layers, KV cache in RAM, MTP | 1379 / 1316 MiB | 16.4 | 409 |
+| Qwen4-35B-A3B | 128K | MAX | head + last 36 layers, KV cache in RAM, MTP | 2325 / 2262 MiB | 24.9 | 457 |
+
+- Every run stayed under its preset's ceiling (`GENERATE` 1.5 GiB, `MAX` 2 GiB, Qwen4's `MAX` 2.5 GiB). MiniCPM5's
+  `GENERATE` at 8K used to keep an `f16` KV cache. Measured again with this method, it peaks at 1573-1598 MiB with the
+  v6.8.8 engine and 1653 with v6.8.7, over the ceiling; section 9 read 1333. The planner now counts the `f16` cache
+  1.66x, and `GENERATE` there takes `q8_0`: 1415 MiB at 39.5 tok/s (`f16`: 40.3).
+- **Qwen4's built-in MTP**, the same plans with and without it (the v6.8.7 app's layouts, v6.8.8 engines):
+
+| Qwen4-35B-A3B | 8K without / with MTP | 128K without / with MTP |
+| --- | ---: | ---: |
+| CPU only | 11.8 / **13.4** | 12.4 / **14.7** |
+| LITE | 11.7 / **14.2** *(334 / 335 MiB)* | 12.6 / **14.8** *(334 / 335 MiB)* |
+| GENERATE, last 14 / 15 layers | 14.4 / **18.5** *(1356 / 1572 MiB)* | 15.2 / **17.8** *(1310 / 1467 MiB)* |
+| MAX, last 26 / 27 layers | 19.4 / **24.4** *(1879 / 2047 MiB)* | 18.3 / **21.7** *(1743 / 1919 MiB)* |
+
+  Prompts cost 4-15% with MTP: its context reads the prompt too (LITE at 8K: 380 → 322 tok/s; MAX: 694 → 668).
+  The MTP context adds 157-216 MiB of VRAM where the head is on the GPU. That is why `GENERATE` (1.5 GiB) holds 11
+  layers next to it instead of 14-15. The separate MTP draft (v6.8.7, on the CPU) gave `MAX` 20.8 / 18.8.
+- How the built-in MTP got there (Qwen4 `GENERATE` at 128K, ub 64 MTP context, VRAM after a 1.4K-token prompt):
+  `draft-mtp` against the model took +778 MiB at ub 512. The MTP context's compute buffer was 286 MiB at ub 64: its
+  flash attention and its index pooling copied the whole KV cache view (K 128 + V 128 MiB, 4 x 63 MiB of index rows)
+  to the GPU. With both kept next to the cache in RAM it is 9.5 MiB. The same pooling change lowers the model's own
+  compute buffer from 306 to 205 MiB (`GENERATE` at 128K: 1412 → 1310 MiB without MTP). Dropping the rows without
+  output before the MTP block's MoE gives the same drafts (acceptance 12/18 and 15/16, as with v6.8.7). It brings
+  prompts back from -12% to -3% in `GENERATE` at 8K.
+- **Three-tier KV**, MiniCPM5, all dense weights in VRAM, the KV cache of the last N layers in VRAM (`q8_0`), the rest
+  with `mneme-kv` (`-nkvo`, `LLAMA_KV_GPU_LAYERS=N`, `LLAMA_MNEME_KV_SPLIT=1`):
+
+| N of 28 layers | 32K tok/s | 32K VRAM | 32K prompt | 128K tok/s | 128K VRAM | 128K prompt |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 | 29.7 | 1054 MiB | 427 | 29.4 | 1054 MiB | 425 |
+| 3 | | | | 31.1 | 1504 MiB | 460 |
+| 9 | 32.6 | 1240 MiB | 552 | 32.1 | 1796 MiB | 549 |
+| 12 | | | | 33.1 | 2000 MiB | 601 |
+| 18 | 35.0 | 1300 MiB | 734 | | | |
+| 27 | 36.9 | 1585 MiB | 930 | | | |
+
+  A first form placed the KV cache with `-ngl N` (`-ot blk.=Vulkan0` for the weights). The first layers' small
+  operations then moved to the CPU, which cost 20%: N 0 / 18 at 32K gave 23.3 / 31.6 tok/s. The prompt cache
+  (`--cache-ram`: prompt A, B, then A again) reloads with 1 token evaluated in both forms. Its continuation
+  differs from the first one after ~20 tokens, as it does with the v6.8.7 layout: the restored last token is computed
+  in a batch of 1.
+- Output quality, as in section 9 (`llama-perplexity --kl-divergence`, `wiki_demo.txt`, 4K context, the app's `MAX`
+  layout at 128K against the CPU path):
+
+| Run | PPL GPU / CPU | Mean KLD | 99% KLD | Same top token |
+| --- | ---: | ---: | ---: | ---: |
+| MiniCPM5, `MAX` with the KV of 7 layers in VRAM (`q8_0`) | 15.48 / 16.33 | 0.101 | 0.688 | 84.2% |
+| Qwen4, `MAX` with 36 of 41 layers | 5.99 / 6.07 | 0.199 | 1.859 | 83.1% |
+
+  Speculative decoding with MTP does not change the output: every drafted token is checked by the model itself.

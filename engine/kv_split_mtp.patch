@@ -1,0 +1,404 @@
+diff --git a/common/speculative.cpp b/common/speculative.cpp
+index 06ecf00..59a3986 100644
+--- a/common/speculative.cpp
++++ b/common/speculative.cpp
+@@ -3129,6 +3129,16 @@ common_speculative_init_result::common_speculative_init_result(
+     cparams.n_rs_seq  = 0;
+     cparams.ctx_other = ctx_tgt;
+ 
++    // mnemonic: env LLAMA_MTP_OP_OFFLOAD=0 keeps the ops of an MTP context against the target model where their weights are.
++    // With op offload its own scheduler reserves a second set of expert staging and compute buffers in VRAM (Qwen4 e6: 286
++    // MiB at ub 64, ~0.5 GB at ub 512) for a context that decodes one token per step.
++    if (spec_mtp && !has_draft) {
++        const char * e = getenv("LLAMA_MTP_OP_OFFLOAD");
++        if (e != nullptr && atoi(e) == 0) {
++            cparams.op_offload = false;
++        }
++    }
++
+     std::string model_path;
+     if (has_draft) {
+         model_path = params.speculative.draft.mparams.path;
+diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
+index 84b346e..bda5bdd 100644
+--- a/src/llama-graph.cpp
++++ b/src/llama-graph.cpp
+@@ -30,6 +30,16 @@ std::atomic<int> llama_moe_tail_exact_min_nt{0};
+ #include <string>
+ #include <unordered_set>
+ 
++// mnemonic: true when a KV cache view lives in a device (non-host) buffer, e.g. a layer whose KV cache stays in VRAM
++// under -nkvo (LLAMA_KV_GPU_LAYERS); a tensor without a buffer yet (no KV cache) counts as host
++static bool llm_kv_on_device(const ggml_tensor * t) {
++    if (t == nullptr) {
++        return false;
++    }
++    const ggml_tensor * root = t->view_src != nullptr ? t->view_src : t;
++    return root->buffer != nullptr && !ggml_backend_buffer_is_host(root->buffer);
++}
++
+ // dedup helpers
+ 
+ static ggml_tensor * build_attn_inp_kq_mask(
+@@ -666,7 +676,8 @@ bool llm_graph_input_attn_kv::can_reuse(const llm_graph_params & params) {
+ 
+     this->mctx = mctx;
+ 
+-    if (self_mneme_pos != nullptr) {
++    // mneme-kv attends without the mask; it is allocated only when some layers keep a stock KV cache (split mode)
++    if (self_mneme_pos != nullptr && !(self_attn_mask.raw && self_attn_mask.raw->buffer)) {
+         return self_k_idxs->ne[0] == params.ubatch.n_tokens;
+     }
+ 
+@@ -3308,6 +3319,20 @@ ggml_tensor * llm_graph_context::build_attn_mha(
+         }
+ 
+         cur = ggml_reshape_2d(ctx0, cur, cur->ne[0]*cur->ne[1], cur->ne[2]*cur->ne[3]);
++
++        if (!cparams.offload_kqv && !llm_kv_on_device(k)) {
++            // mnemonic: as on the non-flash path, attention runs next to a KV cache kept in RAM; otherwise the scheduler
++            // copies the whole cache view to the GPU (Qwen4's MTP context at 128K reserved 256 MiB of VRAM for it)
++            // (the flash-attention node and the reshapes after it; an MLA up-projection stays with its weights)
++            for (ggml_tensor * t = cur; t != nullptr && t->op != GGML_OP_NONE; t = t->src[0]) {
++                if (t->op != GGML_OP_MUL_MAT) {
++                    ggml_backend_sched_set_tensor_backend(sched, t, backend_cpu);
++                }
++                if (t->op == GGML_OP_FLASH_ATTN_EXT) {
++                    break;
++                }
++            }
++        }
+     } else {
+         ggml_tensor * kq = ggml_mul_mat(ctx0, k, q);
+         cb(kq, "kq", il);
+@@ -3373,8 +3398,9 @@ ggml_tensor * llm_graph_context::build_attn_mha(
+         // recombine streams
+         cur = ggml_cont_2d(ctx0, cur, cur->ne[0]*cur->ne[1], cur->ne[2]*cur->ne[3]);
+ 
+-        if (!cparams.offload_kqv) {
++        if (!cparams.offload_kqv && !llm_kv_on_device(k)) {
+             // all nodes between the KV store and the attention output are run on the CPU
++            // (mnemonic: unless this layer's KV cache stays in VRAM, LLAMA_KV_GPU_LAYERS)
+             ggml_backend_sched_set_tensor_backend(sched, cur, backend_cpu);
+         }
+     }
+diff --git a/src/llama-kv-cache.cpp b/src/llama-kv-cache.cpp
+index 3c71f53..41b9a53 100644
+--- a/src/llama-kv-cache.cpp
++++ b/src/llama-kv-cache.cpp
+@@ -165,6 +165,25 @@ llama_kv_cache::llama_kv_cache(
+     // Check eligibility for mneme-kv sparse NVMe/RAM KV engine (opt-in via LLAMA_MNEME_KV=1)
+     bool use_mneme_kv = false;
+     int32_t mneme_n_layers = 0;
++    // mnemonic: LLAMA_MNEME_KV_SPLIT=1 keeps the KV cache of offloaded layers on their device (stock attention, e.g. on the
++    // GPU) and lets mneme-kv serve the rest from RAM / NVMe: a VRAM tier in front of mneme-kv's RAM and NVMe tiers
++    const char * mneme_split_env = getenv("LLAMA_MNEME_KV_SPLIT");
++    const bool mneme_split = mneme_split_env != nullptr && atoi(mneme_split_env) != 0;
++    int32_t mneme_n_kv_layers = 0;
++    // mnemonic: LLAMA_KV_GPU_LAYERS=N with -nkvo keeps the KV cache of the last N layers on their device all the same: every
++    // layer still computes on its device, only the KV cache placement differs (the main cache of the model only)
++    const char * kv_gpu_env = getenv("LLAMA_KV_GPU_LAYERS");
++    const int32_t kv_gpu_layers = kv_gpu_env != nullptr && !is_indexer && other == nullptr ? std::max(0, atoi(kv_gpu_env)) : 0;
++    auto layer_offload = [&](uint32_t il) {
++        if (offload) {
++            return true;
++        }
++        if (kv_gpu_layers <= 0 || il + (uint32_t) kv_gpu_layers < n_layer) {
++            return false;
++        }
++        auto * dev = model.dev_layer(il);
++        return dev != nullptr && ggml_backend_dev_type(dev) != GGML_BACKEND_DEVICE_TYPE_CPU;
++    };
+     int32_t mneme_n_q = 0, mneme_n_kv = 0, mneme_head_dim = 0;
+     if (llama_mneme_kv_env_enabled() && !no_alloc && !is_mla && !is_indexer &&
+         n_swa == 0 && swa_type == LLAMA_SWA_TYPE_NONE && other == nullptr && !reuse && !share &&
+@@ -173,9 +192,13 @@ llama_kv_cache::llama_kv_cache(
+         for (uint32_t il = 0; il < n_layer; ++il) {
+             if (!hparams.has_kv(il)) continue;
+             if (filter && !filter(il)) continue;
+-            if (offload) {
++            mneme_n_kv_layers++;
++            if (layer_offload(il)) {
+                 auto * dev = model.dev_layer(il);
+                 if (dev && ggml_backend_dev_type(dev) != GGML_BACKEND_DEVICE_TYPE_CPU) {
++                    if (mneme_split) {
++                        continue; // this layer's KV cache stays on its device
++                    }
+                     uniform = false;
+                     break;
+                 }
+@@ -194,6 +217,7 @@ llama_kv_cache::llama_kv_cache(
+                 uniform = false;
+                 break;
+             }
++            map_mneme_ids[il] = mneme_n_layers;
+             mneme_n_layers++;
+         }
+         // Skip tiny draft models (< 6 KV layers); activate on target GQA / hybrid-GQA models!
+@@ -208,6 +232,12 @@ llama_kv_cache::llama_kv_cache(
+             }
+         }
+     }
++    if (!use_mneme_kv) {
++        map_mneme_ids.clear();
++    } else if (mneme_n_layers < mneme_n_kv_layers) {
++        LLAMA_LOG_INFO("%s: mneme-kv serves %d of %d KV layers, the other %d keep their KV cache on their device\n", __func__,
++                mneme_n_layers, mneme_n_kv_layers, mneme_n_kv_layers - mneme_n_layers);
++    }
+     const uint32_t kv_alloc_size = use_mneme_kv ? std::min<uint32_t>(kv_size, 32u) : kv_size;
+ 
+     for (uint32_t il = 0; il < n_layer; il++) {
+@@ -261,7 +291,7 @@ llama_kv_cache::llama_kv_cache(
+ 
+         ggml_backend_buffer_type_t buft = ggml_backend_cpu_buffer_type();
+ 
+-        if (offload) {
++        if (layer_offload(il)) {
+             auto * dev = model.dev_layer(il);
+             buft = ggml_backend_dev_buffer_type(dev);
+ 
+@@ -278,8 +308,10 @@ llama_kv_cache::llama_kv_cache(
+         const bool has_k = true;
+         const bool has_v = !is_mla;
+ 
+-        ggml_tensor * k = has_k ? ggml_new_tensor_3d(ctx, type_k, n_embd_k_gqa, kv_alloc_size, n_stream) : nullptr;
+-        ggml_tensor * v = has_v ? ggml_new_tensor_3d(ctx, type_v, n_embd_v_gqa, kv_alloc_size, n_stream) : nullptr;
++        const uint32_t layer_alloc = use_mneme_kv && map_mneme_ids.count(il) ? kv_alloc_size : kv_size;
++
++        ggml_tensor * k = has_k ? ggml_new_tensor_3d(ctx, type_k, n_embd_k_gqa, layer_alloc, n_stream) : nullptr;
++        ggml_tensor * v = has_v ? ggml_new_tensor_3d(ctx, type_v, n_embd_v_gqa, layer_alloc, n_stream) : nullptr;
+ 
+         has_k && ggml_format_name(k, "cache_%sk_l%d", name_tag, il);
+         has_v && ggml_format_name(v, "cache_%sv_l%d", name_tag, il);
+@@ -288,8 +320,8 @@ llama_kv_cache::llama_kv_cache(
+         std::vector<ggml_tensor *> v_stream;
+ 
+         for (uint32_t s = 0; s < n_stream; ++s) {
+-            k_stream.push_back(has_k ? ggml_view_2d(ctx, k, n_embd_k_gqa, kv_alloc_size, k->nb[1], s*k->nb[2]) : nullptr);
+-            v_stream.push_back(has_v ? ggml_view_2d(ctx, v, n_embd_v_gqa, kv_alloc_size, v->nb[1], s*v->nb[2]) : nullptr);
++            k_stream.push_back(has_k ? ggml_view_2d(ctx, k, n_embd_k_gqa, layer_alloc, k->nb[1], s*k->nb[2]) : nullptr);
++            v_stream.push_back(has_v ? ggml_view_2d(ctx, v, n_embd_v_gqa, layer_alloc, v->nb[1], s*v->nb[2]) : nullptr);
+         }
+ 
+         map_layer_ids[il] = layers.size();
+@@ -2497,11 +2529,14 @@ void llama_kv_cache::state_write_data(llama_io_write_i & io, const cell_ranges_t
+             io.write(blob.data(), (size_t) n);
+         }
+         GGML_UNUSED(cells);
+-        return;
++        if (map_mneme_ids.size() >= layers.size()) {
++            return;
++        }
++        // split mode: the K/V of the layers kept on their device follow in the standard layout
+     }
+ 
+     const uint32_t v_trans = this->v_trans ? 1 : 0;
+-    const uint32_t n_layer = layers.size();
++    const uint32_t n_layer = layers.size() - (mneme_kv ? map_mneme_ids.size() : 0);
+ 
+     io.write(&v_trans, sizeof(v_trans));
+     io.write(&n_layer, sizeof(n_layer));
+@@ -2512,6 +2547,9 @@ void llama_kv_cache::state_write_data(llama_io_write_i & io, const cell_ranges_t
+     // Get whole range at a time
+     for (const auto & layer : layers) {
+         const uint32_t il = layer.il;
++        if (mneme_kv && map_mneme_ids.count(il)) {
++            continue; // served by mneme-kv
++        }
+ 
+         const uint32_t n_embd_k_gqa = hparams.n_embd_k_gqa(il);
+ 
+@@ -2536,6 +2574,9 @@ void llama_kv_cache::state_write_data(llama_io_write_i & io, const cell_ranges_t
+     if (!v_trans) {
+         for (const auto & layer : layers) {
+             const uint32_t il = layer.il;
++            if (mneme_kv && map_mneme_ids.count(il)) {
++                continue; // served by mneme-kv
++            }
+ 
+             const uint32_t n_embd_v_gqa = hparams.n_embd_v_gqa(il);
+ 
+@@ -2565,6 +2606,9 @@ void llama_kv_cache::state_write_data(llama_io_write_i & io, const cell_ranges_t
+ 
+         for (const auto & layer : layers) {
+             const uint32_t il = layer.il;
++            if (mneme_kv && map_mneme_ids.count(il)) {
++                continue; // served by mneme-kv
++            }
+ 
+             const uint32_t n_embd_v_gqa = hparams.n_embd_v_gqa(il);
+ 
+@@ -2794,8 +2838,14 @@ bool llama_kv_cache::state_read_data(llama_io_read_i & io, uint32_t strm, uint32
+         }
+         std::vector<uint8_t> blob((size_t) n);
+         io.read(blob.data(), (size_t) n);
+-        GGML_UNUSED(cells); GGML_UNUSED(cell_count); GGML_UNUSED(sinfo);
+-        return mneme_kv->state_load(blob.data(), blob.size());
++        if (!mneme_kv->state_load(blob.data(), blob.size())) {
++            return false;
++        }
++        if (map_mneme_ids.size() >= layers.size()) {
++            GGML_UNUSED(cells); GGML_UNUSED(cell_count); GGML_UNUSED(sinfo);
++            return true;
++        }
++        // split mode: the K/V of the layers kept on their device follow
+     }
+ 
+     // batch the scatter reads per contiguous run of destination indices
+@@ -2826,8 +2876,9 @@ bool llama_kv_cache::state_read_data(llama_io_read_i & io, uint32_t strm, uint32
+     io.read(&n_rot_k_ref, sizeof(n_rot_k_ref));
+     io.read(&n_rot_v_ref, sizeof(n_rot_v_ref));
+ 
+-    if (n_layer != layers.size()) {
+-        LLAMA_LOG_ERROR("%s: mismatched layer count (%u instead of %u)\n", __func__, n_layer, (uint32_t) layers.size());
++    const uint32_t n_layer_std = layers.size() - (mneme_kv ? map_mneme_ids.size() : 0);
++    if (n_layer != n_layer_std) {
++        LLAMA_LOG_ERROR("%s: mismatched layer count (%u instead of %u)\n", __func__, n_layer, n_layer_std);
+         return false;
+     }
+ 
+@@ -2854,6 +2905,9 @@ bool llama_kv_cache::state_read_data(llama_io_read_i & io, uint32_t strm, uint32
+     // For each layer, read the keys for each cell, one row is one cell, read as one contiguous block
+     for (const auto & layer : layers) {
+         const uint32_t il = layer.il;
++        if (mneme_kv && map_mneme_ids.count(il)) {
++            continue; // served by mneme-kv
++        }
+ 
+         const uint32_t n_embd_k_gqa = hparams.n_embd_k_gqa(il);
+ 
+@@ -2885,6 +2939,9 @@ bool llama_kv_cache::state_read_data(llama_io_read_i & io, uint32_t strm, uint32
+     if (!this->v_trans) {
+         for (const auto & layer : layers) {
+             const uint32_t il = layer.il;
++            if (mneme_kv && map_mneme_ids.count(il)) {
++                continue; // served by mneme-kv
++            }
+ 
+             const uint32_t n_embd_v_gqa = hparams.n_embd_v_gqa(il);
+ 
+@@ -2919,6 +2976,9 @@ bool llama_kv_cache::state_read_data(llama_io_read_i & io, uint32_t strm, uint32
+         // For each layer, read the values for each cell (transposed)
+         for (const auto & layer : layers) {
+             const uint32_t il = layer.il;
++            if (mneme_kv && map_mneme_ids.count(il)) {
++                continue; // served by mneme-kv
++            }
+ 
+             const uint32_t n_embd_v_gqa = hparams.n_embd_v_gqa(il);
+ 
+@@ -3246,8 +3306,8 @@ ggml_tensor * llama_kv_cache::build_mneme_kv_attn(
+         int32_t        il,
+         ggml_tensor  * sinks) const {
+     if (!mneme_kv || !mneme_kv->is_valid()) return nullptr;
+-    auto it = map_layer_ids.find(il);
+-    if (it == map_layer_ids.end()) return nullptr;
++    auto it = map_mneme_ids.find(il);
++    if (it == map_mneme_ids.end()) return nullptr;
+     return mneme_kv->build_attn_op(ctx, q_cur, k_cur, v_cur, pos_meta, kq_scale, it->second, sinks);
+ }
+ 
+@@ -3261,8 +3321,8 @@ ggml_tensor * llama_kv_cache::build_mneme_kv_attn_qsa(
+         float          kq_scale,
+         int32_t        il) const {
+     if (!mneme_kv || !mneme_kv->is_valid()) return nullptr;
+-    auto it = map_layer_ids.find(il);
+-    if (it == map_layer_ids.end()) return nullptr;
++    auto it = map_mneme_ids.find(il);
++    if (it == map_mneme_ids.end()) return nullptr;
+     return mneme_kv->build_attn_op_qsa(ctx, q_cur, k_cur, v_cur, pos_meta, sel_idx, kq_scale, it->second);
+ }
+ 
+diff --git a/src/llama-kv-cache.h b/src/llama-kv-cache.h
+index 7ae5c49..6c26b4a 100644
+--- a/src/llama-kv-cache.h
++++ b/src/llama-kv-cache.h
+@@ -176,7 +176,7 @@ public:
+     uint32_t get_stream(llama_seq_id seq_id) const;
+ 
+     bool has_mneme_kv() const { return mneme_kv != nullptr && mneme_kv->is_valid(); }
+-    bool is_mneme_kv_layer(int32_t il) const { return has_mneme_kv() && map_layer_ids.find(il) != map_layer_ids.end(); }
++    bool is_mneme_kv_layer(int32_t il) const { return has_mneme_kv() && map_mneme_ids.find(il) != map_mneme_ids.end(); }
+     ggml_tensor * build_mneme_kv_attn(
+             ggml_context * ctx,
+             ggml_tensor  * q_cur,
+@@ -367,6 +367,10 @@ private:
+     // Optional mneme-kv sparse NVMe/RAM KV engine (enabled via LLAMA_MNEME_KV=1)
+     std::unique_ptr<llama_mneme_kv_bridge> mneme_kv;
+ 
++    // model layer id -> mneme-kv layer id: every KV layer, or with LLAMA_MNEME_KV_SPLIT=1 only the layers not offloaded
++    // (the others keep a full-size KV cache on their device and stock attention)
++    std::unordered_map<int32_t, int32_t> map_mneme_ids;
++
+     size_t total_size() const;
+ 
+     size_t size_k_bytes() const;
+diff --git a/src/models/qwen4exp.cpp b/src/models/qwen4exp.cpp
+index 6281dac..de179a8 100644
+--- a/src/models/qwen4exp.cpp
++++ b/src/models/qwen4exp.cpp
+@@ -672,6 +672,20 @@ llama_model_qwen4exp::graph_mtp::graph_mtp(const llm_graph_params & params) :
+     hc_mix attn_mix = build_hc_mix(res_hc, layer.hc_attn_norm, layer.hc_attn_down, layer.hc_attn_up, layer.hc_attn_inject, layer.hc_attn_down_inject, il);
+     ggml_tensor * cur    = attn_mix.cur;
+     cur    = build_layer_attn(inp_hyb->get_attn(), mctx_hyb, inp_kpool, cur, inp_pos, il);
++
++    // mnemonic: everything below is per token and the drafter reads h_nextn at the output rows only (masked): drop the
++    // other rows before the MoE, as the target graph does in its last layer, so a prompt does not run the MTP block's
++    // experts for every token (its KV rows are already written by the attention above)
++    const bool crop = crop_before_nextn(inp_out_ids);
++    if (crop) {
++        cur             = ggml_get_rows(ctx0, cur, inp_out_ids);
++        attn_mix.inject = ggml_get_rows(ctx0, attn_mix.inject, inp_out_ids);
++
++        res_hc = ggml_reshape_2d(ctx0, res_hc, n_embd*hc, res_hc->ne[2]);
++        res_hc = ggml_get_rows(ctx0, res_hc, inp_out_ids);
++        res_hc = ggml_reshape_3d(ctx0, res_hc, n_embd, hc, res_hc->ne[1]);
++    }
++
+     res_hc = build_hc_combine(res_hc, cur, attn_mix.inject, il);
+ 
+     hc_mix ffn_mix = build_hc_mix(res_hc, layer.hc_ffn_norm, layer.hc_ffn_down, layer.hc_ffn_up, layer.hc_ffn_inject, layer.hc_ffn_down_inject, il);
+@@ -680,8 +694,8 @@ llama_model_qwen4exp::graph_mtp::graph_mtp(const llm_graph_params & params) :
+     res_hc = build_hc_combine(res_hc, cur, ffn_mix.inject, il);
+ 
+     // the next draft step reads this residual as its h
+-    ggml_tensor * flat     = ggml_reshape_2d(ctx0, res_hc, n_embd*hc, n_tokens);
+-    ggml_tensor * flat_out = inp_out_ids ? ggml_get_rows(ctx0, flat, inp_out_ids) : flat;
++    ggml_tensor * flat     = ggml_reshape_2d(ctx0, res_hc, n_embd*hc, res_hc->ne[2]);
++    ggml_tensor * flat_out = inp_out_ids && !crop ? ggml_get_rows(ctx0, flat, inp_out_ids) : flat;
+     res->t_h_nextn = cparams.embeddings_nextn_masked ? flat_out : flat;
+     cb(res->t_h_nextn, "h_nextn", il);
+     ggml_build_forward_expand(gf, res->t_h_nextn);
+@@ -873,7 +887,11 @@ ggml_tensor * llama_model_qwen4exp::graph::build_qsa_sel(
+     // from a GPU layer made the scheduler copy the whole cache view to the GPU, twice per layer and token (63 MiB per
+     // layer at a 128K context). Its ops now run on the CPU, next to the cache; only the indexer query (n_idx_h x 128
+     // floats) crosses over. Qwen4 at 128K, 30 GPU layers: 8.0 -> 17.2 tok/s (11.4 on the CPU alone).
+-    const bool idx_on_cpu = !cparams.offload_kqv;
++    // The same holds for a layer that runs on the CPU (its caches are in RAM): prompt streaming (op offload of big batches)
++    // sent its indexer ops to the GPU and grew the compute buffer with the context (LITE at 128K: 413 MiB instead of ~340).
++    ggml_backend_dev_t layer_dev = model.dev_layer(il);
++    const bool layer_on_cpu = layer_dev == nullptr || ggml_backend_dev_type(layer_dev) == GGML_BACKEND_DEVICE_TYPE_CPU;
++    const bool idx_on_cpu = !cparams.offload_kqv || layer_on_cpu;
+     auto on_cpu = [&](ggml_tensor * t) {
+         if (idx_on_cpu && t != nullptr) {
+             ggml_backend_sched_set_tensor_backend(sched, t, backend_cpu);
+@@ -900,13 +918,16 @@ ggml_tensor * llama_model_qwen4exp::graph::build_qsa_sel(
+     ggml_tensor * pooled_new = nullptr;
+     for (int64_t i = 0; i < kpool; ++i) {
+         ggml_tensor * slice = ggml_view_2d(ctx0, rows, idx_dim, n_new, rows->nb[2], i*rows->nb[1]);
+-        pooled_new = pooled_new ? ggml_add(ctx0, pooled_new, slice) : ggml_cont(ctx0, slice);
++        pooled_new = on_cpu(pooled_new ? ggml_add(ctx0, pooled_new, slice) : ggml_cont(ctx0, slice));
+     }
+-    pooled_new = ggml_scale(ctx0, pooled_new, 1.0f/(float) kpool);
++    // the pooling runs between two ops on the cache too (its rows above, the scatter below)
++    pooled_new = on_cpu(ggml_scale(ctx0, pooled_new, 1.0f/(float) kpool));
+     pooled_new = build_norm(pooled_new, model.layers[il].index_k_norm, nullptr, LLM_NORM_RMS, il);
++    on_cpu(pooled_new->src[0]);
++    on_cpu(pooled_new);
+ 
+     pooled_new = ggml_reshape_3d(ctx0, pooled_new, idx_dim, 1, n_new);
+-    pooled_new = build_rope(pooled_new, inp_kpool->new_pool_pos, il);
++    pooled_new = on_cpu(build_rope(pooled_new, inp_kpool->new_pool_pos, il));
+     pooled_new = ggml_reshape_2d(ctx0, pooled_new, idx_dim, n_new);
+     cb(pooled_new, "indexer_pool_k_new", il);
+ 

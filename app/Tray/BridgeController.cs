@@ -700,7 +700,8 @@ public sealed class BridgeController : IDisposable
         _settings.Save(_settingsPath);
         var fitted = BuildPlanFor(modelId, ramTarget, mode, ctx);
         if (fitted == null || (fitted.GpuMode == plan.GpuMode && fitted.Gpu?.GpuExpertLayers == plan.Gpu.GpuExpertLayers
-                                && fitted.Gpu?.DenseLayers == plan.Gpu.DenseLayers && fitted.Gpu?.KvOnGpu == plan.Gpu.KvOnGpu))
+                                && fitted.Gpu?.DenseLayers == plan.Gpu.DenseLayers && fitted.Gpu?.KvOnGpu == plan.Gpu.KvOnGpu
+                                && fitted.Gpu?.KvGpuLayers == plan.Gpu.KvGpuLayers))
         {
             PushFullState();
             return;
@@ -897,8 +898,8 @@ public sealed class BridgeController : IDisposable
             turboSupported = p.TurboSupported,
             turboMinRamGib = p.TurboMinRamGib,
             prefetchMode = p.PrefetchMode,
-            hasDraft = p.DraftPath != null,
-            draftName = p.DraftPath != null ? Path.GetFileName(p.DraftPath) : null,
+            hasDraft = p.DraftPath != null || p.SelfMtp,
+            draftName = p.DraftPath != null ? Path.GetFileName(p.DraftPath) : (p.SelfMtp ? "built-in MTP" : null),
             contextSize = p.ContextSize,
             maxContext = p.Info.MaxContext,
             mnemeKvActive = p.MnemeKvActive,
@@ -939,14 +940,15 @@ public sealed class BridgeController : IDisposable
                 denseLayers = p.Gpu.DenseLayers,
                 headOnGpu = p.Gpu.HeadOnGpu,
                 kvOnGpu = p.Gpu.KvOnGpu,
+                kvGpuLayers = p.Gpu.KvGpuLayers,
                 nLayer = p.Info.NLayer,
-                hardCapMib = GpuPlanner.HardCapMib,
+                hardCapMib = GpuPlanner.HardCap(p.Info),
                 presets = p.Gpu.Presets?.Select(x => new
                 {
                     index = x.Index, key = x.Key, mode = x.Mode, ubatch = x.Ubatch, vramMib = x.VramMib,
                     expertLayers = x.ExpertLayers, available = x.Available, lockReason = x.Lock,
                     promptTps = x.PromptTps, decodeTps = x.DecodeTps, kvType = x.KvType,
-                    denseLayers = x.DenseLayers, headOnGpu = x.HeadOnGpu, kvOnGpu = x.KvOnGpu,
+                    denseLayers = x.DenseLayers, headOnGpu = x.HeadOnGpu, kvOnGpu = x.KvOnGpu, kvGpuLayers = x.KvGpuLayers,
                 }).ToList(),
             },
         };

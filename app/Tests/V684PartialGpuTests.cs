@@ -73,7 +73,7 @@ public sealed class V684PartialGpuTests
     }
 
     [Fact]
-    public void Qwen4GenerateAndMaxPutTheLastBlocksOnTheGpuUnderTwoGigabytes()
+    public void Qwen4GenerateAndMaxPutTheLastBlocksOnTheGpuUnderTheirCeilings()
     {
         var q = Qwen4E6();
         var g = GpuPlanner.Plan(q, Rtx4070S, true, 3, 8192, 8, true);
@@ -81,13 +81,13 @@ public sealed class V684PartialGpuTests
         Assert.All(p, x => Assert.True(x.Available, x.Key));
         Assert.Equal(new[] { "stream", "stream", "dense", "dense" }, p.Select(x => x.Mode).ToArray());
         Assert.InRange(p[2].DenseLayers, 14, 18);
-        Assert.InRange(p[3].DenseLayers, 24, 30);
+        // v6.8.8: Qwen4's MAX may take 2.5 GB, which holds every dense block (0 = all) or nearly all
+        Assert.True(p[3].DenseLayers == 0 || p[3].DenseLayers >= 34, $"max {p[3].DenseLayers} blocks");
         Assert.True(p[2].HeadOnGpu && p[3].HeadOnGpu);
         Assert.Equal("f16", p[2].KvType);   // the CPU blocks keep f16 KV in RAM, where quantized KV is slow
         for (int i = 0; i < 4; i++)
-            Assert.True(p[i].VramMib <= GpuPlanner.PresetCapMib[i] * GpuPlanner.SafetyFraction, $"{p[i].Key} {p[i].VramMib} MiB");
+            Assert.True(p[i].VramMib <= GpuPlanner.PresetCap(q, i) * GpuPlanner.SafetyFraction, $"{p[i].Key} {p[i].VramMib} MiB");
         for (int i = 1; i < 4; i++) Assert.True(p[i].VramMib > p[i - 1].VramMib, $"preset {i} not larger");
-        Assert.True(g.PartialDense);
         Assert.Equal(p[3].DenseLayers, g.DenseLayers);
         // the head (398 MiB) does not fit the streaming presets: they stay as they were
         Assert.False(p[0].HeadOnGpu || p[1].HeadOnGpu);
@@ -98,27 +98,29 @@ public sealed class V684PartialGpuTests
         {
             Assert.All(gl.Presets!, x => Assert.True(x.Available, x.Key));
             Assert.InRange(gl.Presets![2].DenseLayers, 13, 17);
-            Assert.InRange(gl.Presets[3].DenseLayers, 25, 30);
+            Assert.True(gl.Presets[3].DenseLayers == 0 || gl.Presets[3].DenseLayers >= 34, $"max {gl.Presets[3].DenseLayers}");
             Assert.False(gl.Presets[2].KvOnGpu || gl.Presets[3].KvOnGpu);
             for (int i = 0; i < 4; i++)
-                Assert.True(gl.Presets[i].VramMib <= GpuPlanner.PresetCapMib[i] * GpuPlanner.SafetyFraction, $"{gl.Presets[i].Key} {gl.Presets[i].VramMib} MiB");
+                Assert.True(gl.Presets[i].VramMib <= GpuPlanner.PresetCap(q, i) * GpuPlanner.SafetyFraction, $"{gl.Presets[i].Key} {gl.Presets[i].VramMib} MiB");
         }
         Assert.Equal(g64.Presets![3].VramMib, g128.Presets![3].VramMib);
-        // past 128K the reserve for the buffers that still grow with the context takes blocks, never the 2 GB ceiling
+        // past 128K the reserve for the buffers that still grow with the context takes blocks, never the ceiling
         var g256 = GpuPlanner.Plan(q, Rtx4070S, true, 3, 262144, 8, true, mnemeKv: true);
         Assert.True(g256.Presets![3].Available);
-        Assert.InRange(g256.Presets[3].DenseLayers, GpuPlanner.MinPartialLayers(q), g128.Presets[3].DenseLayers - 1);
-        Assert.True(g256.Presets[3].VramMib <= GpuPlanner.HardCapMib * GpuPlanner.SafetyFraction);
+        Assert.True(g256.Presets[3].DenseLayers >= GpuPlanner.MinPartialLayers(q));
+        Assert.True(g128.Presets[3].DenseLayers == 0 || g256.Presets[3].DenseLayers < g128.Presets[3].DenseLayers);
+        Assert.True(g256.Presets[3].VramMib <= GpuPlanner.HardCap(q) * GpuPlanner.SafetyFraction);
         var g1m = GpuPlanner.Plan(q, Rtx4070S, true, 3, 1048576, 8, true, mnemeKv: true);
-        Assert.True(g1m.Presets![3].VramMib <= GpuPlanner.HardCapMib);
+        Assert.True(g1m.Presets![3].VramMib <= GpuPlanner.HardCap(q));
     }
 
     [Fact]
     public void KvInRamVramMatchesTheQwen4AndMiniCpm5Measurements()
     {
         var q = Qwen4E6();
-        // llama-server, ub 512, head + the last 30 blocks, -nkvo: 1953 MiB at 128K (1843 at 8K); MiniCPM5 all blocks 1054
-        Assert.InRange(GpuPlanner.KvInRamDenseVramMib(q, 512, 30), 1953, 2000);
+        // llama-server, ub 512, head + the last 30 blocks, -nkvo: 1953 MiB at 128K (1843 at 8K) with the v6.8.6 engine, ~100
+        // less with v6.8.8 (27 blocks 1845 -> 1743); MiniCPM5 all blocks 1054
+        Assert.InRange(GpuPlanner.KvInRamDenseVramMib(q, 512, 30), 1855, 1905);
         Assert.InRange(GpuPlanner.KvInRamDenseVramMib(MiniCpm5(), 512), 1054, 1100);
         Assert.True(GpuPlanner.KvInRamDenseVramMib(q, 512, 30, 262144) > GpuPlanner.KvInRamDenseVramMib(q, 512, 30));
         Assert.Equal(GpuPlanner.KvInRamDenseVramMib(q, 512, 30, 8192), GpuPlanner.KvInRamDenseVramMib(q, 512, 30));
@@ -141,11 +143,12 @@ public sealed class V684PartialGpuTests
             var max = RunPlanCalculator.Compute(q, Ryzen5600Ram80, 40.0, "balanced", 8192, null, dir,
                 gpu: Rtx4070S, gpuEnabled: true, gpuPreset: 3);
             Assert.Equal("dense", max.GpuMode);
-            Assert.True(max.Gpu!.PartialDense);
-            Assert.False(max.MnemeKvActive);
-            var args = max.BuildServerArgs("127.0.0.1", 11435);
+            // v6.8.8: MAX may take 2.5 GB, which holds every block; GENERATE keeps the partial layout
+            Assert.True(gen.Gpu!.PartialDense);
+            Assert.False(gen.MnemeKvActive);
+            var args = gen.BuildServerArgs("127.0.0.1", 11435);
             // llama.cpp offloads its last ngl - 1 layers; the head goes by an anchored name
-            Assert.Equal((max.Gpu.DenseLayers + 1).ToString(), ArgAfter(args, "-ngl"));
+            Assert.Equal((gen.Gpu.DenseLayers + 1).ToString(), ArgAfter(args, "-ngl"));
             Assert.Equal(@"exps=CPU,^output\.weight=Vulkan0", ArgAfter(args, "-ot"));
             Assert.Equal("on", ArgAfter(args, "-fa"));
             Assert.DoesNotContain("-ctk", args);
@@ -156,7 +159,7 @@ public sealed class V684PartialGpuTests
             // generation forecast: CPU < generate < max < all blocks (measured 10.7 / ~14 / ~18 / 32.6 tok/s)
             Assert.True(gen.EstimatedTokPerSec > cpu.EstimatedTokPerSec * 1.15, $"gen {gen.EstimatedTokPerSec} cpu {cpu.EstimatedTokPerSec}");
             Assert.True(max.EstimatedTokPerSec > gen.EstimatedTokPerSec, $"max {max.EstimatedTokPerSec} gen {gen.EstimatedTokPerSec}");
-            Assert.Equal(max.EstimatedTokPerSec, max.Gpu.DecodeTpsGpu);
+            Assert.Equal(max.EstimatedTokPerSec, max.Gpu!.DecodeTpsGpu);
             var fp = max.Gpu.Presets!;
             Assert.True(fp[3].DecodeTps > fp[2].DecodeTps && fp[2].DecodeTps > fp[1].DecodeTps);
             // RAM: the GPU blocks' weights and KV left it, the CPU blocks' KV stayed
@@ -303,7 +306,7 @@ public sealed class V684PartialGpuTests
                 Assert.Equal("none", ArgAfter(args, "-devd"));
                 Assert.Equal("0", ArgAfter(args, "-ngld"));
                 if (preset != null)
-                    Assert.True(plan.Gpu!.EstVramMib <= GpuPlanner.PresetCapMib[preset.Value] * GpuPlanner.SafetyFraction);
+                    Assert.True(plan.Gpu!.EstVramMib <= GpuPlanner.PresetCap(q, preset.Value) * GpuPlanner.SafetyFraction);
             }
         }
         finally { Directory.Delete(dir, true); }
@@ -328,16 +331,17 @@ public sealed class V684PartialGpuTests
                     gpu: Rtx4070S, gpuEnabled: true, gpuPreset: preset);
                 Assert.Equal("dense", plan.GpuMode);
                 Assert.Equal(preset, plan.Gpu!.Preset);
-                Assert.True(plan.Gpu.PartialDense);
+                // MAX (2.5 GB since v6.8.8) may hold every dense block
+                Assert.True(plan.Gpu.PartialDense || preset == 3);
                 Assert.False(plan.Gpu.KvOnGpu);
                 Assert.True(plan.MnemeKvActive);
                 Assert.Equal("1", plan.EnvVars["LLAMA_RS_OFFLOAD"]);
                 var args = plan.BuildServerArgs("127.0.0.1", 11435);
-                Assert.Equal((plan.Gpu.DenseLayers + 1).ToString(), ArgAfter(args, "-ngl"));
-                Assert.Equal(@"exps=CPU,^output\.weight=Vulkan0", ArgAfter(args, "-ot"));
+                Assert.Equal(plan.Gpu.PartialDense ? (plan.Gpu.DenseLayers + 1).ToString() : "99", ArgAfter(args, "-ngl"));
+                Assert.Equal(plan.Gpu.PartialDense ? @"exps=CPU,^output\.weight=Vulkan0" : "exps=CPU", ArgAfter(args, "-ot"));
                 Assert.Contains("-nkvo", args);
                 Assert.DoesNotContain("-ctk", args);
-                Assert.True(plan.Gpu.EstVramMib <= GpuPlanner.PresetCapMib[preset] * GpuPlanner.SafetyFraction);
+                Assert.True(plan.Gpu.EstVramMib <= GpuPlanner.PresetCap(q, preset) * GpuPlanner.SafetyFraction);
                 Assert.True(plan.EstimatedTokPerSec > cpu.EstimatedTokPerSec * (preset == 3 ? 1.3 : 1.15),
                     $"{preset}: {plan.EstimatedTokPerSec} vs {cpu.EstimatedTokPerSec}");
                 Assert.True(plan.EstimatedTokPerSec > gen);

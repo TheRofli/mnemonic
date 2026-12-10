@@ -21,7 +21,7 @@
 
 A MoE model uses only a few of its experts for each token. `mnemonic` keeps what every token needs in RAM, keeps the
 experts it uses most in a fixed RAM pool, and reads the rest straight from the unmodified GGUF file on NVMe (with enough RAM, Full-RAM
-mode keeps the whole model in RAM). GPU Assist is optional and never takes more than 2 GB of VRAM.
+mode keeps the whole model in RAM). GPU Assist is optional and never takes more than 2 GB of VRAM (2.5 GB for Qwen4's `MAX`).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/mnemonic-where-it-lives-dark.svg">
@@ -50,33 +50,34 @@ All three modes run on the **exact same `Q4` model file** — switch anytime wit
 
 ## GPU Assist
 
-Optional. With a discrete Vulkan GPU (any vendor) `mnemonic` borrows a slice of VRAM, never more than 2 GB, picked as
-one of four presets in CFG. Experts always stay in RAM and on NVMe; the rest of the card stays free for the desktop, 3D
-work or a game.
+Optional. With a discrete Vulkan GPU (any vendor), `mnemonic` borrows a slice of VRAM: one of four presets in CFG, never
+more than 2 GB (2.5 GB for Qwen4's `MAX`). Experts always stay in RAM and on NVMe. The rest of the card stays free for
+the desktop, 3D work or a game.
 
 | Preset | VRAM | What the GPU does |
 | --- | ---: | --- |
 | **LITE** | ≤ 0.4 GB | Reads prompts faster; generation stays on the CPU |
 | **PROMPT** | ≤ 0.75 GB | Reads prompts several times faster |
 | **GENERATE** | ≤ 1.5 GB | Holds the dense weights (all of them, or those of the last layers): faster generation |
-| **MAX** | ≤ 2 GB | The same with more room: more layers, bigger prompt batches, the KV cache too at shorter contexts |
+| **MAX** | ≤ 2 GB *(Qwen4: 2.5 GB)* | The same with more room: more layers, bigger prompt batches, more of the KV cache |
 
-At long contexts the KV cache stays in RAM with `mneme-kv`, so VRAM does not grow with the context. Generation in tok/s
-and VRAM taken (RTX 4070 SUPER + Ryzen 7 5800XT, DDR4-3200, Balanced, `mneme-kv` 20% RAM / 80% NVMe, 2.4K-token prompts):
+At long contexts the KV cache stays with `mneme-kv` in RAM and on NVMe. Only the last layers keep theirs in VRAM, as far
+as the preset allows, so VRAM does not grow with the context. Qwen4 drafts tokens with the MTP block inside its own
+model file (speculative decoding, no extra download), on the CPU or on the GPU with its layers. Generation in tok/s and
+VRAM taken, measured on an RTX 4070 SUPER + Ryzen 7 5800XT, DDR4-3200, Balanced, `mneme-kv` 20% RAM / 80% NVMe,
+2.4K-token prompts:
 
 | Model | Context | CPU only | GENERATE | MAX |
 | --- | ---: | ---: | ---: | ---: |
-| MiniCPM5-15B-A2.5B | 8K | 23.7 | **38.7** *(1.3 GB)* | **37.3** *(1.6 GB)* |
-| MiniCPM5-15B-A2.5B | 32K | 23.6 | **29.5** *(1.0 GB)* | **38.6** *(1.7 GB)* |
-| MiniCPM5-15B-A2.5B | 128K | 23.3 | **29.2** *(1.0 GB)* | **29.2** *(1.0 GB)* |
-| Qwen4-35B-A3B | 8K | 11.8 | **13.6** *(1.3 GB)* | **19.3** *(1.8 GB)* |
-| Qwen4-35B-A3B | 32K | 12.3 | **15.1** *(1.3 GB)* | **18.4** *(1.7 GB)* |
-| Qwen4-35B-A3B | 128K | 12.4 | **14.5** *(1.4 GB)* | **18.2** *(1.8 GB)* |
+| MiniCPM5-15B-A2.5B | 8K | 23.7 | **39.5** *(1.4 GB)* | **39.5** *(1.6 GB)* |
+| MiniCPM5-15B-A2.5B | 32K | 23.6 | **34.1** *(1.3 GB)* | **39.7** *(1.7 GB)* |
+| MiniCPM5-15B-A2.5B | 128K | 23.3 | **29.8** *(1.0 GB)* | **32.1** *(1.6 GB)* |
+| Qwen4-35B-A3B | 8K | 13.4 | **16.2** *(1.3 GB)* | **27.7** *(2.2 GB)* |
+| Qwen4-35B-A3B | 32K | — | **16.5** *(1.3 GB)* | **24.7** *(2.2 GB)* |
+| Qwen4-35B-A3B | 128K | 14.7 | **16.4** *(1.3 GB)* | **24.9** *(2.2 GB)* |
 
-Qwen4 with its MTP draft installed (speculative decoding): `MAX` 20.8 tok/s at 8K and 18.8 at 128K, the CPU alone 13.5 / 14.2.
-
-<sub>How the layers are placed: [How it works](docs/HOW_IT_WORKS.md#3-gpu-assist-optional-never-more-than-2-gb-of-vram).
-Prompt speeds and every run: [Benchmarks](docs/BENCHMARKS.md#9-gpu-assist-mnemonic-v67-v686).</sub>
+<sub>How the layers and the KV cache are placed: [How it works](docs/HOW_IT_WORKS.md#3-gpu-assist-optional-a-slice-of-vram).
+Prompt speeds, LITE / PROMPT and every run: [Benchmarks](docs/BENCHMARKS.md#10-gpu-assist-v688-qwen4s-own-mtp-25-gb-max-for-qwen4-three-tier-kv).</sub>
 
 ## Models
 

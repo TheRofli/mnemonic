@@ -1,0 +1,6 @@
+docs: the KV cache in three tiers in mnemonic v6.8.8
+
+- README: "With a GPU" - the last layers keep their KV cache in VRAM (llama.cpp cache, q8_0), mneme-kv serves the rest
+  from RAM / NVMe (LLAMA_KV_GPU_LAYERS, LLAMA_MNEME_KV_SPLIT); 128K generation for MiniCPM5 and Qwen4
+- UPDATES.md: integration note (no library change), tok/s by the number of layers with their KV in VRAM;
+  docs/BENCHMARKS.md: 128K GPU Assist table for v6.8.8

@@ -27,7 +27,8 @@ public sealed record GgufModelInfo(
     int NAttnLayers = 0,
     int MaxContext = 131072,
     int MoeLayers = 0,      // layers that hold routed experts (0 = unknown: treat every layer as MoE)
-    long OutputBytes = 0    // LM head (output.weight), part of DenseBytes; 0 when it is tied to the token embeddings
+    long OutputBytes = 0,   // LM head (output.weight), part of DenseBytes; 0 when it is tied to the token embeddings
+    int MtpLayers = 0       // multi-token-prediction blocks in the file ({arch}.nextn_predict_layers): a built-in MTP draft
 )
 {
     public double RoutedPct => 100.0 * RoutedBytes / Math.Max(1L, RoutedBytes + DenseBytes);
@@ -281,7 +282,8 @@ public static class GgufInspector
             NAttnLayers: nAttnLayers,
             MaxContext: maxCtx,
             MoeLayers: moeLayerIds.Count,
-            OutputBytes: outputB
+            OutputBytes: outputB,
+        MtpLayers: GetInt(kv, $"{arch}.nextn_predict_layers", 0)
         );
     }
 
