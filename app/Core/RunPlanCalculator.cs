@@ -202,7 +202,16 @@ public sealed record EngineRunPlan(
             // the head goes by name (anchored: an unanchored "output\.weight" also matches every blk.N.attn_output.weight)
             args.Add("-ot");
             args.Add(Gpu!.PartialDense ? "exps=CPU," + HeadOnGpuPattern : "exps=CPU");
-            AddKvCacheType(args);
+            if (Gpu.KvOnGpu)
+            {
+                AddKvCacheType(args);
+            }
+            else
+            {
+                // long contexts: KV cache and attention stay in RAM, where mneme-kv serves them (it turns itself off when a
+                // layer's KV is offloaded); VRAM then holds the weights alone, whatever the context
+                args.Add("-nkvo");
+            }
         }
         else if (GpuMode == "hybrid" && Gpu != null && Gpu.GpuExpertLayers < Gpu.MoeLayers)
         {
@@ -327,7 +336,7 @@ public static class RunPlanCalculator
         var gpuPlan = GpuPlanner.Plan(info, gpu, gpuEnabled, gpuPreset, ctxSize, Math.Max(2, host.LogicalCores / 2), File.Exists(vulkanSrv),
             mnemeKvActive, gpuCapMib);
         gpuPlan = GpuPlanner.WithLockedPresets(gpuPlan, info, gpuPreset, lockedPresets, PartialDenseNoGainLock);
-        if (gpuPlan.ResidentLayers)
+        if (gpuPlan.KvInVram)
         {
             mnemeKvActive = false;
         }
@@ -377,7 +386,7 @@ public static class RunPlanCalculator
         }
         int kvMaxRamPages = effectiveKvRamFrac < 0.999 ? 256 : 0;
         long stockKvBytes = info.ComputeKvBytes(ctxSize, useMnemeKv: false, effectiveKvRamFrac, maxRamPages: 0);
-        long kvBytes = gpuPlan.ResidentLayers
+        long kvBytes = gpuPlan.KvInVram
             ? stockKvBytes * cpuDenseBlocks / Math.Max(1, info.NLayer) // in VRAM, except that of the CPU blocks
             : info.ComputeKvBytes(ctxSize, useMnemeKv: mnemeKvActive, effectiveKvRamFrac, maxRamPages: kvMaxRamPages);
         long extraCtx = (info.Arch == "qwen4exp" && resolvedDraft != null)
@@ -773,6 +782,18 @@ public static class RunPlanCalculator
                 dB = balancedSupported ? PredictPartialDenseTps(predBalanced.NetHostTps, dB, f) : dL;
                 dT = balancedSupported ? PredictPartialDenseTps(predTurbo.NetHostTps, dT, f) : dL;
             }
+            else if (!gpuPlan.KvOnGpu)
+            {
+                // weights in VRAM, mneme-kv attention on the CPU: every layer hands off twice more than in dense mode and the
+                // attention cost is the CPU path's, so it is scaled from the CPU path (MiniCPM5 at 128K measured 1.28x)
+                dL = Math.Round(predLossless.NetHostTps * KvInRamDenseGain, 1);
+                dB = balancedSupported ? Math.Round(predBalanced.NetHostTps * KvInRamDenseGain, 1) : dL;
+                dT = balancedSupported ? Math.Round(predTurbo.NetHostTps * KvInRamDenseGain, 1) : dL;
+                // prompts: mneme-kv attention stays on the CPU between the resident matmuls (measured 411 vs 128 tok/s, ub 512)
+                double cpuMkv = gpuPlan.EstCpuPrefillTps * 0.97;
+                double mkvGain = gpuPlan.Ubatch >= 1024 ? 3.3 : gpuPlan.Ubatch >= 512 ? 2.65 : 1.9;
+                gpuPlan = gpuPlan with { EstPrefillTps = Math.Round(Math.Min(gpuPlan.EstPrefillTps, cpuMkv * mkvGain), 0) };
+            }
             predLossless = (dL, dL, 0.0, dL);
             predBalanced = (dB, dB, 0.0, dB);
             predTurbo = (dT, dT, 0.0, dT);
@@ -859,11 +880,26 @@ public static class RunPlanCalculator
         {
             // prompt and generation speed of each CFG preset, so the user sees what each step buys
             var list = new List<GpuPresetInfo>(gpuPlan.Presets.Count);
+            // the longest context at which a locked generate / max preset would be offered (fits and pays), as its lock text
+            GpuPresetInfo WithContextHint(GpuPresetInfo locked)
+            {
+                if (locked.Index < 2) return locked;
+                foreach (int c in new[] { 65536, 32768, 16384, 8192, 4096 })
+                {
+                    if (c >= ctxSize) continue;
+                    var shorter = Compute(info, host, ramTargetGib, mode, c, draftPath, engineDir, threadsOverride, mnemeKvEnabled,
+                        mnemeKvRamFrac, mnemeKvDir, isInstalled, gpu, gpuEnabled: true, gpuPreset: locked.Index, gpuCapMib: gpuCapMib,
+                        presetForecasts: false);
+                    if (shorter.Gpu?.Preset == locked.Index) return locked with { Lock = $"CONTEXT ≤{c / 1024}K" };
+                }
+                return locked.Lock.StartsWith("CONTEXT", StringComparison.Ordinal)
+                    ? locked with { Lock = $"NOT IN {locked.VramMib / 1024.0:0.#} GB" } : locked;
+            }
             foreach (var pr in gpuPlan.Presets)
             {
                 if (!pr.Available)
                 {
-                    list.Add(pr);
+                    list.Add(WithContextHint(pr));
                     continue;
                 }
                 var alt = gpuPlan.Enabled && pr.Index == gpuPlan.Preset
@@ -874,7 +910,7 @@ public static class RunPlanCalculator
                 if (g == null || g.Preset != pr.Index)
                 {
                     var lockFrom = g?.Presets?.FirstOrDefault(x => x.Index == pr.Index);
-                    list.Add(pr with { Available = false, Lock = lockFrom?.Lock is { Length: > 0 } l ? l : "NOT AVAILABLE" });
+                    list.Add(WithContextHint(pr with { Available = false, Lock = lockFrom?.Lock is { Length: > 0 } l ? l : "NOT AVAILABLE" }));
                     continue;
                 }
                 list.Add(pr with { PromptTps = g.EstPrefillTps, DecodeTps = alt.EstimatedTokPerSec });
@@ -1039,6 +1075,12 @@ public static class RunPlanCalculator
         double ms = GpuPlanner.EstimateDenseDecodeMs(info, routedMs, ssdWaitMs, tflops, ctxSize);
         return Math.Round(1000.0 / Math.Max(4.0, ms), 1);
     }
+
+    /// <summary>
+    /// Generation with the dense weights in VRAM and the KV cache + mneme-kv attention in RAM, relative to the CPU path at the
+    /// same context: MiniCPM5 at 128K measured 23.5 vs 18.3 tok/s (1.28x, 1054 MiB); 1.25 keeps the forecast on the safe side.
+    /// </summary>
+    public const double KvInRamDenseGain = 1.25;
 
     /// <summary>Partial generate is offered only when it forecasts at least this much more than the CPU path.</summary>
     public const double PartialDenseMinGain = 1.10;

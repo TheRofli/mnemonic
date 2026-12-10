@@ -91,11 +91,12 @@ public sealed class V684PartialGpuTests
         Assert.Equal(p[3].DenseLayers, g.DenseLayers);
         // the head (398 MiB) does not fit the streaming presets: they stay as they were
         Assert.False(p[0].HeadOnGpu || p[1].HeadOnGpu);
-        // 64K: f16 KV of the GPU blocks leaves too few for generate; max still moves a quarter of the blocks
+        // 64K: partial generate only up to 8K (Qwen4 at 32K measured 3.1 tok/s); the lock says which context unlocks it
         var g64 = GpuPlanner.Plan(q, Rtx4070S, true, 3, 65536, 8, true, mnemeKv: true);
         Assert.False(g64.Presets![2].Available);
-        Assert.True(g64.Presets[3].Available);
-        Assert.True(g64.Presets[3].DenseLayers >= GpuPlanner.MinPartialLayers(q));
+        Assert.False(g64.Presets[3].Available);
+        Assert.Equal("CONTEXT ≤8K", g64.Presets[3].Lock);
+        Assert.True(g64.Presets[3].VramMib <= GpuPlanner.HardCapMib);
     }
 
     [Fact]
@@ -153,7 +154,7 @@ public sealed class V684PartialGpuTests
             Assert.True(max.MnemeKvActive);               // and kept mneme-kv
             Assert.Equal(1, max.Gpu!.Preset);
             Assert.False(max.Gpu.Presets![3].Available);
-            Assert.Equal(RunPlanCalculator.PartialDenseNoGainLock, max.Gpu.Presets[3].Lock);
+            Assert.Equal("CONTEXT ≤8K", max.Gpu.Presets[3].Lock);   // what unlocks it
             // 8K: the forecast clears the bar, nothing is locked
             var max8 = RunPlanCalculator.Compute(q, Ryzen5600Ram80, 40.0, "balanced", 8192, null, dir,
                 gpu: Rtx4070S, gpuEnabled: true, gpuPreset: 3);
@@ -205,14 +206,61 @@ public sealed class V684PartialGpuTests
         var g4 = GpuPlanner.Plan(m, Rtx4070S, true, 3, 4096, 8, true, mnemeKv: true);
         Assert.Equal(0, g4.Presets![2].DenseLayers);
         Assert.True(g4.Presets[2].Available);
-        // 32K with mneme-kv on the CPU path: no partial generate (stock CPU attention would be slower than mneme-kv)
+        // 32K with mneme-kv on the CPU path: no partial generate (stock CPU attention would be slower than mneme-kv); the
+        // dense weights alone go to the GPU and the KV cache stays with mneme-kv in RAM
         var g32 = GpuPlanner.Plan(m, Rtx4070S, true, 3, 32768, 8, true, mnemeKv: true);
-        Assert.False(g32.Presets![2].Available);
+        Assert.True(g32.Presets![2].Available);
         Assert.Equal(0, g32.Presets[2].DenseLayers);
-        Assert.StartsWith("NEEDS", g32.Presets[2].Lock);
+        Assert.False(g32.Presets[2].KvOnGpu);
+        Assert.True(g32.Presets[3].KvOnGpu);                    // max still fits the KV cache (q8_0) at 32K
         Assert.False(GpuPlanner.PartialDenseAllowed(m, mnemeKv: true));
         Assert.True(GpuPlanner.PartialDenseAllowed(m, mnemeKv: false));
         Assert.True(GpuPlanner.PartialDenseAllowed(Qwen4E6(), mnemeKv: true));   // native sparse attention
         Assert.False(GpuPlanner.PartialDenseAllowed(m with { OutputBytes = 0 }, mnemeKv: false)); // tied head
+    }
+
+    [Fact]
+    public void LongContextsKeepTheKvCacheInRamWithMnemeKv()
+    {
+        string dir = FakeEngineDir();
+        try
+        {
+            // 128K, 20% RAM / 80% NVMe tier: measured 23.5 tok/s at 1054 MiB vs 18.3 on the CPU (MiniCPM5)
+            var m = MiniCpm5();
+            var cpu = RunPlanCalculator.Compute(m, Ryzen5600Ram80, 20.0, "balanced", 131072, null, dir);
+            foreach (int preset in new[] { 2, 3 })
+            {
+                var plan = RunPlanCalculator.Compute(m, Ryzen5600Ram80, 20.0, "balanced", 131072, null, dir,
+                    gpu: Rtx4070S, gpuEnabled: true, gpuPreset: preset);
+                Assert.Equal("dense", plan.GpuMode);
+                Assert.Equal(preset, plan.Gpu!.Preset);
+                Assert.False(plan.Gpu.KvOnGpu);
+                Assert.True(plan.MnemeKvActive);                 // mneme-kv keeps serving the KV cache
+                Assert.Equal("1", plan.EnvVars["LLAMA_MNEME_KV"]);
+                var args = plan.BuildServerArgs("127.0.0.1", 11435);
+                Assert.Equal("99", ArgAfter(args, "-ngl"));
+                Assert.Equal("exps=CPU", ArgAfter(args, "-ot"));
+                Assert.Contains("-nkvo", args);
+                Assert.DoesNotContain("-ctk", args);
+                Assert.InRange(plan.Gpu.EstVramMib, 1000, 1250);   // weights only: the same at any context
+                Assert.True(plan.EstimatedTokPerSec > cpu.EstimatedTokPerSec * 1.2, $"{plan.EstimatedTokPerSec} vs {cpu.EstimatedTokPerSec}");
+                Assert.True(plan.KvBytesGib > 0);               // the KV cache is still counted in RAM
+            }
+            // Qwen4 at 128K: its linear-attention states would sit in RAM too (measured slower than the CPU), so generate and
+            // max stay locked and say which context unlocks them; the buttons show their ceiling, never more than 2 GB
+            var q = Qwen4E6();
+            var qp = RunPlanCalculator.Compute(q, Ryzen5600Ram80, 40.0, "balanced", 131072, null, dir,
+                gpu: Rtx4070S, gpuEnabled: true, gpuPreset: 3);
+            Assert.Equal("stream", qp.GpuMode);
+            foreach (var x in qp.Gpu!.Presets!.Where(x => x.Index >= 2))
+            {
+                Assert.False(x.Available, x.Key);
+                Assert.StartsWith("CONTEXT ≤", x.Lock);
+                Assert.True(x.VramMib <= GpuPlanner.HardCapMib, $"{x.Key} {x.VramMib}");
+            }
+            Assert.False(GpuPlanner.KvInRamDenseAllowed(q, mnemeKv: true));
+            Assert.False(GpuPlanner.KvInRamDenseAllowed(m, mnemeKv: false));
+        }
+        finally { Directory.Delete(dir, true); }
     }
 }

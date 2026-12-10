@@ -1,4 +1,4 @@
-// mnemonic v6.8.4 — WebView2 Frontend Controller (zero external deps, safe DOM rendering)
+// mnemonic v6.8.5 — WebView2 Frontend Controller (zero external deps, safe DOM rendering)
 
 const post = (payload) => {
   if (window.chrome?.webview) {
@@ -530,7 +530,8 @@ function renderGpuBudget(p) {
     b.disabled = !x.available;
     const size = document.createElement("span");
     size.className = "gp-size mono";
-    size.textContent = formatVram(x.vramMib);
+    // a locked preset shows its ceiling, not what a plan that does not fit would need
+    size.textContent = x.available ? formatVram(x.vramMib) : formatVram(x.vramMib).replace("~", "\u2264");
     const title = document.createElement("span");
     title.className = "gp-title";
     title.textContent = GPU_PRESET_TITLES[x.index] || x.key;
@@ -546,7 +547,9 @@ function renderGpuBudget(p) {
     const kvLabel = KV_LABELS[x.kvType] || "KV";
     b.title = x.mode === "stream"
       ? `Prompt read through the GPU (ub ${x.ubatch}); generation stays on the CPU`
-      : (x.denseLayers > 0 && g.nLayer > 0
+      : (x.kvOnGpu === false
+        ? `Attention, router and shared expert weights in VRAM; the KV cache and attention stay in RAM with mneme-kv, so VRAM does not grow with the context; experts stay in RAM`
+        : x.denseLayers > 0 && g.nLayer > 0
         ? `Output head plus attention, router, shared expert and ${kvLabel} cache of the last ${x.denseLayers} of ${g.nLayer} layers in VRAM: faster generation; experts and the first layers stay in RAM`
         : `Attention, router, shared expert and the ${kvLabel} cache in VRAM: faster generation; experts stay in RAM`);
     b.append(size, title, eff);
