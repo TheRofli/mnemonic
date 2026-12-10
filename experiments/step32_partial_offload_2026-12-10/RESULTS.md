@@ -81,3 +81,53 @@ context): Qwen4 CPU mkv 11.16, last 30 -nkvo mkv 13.87, + recurrent states on th
 So Qwen4's GPU paths degrade with the context size (16K 14.2, 128K 7.2; the 32K KV-in-VRAM run 3.1 with only 246 MiB of
 VRAM in use): not isolated. Shipped: MiniCPM5 KV-in-RAM plan at long contexts, Qwen4 partial only up to 8K, locked
 buttons show their ceiling and "CONTEXT ≤nK". Engine unchanged (rs_offload.diff not shipped).
+
+## step32c - Qwen4 at long contexts: engine fix (v6.8.6)
+
+**Correction to step32b.** The Qwen4 32K run (3.1 tok/s, 246 MiB) and the noisy 128K runs above were taken while other
+programs held most of the RAM (a 14 GB process, the user's own engine, 5.9 GB memory compression). On an idle PC (52 GB
+free) the same 32K layout (last 18 blocks + head, f16 KV in VRAM, q32_app_max) gives 14.65 tok/s at 1843 MiB, prompt
+~600, vs 11.39 on the CPU. Measure only with free RAM checked and no other llama-server running.
+
+**Cause of the KV-in-RAM slowdown** (GGML_SCHED_DEBUG split listing, `--verbose`, srv_splits.py): with -nkvo the QSA
+indexer cache (a separate llama_kv_cache, "idx_", full kv_size even with mneme-kv) lives in RAM, and its ops in every GPU
+attention layer made the scheduler copy `cache_idx_k_lN (view)` (63 MiB at 128K) to Vulkan twice per layer and token.
+Fix (engine/kv_in_ram.patch, qwen4exp.cpp build_qsa_sel): under !offload_kqv the indexer cache writes, gathers, the
+lightning indexer and top-k run on the CPU backend; only the indexer query crosses over. Plus
+llama-memory-recurrent.cpp: LLAMA_RS_OFFLOAD=1 keeps the recurrent states of GPU layers in VRAM under -nkvo.
+
+llama-server, Qwen4 e6, 2.4K prompts, 160 new tokens, plans_128k.json env (mneme-kv 20/80), idle PC:
+
+| run | ctx | VRAM MiB | gen tok/s | prompt tok/s |
+| --- | ---: | ---: | ---: | ---: |
+| CPU | 128K | 0 | 11.43 | 79 |
+| last 30 + head, -nkvo | 128K | 1864 | 7.01 | - |
+| + recurrent states on the GPU | 128K | 1908 | 7.97 | - |
+| + indexer on the CPU (kv_in_ram.patch) | 128K | 1953 | **17.2** | 455 |
+| CPU | 8K | 0 | 9.75 | 72 |
+| last 30 + head, -nkvo, kv_in_ram | 8K | 1843 | 14.29 | 439 |
+| last 17 + head, -nkvo, kv_in_ram | 8K | 1383 | 12.08 | 414 |
+| last 26 + head, f16 KV in VRAM (mneme-kv off) | 8K | 1875 | **17.04** | 648 |
+
+Rows: srv_128k.jsonl, srv_8k_kvram.jsonl. Greedy text, CPU vs KV-in-RAM at 128K (kvram_text.py): both coherent and on
+topic, common prefix 90 / 43 characters (GPU vs CPU numerics), kvram_text.jsonl.
+
+**Planner (v6.8.6).** KV-in-RAM allowed for mneme-kv paths and Qwen4; partial with the KV in VRAM only where the CPU
+path does not use mneme-kv (Qwen4: up to 8K) and while it keeps >= 0.8 of the blocks the KV-in-RAM variant would take;
+partial KV-in-RAM: `-ngl L+1 -ot exps=CPU,^output\.weight=Vulkan0 -nkvo`, env LLAMA_RS_OFFLOAD=1. VRAM = Stream(ub) +
+head + 40 + L x (block + 2 MiB state), + 0.9 MiB per 1K tokens of context above 128K (Qwen4 grew 110 MiB from 8K to
+128K). Gain over the CPU path 1 + c x dense share x L/n (c 0.55, Qwen4 0.75). The 8K cap of v6.8.5 is removed.
+
+The app's own plans at 128K (export_plans_v686.fsx -> plans_v686.json, srv_v686_app.jsonl), idle PC:
+
+| plan | VRAM MiB (est) | gen tok/s | prompt tok/s |
+| --- | ---: | ---: | ---: |
+| Qwen4 CPU | 0 | 11.57 | 72 |
+| Qwen4 GENERATE, last 15 + head, KV in RAM | 1412 (1403) | **14.65** | 444 |
+| Qwen4 MAX, last 27 + head, KV in RAM | 1845 (1857) | **17.99** | 466 |
+| MiniCPM5 MAX, all dense, KV in RAM | 1276 / 1054 repeat (1076) | 30.16 / 31.11 | 412 |
+| MiniCPM5 same, v6.8.5 env (no VK_VISIBLE / RS_OFFLOAD) | 1054 | 30.54 | 418 |
+
+MiniCPM5 KV-in-RAM now 30-31 tok/s on the idle PC (the 23.5 of step32b was taken under load); no fresh CPU baseline
+at 128K, so not reported in UPDATES. Tests: V684PartialGpuTests (10), 73/73 pass; engines rebuilt, check_bins ALL OK
+(LLAMA_RS_OFFLOAD present in every llama-server / llama-cli).

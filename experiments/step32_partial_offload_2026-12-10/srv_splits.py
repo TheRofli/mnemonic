@@ -1,4 +1,4 @@
-"""Split layout (GGML_SCHED_DEBUG=1) of llama-server's last decode graph for one plan + extra args, at a given context size.
+﻿"""Split layout (GGML_SCHED_DEBUG=1) of llama-server's last decode graph for one plan + extra args, at a given context size.
 usage: python srv_splits.py <plan> <ctx> <tag> <extra args...>   (plans from plans_128k.json; LLAMA_RS_OFFLOAD=1 set)"""
 import json, os, re, subprocess, sys, time, urllib.request
 from pathlib import Path
@@ -12,7 +12,7 @@ def set_opt(k, v):
 for k in ("--spec-type", "--cache-disk", "--cache-disk-gb", "--cache-disk-min-new", "--cache-ram"):
     if k in args:
         i = args.index(k); del args[i:i + 2]
-set_opt("-c", ctx); set_opt("--port", "18098"); set_opt("-t", "4")
+set_opt("-c", ctx); set_opt("--port", "18098"); set_opt("-t", "4"); set_opt("-lv", "4")
 i = 0
 while i < len(extra):
     if extra[i].startswith("-") and i + 1 < len(extra) and not extra[i + 1].startswith("-"):
@@ -48,3 +48,4 @@ for l in blk:
     sizes = re.findall(r"\(\s*(\d+)([KM])\)\]", l)
     kb = sum(int(n) * (1024 if u == "M" else 1) for n, u in sizes)
     if kb >= 256: print(f"  {kb:>8} KB  {l[:200]}")
+

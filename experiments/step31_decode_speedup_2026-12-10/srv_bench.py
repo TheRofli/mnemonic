@@ -1,4 +1,4 @@
-﻿"""Decode speed of llama-server launched like the app (plan args/env from the v6.8.1 planner), with placement changes per arm.
+"""Decode speed of llama-server launched like the app (plan args/env from the v6.8.1 planner), with placement changes per arm.
 Prompts are natural text (this repo's README/UPDATES), 160 new tokens, temp 0, no speculative drafts, no prompt cache.
 Usage: python srv_bench.py <arm,arm,...>; appends to srv.jsonl."""
 import json, os, subprocess, sys, time, urllib.request
@@ -76,6 +76,12 @@ ARMS = {  # name: (plan, extra args, threads)
     "q128_lite": ("Q128_vk", ["-ub", "256"], 4),
     "q128_L30_nkvo": ("Q128_vk", ["-ngl", "31", "-nkvo", "-ot", "exps=CPU,^output\\.weight=Vulkan0"], 4),
     "q128_L41_nkvo": ("Q128_vk", ["-ngl", "99", "-nkvo", "-ot", "exps=CPU"], 4),
+    # step32c: KV-in-RAM at shorter contexts (kv_in_ram.patch engine, X_LLAMA_RS_OFFLOAD=1) vs KV in VRAM
+    "q_L17_nkvo": ("Q128_vk", ["-ngl", "18", "-nkvo", "-ot", "exps=CPU,^output\\.weight=Vulkan0"], 4),
+    # step32c: the v6.8.6 app's own plans at 128K (SRV_PLANS=plans_v686.json), threads as planned
+    "q128_app_cpu": ("Q128_app_cpu", [], None), "q128_app_gen": ("Q128_app_gen", [], None),
+    "q128_app_max": ("Q128_app_max", [], None), "m128_app_max": ("M128_app_max", [], None),
+    "q_L26_kvvram": ("Q128_vk", ["-ngl", "27", "-ub", "512", "-fa", "on", "-ot", "exps=CPU,^output\\.weight=Vulkan0"], 4),
 }
 def http(path, body=None, timeout=900):
     req = urllib.request.Request(f"http://127.0.0.1:{PORT}{path}", data=None if body is None else json.dumps(body).encode(),
@@ -100,7 +106,8 @@ def run(arm):
     for k in ("--cache-disk", "--cache-disk-gb", "--cache-disk-min-new", "--cache-ram"):
         if k in args:
             i = args.index(k); del args[i:i + 2]
-    set_opt(args, "--port", str(PORT)); set_opt(args, "-t", str(t)); set_opt(args, "-c", CTX)
+    set_opt(args, "--port", str(PORT)); set_opt(args, "-c", CTX)
+    if t: set_opt(args, "-t", str(t))   # t None: the plan's own threads
     i = 0
     while i < len(extra):
         if extra[i].startswith("-") and i + 1 < len(extra) and not extra[i + 1].startswith("-"):

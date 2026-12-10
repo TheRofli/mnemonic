@@ -1,0 +1,98 @@
+diff --git a/src/llama-memory-recurrent.cpp b/src/llama-memory-recurrent.cpp
+index 5aff105..43e0bfd 100644
+--- a/src/llama-memory-recurrent.cpp
++++ b/src/llama-memory-recurrent.cpp
+@@ -8,6 +8,7 @@
+ 
+ #include <algorithm>
+ #include <cassert>
++#include <cstdlib>
+ #include <cstring>
+ #include <limits>
+ #include <map>
+@@ -75,6 +76,12 @@ llama_memory_recurrent::llama_memory_recurrent(
+     s_l.resize(n_layer);
+     p_l.resize(n_layer);
+ 
++    // mnemonic: with the attention KV cache kept in RAM (-nkvo, so that mneme-kv can serve it), the recurrent states of
++    // GPU layers can still live with their layer: they are a few MiB, independent of the context, and in RAM every
++    // linear-attention layer on the GPU would hand off to the CPU and back for its state update
++    const char * rs_env = std::getenv("LLAMA_RS_OFFLOAD");
++    const bool offload_rs = offload || (rs_env != nullptr && std::atoi(rs_env) != 0);
++
+     for (int i = 0; i < n_layer; i++) {
+         if (filter && !filter(i)) {
+             LLAMA_LOG_DEBUG("%s: layer %3d: skipped\n", __func__, i);
+@@ -85,7 +92,7 @@ llama_memory_recurrent::llama_memory_recurrent(
+ 
+         ggml_backend_buffer_type_t buft = ggml_backend_cpu_buffer_type();
+ 
+-        if (offload) {
++        if (offload_rs) {
+             auto * dev = model.dev_layer(i);
+             buft = ggml_backend_dev_buffer_type(dev);
+ 
+diff --git a/src/models/qwen4exp.cpp b/src/models/qwen4exp.cpp
+index b4ed998..6281dac 100644
+--- a/src/models/qwen4exp.cpp
++++ b/src/models/qwen4exp.cpp
+@@ -869,19 +869,31 @@ ggml_tensor * llama_model_qwen4exp::graph::build_qsa_sel(
+ 
+     GGML_ASSERT(hparams.dsv4_compress_ratios[il] == kpool);
+ 
++    // mnemonic: with the KV cache kept in RAM (-nkvo) the indexer cache is in RAM too, and an op that reads or writes it
++    // from a GPU layer made the scheduler copy the whole cache view to the GPU, twice per layer and token (63 MiB per
++    // layer at a 128K context). Its ops now run on the CPU, next to the cache; only the indexer query (n_idx_h x 128
++    // floats) crosses over. Qwen4 at 128K, 30 GPU layers: 8.0 -> 17.2 tok/s (11.4 on the CPU alone).
++    const bool idx_on_cpu = !cparams.offload_kqv;
++    auto on_cpu = [&](ggml_tensor * t) {
++        if (idx_on_cpu && t != nullptr) {
++            ggml_backend_sched_set_tensor_backend(sched, t, backend_cpu);
++        }
++        return t;
++    };
++
+     // cache rows store raw key | pooled key: pooling precedes norm and rotation, so the raw key gets neither
+     ggml_tensor * k_raw = build_lora_mm(model.layers[il].index_k_proj, cur);
+     cb(k_raw, "indexer_k_raw", il);
+ 
+     ggml_tensor * pzero  = ggml_fill(ctx0, ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, idx_dim, n_tokens), 0.0f);
+     ggml_tensor * packed = ggml_reshape_3d(ctx0, ggml_concat(ctx0, k_raw, pzero, 0), 2*idx_dim, 1, n_tokens);
+-    ggml_build_forward_expand(gf, mctx_idx->cpy_k(ctx0, packed, inp_kpool->k_idxs, il));
++    ggml_build_forward_expand(gf, on_cpu(mctx_idx->cpy_k(ctx0, packed, inp_kpool->k_idxs, il)));
+ 
+     // the raw keys and the persistent pooled slots, see llama_memory_hybrid_idx::mem_idx_stale
+     auto kpool_cache = mctx_hyb->get_kpool_access(ctx0, il, idx_dim);
+ 
+     // pool only the blocks this ubatch completes or regroups
+-    ggml_tensor * rows = kpool_cache.gather_key_gate(inp_kpool->new_pool_flat);
++    ggml_tensor * rows = on_cpu(kpool_cache.gather_key_gate(inp_kpool->new_pool_flat));
+     rows = ggml_reshape_3d(ctx0, rows, idx_dim, kpool, n_new);
+ 
+     // mean over the members; kpool is small, so summing slices beats a transpose plus sum_rows
+@@ -900,8 +912,8 @@ ggml_tensor * llama_model_qwen4exp::graph::build_qsa_sel(
+ 
+     // scatter the fresh pooled keys into their rep rows, then gather all n_pool of them by cell:
+     // the older pools come from the rows earlier ubatches wrote
+-    ggml_build_forward_expand(gf, kpool_cache.scatter_pooled(pooled_new, inp_kpool->new_pool_rep));
+-    ggml_tensor * pooled = kpool_cache.gather_pooled(inp_kpool->pool_cells);
++    ggml_build_forward_expand(gf, on_cpu(kpool_cache.scatter_pooled(pooled_new, inp_kpool->new_pool_rep)));
++    ggml_tensor * pooled = on_cpu(kpool_cache.gather_pooled(inp_kpool->pool_cells));
+     pooled = ggml_reshape_3d(ctx0, pooled, idx_dim, 1, n_pool);
+     cb(pooled, "indexer_k", il);
+ 
+@@ -914,12 +926,12 @@ ggml_tensor * llama_model_qwen4exp::graph::build_qsa_sel(
+     // the reference sums the rectified head scores unweighted, scaled by 1/sqrt(head_dim),
+     // which is the lightning indexer with every head weight set to that scale
+     ggml_tensor * weights = ggml_fill(ctx0, ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, n_idx_h, n_tokens), 1.0f/sqrtf((float) idx_dim));
+-    ggml_tensor * score = ggml_lightning_indexer(ctx0, q, pooled, weights, inp_kpool->pool_mask); // [n_pool, n_tokens]
++    ggml_tensor * score = on_cpu(ggml_lightning_indexer(ctx0, q, pooled, weights, inp_kpool->pool_mask)); // [n_pool, n_tokens]
+     res->add_fused_node({LLM_FUSED_OP_LIGHTNING_INDEXER, score, il});
+     cb(score, "indexer_score", il);
+ 
+     const int64_t n_top_pool = std::min<int64_t>(n_pool, hparams.indexer_top_k / kpool);
+-    ggml_tensor * top_k = ggml_top_k(ctx0, score, n_top_pool); // [n_top_pool, n_tokens], unordered
++    ggml_tensor * top_k = on_cpu(ggml_top_k(ctx0, score, n_top_pool)); // [n_top_pool, n_tokens], unordered
+     cb(top_k, "indexer_top_k", il);
+ 
+     // flash attention requires an f16 mask

@@ -1,0 +1,14 @@
+v6.8.6: Qwen4 GPU Assist GENERATE / MAX at long contexts (KV cache in RAM), engine kv_in_ram.patch
+
+- engine (kv_in_ram.patch): under -nkvo the QSA indexer cache ops run on the CPU next to their cache (the scheduler
+  copied the whole indexer cache view, 63 MiB per layer at 128K, to the GPU twice per layer and token);
+  LLAMA_RS_OFFLOAD=1 keeps the recurrent states of GPU layers in VRAM. Qwen4 at 128K, last 30 blocks + head:
+  7.0 -> 17.2 tok/s (11.4 on the CPU)
+- planner: KV-in-RAM plans for Qwen4 too, with the head + the dense part of the last blocks when the whole dense part
+  does not fit (-ngl L+1 -ot exps=CPU,^output\.weight=Vulkan0 -nkvo, LLAMA_RS_OFFLOAD=1); partial with the KV cache in
+  VRAM only where the CPU path has no mneme-kv and it keeps >= 80% of the blocks; v6.8.5's 8K cap removed (its 32K
+  measurement was taken under RAM pressure: 14.7 vs 11.4 tok/s on an idle PC)
+- Qwen4 at 128K, the app's own plans: GENERATE 15 blocks 14.65 tok/s at 1412 MiB, MAX 27 blocks 17.99 at 1845 MiB,
+  CPU 11.57; prompt ~450 vs 72 tok/s
+- forecast: KV-in-RAM gain 1 + c x dense share x GPU block share (c 0.55, Qwen4 0.75); VRAM reserve above 128K
+- tests: V684PartialGpuTests (10), 73/73 pass; UPDATES.md v6.8.6 (corrects v6.8.5's Qwen4 32K claim); version 6.8.6
