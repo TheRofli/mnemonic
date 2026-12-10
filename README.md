@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/TheRofli/mnemonic/releases/latest"><img src="https://img.shields.io/badge/DOWNLOAD-v6.8.6-2EE6C5?style=for-the-badge&labelColor=111015" alt="Download v6.8.6" /></a>
+  <a href="https://github.com/TheRofli/mnemonic/releases/latest"><img src="https://img.shields.io/badge/DOWNLOAD-v6.8.7-2EE6C5?style=for-the-badge&labelColor=111015" alt="Download v6.8.7" /></a>
   <img src="https://img.shields.io/badge/GPU%20REQUIRED-NONE%20(PURE%20CPU)-FFB800?style=for-the-badge&labelColor=111015" alt="No GPU Required" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/LICENSE-MIT-18D860?style=for-the-badge&labelColor=111015" alt="MIT License" /></a>
 </p>
@@ -47,6 +47,36 @@ All three modes run on the **exact same `Q4` model file** — switch anytime wit
 | **Lossless** | `0%` weight loss *(exact routing + Zero-Sparsity KV in RAM `≤32K`)* | Baseline | Coding, multi-hop analysis |
 | **Balanced** | `~1%` PPL loss *(Dynamic Tail-Skip + `mneme-kv v4.1` Balanced)* | Fast | Daily chat & long documents |
 | **Turbo** | `≤3%` PPL loss *(Cache-Aware Cold Tail-Skip + `mneme-kv v4.1` Turbo)* | Fastest | Max speed on 16 GB RAM PCs |
+
+## GPU Assist
+
+Optional. With a discrete Vulkan GPU (any vendor) `mnemonic` borrows a slice of VRAM, never more than 2 GB, picked as
+one of four presets in CFG. Experts always stay in RAM and on NVMe; the rest of the card stays free for the desktop, 3D
+work or a game.
+
+| Preset | VRAM | What the GPU does |
+| --- | ---: | --- |
+| **LITE** | ≤ 0.4 GB | Reads prompts faster; generation stays on the CPU |
+| **PROMPT** | ≤ 0.75 GB | Reads prompts several times faster |
+| **GENERATE** | ≤ 1.5 GB | Holds the dense weights (all of them, or those of the last layers): faster generation |
+| **MAX** | ≤ 2 GB | The same with more room: more layers, bigger prompt batches, the KV cache too at shorter contexts |
+
+At long contexts the KV cache stays in RAM with `mneme-kv`, so VRAM does not grow with the context. Generation in tok/s
+and VRAM taken (RTX 4070 SUPER + Ryzen 7 5800XT, DDR4-3200, Balanced, `mneme-kv` 20% RAM / 80% NVMe, 2.4K-token prompts):
+
+| Model | Context | CPU only | GENERATE | MAX |
+| --- | ---: | ---: | ---: | ---: |
+| MiniCPM5-15B-A2.5B | 8K | 23.7 | **38.7** *(1.3 GB)* | **37.3** *(1.6 GB)* |
+| MiniCPM5-15B-A2.5B | 32K | 23.6 | **29.5** *(1.0 GB)* | **38.6** *(1.7 GB)* |
+| MiniCPM5-15B-A2.5B | 128K | 23.3 | **29.2** *(1.0 GB)* | **29.2** *(1.0 GB)* |
+| Qwen4-35B-A3B | 8K | 11.8 | **13.6** *(1.3 GB)* | **19.3** *(1.8 GB)* |
+| Qwen4-35B-A3B | 32K | 12.3 | **15.1** *(1.3 GB)* | **18.4** *(1.7 GB)* |
+| Qwen4-35B-A3B | 128K | 12.4 | **14.5** *(1.4 GB)* | **18.2** *(1.8 GB)* |
+
+Qwen4 with its MTP draft installed (speculative decoding): `MAX` 20.8 tok/s at 8K and 18.8 at 128K, the CPU alone 13.5 / 14.2.
+
+<sub>How the layers are placed: [How it works](docs/HOW_IT_WORKS.md#3-gpu-assist-optional-never-more-than-2-gb-of-vram).
+Prompt speeds and every run: [Benchmarks](docs/BENCHMARKS.md#9-gpu-assist-mnemonic-v67-v686).</sub>
 
 ## Models
 
@@ -155,11 +185,11 @@ More models (`80B`, hybrid GPU): [Models Guide](docs/MODELS.md).
 
 ### Desktop App
 
-**[Download mnemonic v6.8.6 for Windows →](https://github.com/TheRofli/mnemonic/releases/latest)**
+**[Download mnemonic v6.8.7 for Windows →](https://github.com/TheRofli/mnemonic/releases/latest)**
 
 1-click installer — no GPU, no Python, no Visual Studio. Ships with 4 curated MoE models, `4K–256K` context picker, `Lossless / Balanced / Turbo` switch, built-in chat, and Windows `EcoQoS` zero-lag mode.
 
-<sub>Files: `mnemonic-setup-v6.8.6.exe` · `mnemonic-win64-v6.8.6.zip` · `SHA256SUMS.txt`</sub>
+<sub>Files: `mnemonic-setup-v6.8.7.exe` · `mnemonic-win64-v6.8.7.zip` · `SHA256SUMS.txt`</sub>
 
 ### Terminal CLI
 

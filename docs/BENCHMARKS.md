@@ -1,7 +1,7 @@
-# `mnemonic v6.0–v6.4` + `mneme-kv v2.0–v4.1` — Complete Benchmark & Verification Archive
+# `mnemonic v6.0–v6.8` + `mneme-kv v2.0–v4.3` — Complete Benchmark & Verification Archive
 
 **Date:** December 8, 2026  
-**Host Hardware:** `AMD Ryzen 7 5800XT` (8C/16T Zen 3) · Dual-Channel **DDR4-3200** (`~40 GB/s` practical CPU bandwidth) · `Samsung 970 EVO Plus` PCIe 3.0 NVMe · Windows 11 · **Pure CPU (`CUDA_VISIBLE_DEVICES=""`, 0% GPU)**  
+**Host Hardware:** `AMD Ryzen 7 5800XT` (8C/16T Zen 3) · Dual-Channel **DDR4-3200** (`~40 GB/s` practical CPU bandwidth) · `Samsung 970 EVO Plus` PCIe 3.0 NVMe · Windows 11 · **Pure CPU (`CUDA_VISIBLE_DEVICES=""`, 0% GPU)** in sections 1-8; section 9 adds GPU Assist (Vulkan)  
 **Compiler Toolchain:** Portable `LLVM 23.1.7 clang-cl` + `lld-link` (`AVX2/FMA/F16C/BMI2/LLAMAFILE`) — used identically for `mnemonic`, Stock `llama.cpp`, and `Swap-MoE` builds.
 
 > **Epistemic & Hardware Transparency:**  
@@ -360,3 +360,63 @@ Concurrent probe running `DwmFlush` (165 Hz = `6.06 ms` target) + 12 MB strided 
 | **`Qwen4-35B 32K` (`4250M` + `65k` MTP QSA)** | **`8.03–11.0`** | `9.33 GiB` | **`0`** | **`8/8`** | **`12/12`** | **`4/4`** | **`5/5`** | **`29/29 (100.0%)`** | `ram_hit = 97.4%` |
 | **`Flint v1.1 32K` (`6500M` ISWA+sinks)** | **`6.37–7.32`** | `9.02 GiB` | **`0`** | `6/8`* | **`12/12`** | **`4/4`** | `3/5` | **`25/29 (86.2%)`** | *2 S-NIAH hit `<think>` cap |
 | **`LFM2.5-24B 32K` (`6000M`, NO `DSpark`)** | **`9.22` (+77%)** | **`6.91 GiB`** | **`0`** | `4/8`* | `5/12`* | `0/4`* | **`5/5`** | `14/29 (48.3%)`* | *Unclosed `<think>` hit 384-tok cap |
+
+---
+
+## 9. GPU Assist (mnemonic v6.7-v6.8.6)
+
+**Raw JSON:** [`benchmarks/v686_gpu_assist_matrix.jsonl`](benchmarks/v686_gpu_assist_matrix.jsonl) · [`benchmarks/v686_gpu_assist_ceiling.jsonl`](benchmarks/v686_gpu_assist_ceiling.jsonl)
+
+**Host:** as above plus an `RTX 4070 SUPER` (12 GB) through Vulkan. **Method:** `llama-server` started with exactly the
+arguments and environment that `mnemonic v6.8.6` builds for each preset, with the engines from the release package;
+`Balanced`, `mneme-kv K8V4` at a 20% RAM / 80% NVMe tier; four natural-text prompts of 2.1K-2.8K tokens, 160 new tokens
+each, no speculative decoding, no prompt cache; generation and prompt speed are the mean of runs 2-4. VRAM is the
+process's dedicated GPU memory after the runs, next to the planner's estimate. The PC was otherwise idle (no other
+inference engine, more than 40 GB of RAM free).
+
+| Model | Context | Preset | Layout | VRAM est. / measured | Generation tok/s | Prompt tok/s |
+| --- | ---: | --- | --- | ---: | ---: | ---: |
+| MiniCPM5-15B-A2.5B | 8K | off | CPU only | - | 23.7 | 141 |
+| MiniCPM5-15B-A2.5B | 8K | GENERATE | all dense weights, KV cache in VRAM | 1400 / 1333 MiB | 38.7 | 1440 |
+| MiniCPM5-15B-A2.5B | 8K | MAX | all dense weights, KV cache in VRAM | 1434 / 1653 MiB | 37.3 | 2532 |
+| MiniCPM5-15B-A2.5B | 32K | off | CPU only | - | 23.6 | 140 |
+| MiniCPM5-15B-A2.5B | 32K | GENERATE | all dense weights, KV cache in RAM | 1076 / 1054 MiB | 29.5 | 424 |
+| MiniCPM5-15B-A2.5B | 32K | MAX | all dense weights, KV cache in VRAM | 1750 / 1728 MiB | 38.6 | 1913 |
+| MiniCPM5-15B-A2.5B | 128K | off | CPU only | - | 23.3 | 142 |
+| MiniCPM5-15B-A2.5B | 128K | GENERATE *(same plan as MAX)* | all dense weights, KV cache in RAM | 1076 / 1054 MiB | 29.2 | 428 |
+| MiniCPM5-15B-A2.5B | 128K | MAX | all dense weights, KV cache in RAM | 1076 / 1054 MiB | 29.2 | 428 |
+| Qwen4-35B-A3B | 8K | off | CPU only | - | 11.8 | 83 |
+| Qwen4-35B-A3B | 8K | GENERATE | head + last 14 of 41 layers, KV cache in VRAM | 1381 / 1359 MiB | 13.6 | 597 |
+| Qwen4-35B-A3B | 8K | MAX | head + last 26 of 41 layers, KV cache in VRAM | 1863 / 1875 MiB | 19.3 | 685 |
+| Qwen4-35B-A3B | 32K | off | CPU only | - | 12.3 | 77 |
+| Qwen4-35B-A3B | 32K | GENERATE | head + last 15 of 41 layers, KV cache in RAM | 1403 / 1310 MiB | 15.1 | 440 |
+| Qwen4-35B-A3B | 32K | MAX | head + last 27 of 41 layers, KV cache in RAM | 1857 / 1743 MiB | 18.4 | 462 |
+| Qwen4-35B-A3B | 128K | off | CPU only | - | 12.4 | 77 |
+| Qwen4-35B-A3B | 128K | GENERATE | head + last 15 of 41 layers, KV cache in RAM | 1403 / 1412 MiB | 14.5 | 440 |
+| Qwen4-35B-A3B | 128K | MAX | head + last 27 of 41 layers, KV cache in RAM | 1857 / 1845 MiB | 18.2 | 466 |
+
+- Every run stayed under its preset's ceiling (`GENERATE` 1.5 GiB, `MAX` 2 GiB). The largest estimate miss is MiniCPM5
+  `MAX` at 8K (`ub 2048`): 1653 MiB measured against 1434 estimated, still within the ceiling.
+- At 32K MiniCPM5's `MAX` still fits the KV cache in VRAM and generates 38.6 tok/s; `GENERATE`, with the KV cache in RAM,
+  29.5. The difference is attention: on the CPU with `mneme-kv` versus on the GPU.
+- Qwen4 with the KV cache in RAM at 128K, last 30 layers + head, before and after `kv_in_ram.patch`: 7.0 tok/s, 8.0 with
+  the linear-attention states kept on the GPU, 17.2 with the QSA indexer run on the CPU next to its cache (CPU only: 11.4).
+- What the 2 GB ceiling costs: Qwen4 at 128K with the dense weights of all 41 layers on the GPU and the KV cache in RAM (2407 MiB, over the ceiling) generates 24.9 tok/s, against 18.2 in `MAX` (1845 MiB, the last 27 layers).
+- Qwen4 with its MTP draft (`-md`, speculative decoding, as the app runs it when the draft is installed). Before v6.8.7 the engine's default `-ngld auto` put the draft on the GPU: LITE 1748 MiB, MAX 3132 MiB at 8K; with `-ngld 0` alone the draft's context still kept a 187 MiB Vulkan compute buffer. v6.8.7 passes `-devd none -ngld 0`:
+
+| Qwen4-35B-A3B + MTP draft | 8K | 128K |
+| --- | ---: | ---: |
+| GPU Assist off | 13.5 | 14.2 |
+| LITE | **14.6** *(0.3 GB)* | **14.8** *(0.4 GB)* |
+| GENERATE | **14.0** *(1.4 GB)* | **14.0** *(1.4 GB)* |
+| MAX | **20.8** *(1.8 GB)* | **18.8** *(1.8 GB)* |
+
+  With the draft `GENERATE` at 128K is no faster than the CPU path; `LITE` at 128K measured 413 MiB (also without the draft: the prompt's sparse-attention index is copied to the GPU), above its 384 MiB target.
+
+- Output quality, `llama-perplexity --kl-divergence` on Wikipedia text (`wiki_demo.txt`), 4K context, the app's `MAX` layout at 128K against the CPU path (`-dev none`) with the same environment:
+
+| Run | PPL GPU / CPU | Mean KLD | 99% KLD | Same top token |
+| --- | ---: | ---: | ---: | ---: |
+| MiniCPM5, `Balanced`, `mneme-kv` | 15.67 / 16.33 | 0.093 | 0.656 | 84.6% |
+| Qwen4, `Balanced`, `mneme-kv` QSA | 5.99 / 6.07 | 0.199 | 1.859 | 83.1% |
+| MiniCPM5, `Lossless`, stock attention | 14.76 / 14.86 | 0.013 | 0.082 | 93.5% |

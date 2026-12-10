@@ -265,6 +265,14 @@ public sealed record EngineRunPlan(
         {
             args.Add("-md");
             args.Add(DraftPath);
+            // the draft model stays in RAM and on the CPU (counted in the RAM plan), outside GPU Assist's budget: llama.cpp's
+            // default for it is -ngld auto, which on the Vulkan engine put Qwen4's 1.1 GB MTP draft in VRAM (LITE 1748 MiB
+            // instead of <= 384), and with -ngld 0 alone its context still kept a ~330 MiB Vulkan buffer to stream its
+            // prompt batches (668 MiB); no device at all for the draft keeps GPU Assist within its ceiling
+            args.Add("-devd");
+            args.Add("none");
+            args.Add("-ngld");
+            args.Add("0");
             args.Add("-td");
             args.Add(Threads.ToString());
             args.Add("--spec-type");
