@@ -1,4 +1,4 @@
-// mnemonic v6.8.2 — WebView2 Frontend Controller (zero external deps, safe DOM rendering)
+// mnemonic v6.8.3 — WebView2 Frontend Controller (zero external deps, safe DOM rendering)
 
 const post = (payload) => {
   if (window.chrome?.webview) {
