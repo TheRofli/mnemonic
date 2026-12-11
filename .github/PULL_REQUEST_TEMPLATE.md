@@ -4,7 +4,7 @@ Describe what this PR changes and why.
 ## Type of Change
 - [ ] Bug fix
 - [ ] Feature / UX improvement (`app/` or `mnemo.py`)
-- [ ] C++ engine / Direct I/O / `mneme-kv` optimization (`engine/`)
+- [ ] C++ engine / Direct I/O / `mnemo-kv` optimization (`engine/`)
 - [ ] Documentation / Benchmarks
 
 ## Verification & Testing

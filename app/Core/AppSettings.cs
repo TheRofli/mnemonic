@@ -4,7 +4,7 @@ namespace Mnemonic.App.Core;
 
 public sealed class AppSettings
 {
-    public const string AppVersion = "v6.8.9";
+    public const string AppVersion = "v6.9.0";
     public const string GitHubRepo = "TheRofli/mnemonic";
     public const int DefaultApiPort = 11435;
     public const int DefaultContextSize = 4096;
@@ -28,8 +28,8 @@ public sealed class AppSettings
     public bool StartMinimized { get; set; } = true;
     public int? ThreadsOverride { get; set; } = null;
     public List<string> CustomGgufPaths { get; set; } = new();
-    public bool MnemeKvEnabled { get; set; } = true;
-    public double MnemeKvRamFraction { get; set; } = 0.20; // 0.20 = 20% RAM / 80% NVMe; 1.0 = Pure-RAM Sparse
+    public bool MnemoKvEnabled { get; set; } = true;
+    public double MnemoKvRamFraction { get; set; } = 0.20; // 0.20 = 20% RAM / 80% NVMe; 1.0 = Pure-RAM Sparse
     public bool SetupCompleted { get; set; } = false;
 
     private static readonly JsonSerializerOptions JsonOpts = new()
@@ -57,7 +57,7 @@ public sealed class AppSettings
     public int ActiveGpuVramCapMib(DateTime nowUtc) =>
         GpuVramCapMib > 0 && nowUtc - GpuVramCapUtc < TimeSpan.FromDays(1) ? GpuVramCapMib : 0;
 
-    public static double ValidateMnemeKvRamFraction(double frac) =>
+    public static double ValidateMnemoKvRamFraction(double frac) =>
         (double.IsNaN(frac) || double.IsInfinity(frac)) ? 0.20 : Math.Round(Math.Clamp(frac, 0.10, 1.0), 2);
 
     public static string SuggestedDefaultModelsDir()
@@ -87,7 +87,7 @@ public sealed class AppSettings
         ApiPort = ValidatePort(ApiPort);
         Mode = ValidateMode(Mode);
         ContextSize = ValidateContextSize(ContextSize);
-        MnemeKvRamFraction = ValidateMnemeKvRamFraction(MnemeKvRamFraction);
+        MnemoKvRamFraction = ValidateMnemoKvRamFraction(MnemoKvRamFraction);
         GpuVramMb = ValidateGpuVramMb(GpuVramMb);
         GpuPreset = ValidateGpuPreset(GpuPreset);
         if (GpuVramCapMib < 0) GpuVramCapMib = 0;
@@ -96,6 +96,8 @@ public sealed class AppSettings
             RamTargetGib = 0.0;
         }
         SelectedModelId = string.IsNullOrWhiteSpace(SelectedModelId) ? "minicpm5" : SelectedModelId.Trim();
+        // v6.9 took LFM2.5 out of the curated list: a choice of it would leave the app with no plan
+        if (string.Equals(SelectedModelId, "lfm25", StringComparison.OrdinalIgnoreCase)) SelectedModelId = "minicpm5";
         CustomGgufPaths ??= new List<string>();
         CustomGgufPaths = CustomGgufPaths.Where(p => !string.IsNullOrWhiteSpace(p)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         var normQ = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -119,6 +121,7 @@ public sealed class AppSettings
                 var cfg = JsonSerializer.Deserialize<AppSettings>(json, JsonOpts);
                 if (cfg != null)
                 {
+                    cfg.MigrateLegacyKeys(json);
                     cfg.Normalize();
                     return cfg;
                 }
@@ -132,6 +135,33 @@ public sealed class AppSettings
         def.Normalize();
         return def;
     }
+
+    /// <summary>
+    /// v6.9 renamed mneme-kv to mnemo-kv. Settings written before keep their KV choices under the old keys: read them when
+    /// the new ones are absent (the next save writes the new keys only).
+    /// </summary>
+    private void MigrateLegacyKeys(string json)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            var props = doc.RootElement.EnumerateObject().ToDictionary(p => p.Name, p => p.Value, StringComparer.OrdinalIgnoreCase);
+            if (!props.ContainsKey(nameof(MnemoKvEnabled)) && props.TryGetValue(LegacyKvPrefix + "KvEnabled", out var en)
+                && en.ValueKind is JsonValueKind.True or JsonValueKind.False)
+            {
+                MnemoKvEnabled = en.GetBoolean();
+            }
+            if (!props.ContainsKey(nameof(MnemoKvRamFraction)) && props.TryGetValue(LegacyKvPrefix + "KvRamFraction", out var fr)
+                && fr.ValueKind == JsonValueKind.Number)
+            {
+                MnemoKvRamFraction = fr.GetDouble();
+            }
+        }
+        catch (JsonException) { }
+    }
+
+    /// <summary>The pre-v6.9 settings prefix of the KV options ("MnemeKvEnabled", "MnemeKvRamFraction").</summary>
+    public const string LegacyKvPrefix = "Mneme";
 
     public void Save(string path)
     {

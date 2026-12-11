@@ -290,7 +290,7 @@
         "LLAMA_MOE_TAIL_MIN_K": "8"
       },
       "desc": "dense preset 2 ub 1024 layers 0 kvOnGpu true kv q8_0 kvGpuLayers 0",
-      "est_tps": 33.4,
+      "est_tps": 39.6,
       "est_pp": 1640,
       "est_vram": 1295
     },
@@ -357,7 +357,7 @@
         "LLAMA_MOE_TAIL_MIN_K": "8"
       },
       "desc": "dense preset 3 ub 2048 layers 0 kvOnGpu true kv q8_0 kvGpuLayers 0",
-      "est_tps": 33.4,
+      "est_tps": 39.6,
       "est_pp": 2482,
       "est_vram": 1434
     },
@@ -743,7 +743,7 @@
         "LLAMA_MOE_TAIL_MIN_K": "8"
       },
       "desc": "dense preset 3 ub 1024 layers 0 kvOnGpu true kv q8_0 kvGpuLayers 0",
-      "est_tps": 31.9,
+      "est_tps": 38.4,
       "est_pp": 1640,
       "est_vram": 1750
     },
@@ -1410,7 +1410,7 @@
         "LLAMA_MOE_TAIL_MIN_K": "4"
       },
       "desc": "dense preset 2 ub 512 layers 11 kvOnGpu false kv f16 kvGpuLayers 0",
-      "est_tps": 16.9,
+      "est_tps": 16.3,
       "est_pp": 400,
       "est_vram": 1379
     },
@@ -1478,7 +1478,7 @@
         "LLAMA_MOE_TAIL_MIN_K": "4"
       },
       "desc": "dense preset 3 ub 512 layers 32 kvOnGpu true kv f16 kvGpuLayers 0",
-      "est_tps": 24,
+      "est_tps": 27,
       "est_pp": 494,
       "est_vram": 2328
     },
@@ -1805,7 +1805,7 @@
         "LLAMA_MNEME_KV_MAX_RAM_PAGES": "256"
       },
       "desc": "dense preset 2 ub 512 layers 11 kvOnGpu false kv f16 kvGpuLayers 0",
-      "est_tps": 17.2,
+      "est_tps": 16.6,
       "est_pp": 400,
       "est_vram": 1379
     },
@@ -1890,7 +1890,7 @@
         "LLAMA_MNEME_KV_MAX_RAM_PAGES": "256"
       },
       "desc": "dense preset 3 ub 512 layers 36 kvOnGpu false kv f16 kvGpuLayers 0",
-      "est_tps": 22.7,
+      "est_tps": 25.5,
       "est_pp": 400,
       "est_vram": 2325
     },
@@ -2217,7 +2217,7 @@
         "LLAMA_MNEME_KV_MAX_RAM_PAGES": "256"
       },
       "desc": "dense preset 2 ub 512 layers 11 kvOnGpu false kv f16 kvGpuLayers 0",
-      "est_tps": 16.2,
+      "est_tps": 15.6,
       "est_pp": 400,
       "est_vram": 1379
     },
@@ -2302,7 +2302,7 @@
         "LLAMA_MNEME_KV_MAX_RAM_PAGES": "256"
       },
       "desc": "dense preset 3 ub 512 layers 36 kvOnGpu false kv f16 kvGpuLayers 0",
-      "est_tps": 21.4,
+      "est_tps": 24.1,
       "est_pp": 400,
       "est_vram": 2325
     }

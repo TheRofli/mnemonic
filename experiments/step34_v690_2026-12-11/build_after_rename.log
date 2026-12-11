@@ -1,0 +1,354 @@
+[0/1] Re-running CMake...
+-- llama.cpp version: 1.0.0-dev
+CMAKE_BUILD_TYPE=Release
+-- Warning: ccache not found - consider installing it for faster compilation or disable this warning with GGML_CCACHE=OFF
+-- CMAKE_SYSTEM_PROCESSOR: AMD64
+-- CMAKE_GENERATOR_PLATFORM: 
+-- GGML_SYSTEM_ARCH: x86
+-- Including CPU backend
+-- x86 detected
+-- Adding CPU backend variant ggml-cpu: /arch:AVX2 GGML_AVX2;GGML_FMA;GGML_F16C;__BMI2__;GGML_BMI2
+-- ggml version: 1.0.0
+-- ggml commit:  401563f-dirty
+-- Generating embedded license file for target: llama-app
+-- Configuring done (1.7s)
+-- Generating done (0.2s)
+-- Build files have been written to: D:/Research/moe-ssd-cpu/third_party/llama.cpp/build-mnemo-noomp
+[1/62] Building CXX object src/CMakeFiles/llama.dir/llama.cpp.obj
+[2/62] Building CXX object src/CMakeFiles/llama.dir/Unity/unity_11_cxx.cxx.obj
+[3/62] Building CXX object src/CMakeFiles/llama.dir/Unity/unity_8_cxx.cxx.obj
+[4/62] Building CXX object src/CMakeFiles/llama.dir/Unity/unity_10_cxx.cxx.obj
+[5/62] Building CXX object src/CMakeFiles/llama.dir/Unity/unity_6_cxx.cxx.obj
+[6/62] Building CXX object src/CMakeFiles/llama.dir/Unity/unity_0_cxx.cxx.obj
+[7/62] Building CXX object src/CMakeFiles/llama.dir/llama-cparams.cpp.obj
+[8/62] Building CXX object src/CMakeFiles/llama.dir/llama-arch.cpp.obj
+[9/62] Building CXX object src/CMakeFiles/llama.dir/llama-adapter.cpp.obj
+[10/62] Building CXX object src/CMakeFiles/llama.dir/llama-chat.cpp.obj
+[11/62] Building CXX object src/CMakeFiles/llama.dir/Unity/unity_7_cxx.cxx.obj
+[12/62] Building CXX object src/CMakeFiles/llama.dir/Unity/unity_3_cxx.cxx.obj
+[13/62] Building CXX object src/CMakeFiles/llama.dir/Unity/unity_2_cxx.cxx.obj
+[14/62] Building CXX object src/CMakeFiles/llama.dir/Unity/unity_9_cxx.cxx.obj
+[15/62] Building CXX object src/CMakeFiles/llama.dir/Unity/unity_4_cxx.cxx.obj
+[16/62] Building CXX object src/CMakeFiles/llama.dir/Unity/unity_5_cxx.cxx.obj
+[17/62] Building CXX object src/CMakeFiles/llama.dir/llama-hparams.cpp.obj
+[18/62] Building CXX object src/CMakeFiles/llama.dir/llama-io.cpp.obj
+[19/62] Building CXX object src/CMakeFiles/llama.dir/Unity/unity_1_cxx.cxx.obj
+[20/62] Building CXX object src/CMakeFiles/llama.dir/llama-impl.cpp.obj
+[21/62] Building CXX object src/CMakeFiles/llama.dir/llama-batch.cpp.obj
+[22/62] Building CXX object ggml/src/CMakeFiles/ggml-base.dir/ggml-cpu/ggml-moe-ssd.cpp.obj
+[23/62] Linking CXX static library ggml\src\ggml-base.lib
+[24/62] Building CXX object src/CMakeFiles/llama.dir/llama-kv-cache-dsa.cpp.obj
+[25/62] Building CXX object src/CMakeFiles/llama.dir/llama-kv-cache-iswa.cpp.obj
+[26/62] Building CXX object src/CMakeFiles/llama.dir/llama-kv-cache-dsa-iswa.cpp.obj
+[27/62] Building CXX object src/CMakeFiles/llama.dir/llama-kv-cache-msa.cpp.obj
+[28/62] Building CXX object src/CMakeFiles/llama.dir/mnemo_kv/nvme_async_store.cpp.obj
+[29/62] Building CXX object src/CMakeFiles/llama.dir/llama-context.cpp.obj
+[30/62] Building CXX object src/CMakeFiles/llama.dir/llama-mnemo-kv.cpp.obj
+[31/62] Building CXX object src/CMakeFiles/llama.dir/llama-grammar.cpp.obj
+[32/62] Building CXX object src/CMakeFiles/llama.dir/llama-memory.cpp.obj
+[33/62] Building CXX object src/CMakeFiles/llama.dir/mnemo_kv/mnemo_kv_c_api.cpp.obj
+[34/62] Building CXX object src/CMakeFiles/llama.dir/llama-graph.cpp.obj
+[35/62] Building CXX object src/CMakeFiles/llama.dir/llama-memory-hybrid.cpp.obj
+[36/62] Building CXX object src/CMakeFiles/llama.dir/llama-memory-hybrid-iswa.cpp.obj
+[37/62] Building CXX object src/CMakeFiles/llama.dir/llama-moe-cache.cpp.obj
+[38/62] Building CXX object src/CMakeFiles/llama.dir/llama-mmap.cpp.obj
+[39/62] Building CXX object src/CMakeFiles/llama.dir/llama-memory-recurrent.cpp.obj
+[40/62] Provisioning UI assets
+CMake Warning at D:/Research/moe-ssd-cpu/third_party/llama.cpp/scripts/ui-assets.cmake:610 (message):
+  UI: no assets available - building without an embedded UI.  In a
+  disconnected environment, download the pre-built UI from a llama.cpp
+  release at https://github.com/ggml-org/llama.cpp/releases and extract to
+  ui/apps/chat/dist.
+
+
+-- UI: assets unchanged, skipping embedding
+[41/58] Building CXX object src/CMakeFiles/llama.dir/mnemo_kv/avx2_kernels.cpp.obj
+[42/58] Building CXX object src/CMakeFiles/llama.dir/llama-model-saver.cpp.obj
+[43/58] Building CXX object src/CMakeFiles/llama.dir/llama-kv-cache-dsv4.cpp.obj
+[44/58] Building CXX object src/CMakeFiles/llama.dir/llama-memory-hybrid-idx.cpp.obj
+[45/58] Building CXX object src/CMakeFiles/llama.dir/llama-kv-cache.cpp.obj
+[46/58] Building CXX object src/CMakeFiles/llama.dir/llama-sampler.cpp.obj
+[47/58] Building CXX object src/CMakeFiles/llama.dir/mnemo_kv/kv_engine.cpp.obj
+[48/58] Building CXX object src/CMakeFiles/llama.dir/unicode-data.cpp.obj
+[49/58] Building CXX object src/CMakeFiles/llama.dir/llama-quant.cpp.obj
+[50/58] Building CXX object src/CMakeFiles/llama.dir/llama-model-loader.cpp.obj
+[51/58] Building CXX object src/CMakeFiles/llama.dir/unicode.cpp.obj
+[52/58] Building CXX object src/CMakeFiles/llama.dir/llama-vocab.cpp.obj
+[53/58] Building CXX object src/CMakeFiles/llama.dir/llama-model.cpp.obj
+[54/58] Linking CXX static library src\llama.lib
+[55/58] Linking CXX executable bin\llama-quantize.exe
+[56/58] Linking CXX executable bin\llama-cli.exe
+[57/58] Linking CXX executable bin\llama-server.exe
+[0/1] Re-running CMake...
+-- llama.cpp version: 1.0.0-dev
+CMAKE_BUILD_TYPE=Release
+-- Warning: ccache not found - consider installing it for faster compilation or disable this warning with GGML_CCACHE=OFF
+-- CMAKE_SYSTEM_PROCESSOR: AMD64
+-- CMAKE_GENERATOR_PLATFORM: 
+-- GGML_SYSTEM_ARCH: x86
+-- Including CPU backend
+-- x86 detected
+-- Adding CPU backend variant ggml-cpu: /arch:AVX2 GGML_AVX2;GGML_FMA;GGML_F16C;__BMI2__;GGML_BMI2
+-- ggml version: 1.0.0
+-- ggml commit:  401563f-dirty
+-- Generating embedded license file for target: llama-app
+-- Configuring done (1.1s)
+-- Generating done (0.2s)
+-- Build files have been written to: D:/Research/moe-ssd-cpu/third_party/llama.cpp/build-mnemo-clang
+[1/61] Building CXX object src/CMakeFiles/llama.dir/llama.cpp.obj
+[2/61] Building CXX object src/CMakeFiles/llama.dir/Unity/unity_11_cxx.cxx.obj
+[3/61] Building CXX object src/CMakeFiles/llama.dir/Unity/unity_8_cxx.cxx.obj
+[4/61] Building CXX object src/CMakeFiles/llama.dir/Unity/unity_10_cxx.cxx.obj
+[5/61] Building CXX object src/CMakeFiles/llama.dir/Unity/unity_6_cxx.cxx.obj
+[6/61] Building CXX object src/CMakeFiles/llama.dir/Unity/unity_0_cxx.cxx.obj
+[7/61] Building CXX object src/CMakeFiles/llama.dir/llama-cparams.cpp.obj
+[8/61] Building CXX object src/CMakeFiles/llama.dir/llama-arch.cpp.obj
+[9/61] Building CXX object src/CMakeFiles/llama.dir/Unity/unity_7_cxx.cxx.obj
+[10/61] Building CXX object src/CMakeFiles/llama.dir/Unity/unity_2_cxx.cxx.obj
+[11/61] Building CXX object src/CMakeFiles/llama.dir/Unity/unity_3_cxx.cxx.obj
+[12/61] Building CXX object src/CMakeFiles/llama.dir/Unity/unity_5_cxx.cxx.obj
+[13/61] Building CXX object src/CMakeFiles/llama.dir/Unity/unity_9_cxx.cxx.obj
+[14/61] Building CXX object src/CMakeFiles/llama.dir/Unity/unity_4_cxx.cxx.obj
+[15/61] Building CXX object src/CMakeFiles/llama.dir/llama-adapter.cpp.obj
+[16/61] Building CXX object src/CMakeFiles/llama.dir/llama-chat.cpp.obj
+[17/61] Building CXX object src/CMakeFiles/llama.dir/llama-hparams.cpp.obj
+[18/61] Building CXX object src/CMakeFiles/llama.dir/llama-io.cpp.obj
+[19/61] Building CXX object src/CMakeFiles/llama.dir/Unity/unity_1_cxx.cxx.obj
+[20/61] Building CXX object src/CMakeFiles/llama.dir/llama-impl.cpp.obj
+[21/61] Building CXX object ggml/src/CMakeFiles/ggml-base.dir/ggml-cpu/ggml-moe-ssd.cpp.obj
+[22/61] Building CXX object src/CMakeFiles/llama.dir/llama-batch.cpp.obj
+[23/61] Linking CXX static library ggml\src\ggml-base.lib
+[24/61] Building CXX object src/CMakeFiles/llama.dir/llama-kv-cache-iswa.cpp.obj
+[25/61] Building CXX object src/CMakeFiles/llama.dir/llama-kv-cache-dsa.cpp.obj
+[26/61] Building CXX object src/CMakeFiles/llama.dir/llama-mnemo-kv.cpp.obj
+[27/61] Building CXX object src/CMakeFiles/llama.dir/llama-kv-cache-dsa-iswa.cpp.obj
+[28/61] Building CXX object src/CMakeFiles/llama.dir/mnemo_kv/nvme_async_store.cpp.obj
+[29/61] Building CXX object src/CMakeFiles/llama.dir/llama-kv-cache-msa.cpp.obj
+[30/61] Building CXX object src/CMakeFiles/llama.dir/mnemo_kv/mnemo_kv_c_api.cpp.obj
+[31/61] Building CXX object src/CMakeFiles/llama.dir/llama-context.cpp.obj
+[32/61] Building CXX object src/CMakeFiles/llama.dir/llama-memory.cpp.obj
+[33/61] Building CXX object src/CMakeFiles/llama.dir/llama-grammar.cpp.obj
+[34/61] Building CXX object src/CMakeFiles/llama.dir/llama-mmap.cpp.obj
+[35/61] Building CXX object src/CMakeFiles/llama.dir/llama-memory-recurrent.cpp.obj
+[36/61] Building CXX object src/CMakeFiles/llama.dir/llama-memory-hybrid.cpp.obj
+[37/61] Building CXX object src/CMakeFiles/llama.dir/llama-graph.cpp.obj
+[38/61] Building CXX object src/CMakeFiles/llama.dir/llama-memory-hybrid-iswa.cpp.obj
+[39/61] Building CXX object src/CMakeFiles/llama.dir/llama-moe-cache.cpp.obj
+[40/61] Provisioning UI assets
+CMake Warning at D:/Research/moe-ssd-cpu/third_party/llama.cpp/scripts/ui-assets.cmake:610 (message):
+  UI: no assets available - building without an embedded UI.  In a
+  disconnected environment, download the pre-built UI from a llama.cpp
+  release at https://github.com/ggml-org/llama.cpp/releases and extract to
+  ui/apps/chat/dist.
+
+
+-- UI: assets unchanged, skipping embedding
+[41/57] Building CXX object src/CMakeFiles/llama.dir/mnemo_kv/avx2_kernels.cpp.obj
+[42/57] Building CXX object src/CMakeFiles/llama.dir/llama-model-saver.cpp.obj
+[43/57] Building CXX object src/CMakeFiles/llama.dir/llama-kv-cache-dsv4.cpp.obj
+[44/57] Building CXX object src/CMakeFiles/llama.dir/llama-memory-hybrid-idx.cpp.obj
+[45/57] Building CXX object src/CMakeFiles/llama.dir/llama-kv-cache.cpp.obj
+[46/57] Building CXX object src/CMakeFiles/llama.dir/llama-sampler.cpp.obj
+[47/57] Building CXX object src/CMakeFiles/llama.dir/unicode-data.cpp.obj
+[48/57] Building CXX object src/CMakeFiles/llama.dir/mnemo_kv/kv_engine.cpp.obj
+[49/57] Building CXX object src/CMakeFiles/llama.dir/llama-quant.cpp.obj
+[50/57] Building CXX object src/CMakeFiles/llama.dir/llama-model-loader.cpp.obj
+[51/57] Building CXX object src/CMakeFiles/llama.dir/unicode.cpp.obj
+[52/57] Building CXX object src/CMakeFiles/llama.dir/llama-vocab.cpp.obj
+[53/57] Building CXX object src/CMakeFiles/llama.dir/llama-model.cpp.obj
+[54/57] Linking CXX static library src\llama.lib
+[55/57] Linking CXX executable bin\llama-cli.exe
+[56/57] Linking CXX executable bin\llama-server.exe
+[0/2] Re-checking globbed directories...
+[1/2] Re-running CMake...
+-- llama.cpp version: 1.0.0-dev
+CMAKE_BUILD_TYPE=Release
+-- Warning: ccache not found - consider installing it for faster compilation or disable this warning with GGML_CCACHE=OFF
+-- CMAKE_SYSTEM_PROCESSOR: AMD64
+-- CMAKE_GENERATOR_PLATFORM: 
+-- GGML_SYSTEM_ARCH: x86
+-- Including CPU backend
+-- x86 detected
+-- Adding CPU backend variant ggml-cpu: /arch:AVX2 GGML_AVX2;GGML_FMA;GGML_F16C;__BMI2__;GGML_BMI2
+-- Vulkan found
+-- GL_KHR_cooperative_matrix supported by glslc
+-- GL_NV_cooperative_matrix2 supported by glslc
+-- GL_NV_cooperative_matrix_decode_vector supported by glslc
+-- GL_EXT_integer_dot_product supported by glslc
+-- GL_EXT_bfloat16 supported by glslc
+-- GL_EXT_float_e2m1 supported by glslc
+-- GL_EXT_float_e4m3 supported by glslc
+-- Including Vulkan backend
+-- ggml version: 1.0.0
+-- ggml commit:  401563f-dirty
+-- Generating embedded license file for target: llama-app
+-- Configuring done (2.1s)
+-- Generating done (0.3s)
+-- Build files have been written to: D:/Research/moe-ssd-cpu/third_party/llama.cpp/build-mnemo-vulkan
+[0/4] Re-checking globbed directories...
+[1/66] Performing build step for 'vulkan-shaders-gen'
+ninja: no work to do.
+[2/66] Provisioning UI assets
+CMake Warning at D:/Research/moe-ssd-cpu/third_party/llama.cpp/scripts/ui-assets.cmake:610 (message):
+  UI: no assets available - building without an embedded UI.  In a
+  disconnected environment, download the pre-built UI from a llama.cpp
+  release at https://github.com/ggml-org/llama.cpp/releases and extract to
+  ui/apps/chat/dist.
+
+
+-- UI: assets unchanged, skipping embedding
+[3/62] Performing install step for 'vulkan-shaders-gen'
+-- Up-to-date: D:/Research/moe-ssd-cpu/third_party/llama.cpp/build-mnemo-vulkan/Release/./vulkan-shaders-gen.exe
+[4/62] Completed 'vulkan-shaders-gen'
+[5/62] Building CXX object ggml/src/CMakeFiles/ggml-base.dir/ggml-cpu/ggml-moe-ssd.cpp.obj
+[6/62] Linking CXX static library ggml\src\ggml-base.lib
+[7/62] Building CXX object src/CMakeFiles/llama.dir/llama.cpp.obj
+[8/62] Building CXX object src/CMakeFiles/llama.dir/Unity/unity_11_cxx.cxx.obj
+[9/62] Building CXX object src/CMakeFiles/llama.dir/Unity/unity_8_cxx.cxx.obj
+[10/62] Building CXX object src/CMakeFiles/llama.dir/llama-adapter.cpp.obj
+[11/62] Building CXX object src/CMakeFiles/llama.dir/Unity/unity_10_cxx.cxx.obj
+[12/62] Building CXX object src/CMakeFiles/llama.dir/Unity/unity_6_cxx.cxx.obj
+[13/62] Building CXX object src/CMakeFiles/llama.dir/llama-cparams.cpp.obj
+[14/62] Building CXX object src/CMakeFiles/llama.dir/Unity/unity_0_cxx.cxx.obj
+[15/62] Building CXX object src/CMakeFiles/llama.dir/llama-arch.cpp.obj
+[16/62] Building CXX object src/CMakeFiles/llama.dir/Unity/unity_7_cxx.cxx.obj
+[17/62] Building CXX object src/CMakeFiles/llama.dir/llama-hparams.cpp.obj
+[18/62] Building CXX object src/CMakeFiles/llama.dir/Unity/unity_2_cxx.cxx.obj
+[19/62] Building CXX object src/CMakeFiles/llama.dir/Unity/unity_5_cxx.cxx.obj
+[20/62] Building CXX object src/CMakeFiles/llama.dir/Unity/unity_3_cxx.cxx.obj
+[21/62] Building CXX object src/CMakeFiles/llama.dir/Unity/unity_9_cxx.cxx.obj
+[22/62] Building CXX object src/CMakeFiles/llama.dir/llama-impl.cpp.obj
+[23/62] Building CXX object src/CMakeFiles/llama.dir/Unity/unity_4_cxx.cxx.obj
+[24/62] Building CXX object src/CMakeFiles/llama.dir/llama-chat.cpp.obj
+[25/62] Building CXX object src/CMakeFiles/llama.dir/llama-io.cpp.obj
+[26/62] Building CXX object src/CMakeFiles/llama.dir/Unity/unity_1_cxx.cxx.obj
+[27/62] Building CXX object src/CMakeFiles/llama.dir/llama-batch.cpp.obj
+[28/62] Building CXX object src/CMakeFiles/llama.dir/llama-mnemo-kv.cpp.obj
+[29/62] Building CXX object src/CMakeFiles/llama.dir/mnemo_kv/nvme_async_store.cpp.obj
+[30/62] Building CXX object src/CMakeFiles/llama.dir/llama-kv-cache-iswa.cpp.obj
+[31/62] Building CXX object src/CMakeFiles/llama.dir/llama-kv-cache-dsa.cpp.obj
+[32/62] Building CXX object src/CMakeFiles/llama.dir/llama-kv-cache-dsa-iswa.cpp.obj
+[33/62] Building CXX object src/CMakeFiles/llama.dir/llama-kv-cache-msa.cpp.obj
+[34/62] Building CXX object src/CMakeFiles/llama.dir/mnemo_kv/mnemo_kv_c_api.cpp.obj
+[35/62] Building CXX object src/CMakeFiles/llama.dir/llama-grammar.cpp.obj
+[36/62] Building CXX object src/CMakeFiles/llama.dir/llama-memory.cpp.obj
+[37/62] Building CXX object src/CMakeFiles/llama.dir/llama-context.cpp.obj
+[38/62] Building CXX object src/CMakeFiles/llama.dir/llama-graph.cpp.obj
+[39/62] Building CXX object src/CMakeFiles/llama.dir/llama-mmap.cpp.obj
+[40/62] Building CXX object src/CMakeFiles/llama.dir/llama-memory-recurrent.cpp.obj
+[41/62] Building CXX object src/CMakeFiles/llama.dir/llama-memory-hybrid.cpp.obj
+[42/62] Building CXX object src/CMakeFiles/llama.dir/llama-memory-hybrid-iswa.cpp.obj
+[43/62] Building CXX object src/CMakeFiles/llama.dir/llama-moe-cache.cpp.obj
+[44/62] Building CXX object src/CMakeFiles/llama.dir/mnemo_kv/avx2_kernels.cpp.obj
+[45/62] Building CXX object src/CMakeFiles/llama.dir/llama-kv-cache-dsv4.cpp.obj
+[46/62] Building CXX object src/CMakeFiles/llama.dir/llama-model-saver.cpp.obj
+[47/62] Building CXX object src/CMakeFiles/llama.dir/llama-memory-hybrid-idx.cpp.obj
+[48/62] Building CXX object src/CMakeFiles/llama.dir/mnemo_kv/kv_engine.cpp.obj
+[49/62] Building CXX object src/CMakeFiles/llama.dir/llama-kv-cache.cpp.obj
+[50/62] Building CXX object src/CMakeFiles/llama.dir/llama-sampler.cpp.obj
+[51/62] Building CXX object src/CMakeFiles/llama.dir/unicode-data.cpp.obj
+[52/62] Building CXX object src/CMakeFiles/llama.dir/llama-quant.cpp.obj
+[53/62] Building CXX object src/CMakeFiles/llama.dir/llama-model-loader.cpp.obj
+[54/62] Building CXX object src/CMakeFiles/llama.dir/unicode.cpp.obj
+[55/62] Building CXX object src/CMakeFiles/llama.dir/llama-vocab.cpp.obj
+[56/62] Building CXX object src/CMakeFiles/llama.dir/llama-model.cpp.obj
+[57/62] Linking CXX static library src\llama.lib
+[58/62] Linking CXX executable bin\llama-bench.exe
+[59/62] Linking CXX executable bin\llama-server.exe
+[0/2] Re-checking globbed directories...
+[1/2] Re-running CMake...
+-- llama.cpp version: 1.0.0-dev
+CMAKE_BUILD_TYPE=Release
+-- Warning: ccache not found - consider installing it for faster compilation or disable this warning with GGML_CCACHE=OFF
+-- CMAKE_SYSTEM_PROCESSOR: AMD64
+-- CMAKE_GENERATOR_PLATFORM: 
+-- GGML_SYSTEM_ARCH: x86
+-- Including CPU backend
+-- x86 detected
+-- Adding CPU backend variant ggml-cpu: /arch:AVX2 GGML_AVX2;GGML_FMA;GGML_F16C;__BMI2__;GGML_BMI2
+-- Vulkan found
+-- GL_KHR_cooperative_matrix supported by glslc
+-- GL_NV_cooperative_matrix2 supported by glslc
+-- GL_NV_cooperative_matrix_decode_vector supported by glslc
+-- GL_EXT_integer_dot_product supported by glslc
+-- GL_EXT_bfloat16 supported by glslc
+-- GL_EXT_float_e2m1 supported by glslc
+-- GL_EXT_float_e4m3 supported by glslc
+-- Including Vulkan backend
+-- ggml version: 1.0.0
+-- ggml commit:  401563f-dirty
+-- Generating embedded license file for target: llama-app
+-- Configuring done (2.0s)
+-- Generating done (0.4s)
+-- Build files have been written to: D:/Research/moe-ssd-cpu/third_party/llama.cpp/build-mnemo-clang-vulkan
+[0/4] Re-checking globbed directories...
+[1/66] Performing build step for 'vulkan-shaders-gen'
+ninja: no work to do.
+[2/66] Provisioning UI assets
+CMake Warning at D:/Research/moe-ssd-cpu/third_party/llama.cpp/scripts/ui-assets.cmake:610 (message):
+  UI: no assets available - building without an embedded UI.  In a
+  disconnected environment, download the pre-built UI from a llama.cpp
+  release at https://github.com/ggml-org/llama.cpp/releases and extract to
+  ui/apps/chat/dist.
+
+
+-- UI: assets unchanged, skipping embedding
+[3/62] Performing install step for 'vulkan-shaders-gen'
+-- Up-to-date: D:/Research/moe-ssd-cpu/third_party/llama.cpp/build-mnemo-clang-vulkan/Release/./vulkan-shaders-gen.exe
+[4/62] Completed 'vulkan-shaders-gen'
+[5/62] Building CXX object ggml/src/CMakeFiles/ggml-base.dir/ggml-cpu/ggml-moe-ssd.cpp.obj
+[6/62] Linking CXX static library ggml\src\ggml-base.lib
+[7/62] Building CXX object src/CMakeFiles/llama.dir/llama.cpp.obj
+[8/62] Building CXX object src/CMakeFiles/llama.dir/Unity/unity_11_cxx.cxx.obj
+[9/62] Building CXX object src/CMakeFiles/llama.dir/Unity/unity_8_cxx.cxx.obj
+[10/62] Building CXX object src/CMakeFiles/llama.dir/llama-adapter.cpp.obj
+[11/62] Building CXX object src/CMakeFiles/llama.dir/Unity/unity_10_cxx.cxx.obj
+[12/62] Building CXX object src/CMakeFiles/llama.dir/Unity/unity_6_cxx.cxx.obj
+[13/62] Building CXX object src/CMakeFiles/llama.dir/llama-cparams.cpp.obj
+[14/62] Building CXX object src/CMakeFiles/llama.dir/Unity/unity_0_cxx.cxx.obj
+[15/62] Building CXX object src/CMakeFiles/llama.dir/llama-arch.cpp.obj
+[16/62] Building CXX object src/CMakeFiles/llama.dir/Unity/unity_7_cxx.cxx.obj
+[17/62] Building CXX object src/CMakeFiles/llama.dir/Unity/unity_2_cxx.cxx.obj
+[18/62] Building CXX object src/CMakeFiles/llama.dir/llama-hparams.cpp.obj
+[19/62] Building CXX object src/CMakeFiles/llama.dir/Unity/unity_3_cxx.cxx.obj
+[20/62] Building CXX object src/CMakeFiles/llama.dir/Unity/unity_5_cxx.cxx.obj
+[21/62] Building CXX object src/CMakeFiles/llama.dir/llama-impl.cpp.obj
+[22/62] Building CXX object src/CMakeFiles/llama.dir/Unity/unity_9_cxx.cxx.obj
+[23/62] Building CXX object src/CMakeFiles/llama.dir/Unity/unity_4_cxx.cxx.obj
+[24/62] Building CXX object src/CMakeFiles/llama.dir/llama-chat.cpp.obj
+[25/62] Building CXX object src/CMakeFiles/llama.dir/llama-io.cpp.obj
+[26/62] Building CXX object src/CMakeFiles/llama.dir/Unity/unity_1_cxx.cxx.obj
+[27/62] Building CXX object src/CMakeFiles/llama.dir/llama-batch.cpp.obj
+[28/62] Building CXX object src/CMakeFiles/llama.dir/llama-kv-cache-dsa.cpp.obj
+[29/62] Building CXX object src/CMakeFiles/llama.dir/mnemo_kv/nvme_async_store.cpp.obj
+[30/62] Building CXX object src/CMakeFiles/llama.dir/llama-mnemo-kv.cpp.obj
+[31/62] Building CXX object src/CMakeFiles/llama.dir/llama-kv-cache-iswa.cpp.obj
+[32/62] Building CXX object src/CMakeFiles/llama.dir/llama-kv-cache-dsa-iswa.cpp.obj
+[33/62] Building CXX object src/CMakeFiles/llama.dir/llama-kv-cache-msa.cpp.obj
+[34/62] Building CXX object src/CMakeFiles/llama.dir/mnemo_kv/mnemo_kv_c_api.cpp.obj
+[35/62] Building CXX object src/CMakeFiles/llama.dir/llama-grammar.cpp.obj
+[36/62] Building CXX object src/CMakeFiles/llama.dir/llama-context.cpp.obj
+[37/62] Building CXX object src/CMakeFiles/llama.dir/llama-memory.cpp.obj
+[38/62] Building CXX object src/CMakeFiles/llama.dir/llama-graph.cpp.obj
+[39/62] Building CXX object src/CMakeFiles/llama.dir/llama-memory-hybrid-iswa.cpp.obj
+[40/62] Building CXX object src/CMakeFiles/llama.dir/llama-memory-recurrent.cpp.obj
+[41/62] Building CXX object src/CMakeFiles/llama.dir/llama-mmap.cpp.obj
+[42/62] Building CXX object src/CMakeFiles/llama.dir/llama-memory-hybrid.cpp.obj
+[43/62] Building CXX object src/CMakeFiles/llama.dir/llama-moe-cache.cpp.obj
+[44/62] Building CXX object src/CMakeFiles/llama.dir/llama-kv-cache-dsv4.cpp.obj
+[45/62] Building CXX object src/CMakeFiles/llama.dir/mnemo_kv/avx2_kernels.cpp.obj
+[46/62] Building CXX object src/CMakeFiles/llama.dir/llama-memory-hybrid-idx.cpp.obj
+[47/62] Building CXX object src/CMakeFiles/llama.dir/llama-model-saver.cpp.obj
+[48/62] Building CXX object src/CMakeFiles/llama.dir/llama-kv-cache.cpp.obj
+[49/62] Building CXX object src/CMakeFiles/llama.dir/mnemo_kv/kv_engine.cpp.obj
+[50/62] Building CXX object src/CMakeFiles/llama.dir/llama-sampler.cpp.obj
+[51/62] Building CXX object src/CMakeFiles/llama.dir/unicode-data.cpp.obj
+[52/62] Building CXX object src/CMakeFiles/llama.dir/llama-quant.cpp.obj
+[53/62] Building CXX object src/CMakeFiles/llama.dir/llama-model-loader.cpp.obj
+[54/62] Building CXX object src/CMakeFiles/llama.dir/unicode.cpp.obj
+[55/62] Building CXX object src/CMakeFiles/llama.dir/llama-vocab.cpp.obj
+[56/62] Building CXX object src/CMakeFiles/llama.dir/llama-model.cpp.obj
+[57/62] Linking CXX static library src\llama.lib
+[58/62] Linking CXX executable bin\llama-perplexity.exe
+[59/62] Linking CXX executable bin\llama-server.exe
+ALL ENGINES BUILT

@@ -1,0 +1,15 @@
+v6.9.0: mneme-kv is now mnemo-kv; LFM2.5 leaves the model list; README numbers on a filled context
+
+- rename, code included: engine/llama-mnemo-kv.*, engine/mnemo_kv/, mnemo_kv_state.patch, LLAMA_MNEMO_KV* variables,
+  the app's settings, UI and tests. Kept: the state magic MNKV and the expert-profile header MNEME_PROF_V1 (written
+  as before, both spellings read). The patch series still reproduces the engine tree (60 files, 0 differences).
+- compatibility: settings saved as MnemeKvEnabled / MnemeKvRamFraction are read; the prompt-cache folder key hashes
+  the KV variables under their old names, so caches made by v6.8 stay valid; old slab files are still cleaned up
+- LFM2.5-24B-A2B out of the catalog, preview, probe and downloader (the engine and planner keep lfm2moe); a saved
+  choice of it falls back to MiniCPM5; docs/MODELS.md without it; its logos removed
+- CFG: mnemo-kv v5.0 labels, no claim of the 2-level scan (the app runs the flat scan)
+- README rewritten: Models right after How it works, one table per model (SSD / Full RAM / GPU Assist MAX at short,
+  32K and 128K filled), a prefill table after them; no Benchmarks section, no DDR5 estimates, Flint without numbers
+- docs/BENCHMARKS.md section 11 and docs/benchmarks/v690_filled_context.jsonl: every run with the v6.9 app plans
+  (MiniCPM5, Qwen4 x SSD / RAM / four GPU presets x short / 32K / 128K filled)
+- tests: V690Tests (legacy settings, prompt-cache key, lfm25 fallback); 83/83 pass; version 6.9.0

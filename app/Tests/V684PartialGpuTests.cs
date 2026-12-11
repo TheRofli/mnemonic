@@ -91,9 +91,9 @@ public sealed class V684PartialGpuTests
         Assert.Equal(p[3].DenseLayers, g.DenseLayers);
         // the head (398 MiB) does not fit the streaming presets: they stay as they were
         Assert.False(p[0].HeadOnGpu || p[1].HeadOnGpu);
-        // 64K with mneme-kv: the KV cache stays in RAM, so the same blocks fit at any context, under the same ceilings
-        var g64 = GpuPlanner.Plan(q, Rtx4070S, true, 3, 65536, 8, true, mnemeKv: true);
-        var g128 = GpuPlanner.Plan(q, Rtx4070S, true, 3, 131072, 8, true, mnemeKv: true);
+        // 64K with mnemo-kv: the KV cache stays in RAM, so the same blocks fit at any context, under the same ceilings
+        var g64 = GpuPlanner.Plan(q, Rtx4070S, true, 3, 65536, 8, true, mnemoKv: true);
+        var g128 = GpuPlanner.Plan(q, Rtx4070S, true, 3, 131072, 8, true, mnemoKv: true);
         foreach (var gl in new[] { g64, g128 })
         {
             Assert.All(gl.Presets!, x => Assert.True(x.Available, x.Key));
@@ -105,12 +105,12 @@ public sealed class V684PartialGpuTests
         }
         Assert.Equal(g64.Presets![3].VramMib, g128.Presets![3].VramMib);
         // past 128K the reserve for the buffers that still grow with the context takes blocks, never the ceiling
-        var g256 = GpuPlanner.Plan(q, Rtx4070S, true, 3, 262144, 8, true, mnemeKv: true);
+        var g256 = GpuPlanner.Plan(q, Rtx4070S, true, 3, 262144, 8, true, mnemoKv: true);
         Assert.True(g256.Presets![3].Available);
         Assert.True(g256.Presets[3].DenseLayers >= GpuPlanner.MinPartialLayers(q));
         Assert.True(g128.Presets[3].DenseLayers == 0 || g256.Presets[3].DenseLayers < g128.Presets[3].DenseLayers);
         Assert.True(g256.Presets[3].VramMib <= GpuPlanner.HardCap(q) * GpuPlanner.SafetyFraction);
-        var g1m = GpuPlanner.Plan(q, Rtx4070S, true, 3, 1048576, 8, true, mnemeKv: true);
+        var g1m = GpuPlanner.Plan(q, Rtx4070S, true, 3, 1048576, 8, true, mnemoKv: true);
         Assert.True(g1m.Presets![3].VramMib <= GpuPlanner.HardCap(q));
     }
 
@@ -147,7 +147,7 @@ public sealed class V684PartialGpuTests
             Assert.Equal("dense", max.GpuMode);
             // v6.8.8: MAX may take 2.5 GB, which holds every block; GENERATE keeps the partial layout
             Assert.True(gen.Gpu!.PartialDense);
-            Assert.False(gen.MnemeKvActive);
+            Assert.False(gen.MnemoKvActive);
             var args = gen.BuildServerArgs("127.0.0.1", 11435);
             // llama.cpp offloads its last ngl - 1 layers; the head goes by an anchored name
             Assert.Equal((gen.Gpu.DenseLayers + 1).ToString(), ArgAfter(args, "-ngl"));
@@ -179,19 +179,19 @@ public sealed class V684PartialGpuTests
         try
         {
             // MiniCPM5 at 128K on a PC that gives the engine ~800 MiB: only the head and 7 of 28 blocks fit next to the
-            // streaming budget (forecast +7%), so generate and max stay locked and the plan keeps prompt streaming + mneme-kv
+            // streaming budget (forecast +7%), so generate and max stay locked and the plan keeps prompt streaming + mnemo-kv
             var m = MiniCpm5();
             var max = RunPlanCalculator.Compute(m, Ryzen5600Ram80, 20.0, "balanced", 131072, null, dir,
                 gpu: Rtx4070S, gpuEnabled: true, gpuPreset: 3, gpuCapMib: 800);
             Assert.Equal("stream", max.GpuMode);
-            Assert.True(max.MnemeKvActive);
+            Assert.True(max.MnemoKvActive);
             Assert.Equal(1, max.Gpu!.Preset);
             foreach (var x in max.Gpu.Presets!.Where(x => x.Index >= 2))
             {
                 Assert.False(x.Available, x.Key);
                 Assert.Equal(RunPlanCalculator.PartialDenseNoGainLock, x.Lock);
             }
-            // Qwen4 at 8K (no mneme-kv on its CPU path): the forecast clears the bar, nothing is locked
+            // Qwen4 at 8K (no mnemo-kv on its CPU path): the forecast clears the bar, nothing is locked
             var q = Qwen4E6();
             var max8 = RunPlanCalculator.Compute(q, Ryzen5600Ram80, 40.0, "balanced", 8192, null, dir,
                 gpu: Rtx4070S, gpuEnabled: true, gpuPreset: 3);
@@ -224,7 +224,7 @@ public sealed class V684PartialGpuTests
                 var plan = RunPlanCalculator.Compute(m, Ryzen5600, 12.0, "balanced", 4096, null, dir,
                     gpu: Rtx4070S, gpuEnabled: true, gpuPreset: preset);
                 Assert.Equal("stream", plan.GpuMode);
-                Assert.True(plan.MnemeKvActive);
+                Assert.True(plan.MnemoKvActive);
                 Assert.False(plan.Gpu!.HeadOnGpu);
                 var args = plan.BuildServerArgs("127.0.0.1", 11435);
                 Assert.Equal("0", ArgAfter(args, "-ngl"));
@@ -236,28 +236,28 @@ public sealed class V684PartialGpuTests
     }
 
     [Fact]
-    public void MiniCpm5KeepsMnemeKvInsteadOfPartialGenerate()
+    public void MiniCpm5KeepsMnemoKvInsteadOfPartialGenerate()
     {
         var m = MiniCpm5();
         // 4K: the whole dense part fits generate
-        var g4 = GpuPlanner.Plan(m, Rtx4070S, true, 3, 4096, 8, true, mnemeKv: true);
+        var g4 = GpuPlanner.Plan(m, Rtx4070S, true, 3, 4096, 8, true, mnemoKv: true);
         Assert.Equal(0, g4.Presets![2].DenseLayers);
         Assert.True(g4.Presets[2].Available);
-        // 32K with mneme-kv on the CPU path: no partial generate (stock CPU attention would be slower than mneme-kv); the
-        // dense weights alone go to the GPU and the KV cache stays with mneme-kv in RAM
-        var g32 = GpuPlanner.Plan(m, Rtx4070S, true, 3, 32768, 8, true, mnemeKv: true);
+        // 32K with mnemo-kv on the CPU path: no partial generate (stock CPU attention would be slower than mnemo-kv); the
+        // dense weights alone go to the GPU and the KV cache stays with mnemo-kv in RAM
+        var g32 = GpuPlanner.Plan(m, Rtx4070S, true, 3, 32768, 8, true, mnemoKv: true);
         Assert.True(g32.Presets![2].Available);
         Assert.Equal(0, g32.Presets[2].DenseLayers);
         Assert.False(g32.Presets[2].KvOnGpu);
         Assert.True(g32.Presets[3].KvOnGpu);                    // max still fits the KV cache (q8_0) at 32K
-        Assert.False(GpuPlanner.PartialDenseAllowed(m, mnemeKv: true));
-        Assert.True(GpuPlanner.PartialDenseAllowed(m, mnemeKv: false));
-        Assert.False(GpuPlanner.PartialDenseAllowed(Qwen4E6(), mnemeKv: true));  // keeps mneme-kv with the KV cache in RAM
-        Assert.False(GpuPlanner.PartialDenseAllowed(m with { OutputBytes = 0 }, mnemeKv: false)); // tied head
+        Assert.False(GpuPlanner.PartialDenseAllowed(m, mnemoKv: true));
+        Assert.True(GpuPlanner.PartialDenseAllowed(m, mnemoKv: false));
+        Assert.False(GpuPlanner.PartialDenseAllowed(Qwen4E6(), mnemoKv: true));  // keeps mnemo-kv with the KV cache in RAM
+        Assert.False(GpuPlanner.PartialDenseAllowed(m with { OutputBytes = 0 }, mnemoKv: false)); // tied head
     }
 
     [Fact]
-    public void LongContextsKeepTheKvCacheInRamWithMnemeKv()
+    public void LongContextsKeepTheKvCacheInRamWithMnemoKv()
     {
         string dir = FakeEngineDir();
         try
@@ -272,8 +272,8 @@ public sealed class V684PartialGpuTests
                 Assert.Equal("dense", plan.GpuMode);
                 Assert.Equal(preset, plan.Gpu!.Preset);
                 Assert.False(plan.Gpu.KvOnGpu);
-                Assert.True(plan.MnemeKvActive);                 // mneme-kv keeps serving the KV cache
-                Assert.Equal("1", plan.EnvVars["LLAMA_MNEME_KV"]);
+                Assert.True(plan.MnemoKvActive);                 // mnemo-kv keeps serving the KV cache
+                Assert.Equal("1", plan.EnvVars["LLAMA_MNEMO_KV"]);
                 var args = plan.BuildServerArgs("127.0.0.1", 11435);
                 Assert.Equal("99", ArgAfter(args, "-ngl"));
                 Assert.Equal("exps=CPU", ArgAfter(args, "-ot"));
@@ -283,8 +283,8 @@ public sealed class V684PartialGpuTests
                 Assert.True(plan.EstimatedTokPerSec > cpu.EstimatedTokPerSec * 1.2, $"{plan.EstimatedTokPerSec} vs {cpu.EstimatedTokPerSec}");
                 Assert.True(plan.KvBytesGib > 0);               // the KV cache is still counted in RAM
             }
-            Assert.True(GpuPlanner.KvInRamDenseAllowed(Qwen4E6(), mnemeKv: false));
-            Assert.False(GpuPlanner.KvInRamDenseAllowed(m, mnemeKv: false));
+            Assert.True(GpuPlanner.KvInRamDenseAllowed(Qwen4E6(), mnemoKv: false));
+            Assert.False(GpuPlanner.KvInRamDenseAllowed(m, mnemoKv: false));
         }
         finally { Directory.Delete(dir, true); }
     }
@@ -324,7 +324,7 @@ public sealed class V684PartialGpuTests
             // CPU, prompt 455 vs 79
             var q = Qwen4E6();
             var cpu = RunPlanCalculator.Compute(q, Ryzen5600Ram80, 40.0, "balanced", 131072, null, dir);
-            Assert.True(cpu.MnemeKvActive);
+            Assert.True(cpu.MnemoKvActive);
             Assert.False(cpu.EnvVars.ContainsKey("LLAMA_RS_OFFLOAD"));
             double gen = 0;
             foreach (int preset in new[] { 2, 3 })
@@ -336,7 +336,7 @@ public sealed class V684PartialGpuTests
                 // MAX (2.5 GB since v6.8.8) may hold every dense block
                 Assert.True(plan.Gpu.PartialDense || preset == 3);
                 Assert.False(plan.Gpu.KvOnGpu);
-                Assert.True(plan.MnemeKvActive);
+                Assert.True(plan.MnemoKvActive);
                 Assert.Equal("1", plan.EnvVars["LLAMA_RS_OFFLOAD"]);
                 var args = plan.BuildServerArgs("127.0.0.1", 11435);
                 Assert.Equal(plan.Gpu.PartialDense ? (plan.Gpu.DenseLayers + 1).ToString() : "99", ArgAfter(args, "-ngl"));

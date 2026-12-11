@@ -413,7 +413,7 @@ public sealed class BridgeController : IDisposable
             info ??= GgufInspector.Inspect(mainPath!);
             return RunPlanCalculator.Compute(
                 info, _hardware, ramTargetGib, mode, ctxSize, draftPath, _engineDir, _settings.ThreadsOverride,
-                _settings.MnemeKvEnabled, _settings.MnemeKvRamFraction, _settings.ModelsDir, isInstalled,
+                _settings.MnemoKvEnabled, _settings.MnemoKvRamFraction, _settings.ModelsDir, isInstalled,
                 _gpu, _settings.GpuEnabled, _settings.GpuPreset, _settings.ActiveGpuVramCapMib(DateTime.UtcNow));
         }
         catch
@@ -452,17 +452,17 @@ public sealed class BridgeController : IDisposable
         if (root.TryGetProperty("gpuEnabled", out var ge)) _settings.GpuEnabled = ge.GetBoolean();
         if (root.TryGetProperty("gpuPreset", out var gps)) _settings.GpuPreset = AppSettings.ValidateGpuPreset(gps.GetInt32());
         if (root.TryGetProperty("gpuIdleBoost", out var gib)) { _settings.GpuIdleBoost = gib.GetBoolean(); _engine.GpuIdleBoostEnabled = _settings.GpuIdleBoost; }
-        if (root.TryGetProperty("mnemeKvEnabled", out var mk)) _settings.MnemeKvEnabled = mk.GetBoolean();
-        if (root.TryGetProperty("mnemeKvRamFraction", out var mf))
+        if (root.TryGetProperty("mnemoKvEnabled", out var mk)) _settings.MnemoKvEnabled = mk.GetBoolean();
+        if (root.TryGetProperty("mnemoKvRamFraction", out var mf))
         {
             double val = mf.GetDouble();
             if (val <= 0.0)
             {
-                _settings.MnemeKvEnabled = false;
+                _settings.MnemoKvEnabled = false;
             }
             else
             {
-                _settings.MnemeKvRamFraction = AppSettings.ValidateMnemeKvRamFraction(val);
+                _settings.MnemoKvRamFraction = AppSettings.ValidateMnemoKvRamFraction(val);
             }
         }
         _settings.Save(_settingsPath);
@@ -483,20 +483,20 @@ public sealed class BridgeController : IDisposable
         {
             _settings.AutoE5 = e5El.GetBoolean();
         }
-        if (root.TryGetProperty("mnemeKvEnabled", out var mkEl))
+        if (root.TryGetProperty("mnemoKvEnabled", out var mkEl))
         {
-            _settings.MnemeKvEnabled = mkEl.GetBoolean();
+            _settings.MnemoKvEnabled = mkEl.GetBoolean();
         }
-        if (root.TryGetProperty("mnemeKvRamFraction", out var mfEl))
+        if (root.TryGetProperty("mnemoKvRamFraction", out var mfEl))
         {
             double val = mfEl.GetDouble();
             if (val <= 0.0)
             {
-                _settings.MnemeKvEnabled = false;
+                _settings.MnemoKvEnabled = false;
             }
             else
             {
-                _settings.MnemeKvRamFraction = AppSettings.ValidateMnemeKvRamFraction(val);
+                _settings.MnemoKvRamFraction = AppSettings.ValidateMnemoKvRamFraction(val);
             }
         }
         _settings.SetupCompleted = true;
@@ -902,9 +902,9 @@ public sealed class BridgeController : IDisposable
             draftName = p.DraftPath != null ? Path.GetFileName(p.DraftPath) : (p.SelfMtp ? "built-in MTP" : null),
             contextSize = p.ContextSize,
             maxContext = p.Info.MaxContext,
-            mnemeKvActive = p.MnemeKvActive,
-            mnemeKvSupported = p.MnemeKvSupported,
-            mnemeKvRamFraction = p.MnemeKvRamFraction,
+            mnemoKvActive = p.MnemoKvActive,
+            mnemoKvSupported = p.MnemoKvSupported,
+            mnemoKvRamFraction = p.MnemoKvRamFraction,
             estimatedTokPerSec = p.EstimatedTokPerSec,
             estimatedBaseTokPerSec = p.EstimatedBaseTokPerSec,
             estimatedKvPenaltyTokPerSec = p.EstimatedKvPenaltyTokPerSec,

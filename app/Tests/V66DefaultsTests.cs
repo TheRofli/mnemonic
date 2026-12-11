@@ -39,25 +39,25 @@ public sealed class V66DefaultsTests
         int avail = mask == 0 ? Ryzen5600.LogicalCores : System.Numerics.BitOperations.PopCount(unchecked((ulong)mask));
         Assert.Equal(Math.Max(plan.Threads, avail), int.Parse(ArgAfter(args, "-tb")));
         Assert.True(int.Parse(ArgAfter(args, "-t")) <= int.Parse(ArgAfter(args, "-tb")));
-        Assert.Equal(plan.MnemeKvActive ? "512" : "2048", ArgAfter(args, "-ub"));
+        Assert.Equal(plan.MnemoKvActive ? "512" : "2048", ArgAfter(args, "-ub"));
         Assert.Equal("2048", ArgAfter(args, "-b"));
     }
 
     [Fact]
     public void LosslessUsesK8V8_OtherModesKeepK8V4()
     {
-        var lossless = RunPlanCalculator.Compute(MiniCpm5(), Ryzen5600, 8.0, "lossless", 32768, null, @"D:\engine", mnemeKvEnabled: true);
-        if (lossless.MnemeKvActive)
-            Assert.Equal("q8_0", lossless.EnvVars["LLAMA_MNEME_KV_QUANT"]);
-        var turbo = RunPlanCalculator.Compute(MiniCpm5(), Ryzen5600, 5.5, "turbo", 32768, null, @"D:\engine", mnemeKvEnabled: true);
-        if (turbo.MnemeKvActive)
-            Assert.Equal("k8v4", turbo.EnvVars["LLAMA_MNEME_KV_QUANT"]);
+        var lossless = RunPlanCalculator.Compute(MiniCpm5(), Ryzen5600, 8.0, "lossless", 32768, null, @"D:\engine", mnemoKvEnabled: true);
+        if (lossless.MnemoKvActive)
+            Assert.Equal("q8_0", lossless.EnvVars["LLAMA_MNEMO_KV_QUANT"]);
+        var turbo = RunPlanCalculator.Compute(MiniCpm5(), Ryzen5600, 5.5, "turbo", 32768, null, @"D:\engine", mnemoKvEnabled: true);
+        if (turbo.MnemoKvActive)
+            Assert.Equal("k8v4", turbo.EnvVars["LLAMA_MNEMO_KV_QUANT"]);
     }
 
     [Fact]
-    public void NonMnemeFallbackNeverUsesLlamaQuantizedKv()
+    public void NonMnemoFallbackNeverUsesLlamaQuantizedKv()
     {
-        var plan = RunPlanCalculator.Compute(MiniCpm5(), Ryzen5600, 8.0, "lossless", 32768, null, @"D:\engine", mnemeKvEnabled: false);
+        var plan = RunPlanCalculator.Compute(MiniCpm5(), Ryzen5600, 8.0, "lossless", 32768, null, @"D:\engine", mnemoKvEnabled: false);
         var args = plan.BuildServerArgs("127.0.0.1", 11435);
         Assert.DoesNotContain("-ctk", args);
         Assert.DoesNotContain("-ctv", args);
@@ -130,9 +130,9 @@ o-such-engine");
     [Fact]
     public void PromptCacheDirSeparatesModesAndIsStable()
     {
-        var lossless = RunPlanCalculator.Compute(MiniCpm5(), Ryzen5600, 12.0, "lossless", 8192, null, @"D:\engine", mnemeKvEnabled: true);
-        var again    = RunPlanCalculator.Compute(MiniCpm5(), Ryzen5600, 12.0, "lossless", 8192, null, @"D:\engine", mnemeKvEnabled: true);
-        var turbo    = RunPlanCalculator.Compute(MiniCpm5(), Ryzen5600, 12.0, "turbo", 8192, null, @"D:\engine", mnemeKvEnabled: true);
+        var lossless = RunPlanCalculator.Compute(MiniCpm5(), Ryzen5600, 12.0, "lossless", 8192, null, @"D:\engine", mnemoKvEnabled: true);
+        var again    = RunPlanCalculator.Compute(MiniCpm5(), Ryzen5600, 12.0, "lossless", 8192, null, @"D:\engine", mnemoKvEnabled: true);
+        var turbo    = RunPlanCalculator.Compute(MiniCpm5(), Ryzen5600, 12.0, "turbo", 8192, null, @"D:\engine", mnemoKvEnabled: true);
         Assert.Equal(lossless.PromptCacheDir, again.PromptCacheDir);       // same settings -> same cache across restarts
         Assert.NotEqual(lossless.PromptCacheDir, turbo.PromptCacheDir);    // turbo KV never restored into lossless
     }

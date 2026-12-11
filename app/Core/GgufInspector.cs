@@ -36,9 +36,9 @@ public sealed record GgufModelInfo(
     public bool IsNarrowExperts => FfnExpDim > 0 && FfnExpDim <= 512;
     public bool SupportsBalanced => IsMoe && KTrain >= 6;
     public int EffectiveAttnLayers => NAttnLayers > 0 ? NAttnLayers : Math.Max(1, NLayer);
-    public bool SupportsMnemeKv => EffectiveAttnLayers >= 6;
+    public bool SupportsMnemoKv => EffectiveAttnLayers >= 6;
 
-    public long ComputeKvBytes(int ctxSize, bool useMnemeKv, double mnemeKvRamFrac, int maxRamPages = 256)
+    public long ComputeKvBytes(int ctxSize, bool useMnemoKv, double mnemoKvRamFrac, int maxRamPages = 256)
     {
         int nAttn = EffectiveAttnLayers;
         int nKv = Math.Max(1, NKvHeads);
@@ -46,9 +46,9 @@ public sealed record GgufModelInfo(
         int ctx = Math.Max(512, ctxSize);
         // Exact FP16 KV bytes = 2 (K+V) * n_attn_layers * n_kv_heads * head_dim * ctx * 2 bytes
         double fp16Bytes = 2.0 * nAttn * nKv * hDim * ctx * 2.0;
-        if (useMnemeKv && SupportsMnemeKv)
+        if (useMnemoKv && SupportsMnemoKv)
         {
-            double frac = Math.Clamp(mnemeKvRamFrac, 0.10, 1.0);
+            double frac = Math.Clamp(mnemoKvRamFrac, 0.10, 1.0);
             int totalPages = (ctx + 31) / 32;
             int ramPages = totalPages;
             if (frac < 0.999)
@@ -64,8 +64,8 @@ public sealed record GgufModelInfo(
             int diskChunk = ((rawChunk + 4095) / 4096) * 4096;
             double pagePoolBytes = (double)nAttn * ramPages * diskChunk;
             double questIndexBytes = (double)nAttn * totalPages * (2.0 * nKv * kVecB) * 1.15;
-            double mnemeBytes = pagePoolBytes + questIndexBytes + 16.0 * 1024 * 1024;
-            return (long)Math.Max(24.0 * 1024 * 1024, mnemeBytes);
+            double mnemoBytes = pagePoolBytes + questIndexBytes + 16.0 * 1024 * 1024;
+            return (long)Math.Max(24.0 * 1024 * 1024, mnemoBytes);
         }
         // Stock -ctk q8_0 -ctv q8_0 (~0.54x FP16)
         double q8Bytes = fp16Bytes * 0.54;

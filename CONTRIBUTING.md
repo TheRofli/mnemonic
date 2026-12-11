@@ -23,7 +23,7 @@ Third-party attributions (including `llama.cpp` / `ggml` MIT license notices) ar
 
 ## Building from Source
 
-### 1. C++ Engine (`ggml-moe-ssd` + `mneme-kv` atop `llama.cpp`)
+### 1. C++ Engine (`ggml-moe-ssd` + `mnemo-kv` atop `llama.cpp`)
 
 **Prerequisites (Windows 10/11 x64):**
 - Visual Studio 2022 Build Tools (Desktop C++ workload) or Windows SDK
@@ -37,10 +37,10 @@ Third-party attributions (including `llama.cpp` / `ggml` MIT license notices) ar
    - `engine/ggml-moe-ssd.h` -> `ggml/include/` and `ggml/src/ggml-cpu/`
    - `engine/ggml-moe-ssd.cpp` -> `ggml/src/ggml-cpu/`
    - `engine/minicpm5-moe.cpp` -> `src/models/`
-   - `engine/llama-mneme-kv.h`, `llama-mneme-kv.cpp`, & `mneme_kv/` -> `src/`
+   - `engine/llama-mnemo-kv.h`, `llama-mnemo-kv.cpp`, & `mnemo_kv/` -> `src/`
 4. Compile both performance profiles with `clang-cl` + `Ninja`:
    - **`build-mnemo-noomp`** (`-DGGML_OPENMP=OFF`): fastest on narrow-expert models such as `MiniCPM5-15B-A2.5B`.
-   - **`build-mnemo-clang`** (`-DGGML_OPENMP=ON`, run with `KMP_BLOCKTIME=1`): fastest on speculative / wide-dense models such as `LFM2.5-24B-A2B` and `Qwen4-35B-A3B`.
+   - **`build-mnemo-clang`** (`-DGGML_OPENMP=ON`, run with `KMP_BLOCKTIME=1`): fastest on speculative / wide-dense models such as `Qwen4-35B-A3B`.
 
 ### 2. Windows Desktop App (`.NET 9` + `WebView2`)
 

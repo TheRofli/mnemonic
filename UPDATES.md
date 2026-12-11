@@ -3,6 +3,28 @@
 What changed in each version of `mnemonic`, newest first. Installers and checksums for every version are on the
 [Releases](https://github.com/TheRofli/mnemonic/releases) page; the app updates itself from there (CFG → *Updates*).
 
+## v6.9.0 - mneme-kv is now mnemo-kv; LFM2.5 leaves the list; README numbers on a filled context
+
+*2026-12-11*
+
+- **`mneme-kv` is renamed `mnemo-kv`, in the code too:** the library ([`TheRofli/mnemo-kv`](https://github.com/TheRofli/mnemo-kv),
+  v5.0.0), the engine sources and patches (`engine/llama-mnemo-kv.*`, `engine/mnemo_kv/`, `mnemo_kv_state.patch`) and the
+  variables (`LLAMA_MNEMO_KV*`). Nothing to do after updating: the KV settings saved under the old names are read, the
+  prompt caches made before stay valid (same folders), and old KV slab files are still cleaned up.
+- **LFM2.5-24B-A2B is no longer in the model list.** Three curated models remain: MiniCPM5, Qwen4 and Flint. Files
+  already downloaded are not deleted, and the engine still runs the model if you open the file with `+ LOCAL GGUF`.
+- **The README numbers were measured again**, with the app's own plans, on a context really filled to 32K and 128K
+  (the GPU Assist table of v6.8.x used 2.4K-token prompts in 32K and 128K context windows). Generation, tok/s, `Balanced`:
+
+| | Short | 32K | 128K |
+| --- | ---: | ---: | ---: |
+| MiniCPM5, SSD (5.9–6.0 GB RAM) | 20.8 | 11.9 | 11.1 |
+| MiniCPM5, GPU Assist `MAX` | 40.4 | 31.6 | 13.1 |
+| Qwen4, SSD (10.9–15.2 GB RAM) | 12.3 | 12.3 | 10.5 |
+| Qwen4, GPU Assist `MAX` | 29.8 | 10.2 | 4.0 |
+
+- CFG no longer says the KV cache uses a 2-level scan: the app runs the flat page scan.
+
 ## v6.8.9 — honest GPU Assist forecasts; Qwen4 downloads 2 GB less
 
 *2026-12-11*
@@ -46,9 +68,9 @@ What changed in each version of `mnemonic`, newest first. Installers and checksu
 | GENERATE | **16.2** *(1.3 GB)* | **16.4** *(1.3 GB)* | 13.6 / 14.5 |
 | MAX | **27.7** *(2.2 GB)* | **24.9** *(2.2 GB)* | 19.3 / 18.2 |
 
-- **The KV cache in three tiers (MiniCPM5 and other `mneme-kv` models).** At long contexts GENERATE and MAX used to put
+- **The KV cache in three tiers (MiniCPM5 and other `mnemo-kv` models).** At long contexts GENERATE and MAX used to put
   the whole KV cache in RAM, even when VRAM was left over. Now the KV cache of the last layers stays in VRAM as far
-  as the preset allows. `mneme-kv` keeps serving the other layers from RAM and NVMe. MiniCPM5 at 32K, GENERATE:
+  as the preset allows. `mnemo-kv` keeps serving the other layers from RAM and NVMe. MiniCPM5 at 32K, GENERATE:
   **34.1 tok/s** (29.5 before). It holds the KV cache of 14 of 28 layers in VRAM, at 1.3 GB, and prompts run 637
   tok/s instead of 434. At 128K, MAX: **32.1 tok/s** (29.2 before) with 7 layers, at 1.6 GB.
 - **Fix: Qwen4's LITE took 413 MB at 128K, above its 384 MB ceiling.** Reading a long prompt sent the sparse-attention
@@ -84,7 +106,7 @@ What changed in each version of `mnemonic`, newest first. Installers and checksu
 - **GPU Assist does not lower output quality.** llama-perplexity on Wikipedia text (4K context, the app's `MAX` layout at
   128K against the CPU path with the same settings): perplexity MiniCPM5 15.67 vs 16.33 on the CPU, Qwen4 5.99 vs 6.07. Token choices differ from the CPU path in about 1 of 6
   positions: the GPU computes the dense layers with other kernels, and `Balanced` routing and sparse attention amplify the
-  small differences (`Lossless` without `mneme-kv`: same top token 93.5%, KLD 0.013).
+  small differences (`Lossless` without `mnemo-kv`: same top token 93.5%, KLD 0.013).
 - **Docs:** GPU Assist is now described in the README, in [How it works](docs/HOW_IT_WORKS.md#3-gpu-assist-optional-a-slice-of-vram)
   and in [Benchmarks, section 9](docs/BENCHMARKS.md#9-gpu-assist-mnemonic-v67-v686): every preset of both models at
   8K / 32K / 128K, the planner's VRAM estimate against the measured VRAM, and what the 2 GB ceiling costs.
@@ -94,7 +116,7 @@ What changed in each version of `mnemonic`, newest first. Installers and checksu
 *2026-12-11*
 
 - **Qwen4 GENERATE and MAX now work at long contexts.** From 16K on they leave the KV cache and attention in RAM, where
-  `mneme-kv` keeps serving them, and put the output head and the dense part of the last layers on the GPU: 15 of 41
+  `mnemo-kv` keeps serving them, and put the output head and the dense part of the last layers on the GPU: 15 of 41
   layers in GENERATE (1.4 GB) and 27 in MAX (1.8 GB), at any context up to 128K. Measured at a 128K context with
   llama-server started exactly as the app now starts it (Balanced, 20% RAM / 80% NVMe tier, 2.4K-token prompts, 160
   new tokens, RTX 4070 SUPER + Ryzen 7 5800XT):
@@ -114,7 +136,7 @@ What changed in each version of `mnemonic`, newest first. Installers and checksu
     to the CPU and back on every token. They now stay in VRAM with their layer (a few MiB in total).
 - **Correction to v6.8.5.** Its notes said that Qwen4 with the KV cache in VRAM generated only 3.1 tok/s at 32K. That
   run was wrong: other programs held most of the RAM at the time. On an otherwise idle PC the same layout gives 14.7 tok/s
-  at 32K, against 11.4 on the CPU. Up to 8K, where Qwen4's CPU path runs without `mneme-kv`, the KV cache stays in VRAM,
+  at 32K, against 11.4 on the CPU. Up to 8K, where Qwen4's CPU path runs without `mnemo-kv`, the KV cache stays in VRAM,
   which is faster there: MAX 17.0 tok/s and 650 tok/s prompt (14.3 and 440 with the KV cache in RAM).
 - Measured across 8K, 32K and 128K for both models and every preset: [Benchmarks, section 9](docs/BENCHMARKS.md#9-gpu-assist-mnemonic-v67-v686).
 - Past 128K the app leaves room for buffers that still grow with the context, so the presets take fewer layers. No
@@ -127,7 +149,7 @@ What changed in each version of `mnemonic`, newest first. Installers and checksu
 - **MiniCPM5 GENERATE and MAX now work at long contexts.** Both kept the KV cache in VRAM, so from about 24K (GENERATE)
   and 64K (MAX) it no longer fit in 2 GB and the presets locked. At such contexts they now put only the dense weights on
   the GPU (attention, router, shared expert, output head: about 1.05 GB at any context) and leave the KV cache and
-  attention in RAM, where `mneme-kv` keeps serving them, NVMe tier included. Measured at a 128K context (20% RAM / 80%
+  attention in RAM, where `mnemo-kv` keeps serving them, NVMe tier included. Measured at a 128K context (20% RAM / 80%
   NVMe tier, 2.4K-token prompts, 160 new tokens):
 
 | MiniCPM5-15B-A2.5B, 128K context | VRAM | Generation | Prompt |
@@ -163,11 +185,11 @@ What changed in each version of `mnemonic`, newest first. Installers and checksu
 | MAX, last 26 of 41 layers | 1.8 GB | **17.1** | 698 |
 
 - The app only offers such a preset when its forecast is at least 10% faster than generating on the CPU. At long
-  contexts the KV cache leaves room for fewer layers and `mneme-kv` makes the CPU path faster, so from about 32K on
+  contexts the KV cache leaves room for fewer layers and `mnemo-kv` makes the CPU path faster, so from about 32K on
   Qwen4's GENERATE (and from about 64K its MAX) shows *CPU AS FAST* instead. The preset tooltip shows how many layers
   are on the GPU.
 - MiniCPM5 is unchanged: its whole dense part fits GENERATE (1.1 GB, 36 tok/s). Moving only some of its layers does not
-  pay: the CPU layers would lose `mneme-kv` attention, and with stock attention they are slower (MiniCPM5 on the CPU
+  pay: the CPU layers would lose `mnemo-kv` attention, and with stock attention they are slower (MiniCPM5 on the CPU
   alone: 14.7 vs 22.3 tok/s).
 - The engine is the same as in v6.8.3.
 
@@ -200,7 +222,7 @@ What changed in each version of `mnemonic`, newest first. Installers and checksu
 
 *2026-12-10*
 
-- `mneme-kv` now scores every KV page when it picks what to attend to. Before, from 32K on, it first scored groups of 8
+- `mnemo-kv` now scores every KV page when it picks what to attend to. Before, from 32K on, it first scored groups of 8
   pages and only looked inside the best groups, and that dropped pages that mattered. MiniCPM5 at 128K with the app's
   Balanced setup, 495 tokens of held-out text and of recalling facts placed in the context, against an uncompressed
   KV cache:
@@ -212,7 +234,7 @@ What changed in each version of `mnemonic`, newest first. Installers and checksu
 | perplexity vs uncompressed | +45% | **+8%** |
 | generation / prompt speed (tok/s) | 11.2 / 162 | 10.8 / 164 |
 
-- Contexts below 32K are unchanged. Prompt states saved by earlier versions for `mneme-kv` contexts are not reused
+- Contexts below 32K are unchanged. Prompt states saved by earlier versions for `mnemo-kv` contexts are not reused
   (the KV settings are part of their key), so the first long prompt after the update is read again once.
 
 ## v6.8 — GPU Assist presets: generation on the GPU, never more than 2 GB of VRAM
@@ -239,7 +261,7 @@ What changed in each version of `mnemonic`, newest first. Installers and checksu
 | MAX (8-bit KV) | 32K | ~2010 / **~26.7** | 1.6 GB |
 
 - Longer contexts (MiniCPM5 at 128K needs ~2.9 GB even with an 8/4-bit cache) and Qwen4 (~2.3 GB for its dense weights)
-  stay on LITE / PROMPT: the next `mneme-kv` step moves its sparse attention to the GPU so that only the page index, the
+  stay on LITE / PROMPT: the next `mnemo-kv` step moves its sparse attention to the GPU so that only the page index, the
   recent window and hot pages need VRAM. Qwen4 PROMPT: ~1000 / ~8.7 tok/s in 0.4 GB (CPU ~78 / ~9.4).
 - **VRAM overflow check.** Windows can give the engine less VRAM than Vulkan reports free and silently move the rest to
   shared memory, which slows generation down. After each GENERATE / MAX start the app reads the engine's dedicated and
@@ -252,19 +274,19 @@ What changed in each version of `mnemonic`, newest first. Installers and checksu
 
 *v6.7.0, v6.7.1 · 2026-12-09*
 
-- **v6.7.1: faster prompts with `mneme-kv`.** `mneme-kv` v4.3 reads the prompt in tiles of 32 keys (attention stays
+- **v6.7.1: faster prompts with `mnemo-kv`.** `mnemo-kv` v4.3 reads the prompt in tiles of 32 keys (attention stays
   exact). MiniCPM5 Balanced, 2K-token prompt: CPU 95 → 109 tok/s; GPU streaming 197 → 366 tok/s (ub 1024, ~420 MB).
   In the app (1.7K-token prompt, ub 512, ~330 MB): 280 → 470 tok/s with the GPU, 121 → 156 tok/s on the CPU. With
-  `mneme-kv` the app now streams with ub up to 1024 when the VRAM budget allows.
+  `mnemo-kv` the app now streams with ub up to 1024 when the VRAM budget allows.
 - **Any Vulkan GPU.** CFG → *GPU Assist*. No CUDA, no SDK: the GPU driver is enough. Integrated GPUs stay locked.
 - **Prompts read through the GPU.** The model's weights are streamed through the budget batch by batch. The LM head now
   stays on the CPU and the reserve is sized for 80 output rows, so streaming needs far less VRAM (MiniCPM5 ub 512:
   613 → 318 MB; Qwen4: 1097 → 367 MB). Measured on an RTX 4070 SUPER, 2K-token prompt: MiniCPM5 112 → 1050 tok/s at
-  ub 1024 (~420 MB), Qwen4 78 → 348 tok/s at ub 512 (~370 MB); with `mneme-kv` active the gain is smaller (×3.4 in
+  ub 1024 (~420 MB), Qwen4 78 → 348 tok/s at ub 512 (~370 MB); with `mnemo-kv` active the gain is smaller (×3.4 in
   v6.7.1, 109 → 366 tok/s), because its attention stays on the CPU.
 - **Dense mode when the budget allows:** attention, router, shared expert and the KV cache on the GPU, routed experts on the
   CPU. MiniCPM5, 16K context, 3 GB budget (~1.8 GB used, ub 2048): prompt 2090–3150 tok/s, generation 23 tok/s; at depth
-  8K / 16K generation 28.3 / 26.1 tok/s vs 16.9 / 13.7 on `mneme-kv` Balanced (CPU).
+  8K / 16K generation 28.3 / 26.1 tok/s vs 16.9 / 13.7 on `mnemo-kv` Balanced (CPU).
 - **GPU IdleBoost:** while a fullscreen game runs or you work in another app, the engine frees its VRAM budget (MiniCPM5
   streaming: 318 → 111 MB) and reads prompts on the CPU; after 4 s idle, or while you chat in mnemonic, it uses the GPU again.
 - **Less RAM on the CPU path too:** the same output cap shrinks the compute buffer (MiniCPM5 276 → 137 MiB, Qwen4 516 → 111 MiB).
@@ -281,13 +303,13 @@ What changed in each version of `mnemonic`, newest first. Installers and checksu
 - **2× faster code edits:** draft-free n-gram speculation (`ngram-mod`) — agent-style file rewrites 2.28× (Full-RAM) /
   2.08× (SSD), identical output; ordinary answers unchanged.
 - **Faster prompt processing:** batch threads use every hardware thread the engine may run on (`+23–26%` on the
-  `mneme-kv` path at 8K depth); `ub 512` for `mneme-kv`.
+  `mnemo-kv` path at 8K depth); `ub 512` for `mnemo-kv`.
 - **IdleBoost** (CFG toggle, on by default since v6.6.1): zero-lag mode keeps the desktop smooth while you work; after 4 s
   without input the engine gets all cores and full clocks (`+24%` prompt, `+5–11%` generation), and gives them back on
   your first keystroke.
 - **Lossless = K8V8 KV** (`≈FP16` quality); the prompt cache is keyed by mode, so Turbo states never enter Lossless.
 - MCP worker for Claude Code / Codex / OpenCode (`gateway/mnemo_mcp.py`) — see [`gateway/HARNESSES.md`](gateway/HARNESSES.md).
-- `mneme-kv` v4.2: persistent KV state and Walsh-Hadamard rotation.
+- `mnemo-kv` v4.2: persistent KV state and Walsh-Hadamard rotation.
 
 ## v6.5 — hot-expert profiles and multi-token kernels
 
@@ -298,7 +320,7 @@ What changed in each version of `mnemonic`, newest first. Installers and checksu
   14.8 → 7.2 ms per token, output bit-exact; 18.0 tok/s in Turbo.
 - **`kq256` AVX2 kernels:** each 256-weight `Q4_K` / `Q3_K` block is unpacked once for 2–8 tokens, in dense and expert
   matmuls (bit-exact): +4.4% to +16.5% (Qwen4 Full-RAM with MTP 11.2 → 11.7 tok/s).
-- **Walsh-Hadamard `K8V4` rotation** in `mneme-kv`, on by default for non-QSA models: 16K deep-position KLD −7.5%
+- **Walsh-Hadamard `K8V4` rotation** in `mnemo-kv`, on by default for non-QSA models: 16K deep-position KLD −7.5%
   (−11.7% on prose and code).
 - **`Q3_K` option:** a `Q4 / Q3` switch on every model card and 1-click `BUILD Q3` from an installed `Q4` file (only the
   routed experts are converted, nothing is downloaded). Qwen4 `Q3_K`: 10.1 tok/s Lossless in 8.1 GiB.
@@ -307,11 +329,11 @@ What changed in each version of `mnemonic`, newest first. Installers and checksu
 - v6.5.3: the updater keeps working when GitHub's API rate-limits shared VPN addresses.
 - v6.5.4: Turbo locks when the RAM budget is below the model's hot-expert floor, instead of showing misleading speeds.
 
-## v6.4 — `mneme-kv` v4.1
+## v6.4 — `mnemo-kv` v4.1
 
 *2026-12-08*
 
-- `mneme-kv` v4.1: per-head cosine guard for selection reuse, per-head anchor protection, coverage-driven budget
+- `mnemo-kv` v4.1: per-head cosine guard for selection reuse, per-head anchor protection, coverage-driven budget
   expansion, and a fix for the hybrid NVMe recent-page case.
 - Lossless with RAM KV up to 32K uses dense `K8V4` with no sparsity: 8.4 tok/s at 16K and 5.8 tok/s at 32K, 2.52× stock
   FP16, KLD 0.047–0.055.
@@ -322,7 +344,7 @@ What changed in each version of `mnemonic`, newest first. Installers and checksu
 
 *2026-12-07*
 
-- `mneme-kv` v4.0: two-level page index, a constant page budget and a constant RAM cap of 256 pages per layer. MiniCPM5
+- `mnemo-kv` v4.0: two-level page index, a constant page budget and a constant RAM cap of 256 pages per layer. MiniCPM5
   in 6.2 GiB: 14.7 tok/s at 32K, 15.1 at 64K, 16.0 at 128K.
 - New curated model: Flint v1.1 (40B-A2.5B, 256K native, attention sinks): 8.8 tok/s at 32K in 8.5–9.3 GiB, 0.32 GiB of KV
   at 256K.
@@ -333,28 +355,28 @@ What changed in each version of `mnemonic`, newest first. Installers and checksu
 
 *2026-12-07*
 
-- `mneme-kv` v3.0: runs on the engine's own threads, faster AVX2 kernels, selection reuse across 4 steps. MiniCPM5 32K
+- `mnemo-kv` v3.0: runs on the engine's own threads, faster AVX2 kernels, selection reuse across 4 steps. MiniCPM5 32K
   in 5.6 GiB: 14.1 tok/s; 4K → 16K → 32K: 14.7 → 14.5 → 14.1 tok/s.
 - Zero-lag desktop: idle priority, Windows EcoQoS and the upper half of the cores for the engine, so the lower cores stay
   free for the desktop, browser and IDE.
 - Context window picker moved onto CTRL, with an honest 0 → max-context speed range.
 
-## v6.1 — Turbo mode and `mneme-kv` v2.1
+## v6.1 — Turbo mode and `mnemo-kv` v2.1
 
 *v6.1.0, v6.1.1 · 2026-12-07*
 
 - **Turbo** on the same `Q4` file: Lossless, Balanced and Turbo switch live. Qwen4 9.5–10.0 tok/s in 7.8 GiB, MiniCPM5
   18.2 tok/s in 5.5 GiB.
-- `mneme-kv` v2.1 (`K8V4`, GQA-tiled AVX2): 4K decode +42%, 32K decode up to 3.06× faster, 18/18 RULER at 16K–32K.
+- `mnemo-kv` v2.1 (`K8V4`, GQA-tiled AVX2): 4K decode +42%, 32K decode up to 3.06× faster, 18/18 RULER at 16K–32K.
 - Prefill ring (QD 6) and prefill-LFU: up to 18.9× less prefill I/O stall.
 - v6.1.1: the engine runs below normal priority with cores left free for Windows, smooth window dragging while
-  generating, a live thinking-trace toggle, and a fix for Qwen4 at ≥ 16K with `mneme-kv`.
+  generating, a live thinking-trace toggle, and a fix for Qwen4 at ≥ 16K with `mnemo-kv`.
 
 ## v5.5 – v5.7 — the desktop app
 
 *2026-12-06*
 
-- v5.5: portable app with `mneme-kv` up to 256K context (MiniCPM5 at 256K: 7.07 GiB of RAM vs 12.45 GiB stock FP16),
+- v5.5: portable app with `mnemo-kv` up to 256K context (MiniCPM5 at 256K: 7.07 GiB of RAM vs 12.45 GiB stock FP16),
   CFG tab and the built-in updater with SHA-256 checks.
-- v5.6: 1-click installer, first-run hardware scan, `mneme-kv` switched on automatically from 16K context.
+- v5.6: 1-click installer, first-run hardware scan, `mnemo-kv` switched on automatically from 16K context.
 - v5.7: the window stays on the taskbar, speed forecast before downloading a model, redesigned first-run screen.

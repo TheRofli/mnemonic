@@ -1,0 +1,10 @@
+v5.0.0: mneme-kv is now mnemo-kv
+
+- the library takes the name of the app it was written for: include/mnemo_kv/mnemo_kv.h, mnemo_kv_* functions and
+  types, MNEMO_KV_* constants, mnemo_kv.dll / mnemo_kv_static.lib, python/mnemo_kv.py, bench_mnemo_kv, CMake options
+  MNEMO_KV_BUILD_*; no change to the algorithm; saved states keep the MNKV header and still load
+- python: also finds the DLL in bin/ of the release zip
+- README: Models (MiniCPM5, Qwen4 inside mnemonic v6.9.0, 32K and 128K filled) right after How it works, a prefill
+  table, shorter profiles; no Benchmarks section; the API example uses the flat page scan that mnemonic runs
+- UPDATES.md: v5.0.0 with every renamed name; LFM2.5 logos removed
+- 28/28 tests

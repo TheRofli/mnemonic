@@ -1,4 +1,4 @@
-// mnemonic v6.8.9 — WebView2 Frontend Controller (zero external deps, safe DOM rendering)
+// mnemonic v6.9.0 — WebView2 Frontend Controller (zero external deps, safe DOM rendering)
 
 const post = (payload) => {
   if (window.chrome?.webview) {
@@ -91,13 +91,13 @@ function formatKvTierShort(tierVal) {
 
 function formatWizKvHint(tierVal) {
   if (tierVal === "0.00") {
-    return "Stock llama.cpp Q8_0 KV at all contexts (mneme-kv disabled)";
+    return "Stock llama.cpp Q8_0 KV at all contexts (mnemo-kv disabled)";
   }
   if (tierVal === "1.00") {
     return "4K uses compact RAM KV · Pure-RAM Sparse auto-activates at >=16K (0 SSD I/O)";
   }
   const shortLbl = formatKvTierShort(tierVal);
-  return `4K uses compact RAM KV · mneme-kv ${shortLbl} auto-activates at >=16K`;
+  return `4K uses compact RAM KV · mnemo-kv ${shortLbl} auto-activates at >=16K`;
 }
 
 // -------------------- Controls Wiring --------------------
@@ -164,8 +164,8 @@ $("btn-wiz-init").addEventListener("click", () => {
   const payload = {
     cmd: "complete_setup",
     modelsDir: state.settings?.modelsDir || state.defaultModelsDir,
-    mnemeKvEnabled: kvEnabled,
-    mnemeKvRamFraction: kvEnabled ? tierVal : 0.20,
+    mnemoKvEnabled: kvEnabled,
+    mnemoKvRamFraction: kvEnabled ? tierVal : 0.20,
     autoE5: $("wiz-chk-e5").checked,
   };
 
@@ -227,9 +227,9 @@ $("gpu-presets").addEventListener("click", (e) => {
 $("cfg-sel-kv-tier").addEventListener("change", () => {
   const val = parseFloat($("cfg-sel-kv-tier").value);
   if (!Number.isFinite(val) || val <= 0) {
-    post({ cmd: "save_settings", mnemeKvEnabled: false });
+    post({ cmd: "save_settings", mnemoKvEnabled: false });
   } else {
-    post({ cmd: "save_settings", mnemeKvEnabled: true, mnemeKvRamFraction: val });
+    post({ cmd: "save_settings", mnemoKvEnabled: true, mnemoKvRamFraction: val });
   }
 });
 
@@ -466,7 +466,7 @@ function renderSetupWizard() {
   );
 
   if (!state.wizardHydrated) {
-    const tierVal = normalizeKvTierValue(s.mnemeKvEnabled !== false, s.mnemeKvRamFraction);
+    const tierVal = normalizeKvTierValue(s.mnemoKvEnabled !== false, s.mnemoKvRamFraction);
     $("wiz-sel-kv-tier").value = tierVal;
     $("wiz-kv-hint").textContent = formatWizKvHint(tierVal);
     $("wiz-chk-e5").checked = s.autoE5 !== false;
@@ -551,7 +551,7 @@ function renderGpuBudget(p) {
         ? (x.denseLayers > 0 && g.nLayer > 0
           ? `Output head plus attention, router and shared expert weights of the last ${x.denseLayers} of ${g.nLayer} layers in VRAM; the KV cache and attention stay in RAM, so VRAM does not grow with the context; experts and the first layers stay in RAM`
           : x.kvGpuLayers > 0 && g.nLayer > 0
-          ? `Attention, router and shared expert weights in VRAM, with the ${kvLabel} cache of the last ${x.kvGpuLayers} of ${g.nLayer} layers; mneme-kv keeps the other layers' KV cache in RAM and on the NVMe; experts stay in RAM`
+          ? `Attention, router and shared expert weights in VRAM, with the ${kvLabel} cache of the last ${x.kvGpuLayers} of ${g.nLayer} layers; mnemo-kv keeps the other layers' KV cache in RAM and on the NVMe; experts stay in RAM`
           : `Attention, router and shared expert weights in VRAM; the KV cache and attention stay in RAM, so VRAM does not grow with the context; experts stay in RAM`)
         : x.denseLayers > 0 && g.nLayer > 0
         ? `Output head plus attention, router, shared expert and ${kvLabel} cache of the last ${x.denseLayers} of ${g.nLayer} layers in VRAM: faster generation; experts and the first layers stay in RAM`
@@ -617,8 +617,8 @@ function renderSettingsTab() {
   $("ctrl-sel-ctx").value = ctxStr;
   $("sel-ctx").value = ctxStr;
 
-  const kvSupported = !p || p.mnemeKvSupported !== false;
-  const tierVal = normalizeKvTierValue(s.mnemeKvEnabled !== false, s.mnemeKvRamFraction);
+  const kvSupported = !p || p.mnemoKvSupported !== false;
+  const tierVal = normalizeKvTierValue(s.mnemoKvEnabled !== false, s.mnemoKvRamFraction);
   const tierShort = formatKvTierShort(tierVal);
   const ctx = s.contextSize || 4096;
   const ctxK = Math.round(ctx / 1024);
@@ -640,20 +640,20 @@ function renderSettingsTab() {
     kvBadge.className = "pill pill-yellow";
     kvBadge.textContent = "STOCK KV";
     $("cfg-kv-savings").textContent = p
-      ? `${ctxK}K Stock Q8_0 KV: ${p.stockKvBytesGib.toFixed(2)} GiB (mneme-kv Off)`
-      : `${ctxK}K Stock llama.cpp Q8_0 KV (mneme-kv Off)`;
-  } else if (ctx < 16384 && p && p.mnemeKvActive && (p.mnemeKvRamFraction || 0) >= 0.99) {
+      ? `${ctxK}K Stock Q8_0 KV: ${p.stockKvBytesGib.toFixed(2)} GiB (mnemo-kv Off)`
+      : `${ctxK}K Stock llama.cpp Q8_0 KV (mnemo-kv Off)`;
+  } else if (ctx < 16384 && p && p.mnemoKvActive && (p.mnemoKvRamFraction || 0) >= 0.99) {
     kvBadge.className = "pill pill-green";
     kvBadge.textContent = "K8V4 RAM";
     $("cfg-kv-savings").textContent = `${ctxK}K Pure-RAM K8V4 (v4.0): ${p.kvBytesGib.toFixed(2)} GiB · 0 SSD I/O · ${tierShort} NVMe auto-activates at >=16K`;
   } else if (ctx < 16384) {
     kvBadge.className = "pill pill-cyan";
     kvBadge.textContent = isQsa ? "QSA AUTO >=16K" : "AUTO >=16K";
-    $("cfg-kv-savings").textContent = `${ctxK}K uses compact RAM KV · mneme-kv v4.3 K8V4 (${tierShort}) auto-activates at >=16K`;
+    $("cfg-kv-savings").textContent = `${ctxK}K uses compact RAM KV · mnemo-kv v5.0 K8V4 (${tierShort}) auto-activates at >=16K`;
   } else {
     kvBadge.className = "pill pill-green";
     kvBadge.textContent = isQsa ? `QSA K8V4 ${tierShort}` : (tierVal === "1.00" ? "K8V4 RAM" : `K8V4 ${tierShort}`);
-    if (p && p.mnemeKvActive) {
+    if (p && p.mnemoKvActive) {
       if (tierVal === "1.00") {
         $("cfg-kv-savings").textContent = `${ctxK}K Pure-RAM K8V4 Sparse: ${p.kvBytesGib.toFixed(2)} GiB (stock Q8_0: ${p.stockKvBytesGib.toFixed(2)} GiB · 0 SSD I/O)`;
       } else {
@@ -661,7 +661,7 @@ function renderSettingsTab() {
         $("cfg-kv-savings").textContent = `${ctxK}K K8V4 KV RAM: ${p.kvBytesGib.toFixed(2)} GiB vs stock Q8_0 ${p.stockKvBytesGib.toFixed(2)} GiB (saved ${saved.toFixed(2)} GiB · ${tierShort} NVMe)`;
       }
     } else {
-      $("cfg-kv-savings").textContent = `${ctxK}K: mneme-kv v4.3 K8V4 ${tierShort} active (2-Level Hier Quest + FreeKV · O(1) 32K–256K)`;
+      $("cfg-kv-savings").textContent = `${ctxK}K: mnemo-kv v5.0 K8V4 ${tierShort} active (sparse pages · constant RAM 32K–256K)`;
     }
   }
 
@@ -914,10 +914,10 @@ function renderPlan() {
   $("cpu-lock-pill").title = `Zero-lag: EcoQoS, ${p.threads} decode threads`;
 
   const kvPill = $("kv-active-pill");
-  kvPill.classList.toggle("hidden", !p.mnemeKvActive);
-  if (p.mnemeKvActive) {
-    const pct = Math.round((p.mnemeKvRamFraction || 0.20) * 100);
-    kvPill.textContent = pct >= 99 ? "mneme-kv RAM" : `mneme-kv ${pct}/${100 - pct}`;
+  kvPill.classList.toggle("hidden", !p.mnemoKvActive);
+  if (p.mnemoKvActive) {
+    const pct = Math.round((p.mnemoKvRamFraction || 0.20) * 100);
+    kvPill.textContent = pct >= 99 ? "mnemo-kv RAM" : `mnemo-kv ${pct}/${100 - pct}`;
   }
 
   const total = Math.max(hw.totalRamGib, p.ramTargetGib);
@@ -937,13 +937,13 @@ function renderPlan() {
   const baseTps = p.estimatedBaseTokPerSec > 0 ? p.estimatedBaseTokPerSec : p.estimatedTokPerSec;
   const kvPen = Math.max(0, p.estimatedKvPenaltyTokPerSec || 0);
   const ctxK = Math.round((p.contextSize || 4096) / 1024);
-  const kvTag = !p.mnemeKvActive && ctxK >= 16 ? `${ctxK}K STK` : `${ctxK}K`;
+  const kvTag = !p.mnemoKvActive && ctxK >= 16 ? `${ctxK}K STK` : `${ctxK}K`;
   $("base-tps").textContent = `~${baseTps.toFixed(1)}`;
   $("kv-cost-key").textContent = `KV (0 \u2192 ${kvTag})`;
   const kvEl = $("kv-cost-tps");
   kvEl.textContent = kvPen > 0.05 ? `0 \u2192 -${kvPen.toFixed(1)}` : "0.0";
   kvEl.classList.remove("accent-amber", "accent-red");
-  kvEl.classList.add(!p.mnemeKvActive && ctxK >= 16 ? "accent-red" : "accent-amber");
+  kvEl.classList.add(!p.mnemoKvActive && ctxK >= 16 ? "accent-red" : "accent-amber");
   $("net-speed-key").textContent = `SPEED (0 \u2192 ${ctxK}K)`;
   $("host-tps").textContent = kvPen > 0.05
     ? `${baseTps.toFixed(1)} \u2192 ${p.estimatedTokPerSec.toFixed(1)}`

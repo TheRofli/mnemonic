@@ -632,11 +632,11 @@ index 426c487..5bc8d50 100644
      llama-kv-cache-dsa-iswa.cpp
      llama-kv-cache-msa.cpp
      llama-kv-cache-dsv4.cpp
-+    llama-mneme-kv.cpp
-+    mneme_kv/avx2_kernels.cpp
-+    mneme_kv/nvme_async_store.cpp
-+    mneme_kv/kv_engine.cpp
-+    mneme_kv/mneme_kv_c_api.cpp
++    llama-mnemo-kv.cpp
++    mnemo_kv/avx2_kernels.cpp
++    mnemo_kv/nvme_async_store.cpp
++    mnemo_kv/kv_engine.cpp
++    mnemo_kv/mnemo_kv_c_api.cpp
      llama-memory.cpp
      llama-moe-cache.cpp
      llama-memory-hybrid.cpp
@@ -645,17 +645,17 @@ index 426c487..5bc8d50 100644
  configure_file(llama-version.h.in ${CMAKE_CURRENT_BINARY_DIR}/llama-version.h @ONLY)
  
 -target_include_directories(llama PRIVATE . ${CMAKE_CURRENT_BINARY_DIR})
-+target_include_directories(llama PRIVATE . ${CMAKE_CURRENT_BINARY_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/mneme_kv/include)
++target_include_directories(llama PRIVATE . ${CMAKE_CURRENT_BINARY_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/mnemo_kv/include)
  target_include_directories(llama PUBLIC ../include)
  target_compile_features   (llama PRIVATE cxx_std_17) # don't bump
-+target_compile_definitions(llama PRIVATE MNEME_KV_STATIC)
++target_compile_definitions(llama PRIVATE MNEMO_KV_STATIC)
 +if (MSVC OR (CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND CMAKE_CXX_SIMULATE_ID STREQUAL "MSVC"))
 +    set_source_files_properties(
-+        mneme_kv/avx2_kernels.cpp mneme_kv/kv_engine.cpp mneme_kv/nvme_async_store.cpp mneme_kv/mneme_kv_c_api.cpp
++        mnemo_kv/avx2_kernels.cpp mnemo_kv/kv_engine.cpp mnemo_kv/nvme_async_store.cpp mnemo_kv/mnemo_kv_c_api.cpp
 +        PROPERTIES COMPILE_OPTIONS "/arch:AVX2")
 +elseif (CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64|amd64")
 +    set_source_files_properties(
-+        mneme_kv/avx2_kernels.cpp mneme_kv/kv_engine.cpp mneme_kv/nvme_async_store.cpp mneme_kv/mneme_kv_c_api.cpp
++        mnemo_kv/avx2_kernels.cpp mnemo_kv/kv_engine.cpp mnemo_kv/nvme_async_store.cpp mnemo_kv/mnemo_kv_c_api.cpp
 +        PROPERTIES COMPILE_OPTIONS "-mavx2;-mfma;-mf16c")
 +endif()
  
@@ -701,9 +701,9 @@ index 01354c3..7584b82 100644
          mctx->set_input_attn_mask(self_attn_mask, ubatch, cparams.causal_attn);
      }
 +
-+    if (self_mneme_pos && self_mneme_pos->buffer && ubatch && ubatch->pos && ubatch->n_tokens > 0) {
++    if (self_mnemo_pos && self_mnemo_pos->buffer && ubatch && ubatch->pos && ubatch->n_tokens > 0) {
 +        int32_t meta[2] = { static_cast<int32_t>(ubatch->pos[0]), static_cast<int32_t>(ubatch->n_tokens) };
-+        ggml_backend_tensor_set(self_mneme_pos, meta, 0, sizeof(meta));
++        ggml_backend_tensor_set(self_mnemo_pos, meta, 0, sizeof(meta));
 +    }
  }
  
@@ -712,7 +712,7 @@ index 01354c3..7584b82 100644
  
      this->mctx = mctx;
  
-+    if (self_mneme_pos != nullptr) {
++    if (self_mnemo_pos != nullptr) {
 +        return self_k_idxs->ne[0] == params.ubatch.n_tokens;
 +    }
 +
@@ -723,9 +723,9 @@ index 01354c3..7584b82 100644
      // the kq mask guards on its own buffer: shared cells leave idxs unbacked while the mask stays live
      mctx->get_base()->set_input_attn_mask(self_attn_mask, ubatch, cparams.causal_attn);
  
-+    if (self_mneme_pos && self_mneme_pos->buffer && ubatch && ubatch->pos && ubatch->n_tokens > 0) {
++    if (self_mnemo_pos && self_mnemo_pos->buffer && ubatch && ubatch->pos && ubatch->n_tokens > 0) {
 +        int32_t meta[2] = { static_cast<int32_t>(ubatch->pos[0]), static_cast<int32_t>(ubatch->n_tokens) };
-+        ggml_backend_tensor_set(self_mneme_pos, meta, 0, sizeof(meta));
++        ggml_backend_tensor_set(self_mnemo_pos, meta, 0, sizeof(meta));
 +    }
 +
      // swa tensors may not be allocated if there are no SWA attention layers
@@ -736,7 +736,7 @@ index 01354c3..7584b82 100644
      }
  
 -    if (self_attn_mask.raw && self_attn_mask.raw->buffer) {
-+    if (self_mneme_pos == nullptr && self_attn_mask.raw && self_attn_mask.raw->buffer) {
++    if (self_mnemo_pos == nullptr && self_attn_mask.raw && self_attn_mask.raw->buffer) {
          res &= can_reuse_attn_mask(self_attn_mask, mctx->get_base(), params.ubatch, params.cparams);
      }
  
@@ -755,14 +755,14 @@ index 01354c3..7584b82 100644
  
 -    // kv_rows and the mask stay unallocated if all attention layers have their own (e.g. qwen4exp QSA)
 -    mctx->get_attn()->set_input_attn_mask(inp_attn->self_attn_mask, ubatch, cparams.causal_attn);
-+    // kv_rows and the mask stay unallocated if all attention layers have their own (e.g. qwen4exp QSA or mneme-kv)
++    // kv_rows and the mask stay unallocated if all attention layers have their own (e.g. qwen4exp QSA or mnemo-kv)
 +    if (inp_attn->self_attn_mask.raw && inp_attn->self_attn_mask.raw->buffer) {
 +        mctx->get_attn()->set_input_attn_mask(inp_attn->self_attn_mask, ubatch, cparams.causal_attn);
 +    }
 +
-+    if (inp_attn->self_mneme_pos && inp_attn->self_mneme_pos->buffer && ubatch && ubatch->pos && ubatch->n_tokens > 0) {
++    if (inp_attn->self_mnemo_pos && inp_attn->self_mnemo_pos->buffer && ubatch && ubatch->pos && ubatch->n_tokens > 0) {
 +        int32_t meta[2] = { static_cast<int32_t>(ubatch->pos[0]), static_cast<int32_t>(ubatch->n_tokens) };
-+        ggml_backend_tensor_set(inp_attn->self_mneme_pos, meta, 0, sizeof(meta));
++        ggml_backend_tensor_set(inp_attn->self_mnemo_pos, meta, 0, sizeof(meta));
 +    }
  
      const int64_t n_rs = mctx->get_recr()->get_n_rs();
@@ -772,7 +772,7 @@ index 01354c3..7584b82 100644
    //res &= inp_attn->self_v_idxs->ne[0] == params.ubatch.n_tokens; // TODO: need to move this to the unified cache and check there
  
 -    res &= can_reuse_attn_mask(inp_attn->self_attn_mask, mctx->get_attn(), params.ubatch, params.cparams);
-+    if (inp_attn->self_mneme_pos == nullptr) {
++    if (inp_attn->self_mnemo_pos == nullptr) {
 +        res &= can_reuse_attn_mask(inp_attn->self_attn_mask, mctx->get_attn(), params.ubatch, params.cparams);
 +    }
  
@@ -988,10 +988,10 @@ index 01354c3..7584b82 100644
          inp->self_v_idxs = mctx_cur->build_input_v_idxs(ctx0, ubatch);
  
          inp->self_attn_mask = build_attn_inp_attn_mask(ctx0, mctx_cur, ubatch, cparams);
-+        if (mctx_cur->has_mneme_kv()) {
-+            inp->self_mneme_pos = ggml_new_tensor_1d(ctx0, GGML_TYPE_I32, 2);
-+            ggml_set_input(inp->self_mneme_pos);
-+            ggml_set_name(inp->self_mneme_pos, "mneme_kv_pos");
++        if (mctx_cur->has_mnemo_kv()) {
++            inp->self_mnemo_pos = ggml_new_tensor_1d(ctx0, GGML_TYPE_I32, 2);
++            ggml_set_input(inp->self_mnemo_pos);
++            ggml_set_name(inp->self_mnemo_pos, "mnemo_kv_pos");
 +        }
      }
  
@@ -1010,9 +1010,9 @@ index 01354c3..7584b82 100644
  
 -        k = k_cur;
 -        v = v_cur;
-+    if (!cparams.training && inp->self_mneme_pos != nullptr && mctx_cur->is_mneme_kv_layer(il) &&
++    if (!cparams.training && inp->self_mnemo_pos != nullptr && mctx_cur->is_mnemo_kv_layer(il) &&
 +        kq_b == nullptr && (sinks == nullptr || sinks->type == GGML_TYPE_F32) && !hparams.attn_soft_cap && arch != LLM_ARCH_GROK) {
-+        cur = mctx_cur->build_mneme_kv_attn(ctx0, q_cur, k_cur, v_cur, inp->self_mneme_pos, kq_scale, il, sinks);
++        cur = mctx_cur->build_mnemo_kv_attn(ctx0, q_cur, k_cur, v_cur, inp->self_mnemo_pos, kq_scale, il, sinks);
 +        cur = build_attn_scale_kv_output(ctx0, mctx_cur, cur, il);
 +        cb(cur, "kqv_out", il);
      } else {
@@ -1072,10 +1072,10 @@ index 01354c3..7584b82 100644
 -        GGML_ASSERT(mctx_cur->get_n_kv() == n_tokens);
 -    }
 +    ggml_tensor * cur = nullptr;
-+    if (!is_swa && !cparams.training && inp->self_mneme_pos != nullptr && mctx_cur->is_mneme_kv_layer(il) &&
++    if (!is_swa && !cparams.training && inp->self_mnemo_pos != nullptr && mctx_cur->is_mnemo_kv_layer(il) &&
 +        kq_b == nullptr && k_cur != nullptr && v_cur != nullptr &&
 +        (sinks == nullptr || sinks->type == GGML_TYPE_F32) && !hparams.attn_soft_cap && model.arch != LLM_ARCH_GROK) {
-+        cur = mctx_cur->build_mneme_kv_attn(ctx0, q_cur, k_cur, v_cur, inp->self_mneme_pos, kq_scale, il, sinks);
++        cur = mctx_cur->build_mnemo_kv_attn(ctx0, q_cur, k_cur, v_cur, inp->self_mnemo_pos, kq_scale, il, sinks);
 +        cur = build_attn_scale_kv_output(ctx0, mctx_cur, cur, il);
 +        cb(cur, "kqv_out", il);
 +    } else {
@@ -1140,10 +1140,10 @@ index 01354c3..7584b82 100644
          inp->self_v_idxs = mctx_cur->get_base()->build_input_v_idxs(ctx0, ubatch);
  
          inp->self_attn_mask = build_attn_inp_attn_mask(ctx0, mctx_cur->get_base(), ubatch, cparams);
-+        if (mctx_cur->get_base()->has_mneme_kv()) {
-+            inp->self_mneme_pos = ggml_new_tensor_1d(ctx0, GGML_TYPE_I32, 2);
-+            ggml_set_input(inp->self_mneme_pos);
-+            ggml_set_name(inp->self_mneme_pos, "mneme_kv_pos");
++        if (mctx_cur->get_base()->has_mnemo_kv()) {
++            inp->self_mnemo_pos = ggml_new_tensor_1d(ctx0, GGML_TYPE_I32, 2);
++            ggml_set_input(inp->self_mnemo_pos);
++            ggml_set_name(inp->self_mnemo_pos, "mnemo_kv_pos");
 +        }
      }
  
@@ -1156,7 +1156,7 @@ index 2d8c657..0f0d485 100644
  
      ggml_tensor * self_k_idxs = nullptr; // I64 [n_batch]
      ggml_tensor * self_v_idxs = nullptr; // I64 [n_batch] or [n_batch*n_embd_v_gqa]
-+    ggml_tensor * self_mneme_pos = nullptr; // I32 [2] = {pos0, n_tokens} when mneme-kv is active
++    ggml_tensor * self_mnemo_pos = nullptr; // I32 [2] = {pos0, n_tokens} when mnemo-kv is active
  
      llm_attn_mask self_attn_mask;
  
@@ -1164,7 +1164,7 @@ index 2d8c657..0f0d485 100644
      ggml_tensor * self_v_idxs     = nullptr; // I64 [n_batch] or [n_batch*n_embd_v_gqa]
      ggml_tensor * self_k_idxs_swa = nullptr; // I64 [n_batch]
      ggml_tensor * self_v_idxs_swa = nullptr; // I64 [n_batch] or [n_batch*n_embd_v_gqa]
-+    ggml_tensor * self_mneme_pos  = nullptr; // I32 [2] = {pos0, n_tokens} when mneme-kv handles non-SWA layers
++    ggml_tensor * self_mnemo_pos  = nullptr; // I32 [2] = {pos0, n_tokens} when mnemo-kv handles non-SWA layers
  
      llm_attn_mask self_attn_mask;
      llm_attn_mask self_attn_mask_swa;
@@ -1176,11 +1176,11 @@ index 5dd0e5f..1cb7992 100644
  
      const bool is_mla = hparams.is_mla();
  
-+    // Check eligibility for mneme-kv sparse NVMe/RAM KV engine (opt-in via LLAMA_MNEME_KV=1)
-+    bool use_mneme_kv = false;
-+    int32_t mneme_n_layers = 0;
-+    int32_t mneme_n_q = 0, mneme_n_kv = 0, mneme_head_dim = 0;
-+    if (llama_mneme_kv_env_enabled() && !no_alloc && !is_mla && !is_indexer &&
++    // Check eligibility for mnemo-kv sparse NVMe/RAM KV engine (opt-in via LLAMA_MNEMO_KV=1)
++    bool use_mnemo_kv = false;
++    int32_t mnemo_n_layers = 0;
++    int32_t mnemo_n_q = 0, mnemo_n_kv = 0, mnemo_head_dim = 0;
++    if (llama_mnemo_kv_env_enabled() && !no_alloc && !is_mla && !is_indexer &&
 +        n_swa == 0 && swa_type == LLAMA_SWA_TYPE_NONE && other == nullptr && !reuse && !share &&
 +        n_stream == 1 && kv_size >= 512 && (name_tag == nullptr || name_tag[0] == '\0')) {
 +        bool uniform = true;
@@ -1202,27 +1202,27 @@ index 5dd0e5f..1cb7992 100644
 +                uniform = false;
 +                break;
 +            }
-+            if (mneme_n_layers == 0) {
-+                mneme_n_q = nq; mneme_n_kv = nk; mneme_head_dim = dk;
-+            } else if (nq != mneme_n_q || nk != mneme_n_kv || dk != mneme_head_dim) {
++            if (mnemo_n_layers == 0) {
++                mnemo_n_q = nq; mnemo_n_kv = nk; mnemo_head_dim = dk;
++            } else if (nq != mnemo_n_q || nk != mnemo_n_kv || dk != mnemo_head_dim) {
 +                uniform = false;
 +                break;
 +            }
-+            mneme_n_layers++;
++            mnemo_n_layers++;
 +        }
 +        // Skip tiny draft models (< 6 KV layers); activate on target GQA / hybrid-GQA models!
-+        if (uniform && mneme_n_layers >= 6) {
-+            mneme_kv = std::make_unique<llama_mneme_kv_bridge>(
-+                mneme_n_layers, mneme_n_q, mneme_n_kv, mneme_head_dim,
++        if (uniform && mnemo_n_layers >= 6) {
++            mnemo_kv = std::make_unique<llama_mnemo_kv_bridge>(
++                mnemo_n_layers, mnemo_n_q, mnemo_n_kv, mnemo_head_dim,
 +                static_cast<int32_t>(kv_size), hparams.rope_freq_base_train);
-+            if (mneme_kv && mneme_kv->is_valid()) {
-+                use_mneme_kv = true;
++            if (mnemo_kv && mnemo_kv->is_valid()) {
++                use_mnemo_kv = true;
 +            } else {
-+                mneme_kv.reset();
++                mnemo_kv.reset();
 +            }
 +        }
 +    }
-+    const uint32_t kv_alloc_size = use_mneme_kv ? std::min<uint32_t>(kv_size, 32u) : kv_size;
++    const uint32_t kv_alloc_size = use_mnemo_kv ? std::min<uint32_t>(kv_size, 32u) : kv_size;
 +
      for (uint32_t il = 0; il < n_layer; il++) {
          if (!hparams.has_kv(il)) {
@@ -1254,11 +1254,11 @@ index 5dd0e5f..1cb7992 100644
          const char * env_rot_disable = getenv("LLAMA_ATTN_ROT_DISABLE");
  
 -        const bool attn_rot_disable = !model.attn_rot || (env_rot_disable != nullptr && atoi(env_rot_disable) != 0);
-+        const bool attn_rot_disable = use_mneme_kv || !model.attn_rot || (env_rot_disable != nullptr && atoi(env_rot_disable) != 0);
++        const bool attn_rot_disable = use_mnemo_kv || !model.attn_rot || (env_rot_disable != nullptr && atoi(env_rot_disable) != 0);
          if (attn_rot_disable) {
              LLAMA_LOG_INFO("%s: attention rotation force disabled (%s)\n", __func__,
 -                    model.attn_rot ? "LLAMA_ATTN_ROT_DISABLE" : "llama_model_set_attn_rot");
-+                    use_mneme_kv ? "mneme-kv" : (model.attn_rot ? "LLAMA_ATTN_ROT_DISABLE" : "llama_model_set_attn_rot"));
++                    use_mnemo_kv ? "mnemo-kv" : (model.attn_rot ? "LLAMA_ATTN_ROT_DISABLE" : "llama_model_set_attn_rot"));
          }
  
          bool attn_rot_k =
@@ -1267,8 +1267,8 @@ index 5dd0e5f..1cb7992 100644
          }
      }
 +
-+    if (mneme_kv) {
-+        mneme_kv->reset();
++    if (mnemo_kv) {
++        mnemo_kv->reset();
 +    }
  }
  
@@ -1277,13 +1277,13 @@ index 5dd0e5f..1cb7992 100644
          }
      }
  
-+    if (mneme_kv && (seq_id == -1 || seq_id == 0)) {
++    if (mnemo_kv && (seq_id == -1 || seq_id == 0)) {
 +        if (p1 == std::numeric_limits<llama_pos>::max()) {
-+            mneme_kv->truncate(static_cast<int32_t>(p0));
++            mnemo_kv->truncate(static_cast<int32_t>(p0));
 +        } else if (p0 == 0 && p1 > 0) {
 +            // Prefix eviction (e.g. context shift) isn't needed with 128K-256K NVMe slabs; reset safely if entire sequence cleared
 +            if (seq_pos_max(0) < 0) {
-+                mneme_kv->reset();
++                mnemo_kv->reset();
 +            }
 +        }
 +    }
@@ -1295,7 +1295,7 @@ index 5dd0e5f..1cb7992 100644
      if (hparams.n_pos_per_embd() > 1) {
          return false;
      }
-+    if (mneme_kv) {
++    if (mnemo_kv) {
 +        return false;
 +    }
 +
@@ -1307,7 +1307,7 @@ index 5dd0e5f..1cb7992 100644
      kv->get_prev_tokens(ubatch, n, res);
  }
 +
-+ggml_tensor * llama_kv_cache::build_mneme_kv_attn(
++ggml_tensor * llama_kv_cache::build_mnemo_kv_attn(
 +        ggml_context * ctx,
 +        ggml_tensor  * q_cur,
 +        ggml_tensor  * k_cur,
@@ -1316,13 +1316,13 @@ index 5dd0e5f..1cb7992 100644
 +        float          kq_scale,
 +        int32_t        il,
 +        ggml_tensor  * sinks) const {
-+    if (!mneme_kv || !mneme_kv->is_valid()) return nullptr;
++    if (!mnemo_kv || !mnemo_kv->is_valid()) return nullptr;
 +    auto it = map_layer_ids.find(il);
 +    if (it == map_layer_ids.end()) return nullptr;
-+    return mneme_kv->build_attn_op(ctx, q_cur, k_cur, v_cur, pos_meta, kq_scale, it->second, sinks);
++    return mnemo_kv->build_attn_op(ctx, q_cur, k_cur, v_cur, pos_meta, kq_scale, it->second, sinks);
 +}
 +
-+ggml_tensor * llama_kv_cache::build_mneme_kv_attn_qsa(
++ggml_tensor * llama_kv_cache::build_mnemo_kv_attn_qsa(
 +        ggml_context * ctx,
 +        ggml_tensor  * q_cur,
 +        ggml_tensor  * k_cur,
@@ -1331,21 +1331,21 @@ index 5dd0e5f..1cb7992 100644
 +        ggml_tensor  * sel_idx,
 +        float          kq_scale,
 +        int32_t        il) const {
-+    if (!mneme_kv || !mneme_kv->is_valid()) return nullptr;
++    if (!mnemo_kv || !mnemo_kv->is_valid()) return nullptr;
 +    auto it = map_layer_ids.find(il);
 +    if (it == map_layer_ids.end()) return nullptr;
-+    return mneme_kv->build_attn_op_qsa(ctx, q_cur, k_cur, v_cur, pos_meta, sel_idx, kq_scale, it->second);
++    return mnemo_kv->build_attn_op_qsa(ctx, q_cur, k_cur, v_cur, pos_meta, sel_idx, kq_scale, it->second);
 +}
 +
-+bool llama_kv_cache_context::has_mneme_kv() const {
-+    return kv != nullptr && kv->has_mneme_kv();
++bool llama_kv_cache_context::has_mnemo_kv() const {
++    return kv != nullptr && kv->has_mnemo_kv();
 +}
 +
-+bool llama_kv_cache_context::is_mneme_kv_layer(int32_t il) const {
-+    return kv != nullptr && kv->is_mneme_kv_layer(il);
++bool llama_kv_cache_context::is_mnemo_kv_layer(int32_t il) const {
++    return kv != nullptr && kv->is_mnemo_kv_layer(il);
 +}
 +
-+ggml_tensor * llama_kv_cache_context::build_mneme_kv_attn(
++ggml_tensor * llama_kv_cache_context::build_mnemo_kv_attn(
 +        ggml_context * ctx,
 +        ggml_tensor  * q_cur,
 +        ggml_tensor  * k_cur,
@@ -1354,10 +1354,10 @@ index 5dd0e5f..1cb7992 100644
 +        float          kq_scale,
 +        int32_t        il,
 +        ggml_tensor  * sinks) const {
-+    return kv ? kv->build_mneme_kv_attn(ctx, q_cur, k_cur, v_cur, pos_meta, kq_scale, il, sinks) : nullptr;
++    return kv ? kv->build_mnemo_kv_attn(ctx, q_cur, k_cur, v_cur, pos_meta, kq_scale, il, sinks) : nullptr;
 +}
 +
-+ggml_tensor * llama_kv_cache_context::build_mneme_kv_attn_qsa(
++ggml_tensor * llama_kv_cache_context::build_mnemo_kv_attn_qsa(
 +        ggml_context * ctx,
 +        ggml_tensor  * q_cur,
 +        ggml_tensor  * k_cur,
@@ -1366,7 +1366,7 @@ index 5dd0e5f..1cb7992 100644
 +        ggml_tensor  * sel_idx,
 +        float          kq_scale,
 +        int32_t        il) const {
-+    return kv ? kv->build_mneme_kv_attn_qsa(ctx, q_cur, k_cur, v_cur, pos_meta, sel_idx, kq_scale, il) : nullptr;
++    return kv ? kv->build_mnemo_kv_attn_qsa(ctx, q_cur, k_cur, v_cur, pos_meta, sel_idx, kq_scale, il) : nullptr;
 +}
 diff --git a/src/llama-kv-cache.h b/src/llama-kv-cache.h
 index 1b40f6f..1ed3c0d 100644
@@ -1376,7 +1376,7 @@ index 1b40f6f..1ed3c0d 100644
  #include "llama-graph.h"
  #include "llama-kv-cells.h"
  #include "llama-memory.h"
-+#include "llama-mneme-kv.h"
++#include "llama-mnemo-kv.h"
  
  #include <unordered_map>
  #include <vector>
@@ -1384,9 +1384,9 @@ index 1b40f6f..1ed3c0d 100644
      // The stream holding seq_id's cells.
      uint32_t get_stream(llama_seq_id seq_id) const;
  
-+    bool has_mneme_kv() const { return mneme_kv != nullptr && mneme_kv->is_valid(); }
-+    bool is_mneme_kv_layer(int32_t il) const { return has_mneme_kv() && map_layer_ids.find(il) != map_layer_ids.end(); }
-+    ggml_tensor * build_mneme_kv_attn(
++    bool has_mnemo_kv() const { return mnemo_kv != nullptr && mnemo_kv->is_valid(); }
++    bool is_mnemo_kv_layer(int32_t il) const { return has_mnemo_kv() && map_layer_ids.find(il) != map_layer_ids.end(); }
++    ggml_tensor * build_mnemo_kv_attn(
 +            ggml_context * ctx,
 +            ggml_tensor  * q_cur,
 +            ggml_tensor  * k_cur,
@@ -1395,7 +1395,7 @@ index 1b40f6f..1ed3c0d 100644
 +            float          kq_scale,
 +            int32_t        il,
 +            ggml_tensor  * sinks = nullptr) const;
-+    ggml_tensor * build_mneme_kv_attn_qsa(
++    ggml_tensor * build_mnemo_kv_attn_qsa(
 +            ggml_context * ctx,
 +            ggml_tensor  * q_cur,
 +            ggml_tensor  * k_cur,
@@ -1412,8 +1412,8 @@ index 1b40f6f..1ed3c0d 100644
      // model layer id -> KV cache layer id
      std::unordered_map<int32_t, int32_t> map_layer_ids;
  
-+    // Optional mneme-kv sparse NVMe/RAM KV engine (enabled via LLAMA_MNEME_KV=1)
-+    std::unique_ptr<llama_mneme_kv_bridge> mneme_kv;
++    // Optional mnemo-kv sparse NVMe/RAM KV engine (enabled via LLAMA_MNEMO_KV=1)
++    std::unique_ptr<llama_mnemo_kv_bridge> mnemo_kv;
 +
      size_t total_size() const;
  
@@ -1422,9 +1422,9 @@ index 1b40f6f..1ed3c0d 100644
      // see llama_kv_cache::get_prev_tokens()
      void get_prev_tokens(const llama_ubatch & ubatch, uint32_t n, std::vector<llama_token> & res) const;
  
-+    bool has_mneme_kv() const;
-+    bool is_mneme_kv_layer(int32_t il) const;
-+    ggml_tensor * build_mneme_kv_attn(
++    bool has_mnemo_kv() const;
++    bool is_mnemo_kv_layer(int32_t il) const;
++    ggml_tensor * build_mnemo_kv_attn(
 +            ggml_context * ctx,
 +            ggml_tensor  * q_cur,
 +            ggml_tensor  * k_cur,
@@ -1433,7 +1433,7 @@ index 1b40f6f..1ed3c0d 100644
 +            float          kq_scale,
 +            int32_t        il,
 +            ggml_tensor  * sinks = nullptr) const;
-+    ggml_tensor * build_mneme_kv_attn_qsa(
++    ggml_tensor * build_mnemo_kv_attn_qsa(
 +            ggml_context * ctx,
 +            ggml_tensor  * q_cur,
 +            ggml_tensor  * k_cur,
@@ -1990,7 +1990,7 @@ index 8da3bcf..8d14351 100644
          llm_graph_input_kpool * build_inp_kpool(const llama_memory_hybrid_idx_context * mctx_hyb);
  
 -        // QSA: the additive mask [n_kv, n_tokens] of the top blocks and the tail
-+        // QSA: the additive mask [n_kv, n_tokens] of the top blocks and the tail (or raw I32 sel_idx [n_sel, n_tokens] for mneme-kv)
++        // QSA: the additive mask [n_kv, n_tokens] of the top blocks and the tail (or raw I32 sel_idx [n_sel, n_tokens] for mnemo-kv)
          ggml_tensor * build_qsa_sel(
    const llama_memory_hybrid_idx_context * mctx_hyb,
            llm_graph_input_kpool * inp_kpool,
@@ -2277,7 +2277,7 @@ index 7bf9b3f..af8cb84 100644
      ggml_build_forward_expand(gf, sel_idx);
  
 +    if (return_sel_idx_only) {
-+        // mneme-kv QSA path consumes raw [n_sel, n_tokens] I32 cell indices directly, skipping giant [n_kv, n_tokens] mask!
++        // mnemo-kv QSA path consumes raw [n_sel, n_tokens] I32 cell indices directly, skipping giant [n_kv, n_tokens] mask!
 +        cb(sel_idx, "indexer_sel_idx", il);
 +        return sel_idx;
 +    }
@@ -2291,10 +2291,10 @@ index 7bf9b3f..af8cb84 100644
          int                       il) {
 +    const auto * mctx_cur = inp->mctx;
 +
-+    // mneme-kv native QSA NVMe offloading path (zero extra approximation error, 5x-9x less KV RAM!)
-+    if (!cparams.training && inp->self_mneme_pos != nullptr && mctx_cur->is_mneme_kv_layer(il) &&
++    // mnemo-kv native QSA NVMe offloading path (zero extra approximation error, 5x-9x less KV RAM!)
++    if (!cparams.training && inp->self_mnemo_pos != nullptr && mctx_cur->is_mnemo_kv_layer(il) &&
 +        sel && sel->type == GGML_TYPE_I32 && !inp->self_k_rot[il] && !inp->self_v_rot[il]) {
-+        ggml_tensor * cur = mctx_cur->build_mneme_kv_attn_qsa(ctx0, q_cur, k_cur, v_cur, inp->self_mneme_pos, sel, kq_scale, il);
++        ggml_tensor * cur = mctx_cur->build_mnemo_kv_attn_qsa(ctx0, q_cur, k_cur, v_cur, inp->self_mnemo_pos, sel, kq_scale, il);
 +        cb(cur, "kqv_out", il);
 +        return cur;
 +    }
@@ -2315,11 +2315,11 @@ index 7bf9b3f..af8cb84 100644
  
      // indexer reads the same block input as q/k/v; no cache or no ratio means dense
      const bool qsa = inp_kpool != nullptr && hparams.dsv4_compress_ratios[il] > 0;
-+    const bool use_mneme_qsa = qsa && !cparams.training && inp->self_mneme_pos != nullptr &&
-+                               inp->mctx->is_mneme_kv_layer(il) && !inp->self_k_rot[il] && !inp->self_v_rot[il];
++    const bool use_mnemo_qsa = qsa && !cparams.training && inp->self_mnemo_pos != nullptr &&
++                               inp->mctx->is_mnemo_kv_layer(il) && !inp->self_k_rot[il] && !inp->self_v_rot[il];
  
 -    ggml_tensor * sel = qsa ? build_qsa_sel(mctx_hyb, inp_kpool, cur, inp_pos, il) : nullptr;
-+    ggml_tensor * sel = qsa ? build_qsa_sel(mctx_hyb, inp_kpool, cur, inp_pos, il, use_mneme_qsa) : nullptr;
++    ggml_tensor * sel = qsa ? build_qsa_sel(mctx_hyb, inp_kpool, cur, inp_pos, il, use_mnemo_qsa) : nullptr;
  
      // Qwen3Next uses a single Q projection that outputs query + gate
      ggml_tensor * Qcur_full = build_lora_mm(model.layers[il].wq, cur, model.layers[il].wq_s); // [ (n_embd_head * 2) * n_head, n_tokens ]

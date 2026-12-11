@@ -15,10 +15,10 @@ Thank you for sharing your real-world hardware measurements! Please paste the Ma
 - **OS:** *(e.g. Windows 11 24H2)*
 
 ### Benchmark Configuration
-- **Model & Quant:** *(e.g. `MiniCPM5-15B-A2.5B` E5 C2 / `Qwen4-35B-A3B` E5 V2a / `LFM2.5-24B-A2B`)*
+- **Model & Quant:** *(e.g. `MiniCPM5-15B-A2.5B` E5 C2 / `Qwen4-35B-A3B` E5 V2a)*
 - **RAM Budget / Peak WS:** *(e.g. `5.44 GiB`)*
 - **Mode & Threads:** *(e.g. Balanced `top-12`, `-t 4`, Zero-Lag ON)*
-- **Context & `mneme-kv` Tier:** *(e.g. `4K` Stock / `32K` `20% RAM / 80% NVMe`)*
+- **Context & `mnemo-kv` Tier:** *(e.g. `4K` Stock / `32K` `20% RAM / 80% NVMe`)*
 
 ### Results (`BENCH` Tab / `mnemo.cmd bench` Output)
 

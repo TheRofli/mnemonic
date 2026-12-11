@@ -1,6 +1,6 @@
 # mnemonic v6.6: NVMe tier for llama-server's prompt cache: --cache-disk DIR, --cache-disk-gb N, --cache-disk-min-new N.
 # States are written through to DIR and looked up by longest common token prefix, also after a restart.
-# Apply inside third_party/llama.cpp after moe_ssd_llama_b12499.patch and mneme_kv_state.patch.
+# Apply inside third_party/llama.cpp after moe_ssd_llama_b12499.patch and mnemo_kv_state.patch.
 diff --git a/common/arg.cpp b/common/arg.cpp
 index 192f706..5629398 100644
 --- a/common/arg.cpp

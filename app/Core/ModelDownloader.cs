@@ -105,7 +105,6 @@ public sealed class ModelDownloader
         string[] cands = spec.Id switch
         {
             "minicpm5" => new[] { "MiniCPM5-15B-A2.5B-Q4_K_exps.gguf", "MiniCPM5-15B-A2.5B-Q4_K_M.gguf" },
-            "lfm25" => new[] { "LFM2.5-24B-A2B-Q4_K_E5.gguf", "LFM2.5-24B-A2B-Q4_K_M.gguf" },
             "flint11" => new[] { "Flint-v1.1-Q4_K_M.gguf" },
             "qwen4" => new[] { "qwen4_e5_v2a-00001-of-00002.gguf", "qwen4_e5-00001-of-00002.gguf", "Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf" },
             _ => Array.Empty<string>(),
@@ -167,7 +166,6 @@ public sealed class ModelDownloader
         string dstName = spec.Id switch
         {
             "minicpm5" => "MiniCPM5-15B-A2.5B-Q3_K_exps.gguf",
-            "lfm25" => "LFM2.5-24B-A2B-Q3_K_exps.gguf",
             "flint11" => "Flint-v1.1-Q3_K_exps.gguf",
             _ => Path.GetFileNameWithoutExtension(src) + "-Q3_K_exps.gguf",
         };
@@ -293,35 +291,6 @@ public sealed class ModelDownloader
                 src, tmp, "COPY", qThreads.ToString(),
             };
             await RunValidatedQuantizeSwapAsync(quantizeExePath, args, env, src, tmp, dst, ct).ConfigureAwait(false);
-        }
-        else if (spec.Id == "lfm25")
-        {
-            // 1. Compress DSpark draft F16 -> Q4_K_M (618 -> 183 MiB)
-            string dSrc = Path.Combine(modelDir, "LFM2.5-24B-A2B-DSpark-F16.gguf");
-            string dTmp = Path.Combine(modelDir, "LFM2.5-24B-A2B-DSpark-Q4_K_M.e5tmp.gguf");
-            string dDst = Path.Combine(modelDir, "LFM2.5-24B-A2B-DSpark-Q4_K_M.gguf");
-            if (File.Exists(dSrc) && !File.Exists(dDst))
-            {
-                progress.Report(new DownloadProgress(spec.Id, 2, 2, "DSpark Q4", 0, 1, 0, "optimizing_e5", "Compressing DSpark draft F16 -> Q4_K_M (183 MiB)..."));
-                var dArgs = new[] { "--allow-requantize", dSrc, dTmp, "Q4_K_M", qThreads.ToString() };
-                await RunValidatedQuantizeSwapAsync(quantizeExePath, dArgs, env, dSrc, dTmp, dDst, ct).ConfigureAwait(false);
-            }
-
-            // 2. Auto-E5 C2 on main LFM2.5: 18 Q6_K ffn_down_exps -> Q4_K (-891 MiB, PPL -0.49%, +21% SSD!)
-            string mSrc = Path.Combine(modelDir, "LFM2.5-24B-A2B-Q4_K_M.gguf");
-            string mTmp = Path.Combine(modelDir, "LFM2.5-24B-A2B-Q4_K_E5.e5tmp.gguf");
-            string mDst = Path.Combine(modelDir, "LFM2.5-24B-A2B-Q4_K_E5.gguf");
-            if (File.Exists(mSrc) && !File.Exists(mDst))
-            {
-                progress.Report(new DownloadProgress(spec.Id, 1, 2, "LFM2.5 E5", 0, 1, 0, "optimizing_e5", "Optimizing LFM2.5 (E5 C2: -891 MiB, +21% SSD)..."));
-                var mArgs = new[]
-                {
-                    "--allow-requantize",
-                    "--tensor-type", @"ffn_down_exps\.weight$=q4_k",
-                    mSrc, mTmp, "COPY", qThreads.ToString(),
-                };
-                await RunValidatedQuantizeSwapAsync(quantizeExePath, mArgs, env, mSrc, mTmp, mDst, ct).ConfigureAwait(false);
-            }
         }
         else if (spec.Id == "qwen4")
         {

@@ -117,7 +117,7 @@ public sealed class SetupForm : Form
 
         var lblIntro = new Label
         {
-            Text = "Pure-CPU + NVMe Direct I/O MoE inference & 256K mneme-kv.\nZero Python · Zero GPU · Zero Electron RAM bloat.",
+            Text = "Pure-CPU + NVMe Direct I/O MoE inference & 256K mnemo-kv.\nZero Python · Zero GPU · Zero Electron RAM bloat.",
             ForeColor = InkMuted,
             Font = new Font("Segoe UI", 9.5f),
             Location = new Point(0, 0),

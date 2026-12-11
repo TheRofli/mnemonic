@@ -110,7 +110,7 @@ public sealed class V688Tests
         Assert.Equal(new[] { 384, 768, 1536, 2048 }, Enumerable.Range(0, 4).Select(i => GpuPlanner.PresetCap(m, i)).ToArray());
         foreach (int ctx in new[] { 8192, 32768, 131072 })
         {
-            var gq = GpuPlanner.Plan(q, Rtx4070S, true, 3, ctx, 8, true, mnemeKv: ctx > 8192, selfMtp: true);
+            var gq = GpuPlanner.Plan(q, Rtx4070S, true, 3, ctx, 8, true, mnemoKv: ctx > 8192, selfMtp: true);
             var pq = gq.Presets!;
             Assert.All(pq, x => Assert.True(x.Available, $"{ctx} {x.Key}"));
             Assert.False(pq[3].MtpOff, $"{ctx}");   // MAX holds the MTP context next to its blocks
@@ -121,7 +121,7 @@ public sealed class V688Tests
             Assert.True(pq[3].DenseLayers == 0 || pq[3].DenseLayers >= 30, $"{ctx} max {pq[3].DenseLayers} blocks");
             Assert.True(gq.MaxMib <= 2560);
 
-            var gm = GpuPlanner.Plan(m, Rtx4070S, true, 3, ctx, 8, true, mnemeKv: ctx > 8192);
+            var gm = GpuPlanner.Plan(m, Rtx4070S, true, 3, ctx, 8, true, mnemoKv: ctx > 8192);
             Assert.True(gm.Presets![3].VramMib <= GpuPlanner.HardCapMib * GpuPlanner.SafetyFraction, $"{ctx} MiniCPM5 max");
             Assert.True(gm.MaxMib <= GpuPlanner.HardCapMib);
         }
@@ -134,9 +134,9 @@ public sealed class V688Tests
         string old = FakeEngineDir();
         try
         {
-            // the v6.8.8 engine serves a KV cache split between VRAM (last blocks) and mneme-kv (the others)
+            // the v6.8.8 engine serves a KV cache split between VRAM (last blocks) and mnemo-kv (the others)
             foreach (var n in new[] { "llama-server-noomp-vulkan.exe", "llama-server-clang-vulkan.exe" })
-                File.WriteAllText(Path.Combine(dir, n), "fake engine LLAMA_N_OUTPUTS_MAX --cache-disk-min-new ngram-mod LLAMA_MNEME_KV_SPLIT LLAMA_KV_GPU_LAYERS");
+                File.WriteAllText(Path.Combine(dir, n), "fake engine LLAMA_N_OUTPUTS_MAX --cache-disk-min-new ngram-mod LLAMA_MNEMO_KV_SPLIT LLAMA_KV_GPU_LAYERS");
             var m = MiniCpm5();
             foreach (int ctx in new[] { 32768, 131072 })
             {
@@ -149,7 +149,7 @@ public sealed class V688Tests
                     Assert.True(g.EstVramMib <= GpuPlanner.PresetCap(m, preset) * GpuPlanner.SafetyFraction, $"{ctx} {preset}: {g.EstVramMib}");
                     var args = plan.BuildServerArgs("127.0.0.1", 11435);
                     if (g.KvOnGpu) { Assert.Equal(0, g.KvGpuLayers); continue; }   // 32K MAX: the whole KV cache (q8_0) fits
-                    Assert.True(plan.MnemeKvActive);
+                    Assert.True(plan.MnemoKvActive);
                     if (g.KvGpuLayers == 0) { Assert.True(ctx == 131072 && preset == 2, $"{ctx} {preset}"); continue; }   // no room left at 128K
                     Assert.InRange(g.KvGpuLayers, GpuPlanner.KvSplitMinLayers, m.NLayer - 1);
                     // every layer computes on the GPU; only the last blocks' KV cache is placed in VRAM
@@ -159,14 +159,14 @@ public sealed class V688Tests
                     Assert.Equal(GpuPlanner.KvSplitType, ArgAfter(args, "-ctk"));
                     Assert.Equal("on", ArgAfter(args, "-fa"));
                     Assert.Equal(g.KvGpuLayers.ToString(), plan.EnvVars["LLAMA_KV_GPU_LAYERS"]);
-                    Assert.Equal("1", plan.EnvVars["LLAMA_MNEME_KV_SPLIT"]);
+                    Assert.Equal("1", plan.EnvVars["LLAMA_MNEMO_KV_SPLIT"]);
                     Assert.True(plan.EstimatedTokPerSec > cpu.EstimatedTokPerSec * 1.2, $"{ctx} {preset}");
 
                     // an engine without it keeps the whole KV cache in RAM
                     var o = Plan(m, ctx, preset, null, old);
                     Assert.Equal(0, o.Gpu!.KvGpuLayers);
                     Assert.Contains("-nkvo", o.BuildServerArgs("127.0.0.1", 11435));
-                    Assert.False(o.EnvVars.ContainsKey("LLAMA_MNEME_KV_SPLIT") || o.EnvVars.ContainsKey("LLAMA_KV_GPU_LAYERS"));
+                    Assert.False(o.EnvVars.ContainsKey("LLAMA_MNEMO_KV_SPLIT") || o.EnvVars.ContainsKey("LLAMA_KV_GPU_LAYERS"));
                     Assert.True(plan.EstimatedTokPerSec > o.EstimatedTokPerSec, $"{ctx} {preset}");
                     Assert.True(g.EstVramMib > o.Gpu.EstVramMib);
                 }
@@ -203,9 +203,9 @@ public sealed class V688Tests
         try
         {
             foreach (var n in new[] { "llama-server-noomp-vulkan.exe", "llama-server-clang-vulkan.exe" })
-                File.WriteAllText(Path.Combine(dir, n), "fake engine LLAMA_N_OUTPUTS_MAX --cache-disk-min-new ngram-mod LLAMA_MNEME_KV_SPLIT LLAMA_KV_GPU_LAYERS");
+                File.WriteAllText(Path.Combine(dir, n), "fake engine LLAMA_N_OUTPUTS_MAX --cache-disk-min-new ngram-mod LLAMA_MNEMO_KV_SPLIT LLAMA_KV_GPU_LAYERS");
             EngineRunPlan P(GgufModelInfo m, double ram, int ctx, int preset) =>
-                RunPlanCalculator.Compute(m, host, ram, "balanced", ctx, null, dir, mnemeKvRamFrac: 0.20, gpu: Rtx4070S, gpuEnabled: true, gpuPreset: preset);
+                RunPlanCalculator.Compute(m, host, ram, "balanced", ctx, null, dir, mnemoKvRamFrac: 0.20, gpu: Rtx4070S, gpuEnabled: true, gpuPreset: preset);
             var m = MiniCpm5();
             var q = Qwen4E6();
             // CFG showed MiniCPM5's GENERATE above MAX at 32K (32.9 vs 31.9) while MAX measured 39.7 and GENERATE 34.1

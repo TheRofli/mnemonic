@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""mnemo — Zero-Config CLI Launcher & Benchmarker for mnemonic (ggml-moe-ssd v6.1 + mneme-kv v2.1).
+"""mnemo — Zero-Config CLI Launcher & Benchmarker for mnemonic (ggml-moe-ssd v6.1 + mnemo-kv v2.1).
 
 Run 15B–80B+ sparse MoE LLMs on regular Windows CPU PCs (4–8 GB RAM, 0% GPU, 0 UI lag)
 with a single command:
@@ -581,18 +581,18 @@ def build_plan(
                 env_overrides["LLAMA_MOE_TAIL_COLD_TOPP"] = "0.75"
                 env_overrides["LLAMA_MOE_TAIL_COLD_MIN_K"] = min_k
 
-    # Auto-enable mneme-kv v2.1 K8V4 for long contexts >= 16K
+    # Auto-enable mnemo-kv v2.1 K8V4 for long contexts >= 16K
     if ctx_size >= 16384:
-        env_overrides["LLAMA_MNEME_KV"] = "1"
-        env_overrides["LLAMA_MNEME_KV_QUANT"] = "k8v4"
-        env_overrides["LLAMA_MNEME_KV_ALPHA"] = "0.25"
-        env_overrides["LLAMA_MNEME_KV_RAM_FRAC"] = "0.20"
-        env_overrides["LLAMA_MNEME_KV_BUDGET"] = "0.125"
-        env_overrides["LLAMA_MNEME_KV_DENSE_THRESH"] = "2048"
-        env_overrides["LLAMA_MNEME_KV_THREADS"] = str(threads)
+        env_overrides["LLAMA_MNEMO_KV"] = "1"
+        env_overrides["LLAMA_MNEMO_KV_QUANT"] = "k8v4"
+        env_overrides["LLAMA_MNEMO_KV_ALPHA"] = "0.25"
+        env_overrides["LLAMA_MNEMO_KV_RAM_FRAC"] = "0.20"
+        env_overrides["LLAMA_MNEMO_KV_BUDGET"] = "0.125"
+        env_overrides["LLAMA_MNEMO_KV_DENSE_THRESH"] = "2048"
+        env_overrides["LLAMA_MNEMO_KV_THREADS"] = str(threads)
         if mode == "turbo":
-            env_overrides["LLAMA_MNEME_KV_ADAPTIVE_TOPP"] = "0.75"
-            env_overrides["LLAMA_MNEME_KV_MIN_BUDGET"] = "0.04"
+            env_overrides["LLAMA_MNEMO_KV_ADAPTIVE_TOPP"] = "0.75"
+            env_overrides["LLAMA_MNEMO_KV_MIN_BUDGET"] = "0.04"
 
     return RunPlan(
         info=info,
@@ -790,7 +790,7 @@ def cmd_bench(plan: RunPlan, n_gen: int, prompt: str, out_json: Path | None) -> 
 def main() -> int:
     parser = argparse.ArgumentParser(
         prog="mnemo",
-        description="mnemo v6.1 — Zero-Config Pure-CPU + NVMe Direct I/O MoE + mneme-kv v2.1 Launcher",
+        description="mnemo v6.1 — Zero-Config Pure-CPU + NVMe Direct I/O MoE + mnemo-kv v2.1 Launcher",
     )
     sub = parser.add_subparsers(dest="cmd", required=True)
 

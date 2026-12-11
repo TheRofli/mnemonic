@@ -1,0 +1,105 @@
+warning: no usable GPU found, --gpu-layers option will be ignored
+warning: one possible reason is that llama.cpp was compiled without GPU support
+warning: consult docs/build.md for compilation instructions
+0.00.003.669 I srv  llama_server: initializing ...
+0.00.003.678 I cmn  common_param: common_params_print_info: verbosity = 3 (adjust with the `-lv N` CLI arg)
+0.00.003.754 I srv  init_listene: The UI is disabled
+0.00.003.757 I srv  init_listene: Use --ui/--no-ui (or deprecated --webui/--no-webui) to enable/disable
+0.00.003.822 W srv  server_setup: security: no API key is set and CORS allows all origins (see https://github.com/ggml-org/llama.cpp/pull/25655)
+0.00.019.960 I srv    load_model: loading model 'D:\mnemonic-models\minicpm5\MiniCPM5-15B-A2.5B-Q4_K_exps.gguf'
+[moe-ssd] PROFILE pre-pinned 2809 experts (4773.1 MiB) in 2986.3 ms (1.68 GB/s) from D:\mnemonic-models\minicpm5\MiniCPM5-15B-A2.5B-Q4_K_exps.prof
+[moe-ssd] v5 (mnemo) ACTIVE (CPU-only): layers=27 experts=160 slots/layer=105 (65.6%) | VirtualAlloc=4851.3 MiB (main=4817.3 + stg=27.2 + ring=6.8) | slice_QD=6 (workers=4) | repack8x8=OFF | Naive1L=ON (k=8, hooks=28)
+[mnemo-kv v4.1] ACTIVE: 28L 32Q/2KV d=128 ctx=4096 quant=K8V4 page=16KiB ram=100%(cap=0) B=25.0%(maxP=96,expP=144,minP=16) cov=0.90 adapt=0.85 hier=0 reuse=4(cos=0.85,minC=0.70) alpha=0.25 | RAM~59.5MiB (vs 112.0MiB FP16) | slab=PURE-RAM
+0.04.126.542 I cmn          init: llama threadpool init, n_threads = 3
+0.04.238.941 I srv    load_model: initializing, n_slots = 1, n_ctx_slot = 4096, kv_unified = 'false'
+0.04.242.527 W srv          init: chat template supports preserving reasoning, it is enabled by default (may use more tokens, disable via --no-reasoning-preserve)
+0.04.242.557 I srv  server_run_i: model loaded
+0.04.242.561 I srv  server_on_li: listening on http://127.0.0.1:18097
+0.05.042.213 I slot       select: id  0 | task -1 | selected slot by LRU, n_tokens = 0, t_last = -1
+0.05.042.245 I slot launch_slot_: id  0 | task 0 | processing task, is_child = 0
+0.05.488.109 I slot print_timing: id  0 | task 0 | prompt eval time =     130.69 ms /     7 tokens (   18.67 ms per token,    53.56 tokens per second)
+0.05.488.117 I slot print_timing: id  0 | task 0 |        eval time =     315.15 ms /     8 tokens (   45.02 ms per token,    22.21 tokens per second)
+0.05.488.118 I slot print_timing: id  0 | task 0 |       total time =     445.84 ms /    15 tokens
+0.05.488.119 I slot print_timing: id  0 | task 0 |    graphs reused =          7
+0.05.488.120 I slot print_timing: id  0 | task 0 |   graph reallocs =          0    /     0        (same size) / (changed size)
+0.05.488.148 I slot      release: id  0 | task 0 | stop processing: n_tokens = 14, truncated = 0
+0.06.035.125 I slot       select: id  0 | task -1 | selected slot by LRU, n_tokens = 14, t_last = 5485831
+0.06.035.537 I slot launch_slot_: id  0 | task 9 | processing task, is_child = 0
+0.21.819.251 I slot print_timing: id  0 | task 9 | prompt processing, n_tokens =   2048, progress = 0.99, t =  15.78 s / 129.75 tokens per second
+[moe-ssd LIVE] toks=32.8 hit_pf=95.8% main_hit=93.8% wait=4.80ms ssd=37.6MiB/t
+[mnemo-kv LIVE] ctx=2087 ram_hit=100.0% pf_rd=0 sync_rd=0 ssd_rd=0.0MiB ssd_wr=0.0MiB attn=4.89ms/t io_wait=0.00ms/t avgP=41.0 cov_exp=508 cov_warn=442 uncov=0.050/0.200
+[moe-ssd LIVE] toks=64.8 hit_pf=96.2% main_hit=94.7% wait=5.44ms ssd=38.8MiB/t
+[mnemo-kv LIVE] ctx=2119 ram_hit=100.0% pf_rd=0 sync_rd=0 ssd_rd=0.0MiB ssd_wr=0.0MiB attn=5.37ms/t io_wait=0.00ms/t avgP=40.1 cov_exp=1097 cov_warn=1017 uncov=0.052/0.190
+[moe-ssd LIVE] toks=96.8 hit_pf=96.5% main_hit=95.1% wait=5.33ms ssd=37.7MiB/t
+[mnemo-kv LIVE] ctx=2151 ram_hit=100.0% pf_rd=0 sync_rd=0 ssd_rd=0.0MiB ssd_wr=0.0MiB attn=5.51ms/t io_wait=0.00ms/t avgP=39.5 cov_exp=1681 cov_warn=1589 uncov=0.062/0.232
+0.27.280.964 I slot print_timing: id  0 | task 9 | n_gen =    100, tg =  18.94 t/s, tg_3s =  19.13 t/s
+[moe-ssd LIVE] toks=128.8 hit_pf=96.8% main_hit=95.5% wait=5.04ms ssd=35.8MiB/t
+[mnemo-kv LIVE] ctx=2183 ram_hit=100.0% pf_rd=0 sync_rd=0 ssd_rd=0.0MiB ssd_wr=0.0MiB attn=5.55ms/t io_wait=0.00ms/t avgP=39.1 cov_exp=2253 cov_warn=2146 uncov=0.049/0.193
+[moe-ssd LIVE] toks=160.8 hit_pf=97.0% main_hit=95.8% wait=4.89ms ssd=34.2MiB/t
+[mnemo-kv LIVE] ctx=2215 ram_hit=100.0% pf_rd=0 sync_rd=0 ssd_rd=0.0MiB ssd_wr=0.0MiB attn=5.62ms/t io_wait=0.00ms/t avgP=39.3 cov_exp=2855 cov_warn=2735 uncov=0.071/0.182
+0.30.317.304 I slot print_timing: id  0 | task 9 | prompt eval time =   16017.89 ms /  2062 tokens (    7.77 ms per token,   128.73 tokens per second)
+0.30.317.310 I slot print_timing: id  0 | task 9 |        eval time =    8263.86 ms /   160 tokens (   51.97 ms per token,    19.24 tokens per second)
+0.30.317.311 I slot print_timing: id  0 | task 9 |       total time =   24281.75 ms /  2222 tokens
+0.30.317.312 I slot print_timing: id  0 | task 9 |    graphs reused =        168
+0.30.317.312 I slot print_timing: id  0 | task 9 |   graph reallocs =          0    /     0        (same size) / (changed size)
+0.30.317.415 I slot      release: id  0 | task 9 | stop processing: n_tokens = 2221, truncated = 0
+0.30.354.469 I slot       select: id  0 | task -1 | selected slot by LRU, n_tokens = 2221, t_last = 30315100
+0.30.417.385 I slot launch_slot_: id  0 | task 171 | processing task, is_child = 0
+0.44.464.816 I slot print_timing: id  0 | task 171 | prompt processing, n_tokens =   2048, progress = 0.99, t =  14.05 s / 145.79 tokens per second
+[moe-ssd LIVE] toks=192.8 hit_pf=96.9% main_hit=95.6% wait=5.01ms ssd=34.7MiB/t
+[mnemo-kv LIVE] ctx=2091 ram_hit=100.0% pf_rd=0 sync_rd=0 ssd_rd=0.0MiB ssd_wr=0.0MiB attn=5.51ms/t io_wait=0.00ms/t avgP=31.5 cov_exp=422 cov_warn=381 uncov=0.043/0.188
+[moe-ssd LIVE] toks=224.8 hit_pf=97.0% main_hit=95.8% wait=4.89ms ssd=33.5MiB/t
+[mnemo-kv LIVE] ctx=2123 ram_hit=100.0% pf_rd=0 sync_rd=0 ssd_rd=0.0MiB ssd_wr=0.0MiB attn=5.30ms/t io_wait=0.00ms/t avgP=29.7 cov_exp=846 cov_warn=823 uncov=0.028/0.180
+[moe-ssd LIVE] toks=256.8 hit_pf=97.2% main_hit=96.0% wait=4.65ms ssd=31.8MiB/t
+[mnemo-kv LIVE] ctx=2155 ram_hit=100.0% pf_rd=0 sync_rd=0 ssd_rd=0.0MiB ssd_wr=0.0MiB attn=5.13ms/t io_wait=0.00ms/t avgP=28.8 cov_exp=1241 cov_warn=1263 uncov=0.056/0.237
+0.49.590.179 I slot print_timing: id  0 | task 171 | n_gen =    100, tg =  20.62 t/s, tg_3s =  20.83 t/s
+[moe-ssd LIVE] toks=288.8 hit_pf=97.3% main_hit=96.1% wait=4.50ms ssd=30.8MiB/t
+[mnemo-kv LIVE] ctx=2187 ram_hit=100.0% pf_rd=0 sync_rd=0 ssd_rd=0.0MiB ssd_wr=0.0MiB attn=5.06ms/t io_wait=0.00ms/t avgP=29.5 cov_exp=1754 cov_warn=1777 uncov=0.072/0.236
+[moe-ssd LIVE] toks=320.8 hit_pf=97.4% main_hit=96.3% wait=4.31ms ssd=29.5MiB/t
+[mnemo-kv LIVE] ctx=2219 ram_hit=100.0% pf_rd=0 sync_rd=0 ssd_rd=0.0MiB ssd_wr=0.0MiB attn=5.02ms/t io_wait=0.00ms/t avgP=30.0 cov_exp=2246 cov_warn=2283 uncov=0.039/0.193
+0.52.368.040 I slot print_timing: id  0 | task 171 | prompt eval time =   14371.57 ms /  2065 tokens (    6.96 ms per token,   143.69 tokens per second)
+0.52.368.046 I slot print_timing: id  0 | task 171 |        eval time =    7579.06 ms /   160 tokens (   47.67 ms per token,    20.98 tokens per second)
+0.52.368.047 I slot print_timing: id  0 | task 171 |       total time =   21950.63 ms /  2225 tokens
+0.52.368.049 I slot print_timing: id  0 | task 171 |    graphs reused =        329
+0.52.368.049 I slot print_timing: id  0 | task 171 |   graph reallocs =          0    /     0        (same size) / (changed size)
+0.52.368.141 I slot      release: id  0 | task 171 | stop processing: n_tokens = 2224, truncated = 0
+0.52.395.080 I slot       select: id  0 | task -1 | selected slot by LRU, n_tokens = 2224, t_last = 52365827
+0.52.457.204 I slot launch_slot_: id  0 | task 333 | processing task, is_child = 0
+1.06.503.353 I slot print_timing: id  0 | task 333 | prompt processing, n_tokens =   2048, progress = 0.99, t =  14.05 s / 145.81 tokens per second
+[moe-ssd LIVE] toks=352.9 hit_pf=97.5% main_hit=96.4% wait=4.24ms ssd=29.0MiB/t
+[mnemo-kv LIVE] ctx=2089 ram_hit=100.0% pf_rd=0 sync_rd=0 ssd_rd=0.0MiB ssd_wr=0.0MiB attn=5.04ms/t io_wait=0.00ms/t avgP=37.8 cov_exp=485 cov_warn=427 uncov=0.035/0.211
+[moe-ssd LIVE] toks=384.9 hit_pf=97.5% main_hit=96.5% wait=4.17ms ssd=28.7MiB/t
+[mnemo-kv LIVE] ctx=2121 ram_hit=100.0% pf_rd=0 sync_rd=0 ssd_rd=0.0MiB ssd_wr=0.0MiB attn=5.00ms/t io_wait=0.00ms/t avgP=34.5 cov_exp=1039 cov_warn=1014 uncov=0.043/0.216
+[moe-ssd LIVE] toks=416.9 hit_pf=97.6% main_hit=96.7% wait=4.04ms ssd=28.2MiB/t
+[mnemo-kv LIVE] ctx=2153 ram_hit=100.0% pf_rd=0 sync_rd=0 ssd_rd=0.0MiB ssd_wr=0.0MiB attn=4.95ms/t io_wait=0.00ms/t avgP=32.9 cov_exp=1542 cov_warn=1591 uncov=0.072/0.177
+1.11.507.763 I slot print_timing: id  0 | task 333 | n_gen =    100, tg =  20.72 t/s, tg_3s =  20.92 t/s
+[moe-ssd LIVE] toks=448.9 hit_pf=97.7% main_hit=96.8% wait=3.90ms ssd=27.7MiB/t
+[mnemo-kv LIVE] ctx=2185 ram_hit=100.0% pf_rd=0 sync_rd=0 ssd_rd=0.0MiB ssd_wr=0.0MiB attn=4.91ms/t io_wait=0.00ms/t avgP=32.0 cov_exp=2031 cov_warn=2156 uncov=0.040/0.221
+[moe-ssd LIVE] toks=480.9 hit_pf=97.8% main_hit=97.0% wait=3.74ms ssd=27.4MiB/t
+[mnemo-kv LIVE] ctx=2217 ram_hit=100.0% pf_rd=0 sync_rd=0 ssd_rd=0.0MiB ssd_wr=0.0MiB attn=4.89ms/t io_wait=0.00ms/t avgP=31.9 cov_exp=2588 cov_warn=2756 uncov=0.049/0.185
+1.14.352.281 I slot print_timing: id  0 | task 333 | prompt eval time =   14271.54 ms /  2062 tokens (    6.92 ms per token,   144.48 tokens per second)
+1.14.352.288 I slot print_timing: id  0 | task 333 |        eval time =    7623.52 ms /   160 tokens (   47.95 ms per token,    20.86 tokens per second)
+1.14.352.290 I slot print_timing: id  0 | task 333 |       total time =   21895.05 ms /  2222 tokens
+1.14.352.291 I slot print_timing: id  0 | task 333 |    graphs reused =        490
+1.14.352.291 I slot print_timing: id  0 | task 333 |   graph reallocs =          0    /     0        (same size) / (changed size)
+1.14.352.391 I slot      release: id  0 | task 333 | stop processing: n_tokens = 2221, truncated = 0
+1.14.355.901 I slot       select: id  0 | task -1 | selected slot by LRU, n_tokens = 2221, t_last = 74350077
+1.14.418.956 I slot launch_slot_: id  0 | task 495 | processing task, is_child = 0
+1.29.360.102 I slot print_timing: id  0 | task 495 | prompt processing, n_tokens =   2048, progress = 0.99, t =  14.94 s / 137.07 tokens per second
+[moe-ssd LIVE] toks=512.9 hit_pf=97.8% main_hit=97.0% wait=3.70ms ssd=27.2MiB/t
+[mnemo-kv LIVE] ctx=2093 ram_hit=100.0% pf_rd=0 sync_rd=0 ssd_rd=0.0MiB ssd_wr=0.0MiB attn=4.93ms/t io_wait=0.00ms/t avgP=40.3 cov_exp=588 cov_warn=529 uncov=0.069/0.209
+[moe-ssd LIVE] toks=544.9 hit_pf=97.9% main_hit=97.1% wait=3.65ms ssd=27.0MiB/t
+[mnemo-kv LIVE] ctx=2125 ram_hit=100.0% pf_rd=0 sync_rd=0 ssd_rd=0.0MiB ssd_wr=0.0MiB attn=4.98ms/t io_wait=0.00ms/t avgP=39.5 cov_exp=1189 cov_warn=1103 uncov=0.057/0.227
+[moe-ssd LIVE] toks=576.9 hit_pf=97.9% main_hit=97.1% wait=3.58ms ssd=26.6MiB/t
+[mnemo-kv LIVE] ctx=2157 ram_hit=100.0% pf_rd=0 sync_rd=0 ssd_rd=0.0MiB ssd_wr=0.0MiB attn=5.02ms/t io_wait=0.00ms/t avgP=39.0 cov_exp=1781 cov_warn=1661 uncov=0.055/0.167
+1.34.596.585 I slot print_timing: id  0 | task 495 | n_gen =    100, tg =  20.15 t/s, tg_3s =  20.36 t/s
+[moe-ssd LIVE] toks=608.9 hit_pf=98.0% main_hit=97.2% wait=3.52ms ssd=26.2MiB/t
+[mnemo-kv LIVE] ctx=2189 ram_hit=100.0% pf_rd=0 sync_rd=0 ssd_rd=0.0MiB ssd_wr=0.0MiB attn=5.05ms/t io_wait=0.00ms/t avgP=38.8 cov_exp=2365 cov_warn=2205 uncov=0.048/0.181
+[moe-ssd LIVE] toks=640.9 hit_pf=98.0% main_hit=97.2% wait=3.44ms ssd=25.6MiB/t
+[mnemo-kv LIVE] ctx=2221 ram_hit=100.0% pf_rd=0 sync_rd=0 ssd_rd=0.0MiB ssd_wr=0.0MiB attn=5.03ms/t io_wait=0.00ms/t avgP=37.4 cov_exp=2902 cov_warn=2737 uncov=0.049/0.193
+1.37.416.040 I slot print_timing: id  0 | task 495 | prompt eval time =   15265.07 ms /  2065 tokens (    7.39 ms per token,   135.28 tokens per second)
+1.37.416.047 I slot print_timing: id  0 | task 495 |        eval time =    7731.99 ms /   160 tokens (   48.63 ms per token,    20.56 tokens per second)
+1.37.416.048 I slot print_timing: id  0 | task 495 |       total time =   22997.06 ms /  2225 tokens
+1.37.416.049 I slot print_timing: id  0 | task 495 |    graphs reused =        651
+1.37.416.050 I slot print_timing: id  0 | task 495 |   graph reallocs =          0    /     0        (same size) / (changed size)
+1.37.416.153 I slot      release: id  0 | task 495 | stop processing: n_tokens = 2224, truncated = 0

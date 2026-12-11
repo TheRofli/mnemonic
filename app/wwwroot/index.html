@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>mnemonic v6.8.9</title>
+  <title>mnemonic v6.9.0</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
@@ -13,7 +13,7 @@
       <div class="brand" id="drag-zone" title="Drag panel">
         <div class="brand-text">
           <span class="brand-name">mnemonic</span>
-          <span class="brand-ver" id="app-ver">v6.8.9</span>
+          <span class="brand-ver" id="app-ver">v6.9.0</span>
         </div>
       </div>
 
@@ -119,7 +119,7 @@
           <input type="checkbox" id="wiz-chk-e5" checked />
           <span class="mono">Auto E5 Compression (-0.5 GiB RAM, +12–18% speed)</span>
         </label>
-        <div class="wiz-kv-micro mono" id="wiz-kv-hint">4K uses compact RAM KV · mneme-kv 20/80 auto-activates at &gt;=16K</div>
+        <div class="wiz-kv-micro mono" id="wiz-kv-hint">4K uses compact RAM KV · mnemo-kv 20/80 auto-activates at &gt;=16K</div>
       </section>
     </section>
 
@@ -186,11 +186,11 @@
           <span><i class="dot dot-dim"></i>Win Free <b id="leg-free">10.5G</b></span>
         </div>
 
-        <!-- Direct Context Window Selector (syncs with CHAT CTX & mneme-kv auto >=16K) -->
+        <!-- Direct Context Window Selector (syncs with CHAT CTX & mnemo-kv auto >=16K) -->
         <div class="ctx-ctrl-row">
           <div class="ctx-ctrl-left">
             <label class="t-key" for="ctrl-sel-ctx">CONTEXT WINDOW</label>
-            <span class="pill pill-cyan hidden" id="kv-active-pill">mneme-kv 20/80</span>
+            <span class="pill pill-cyan hidden" id="kv-active-pill">mnemo-kv 20/80</span>
             <span class="pill pill-yellow hidden" id="gpu-pill" title="GPU Assist preset (CFG)">GPU</span>
           </div>
           <select id="ctrl-sel-ctx" class="ctrl-ctx-select mono" aria-label="Context window">
@@ -398,10 +398,10 @@
         </label>
       </section>
 
-      <!-- Long Context & mneme-kv Tier (Context Window lives directly on CTRL & CHAT) -->
+      <!-- Long Context & mnemo-kv Tier (Context Window lives directly on CTRL & CHAT) -->
       <section class="card" id="cfg-kv-card">
         <div class="cfg-inline-row" id="cfg-kv-tier-row">
-          <label class="section-label" for="cfg-sel-kv-tier">mneme-kv v4.3 TIER</label>
+          <label class="section-label" for="cfg-sel-kv-tier">mnemo-kv v5.0 TIER</label>
           <span class="pill pill-cyan" id="cfg-kv-badge">AUTO &ge;16K</span>
           <select id="cfg-sel-kv-tier" class="cfg-select mono" aria-label="KV cache tier">
             <option value="0.20" selected>20% RAM / 80% NVMe (Recommended)</option>
@@ -410,7 +410,7 @@
             <option value="0.00">Off (Stock llama.cpp KV)</option>
           </select>
         </div>
-        <div class="cfg-kv-savings mono" id="cfg-kv-savings">4K uses compact RAM KV &middot; mneme-kv v4.3 K8V4 (20/80, O(1) 256K) auto-activates at &gt;=16K</div>
+        <div class="cfg-kv-savings mono" id="cfg-kv-savings">4K uses compact RAM KV &middot; mnemo-kv v5.0 K8V4 (20/80, O(1) 256K) auto-activates at &gt;=16K</div>
       </section>
 
       <!-- Local OpenAI Server + Auto-Updater (GitHub Releases) -->
@@ -427,7 +427,7 @@
         <div class="cfg-divider"></div>
         <div class="cfg-inline-row">
           <span class="section-label">UPDATES</span>
-          <span class="mono cfg-free" id="cfg-cur-ver">v6.8.9</span>
+          <span class="mono cfg-free" id="cfg-cur-ver">v6.9.0</span>
         </div>
         <div class="cfg-update-status mono" id="cfg-update-status">
           Click CHECK UPDATES to query github.com/TheRofli/mnemonic/releases.

@@ -25,7 +25,7 @@
 <text x="147.5" y="189.0" text-anchor="middle" font-size="13" fill="#59636e">the previous layer</text>
 <rect x="279" y="108" width="207" height="108" rx="10" fill="#ffffff" stroke="#c8d1da" stroke-width="1.2"/>
 <text x="382.5" y="149.0" text-anchor="middle" font-size="15.5" font-weight="700" fill="#1f2328">Attention</text>
-<text x="382.5" y="171.0" text-anchor="middle" font-size="13" fill="#59636e">mneme-kv reads only</text>
+<text x="382.5" y="171.0" text-anchor="middle" font-size="13" fill="#59636e">mnemo-kv reads only</text>
 <text x="382.5" y="189.0" text-anchor="middle" font-size="13" fill="#59636e">the pages that matter</text>
 <rect x="514" y="108" width="207" height="108" rx="10" fill="#ffffff" stroke="#c8d1da" stroke-width="1.2"/>
 <text x="617.5" y="149.0" text-anchor="middle" font-size="15.5" font-weight="700" fill="#1f2328">Router</text>
