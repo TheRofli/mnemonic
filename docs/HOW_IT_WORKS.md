@@ -63,8 +63,8 @@ Qwen4's `MAX` alone may take 2.5 GiB. Its dense part is 2.4 GiB, so with 2 GiB i
 
 **Speculative decoding with the model's own MTP block (Qwen4).** Qwen4's GGUF carries a multi-token-prediction layer
 (`blk.40`, `nextn_predict_layers = 1`). `mnemonic` runs `draft-mtp` against the model itself (no `-md`). The drafter
-shares the model's embeddings and output head and runs where the model's layers run. A separate 1.1 GB draft model is
-no longer loaded. The MTP context takes 0.2 GB of VRAM where the output head is on the GPU (`GENERATE` / `MAX`), and
+shares the model's embeddings and output head and runs where the model's layers run. A separate draft model (1.1-2.0 GB)
+is no longer downloaded or loaded. The MTP context takes 0.2 GB of VRAM where the output head is on the GPU (`GENERATE` / `MAX`), and
 none in `LITE` / `PROMPT`. Three engine changes keep it that small:
 
 - its ops stay where their weights are (`LLAMA_MTP_OP_OFFLOAD=0`): with op offload its own scheduler reserved a second

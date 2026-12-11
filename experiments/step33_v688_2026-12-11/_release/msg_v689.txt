@@ -1,0 +1,13 @@
+v6.8.9: GPU Assist forecasts recalibrated on the v6.8.8 measurements; Qwen4 no longer downloads the separate MTP draft
+
+- forecasts: dense-mode hand-off 0.40 -> 0.24 ms per layer (v6.8.8 engine: MiniCPM5 all dense layers 39.5 / 39.7 tok/s at
+  8K / 32K, forecast was 33.4 / 31.9); the KV read counted at its stored type (q8_0 half of f16); Qwen4 KV-in-RAM gain
+  convex in the GPU block share (c 1.09, f^1.5: 11 / 36 of 41 blocks 1.12-1.20 / 1.70 measured). CFG no longer shows
+  MiniCPM5 GENERATE above MAX at 32K (now 32.9 / 38.4, measured 34.1 / 39.7); every preset within 5% of the v6.8.8
+  matrix except the 128K MiniCPM5 GPU presets (-5..-6%)
+- catalog: Qwen4 downloads its two model splits only (32.8 instead of 34.6 GB): the file carries its MTP block
+  (blk.40 + nextn tensors, nextn_predict_layers = 1), used since v6.8.8; the E5 step compressing the draft is gone; the
+  pre-download preview plans with the built-in MTP
+- tests: Qwen4DownloadsNoSeparateMtpDraft, ForecastsFollowTheV688Measurements, KvInRamGain at 36 of 41 blocks; 80/80
+  pass; version 6.8.9
+- docs: UPDATES.md v6.8.9, HOW_IT_WORKS (the separate draft is no longer downloaded)

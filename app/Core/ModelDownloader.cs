@@ -325,18 +325,8 @@ public sealed class ModelDownloader
         }
         else if (spec.Id == "qwen4")
         {
-            // 1. Compress MTP Q8_0 -> Q4_0
-            string mtpSrc = Path.Combine(modelDir, "mtp-Qwen4-35B-A3B-Q8_0.gguf");
-            string mtpTmp = Path.Combine(modelDir, "mtp-Qwen4-35B-A3B-Q4_0.e5tmp.gguf");
-            string mtpDst = Path.Combine(modelDir, "mtp-Qwen4-35B-A3B-Q4_0.gguf");
-            if (File.Exists(mtpSrc) && !File.Exists(mtpDst))
-            {
-                progress.Report(new DownloadProgress(spec.Id, 3, 3, "MTP Q4_0", 0, 1, 0, "optimizing_e5", "Compressing Qwen4 MTP sidecar Q8_0 -> Q4_0..."));
-                var mArgs = new[] { "--allow-requantize", mtpSrc, mtpTmp, "Q4_0", qThreads.ToString() };
-                await RunValidatedQuantizeSwapAsync(quantizeExePath, mArgs, env, mtpSrc, mtpTmp, mtpDst, ct).ConfigureAwait(false);
-            }
-
-            // 2. Optimize split-1 via E5 V2a into a staging prefix so cancellation/abort never leaves corrupt final filename!
+            // (no MTP sidecar to compress since v6.8.9: the model drafts with its own MTP block)
+            // Optimize split-1 via E5 V2a into a staging prefix so cancellation/abort never leaves corrupt final filename!
             string s1Src = Path.Combine(modelDir, "Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf");
             string s2Src = Path.Combine(modelDir, "Qwen4-35B-A3B-UD-Q4_K_M-00002-of-00002.gguf");
             string tmpPrefix = Path.Combine(modelDir, "qwen4_e5_tmp");
@@ -346,7 +336,7 @@ public sealed class ModelDownloader
             if (File.Exists(s1Src) && File.Exists(s2Src) && !File.Exists(s1Out))
             {
                 TryDelete(s1Tmp);
-                progress.Report(new DownloadProgress(spec.Id, 1, 3, "Qwen4 E5 V2a", 0, 1, 0, "optimizing_e5", "Optimizing Qwen4 dense weights (E5 V2a: -617 MiB)..."));
+                progress.Report(new DownloadProgress(spec.Id, 1, 1, "Qwen4 E5 V2a", 0, 1, 0, "optimizing_e5", "Optimizing Qwen4 dense weights (E5 V2a: -617 MiB)..."));
                 env["LLAMA_QUANT_SKIP_UNCHANGED_SPLITS"] = "1";
                 var qArgs = new[]
                 {
