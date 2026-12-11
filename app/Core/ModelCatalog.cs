@@ -112,11 +112,11 @@ public static class ModelCatalog
             Badge: "FLAGSHIP 57B · FITS IN 8 GB RAM",
             Subtitle: "35B MoE + 20B Engram + native MTP · up to 10.0 tok/s Turbo Q4 · 5 ms 128K KV",
             Arch: "qwen4exp",
-            DownloadGib: 34.64,
-            FinalDiskGib: 33.1,
-            PeakDiskGib: 56.5,
+            DownloadGib: 32.77,
+            FinalDiskGib: 32.2,
+            PeakDiskGib: 53.6,
             SupportsE5: true,
-            E5Description: "E5 V2a (-617 MiB, PPL -0.89%) + MTP Q4_0 (1.00 GiB)",
+            E5Description: "E5 V2a (-617 MiB, PPL -0.89%); drafts with its own MTP block",
             Files: new[]
             {
                 new CatalogModelFile(
@@ -131,12 +131,8 @@ public static class ModelCatalog
                     Url: "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/main/UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00002-of-00002.gguf",
                     ExpectedBytes: 11_520_000_000L
                 ),
-                new CatalogModelFile(
-                    Role: "draft",
-                    FileName: "mtp-Qwen4-35B-A3B-Q8_0.gguf",
-                    Url: "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/main/MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf",
-                    ExpectedBytes: 2_007_000_000L
-                ),
+                // no separate MTP draft: the model file carries its MTP block (blk.40, nextn_predict_layers = 1),
+                // which drafts against the model itself (v6.8.8); the 2.0 GB mtp-Qwen4 sidecar is never loaded
             }
         ),
     };
@@ -268,8 +264,9 @@ public static class ModelCatalog
                     HasAttnNorm: true,
                     KvQ84kBytes: 64_000_000L,
                     NAttnLayers: 10,
-                    MaxContext: 1048576),
-                assumeE5 ? "mtp-Qwen4-35B-A3B-Q4_0-65k.gguf" : "mtp-Qwen4-35B-A3B-Q8_0.gguf"
+                    MaxContext: 1048576,
+                    MtpLayers: 1),
+                null   // drafts with its own MTP block
             ),
             _ => (
                 new GgufModelInfo(

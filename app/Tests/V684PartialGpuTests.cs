@@ -126,7 +126,9 @@ public sealed class V684PartialGpuTests
         Assert.Equal(GpuPlanner.KvInRamDenseVramMib(q, 512, 30, 8192), GpuPlanner.KvInRamDenseVramMib(q, 512, 30));
         // generation gain over the CPU path: Qwen4 17 / 30 of 41 measured 1.24 / 1.47-1.50, MiniCPM5 all blocks 1.28
         Assert.InRange(GpuPlanner.KvInRamGain(q, 17 / 41.0), 1.20, 1.28);
-        Assert.InRange(GpuPlanner.KvInRamGain(q, 30 / 41.0), 1.40, 1.50);
+        Assert.InRange(GpuPlanner.KvInRamGain(q, 30 / 41.0), 1.45, 1.60);
+        // v6.8.8 engine: head + 36 of 41 blocks at 128K 24.9 tok/s vs 14.65 on the CPU path (both with MTP): 1.70
+        Assert.InRange(GpuPlanner.KvInRamGain(q, 36 / 41.0), 1.65, 1.80);
         Assert.InRange(GpuPlanner.KvInRamGain(MiniCpm5(), 1.0), 1.24, 1.30);
     }
 

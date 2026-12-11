@@ -180,6 +180,50 @@ public sealed class V688Tests
     }
 
     [Fact]
+    public void Qwen4DownloadsNoSeparateMtpDraft()
+    {
+        // the model file carries its MTP block (blk.40 + nextn tensors, nextn_predict_layers = 1), used since v6.8.8
+        var spec = ModelCatalog.FindSpec("qwen4")!;
+        Assert.DoesNotContain(spec.Files, f => f.Role == "draft" || f.FileName.StartsWith("mtp-", StringComparison.OrdinalIgnoreCase));
+        Assert.InRange(spec.DownloadGib, spec.Files.Sum(f => f.ExpectedBytes) / 1073741824.0 - 0.05, spec.Files.Sum(f => f.ExpectedBytes) / 1073741824.0 + 0.05);
+        foreach (bool e5 in new[] { true, false })
+        {
+            var (info, draft) = ModelCatalog.BuildPreviewGgufInfo(spec, e5);
+            Assert.Null(draft);
+            Assert.True(RunPlanCalculator.SelfMtpSupported(info));
+        }
+    }
+
+    [Fact]
+    public void ForecastsFollowTheV688Measurements()
+    {
+        // v6.8.9 calibration: measured with the app's v6.8.8 plans on a Ryzen 7 5800XT + RTX 4070 SUPER (srv_v688_matrix)
+        var host = new HardwareInfo("AMD Ryzen 7 5800XT 8-Core", 8, 16, 80.0, 60.0, 30, "DDR4", 3200, @"D:\", 400.0, false);
+        string dir = FakeEngineDir();
+        try
+        {
+            foreach (var n in new[] { "llama-server-noomp-vulkan.exe", "llama-server-clang-vulkan.exe" })
+                File.WriteAllText(Path.Combine(dir, n), "fake engine LLAMA_N_OUTPUTS_MAX --cache-disk-min-new ngram-mod LLAMA_MNEME_KV_SPLIT LLAMA_KV_GPU_LAYERS");
+            EngineRunPlan P(GgufModelInfo m, double ram, int ctx, int preset) =>
+                RunPlanCalculator.Compute(m, host, ram, "balanced", ctx, null, dir, mnemeKvRamFrac: 0.20, gpu: Rtx4070S, gpuEnabled: true, gpuPreset: preset);
+            var m = MiniCpm5();
+            var q = Qwen4E6();
+            // CFG showed MiniCPM5's GENERATE above MAX at 32K (32.9 vs 31.9) while MAX measured 39.7 and GENERATE 34.1
+            Assert.True(P(m, 20.0, 32768, 3).EstimatedTokPerSec > P(m, 20.0, 32768, 2).EstimatedTokPerSec);
+            foreach (var (model, ram, ctx, preset, measured) in new (GgufModelInfo, double, int, int, double)[]
+            {
+                (m, 20.0, 8192, 2, 39.5), (m, 20.0, 32768, 3, 39.7), (q, 40.0, 8192, 3, 27.7), (q, 40.0, 131072, 3, 24.9),
+                (q, 40.0, 131072, 2, 16.4),
+            })
+            {
+                double est = P(model, ram, ctx, preset).EstimatedTokPerSec;
+                Assert.InRange(est, measured * 0.85, measured * 1.15);
+            }
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    [Fact]
     public void TheMtpGainDependsOnWhereTheMtpStepRuns()
     {
         string dir = FakeEngineDir();

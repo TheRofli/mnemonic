@@ -10,7 +10,7 @@
     <RootNamespace>Mnemonic.App</RootNamespace>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
-    <Version>6.8.8</Version>
+    <Version>6.8.9</Version>
     <Product>mnemonic</Product>
     <ApplicationIcon>Assets\mnemonic.ico</ApplicationIcon>
     <NoWarn>$(NoWarn);MSB3277</NoWarn>

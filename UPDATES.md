@@ -3,6 +3,27 @@
 What changed in each version of `mnemonic`, newest first. Installers and checksums for every version are on the
 [Releases](https://github.com/TheRofli/mnemonic/releases) page; the app updates itself from there (CFG → *Updates*).
 
+## v6.8.9 — honest GPU Assist forecasts; Qwen4 downloads 2 GB less
+
+*2026-12-11*
+
+- **The CFG forecasts match the measured speeds.** The GPU Assist forecasts were 10-20% low with the faster v6.8.8 engine,
+  so CFG showed MiniCPM5's `GENERATE` above `MAX` at 32K (32.9 vs 31.9 tok/s) while `MAX` measured 39.7 and `GENERATE`
+  34.1. Recalibrated on the v6.8.8 measurements. The KV cache now counts at its stored size (`q8_0` is half of `f16`),
+  and Qwen4 gains more per GPU layer the more layers are there. Forecast against measured, tok/s:
+
+| | Forecast | Measured |
+| --- | ---: | ---: |
+| MiniCPM5 `GENERATE` / `MAX`, 8K | 39.6 / 39.6 | 39.5 / 39.5 |
+| MiniCPM5 `GENERATE` / `MAX`, 32K | 32.9 / **38.4** | 34.1 / 39.7 |
+| Qwen4 `GENERATE` / `MAX`, 8K | 16.3 / 27.0 | 16.2 / 27.7 |
+| Qwen4 `GENERATE` / `MAX`, 128K | 15.6 / 24.1 | 16.4 / 24.9 |
+
+- **Qwen4's download no longer includes the separate MTP draft (2.0 GB).** The model file carries its own MTP block,
+  and since v6.8.8 the app drafts with that block, so the 2.0 GB `mtp-Qwen4-35B-A3B-Q8_0.gguf` was never used.
+  Download: 32.8 GB instead of 34.6; disk after optimization: 32.2 GB. If you installed Qwen4 before, its model folder
+  may still hold `mtp-Qwen4-35B-A3B-Q4_0.gguf` (1.1 GB) or the `Q8_0` file. Neither is used; you can delete them.
+
 ## v6.8.8 — Qwen4 drafts with its own MTP block; MAX for Qwen4 up to 2.5 GB; the KV cache in three tiers
 
 *2026-12-11*

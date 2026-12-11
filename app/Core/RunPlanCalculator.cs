@@ -833,9 +833,10 @@ public static class RunPlanCalculator
             // MTP: the CPU predictions carry the CPU path's gain; GPU Assist gets its own (the built-in MTP step runs on the GPU)
             double mtpRescale = qwenMtp ? (selfMtp ? QwenMtpGpuGainSelf(ctxSize) : QwenMtpGpuGainDraft) / QwenMtpCpuGain : 1.0;
             double archEffGpu = archEff * mtpRescale;
-            double dL = PredictDenseGpuTps(info, poolMb, cachePct, info.KTrain, hostBwGbs, archEffGpu, 1.0, tf, ctxSize);
-            double dB = balancedSupported ? PredictDenseGpuTps(info, poolMb, cachePct, kBalEff, hostBwGbs, archEffGpu, 0.88, tf, ctxSize) : dL;
-            double dT = balancedSupported ? PredictDenseGpuTps(info, poolMb, cachePct, kTurboEff, hostBwGbs, archEffGpu * turboExtraEff, 0.50, tf, ctxSize) : dL;
+            string kvT = gpuPlan.KvType;
+            double dL = PredictDenseGpuTps(info, poolMb, cachePct, info.KTrain, hostBwGbs, archEffGpu, 1.0, tf, ctxSize, kvT);
+            double dB = balancedSupported ? PredictDenseGpuTps(info, poolMb, cachePct, kBalEff, hostBwGbs, archEffGpu, 0.88, tf, ctxSize, kvT) : dL;
+            double dT = balancedSupported ? PredictDenseGpuTps(info, poolMb, cachePct, kTurboEff, hostBwGbs, archEffGpu * turboExtraEff, 0.50, tf, ctxSize, kvT) : dL;
             if (gpuPlan.Mode == "hybrid")
             {
                 // experts of the last layers in VRAM, exact routing in every mode
@@ -1135,7 +1136,7 @@ public static class RunPlanCalculator
     }
 
     private static double PredictDenseGpuTps(GgufModelInfo info, int poolMb, double cachePct, double kEval, double hostBwGbs,
-        double archEff, double coldWaitScale, double tflops, int ctxSize)
+        double archEff, double coldWaitScale, double tflops, int ctxSize, string kvType = "f16")
     {
         double routedGib = (info.RoutedBytes * (kEval / Math.Max(1, info.NExperts))) / (1024.0 * 1024 * 1024);
         double routedMs = routedGib / (hostBwGbs * archEff) * 1000.0;
@@ -1146,7 +1147,7 @@ public static class RunPlanCalculator
             double missFactor = info.Arch switch { "qwen4exp" => 0.28, "flint" => 0.40, "lfm2moe" => 0.36, _ => 0.42 };
             ssdWaitMs = (routedGib * Math.Pow(1.0 - frac, 1.85) * missFactor * coldWaitScale / 3.0) * 1000.0;
         }
-        double ms = GpuPlanner.EstimateDenseDecodeMs(info, routedMs, ssdWaitMs, tflops, ctxSize);
+        double ms = GpuPlanner.EstimateDenseDecodeMs(info, routedMs, ssdWaitMs, tflops, ctxSize, kvType);
         return Math.Round(1000.0 / Math.Max(4.0, ms), 1);
     }
 

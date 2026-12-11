@@ -89,8 +89,10 @@ public static class GpuPlanner
     public const double SafetyFraction = 0.92;     // plan within 92% of the budget (sampled peaks can miss short spikes)
     // dense mode: two CPU<->GPU splits per layer (measured, Windows/Vulkan). 0.74 before v6.8.3, when the CPU split read its
     // three inputs from the GPU one synchronous round trip at a time; with one batched read a dense-mode token is 10.7 ms
-    // (MiniCPM5, 28 layers) and 12.0 ms (Qwen4, 41 layers) shorter, i.e. 0.38 / 0.29 ms less per layer.
-    public const double HandoffMsPerLayer = 0.40;
+    // (MiniCPM5, 28 layers) and 12.0 ms (Qwen4, 41 layers) shorter, i.e. 0.38 / 0.29 ms less per layer. 0.40 until v6.8.8;
+    // the v6.8.8 engine measured MiniCPM5 all dense layers 39.5 / 39.7 tok/s at 8K / 32K (forecast 33.4 / 31.9 with 0.40,
+    // 39.2 / 38.4 with 0.24) and Qwen4 32 of 41 blocks + MTP 27.7 at 8K (24.0 / 27.0).
+    public const double HandoffMsPerLayer = 0.24;
     /// <summary>
     /// The app loads with -lm dio, so llama.cpp keeps the RAM-side weights in pinned host memory: llama-server prompts run
     /// 1.3-2.0x the llama-bench (mmap) calibration (Qwen4 stream ub 2048 1190 vs 853; MiniCPM5 generation preset ~2900 vs
@@ -288,8 +290,10 @@ public static class GpuPlanner
     public static double KvInRamGain(GgufModelInfo info, double gpuBlockFrac)
     {
         double denseShare = Math.Clamp(DenseGpuMib(info) * MiB / Math.Max(1.0, info.ActiveBytesPerTok), 0.0, 1.0);
-        double c = info.Arch == "qwen4exp" ? 0.75 : 0.55;
-        return 1.0 + c * denseShare * Math.Clamp(gpuBlockFrac, 0.0, 1.0);
+        // v6.8.8 engine: Qwen4 gains more per block the more blocks are on the GPU (its index pooling no longer crosses over):
+        // head + 11 / 36 of 41 blocks 1.12-1.20 / 1.70 over the CPU path (both with MTP), so the block share counts as f^1.5
+        double c = info.Arch == "qwen4exp" ? 1.09 : 0.55;
+        return 1.0 + c * denseShare * Math.Pow(Math.Clamp(gpuBlockFrac, 0.0, 1.0), 1.5);
     }
 
     // ---- coarse GPU class (FP32 TFLOPS, effective host->device GiB/s, memory GB/s) ----------------------------------
@@ -544,10 +548,11 @@ public static class GpuPlanner
     }
 
     /// <summary>Dense-mode decode: routed experts stay on the CPU, every layer hands off to the GPU twice.</summary>
-    public static double EstimateDenseDecodeMs(GgufModelInfo info, double routedMs, double ssdWaitMs, double tflops, int ctxSize)
+    public static double EstimateDenseDecodeMs(GgufModelInfo info, double routedMs, double ssdWaitMs, double tflops, int ctxSize,
+        string kvType = "f16")
     {
         double denseGpuMs = DenseGpuMib(info) / 1024.0 / EstimateMemGbs(tflops) * 1000.0;
-        double kvGpuMs = KvF16Mib(info, ctxSize) / 1024.0 / EstimateMemGbs(tflops) * 1000.0;
+        double kvGpuMs = KvMib(info, ctxSize, kvType) / 1024.0 / EstimateMemGbs(tflops) * 1000.0;   // the cache as stored
         return routedMs + ssdWaitMs + HandoffMsPerLayer * Math.Max(1, info.NLayer) + denseGpuMs + kvGpuMs;
     }
 }

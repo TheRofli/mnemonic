@@ -133,7 +133,9 @@ public sealed class ModelPlanningTests
         Assert.Contains(list, m => m.Id == "minicpm5" && m.Files[0].Url.Contains("openbmb/MiniCPM5-15B-A2.5B-GGUF"));
         Assert.Contains(list, m => m.Id == "lfm25" && m.Files.Count == 2 && m.Files[0].Url.Contains("LiquidAI/LFM2.5-24B-A2B-GGUF"));
         Assert.Contains(list, m => m.Id == "flint11" && !m.SupportsE5 && m.Files[0].Url.Contains("ggml-org/Flint-v1.1-GGUF"));
-        Assert.Contains(list, m => m.Id == "qwen4" && m.Files.Count == 3 && m.Files[0].Url.Contains("unsloth/Qwen4-35B-A3B-GGUF"));
+        // Qwen4: the two model splits only; its MTP block is inside the model file (no separate draft download)
+        Assert.Contains(list, m => m.Id == "qwen4" && m.Files.Count == 2 && m.Files[0].Url.Contains("unsloth/Qwen4-35B-A3B-GGUF")
+            && m.Files.All(f => f.Role != "draft"));
     }
 
     [Fact]
