@@ -1,5 +1,5 @@
-# mnemonic v6.6: persist mneme-kv state through llama_state_seq save/restore.
-# Apply on top of moe_ssd_llama_b12499.patch:  git apply engine/mneme_kv_state.patch  (inside third_party/llama.cpp)
+# mnemonic v6.6: persist mnemo-kv state through llama_state_seq save/restore.
+# Apply on top of moe_ssd_llama_b12499.patch:  git apply engine/mnemo_kv_state.patch  (inside third_party/llama.cpp)
 diff --git a/src/llama-kv-cache.cpp b/src/llama-kv-cache.cpp
 --- a/src/llama-kv-cache.cpp
 +++ b/src/llama-kv-cache.cpp
@@ -7,11 +7,11 @@ diff --git a/src/llama-kv-cache.cpp b/src/llama-kv-cache.cpp
  void llama_kv_cache::state_write_data(llama_io_write_i & io, const cell_ranges_t & cr) const {
      const auto & cells = v_cells[cr.strm];
  
-+    if (mneme_kv) {
-+        // with mneme-kv the llama-side K/V tensors are 32-row scratch buffers; persist the mneme-kv state instead.
++    if (mnemo_kv) {
++        // with mnemo-kv the llama-side K/V tensors are 32-row scratch buffers; persist the mnemo-kv state instead.
 +        const uint32_t marker = 0x564B4E4Du; // "MNKV"
 +        std::vector<uint8_t> blob;
-+        const bool ok = mneme_kv->state_save(blob);
++        const bool ok = mnemo_kv->state_save(blob);
 +        const uint64_t n = ok ? (uint64_t) blob.size() : 0;
 +        io.write(&marker, sizeof(marker));
 +        io.write(&n, sizeof(n));
@@ -29,13 +29,13 @@ diff --git a/src/llama-kv-cache.cpp b/src/llama-kv-cache.cpp
  bool llama_kv_cache::state_read_data(llama_io_read_i & io, uint32_t strm, uint32_t cell_count, const slot_info & sinfo) {
      auto & cells = v_cells[strm];
  
-+    if (mneme_kv) {
-+        // counterpart of state_write_data() for mneme-kv
++    if (mnemo_kv) {
++        // counterpart of state_write_data() for mnemo-kv
 +        uint32_t marker = 0;
 +        uint64_t n = 0;
 +        io.read(&marker, sizeof(marker));
 +        if (marker != 0x564B4E4Du) {
-+            LLAMA_LOG_ERROR("%s: snapshot has no mneme-kv state (marker %08x) - was it saved without LLAMA_MNEME_KV=1?\n", __func__, marker);
++            LLAMA_LOG_ERROR("%s: snapshot has no mnemo-kv state (marker %08x) - was it saved without LLAMA_MNEMO_KV=1?\n", __func__, marker);
 +            return false;
 +        }
 +        io.read(&n, sizeof(n));
@@ -45,7 +45,7 @@ diff --git a/src/llama-kv-cache.cpp b/src/llama-kv-cache.cpp
 +        std::vector<uint8_t> blob((size_t) n);
 +        io.read(blob.data(), (size_t) n);
 +        GGML_UNUSED(cells); GGML_UNUSED(cell_count); GGML_UNUSED(sinfo);
-+        return mneme_kv->state_load(blob.data(), blob.size());
++        return mnemo_kv->state_load(blob.data(), blob.size());
 +    }
 +
      // batch the scatter reads per contiguous run of destination indices

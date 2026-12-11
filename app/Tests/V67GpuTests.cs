@@ -106,7 +106,7 @@ public sealed class V67GpuTests
         Assert.NotEqual("f16", g32.Presets[3].KvType);
         Assert.Equal(g32.Presets[3].KvType, g32.KvType);
         var g128 = GpuPlanner.Plan(info, Rtx4070S, true, 3, 131072, 8, true);
-        Assert.False(g128.Presets![3].Available);           // 128K without mneme-kv: the KV cache does not fit 2 GB
+        Assert.False(g128.Presets![3].Available);           // 128K without mnemo-kv: the KV cache does not fit 2 GB
         Assert.Equal("CONTEXT ≤32K", g128.Presets[3].Lock);  // what unlocks it, not what a plan that does not fit would need
         Assert.True(g128.Presets[3].VramMib <= GpuPlanner.HardCapMib);
         Assert.Equal("stream", g128.Mode);                   // falls back to prompt streaming
@@ -122,7 +122,7 @@ public sealed class V67GpuTests
     }
 
     [Fact]
-    public void LitePresetKeepsMnemeKvAndItsUbatchOnTheVulkanEngine()
+    public void LitePresetKeepsMnemoKvAndItsUbatchOnTheVulkanEngine()
     {
         string dir = FakeEngineDir();
         try
@@ -130,7 +130,7 @@ public sealed class V67GpuTests
             var plan = RunPlanCalculator.Compute(MiniCpm5(), Ryzen5600, 12.0, "balanced", 4096, null, dir,
                 gpu: Rtx4070S, gpuEnabled: true, gpuPreset: 0);
             Assert.Equal("stream", plan.GpuMode);
-            Assert.True(plan.MnemeKvActive);
+            Assert.True(plan.MnemoKvActive);
             Assert.EndsWith("-vulkan.exe", plan.BinaryServerPath);
             var args = plan.BuildServerArgs("127.0.0.1", 11435);
             Assert.Equal("0", ArgAfter(args, "-ngl"));
@@ -143,16 +143,16 @@ public sealed class V67GpuTests
     }
 
     [Fact]
-    public void PromptPresetWithMnemeKvStreamsAtUb1024AndScalesThePromptEstimate()
+    public void PromptPresetWithMnemoKvStreamsAtUb1024AndScalesThePromptEstimate()
     {
         string dir = FakeEngineDir();
         try
         {
-            // v4.3 prompt tiles: ub 1024 is the best streamed ubatch with mneme-kv (366 vs 292 / 360 tok/s at ub 512 / 2048)
+            // v4.3 prompt tiles: ub 1024 is the best streamed ubatch with mnemo-kv (366 vs 292 / 360 tok/s at ub 512 / 2048)
             var plan = RunPlanCalculator.Compute(MiniCpm5(), Ryzen5600, 12.0, "balanced", 4096, null, dir,
                 gpu: Rtx4070S, gpuEnabled: true, gpuPreset: 1);
             Assert.Equal("stream", plan.GpuMode);
-            Assert.True(plan.MnemeKvActive);
+            Assert.True(plan.MnemoKvActive);
             Assert.Equal("1024", ArgAfter(plan.BuildServerArgs("127.0.0.1", 11435), "-ub"));
             Assert.Equal(GpuPlanner.StreamVramMib(MiniCpm5(), 1024), plan.Gpu!.EstVramMib);
             double ratio = plan.Gpu!.EstPrefillTps / plan.Gpu.EstCpuPrefillTps;
@@ -171,7 +171,7 @@ public sealed class V67GpuTests
             var dense = RunPlanCalculator.Compute(MiniCpm5(), Ryzen5600, 12.0, "lossless", 16384, null, dir,
                 gpu: Rtx4070S, gpuEnabled: true, gpuPreset: 2);
             Assert.Equal("dense", dense.GpuMode);
-            Assert.False(dense.MnemeKvActive); // stock F16 KV + flash attention on the GPU
+            Assert.False(dense.MnemoKvActive); // stock F16 KV + flash attention on the GPU
             var args = dense.BuildServerArgs("127.0.0.1", 11435);
             Assert.Equal("99", ArgAfter(args, "-ngl"));
             Assert.Equal("exps=CPU", ArgAfter(args, "-ot"));
@@ -181,7 +181,7 @@ public sealed class V67GpuTests
             Assert.True(dense.Gpu!.EstVramMib <= 1536);
             Assert.True(dense.FixedBytesGib < cpu.FixedBytesGib); // dense weights + KV left RAM
             Assert.True(dense.Gpu!.DecodeTpsGpu > 15.0);
-            // the GPU decode estimate at 16K beats the CPU path (measured 26.1 vs 13.7 tok/s with mneme-kv Balanced)
+            // the GPU decode estimate at 16K beats the CPU path (measured 26.1 vs 13.7 tok/s with mnemo-kv Balanced)
             Assert.True(dense.EstimatedTokPerSec > cpu.EstimatedTokPerSec);
         }
         finally { Directory.Delete(dir, true); }
@@ -200,7 +200,7 @@ public sealed class V67GpuTests
             var args = max.BuildServerArgs("127.0.0.1", 11435);
             Assert.Equal("exps=CPU", ArgAfter(args, "-ot"));
             Assert.Equal("q8_0", ArgAfter(args, "-ctk"));
-            Assert.False(max.MnemeKvActive);
+            Assert.False(max.MnemoKvActive);
             var p = max.Gpu.Presets!;
             Assert.True(p[3].DecodeTps > p[1].DecodeTps, $"decode {p[1].DecodeTps} {p[3].DecodeTps}");
             Assert.True(p[1].PromptTps > p[0].PromptTps && p[0].PromptTps > 0);

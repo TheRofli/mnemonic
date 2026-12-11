@@ -28,9 +28,9 @@ public sealed record EngineRunPlan(
     int DraftNMax,
     double DraftPMin,
     int ContextSize,
-    bool MnemeKvActive,
-    bool MnemeKvSupported,
-    double MnemeKvRamFraction,
+    bool MnemoKvActive,
+    bool MnemoKvSupported,
+    double MnemoKvRamFraction,
     double EstimatedTokPerSec,
     double EstimatedDdr5TokPerSec,
     IReadOnlyDictionary<string, string> EnvVars,
@@ -112,22 +112,23 @@ public sealed record EngineRunPlan(
         get
         {
             string modelDir = System.IO.Path.GetDirectoryName(Info.Path) ?? ".";
-            string kv = EnvVars.TryGetValue("LLAMA_MNEME_KV_QUANT", out var q) ? q : "f16";
-            string had = EnvVars.TryGetValue("LLAMA_MNEME_KV_HADAMARD", out var h) && h == "1" ? "_had" : "";
+            string kv = EnvVars.TryGetValue("LLAMA_MNEMO_KV_QUANT", out var q) ? q : "f16";
+            string had = EnvVars.TryGetValue("LLAMA_MNEMO_KV_HADAMARD", out var h) && h == "1" ? "_had" : "";
             string stem = System.IO.Path.GetFileNameWithoutExtension(Info.Path);
             // Cached states hold K/V computed under this mode's expert tail-skip and sparse-attention settings (earlier layers'
             // attention feeds later layers' K/V). A Turbo state must never be restored into a Lossless session, so every
             // math-affecting env var is part of the key; operational ones (slab dir, prefetch, threads) are not.
             var keyVars = EnvVars
-                .Where(e => (e.Key.StartsWith("LLAMA_MNEME_KV", StringComparison.Ordinal) && e.Key != "LLAMA_MNEME_KV_DIR")
+                .Where(e => (e.Key.StartsWith("LLAMA_MNEMO_KV", StringComparison.Ordinal) && e.Key != "LLAMA_MNEMO_KV_DIR")
                          || e.Key.StartsWith("LLAMA_MOE_TAIL", StringComparison.Ordinal)
                          || e.Key.StartsWith("LLAMA_MOE_NORM", StringComparison.Ordinal)
                          || e.Key.StartsWith("LLAMA_MOE_AMAX", StringComparison.Ordinal))
                 .OrderBy(e => e.Key, StringComparer.Ordinal)
-                .Select(e => e.Key + "=" + e.Value);
+                // v6.9 renamed the variables (LLAMA_MNEMO_KV_*); the key keeps the old names so v6.8 prompt caches stay valid
+                .Select(e => e.Key.Replace("LLAMA_MNEMO_KV", RunPlanCalculator.LegacyKvEnvPrefix, StringComparison.Ordinal) + "=" + e.Value);
             string tag = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
                 System.Text.Encoding.UTF8.GetBytes(Mode + "|" + string.Join(";", keyVars))))[..8].ToLowerInvariant();
-            return System.IO.Path.Combine(modelDir, "_prompt_cache", $"{stem}_{(MnemeKvActive ? "mkv" : "llama")}_{kv}{had}_{Mode}_{tag}");
+            return System.IO.Path.Combine(modelDir, "_prompt_cache", $"{stem}_{(MnemoKvActive ? "mkv" : "llama")}_{kv}{had}_{Mode}_{tag}");
         }
     }
 
@@ -186,14 +187,14 @@ public sealed record EngineRunPlan(
             "-t", Threads.ToString(),
             // prefill profile (MiniCPM5): prefill is compute-bound and the user is waiting for the first token anyway,
             // so batches use every hardware thread the engine may run on: -tb 8 vs 6 = +20% pp; SMT -tb 16 vs 8 = +4..9% on the
-            // llama.cpp FA path and +23..26% on the mneme-kv path (fill / 8K depth). The engine runs under the zero-lag affinity
+            // llama.cpp FA path and +23..26% on the mnemo-kv path (fill / 8K depth). The engine runs under the zero-lag affinity
             // mask (EngineManager), so the count is the mask's logical CPUs, never more (oversubscribed batch threads stall).
             "-tb", PrefillThreads.ToString(),
             "-c", ContextSize.ToString(),
-            // llama.cpp FA path: ub 2048 >= 512 (+4..6% Full-RAM, +19% SSD); mneme-kv attention path: ub 512 > 2048 in
+            // llama.cpp FA path: ub 2048 >= 512 (+4..6% Full-RAM, +19% SSD); mnemo-kv attention path: ub 512 > 2048 in
             // Full RAM (113.8 vs 97.7 tok/s @0, 51.8 vs 48.9 @8K) and in SSD mode (90.9 vs 81.4 @0, 60.1 vs 55.2 fill, 45.4 vs 43.4
             // @8K): its intra-ubatch causal block is O(ub^2) scalar work. ub 256 halves expert reuse per prefill pass.
-            "-ub", GpuMode != "off" && Gpu != null ? Gpu.Ubatch.ToString() : (MnemeKvActive ? "512" : "2048"),
+            "-ub", GpuMode != "off" && Gpu != null ? Gpu.Ubatch.ToString() : (MnemoKvActive ? "512" : "2048"),
             "-b", "2048",
             "--prio", "-1",
         };
@@ -210,13 +211,13 @@ public sealed record EngineRunPlan(
             }
             else
             {
-                // long contexts: KV cache and attention stay in RAM, where mneme-kv serves them (it turns itself off when a
+                // long contexts: KV cache and attention stay in RAM, where mnemo-kv serves them (it turns itself off when a
                 // layer's KV is offloaded); VRAM then holds the weights alone, whatever the context
                 args.Add("-nkvo");
                 if (Gpu.KvGpuLayers > 0)
                 {
                     // three-tier KV: the KV cache of the last KvGpuLayers blocks stays in VRAM all the same (q8_0, flash
-                    // attention on the GPU; LLAMA_KV_GPU_LAYERS), mneme-kv serves the others from RAM / NVMe
+                    // attention on the GPU; LLAMA_KV_GPU_LAYERS), mnemo-kv serves the others from RAM / NVMe
                     AddKvCacheType(args);
                     args.Add("-fa");
                     args.Add("on");
@@ -231,12 +232,12 @@ public sealed record EngineRunPlan(
             args.Add(HybridCpuExpertsPattern(Info.NLayer, Gpu.GpuExpertLayers));
             AddKvCacheType(args);
         }
-        if (!MnemeKvActive)
+        if (!MnemoKvActive)
         {
             args.Add("-fa");
             args.Add("on");
             // KV ablation: llama.cpp quantized KV is the slowest CPU path (q8_0/q8_0: pp 27.8 vs 75.7 tok/s, tg 6.6 vs 8.5 @13.8K)
-            // and not more accurate than mneme-kv dense K8V8, so the non-mneme fallback keeps F16 KV.
+            // and not more accurate than mnemo-kv dense K8V8, so the non-mnemo fallback keeps F16 KV.
         }
         if (UseNoomp)
         {
@@ -325,7 +326,7 @@ public sealed record EngineRunPlan(
 
 public static class RunPlanCalculator
 {
-    public const int MnemeKvAutoThreshold = 16384;
+    public const int MnemoKvAutoThreshold = 16384;
 
     public static EngineRunPlan Compute(
         GgufModelInfo info,
@@ -336,9 +337,9 @@ public static class RunPlanCalculator
         string? draftPath,
         string engineDir,
         int? threadsOverride = null,
-        bool mnemeKvEnabled = true,
-        double mnemeKvRamFrac = 0.20,
-        string? mnemeKvDir = null,
+        bool mnemoKvEnabled = true,
+        double mnemoKvRamFrac = 0.20,
+        string? mnemoKvDir = null,
         bool isInstalled = true,
         GpuInfo? gpu = null,
         bool gpuEnabled = false,
@@ -349,7 +350,7 @@ public static class RunPlanCalculator
     {
         mode = AppSettings.ValidateMode(mode);
         ctxSize = AppSettings.ValidateContextSize(ctxSize);
-        mnemeKvRamFrac = AppSettings.ValidateMnemeKvRamFraction(mnemeKvRamFrac);
+        mnemoKvRamFrac = AppSettings.ValidateMnemoKvRamFraction(mnemoKvRamFrac);
 
         bool balancedSupported = info.SupportsBalanced;
         if (!balancedSupported)
@@ -357,35 +358,35 @@ public static class RunPlanCalculator
             mode = "lossless";
         }
 
-        bool mnemeKvSupported = info.SupportsMnemeKv;
+        bool mnemoKvSupported = info.SupportsMnemoKv;
         // v6.2.0: Non-QSA models use Pure-RAM K8V4 at 4K-8K (zero NVMe slab, ~2.3-3.4 ms/tok, ~2x faster than stock Q8_0!),
         // and switch automatically to the user's NVMe tier (20/80 or 35/65) at >=16K.
-        bool mnemeKvPureRamShort = mnemeKvEnabled && mnemeKvSupported && ctxSize < MnemeKvAutoThreshold && info.Arch != "qwen4exp";
-        bool mnemeKvActive = mnemeKvEnabled && mnemeKvSupported && (ctxSize >= MnemeKvAutoThreshold || mnemeKvPureRamShort);
-        double effectiveKvRamFrac = mnemeKvPureRamShort ? 1.00 : mnemeKvRamFrac;
+        bool mnemoKvPureRamShort = mnemoKvEnabled && mnemoKvSupported && ctxSize < MnemoKvAutoThreshold && info.Arch != "qwen4exp";
+        bool mnemoKvActive = mnemoKvEnabled && mnemoKvSupported && (ctxSize >= MnemoKvAutoThreshold || mnemoKvPureRamShort);
+        double effectiveKvRamFrac = mnemoKvPureRamShort ? 1.00 : mnemoKvRamFrac;
 
         // v6.7 GPU Assist (Vulkan): plan it before the RAM budget, because dense mode moves the non-expert weights and the KV
-        // cache into VRAM (stock F16 KV + flash attention on the GPU, so mneme-kv, a CPU kernel, is off in that mode).
+        // cache into VRAM (stock F16 KV + flash attention on the GPU, so mnemo-kv, a CPU kernel, is off in that mode).
         bool preferNoompEarly = info.Arch == "flint" || (info.IsNarrowExperts && (info.DenseBytes < 1300L * 1024 * 1024));
         string vulkanSrv = ResolveVulkanServer(engineDir, preferNoompEarly);
         var gpuPlan = GpuPlanner.Plan(info, gpu, gpuEnabled, gpuPreset, ctxSize, Math.Max(2, host.LogicalCores / 2), File.Exists(vulkanSrv),
-            mnemeKvActive, gpuCapMib, selfMtp: SelfMtpSupported(info),
+            mnemoKvActive, gpuCapMib, selfMtp: SelfMtpSupported(info),
             engineKvSplit: File.Exists(vulkanSrv) && EngineCapabilities.HasAsciiFlag(vulkanSrv, "LLAMA_KV_GPU_LAYERS"));
         gpuPlan = GpuPlanner.WithLockedPresets(gpuPlan, info, gpuPreset, lockedPresets, PartialDenseNoGainLock);
         // the chosen resident preset had no room for the built-in MTP next to its layers: it runs without it
         bool mtpOffByGpu = gpuPlan.Enabled && gpuPlan.ResidentLayers && gpuPlan.MtpOff;
         if (gpuPlan.KvInVram)
         {
-            mnemeKvActive = false;
+            mnemoKvActive = false;
         }
-        else if (gpuPlan.Mode == "stream" && mnemeKvActive && gpuPlan.Ubatch > 1024)
+        else if (gpuPlan.Mode == "stream" && mnemoKvActive && gpuPlan.Ubatch > 1024)
         {
-            // mneme-kv attention runs on the CPU between the streamed matmuls. With the v4.3 prompt tiles ub 1024 is best:
+            // mnemo-kv attention runs on the CPU between the streamed matmuls. With the v4.3 prompt tiles ub 1024 is best:
             // MiniCPM5 prompt 132 / 210 / 292 / 366 / 360 tok/s at ub 128 / 256 / 512 / 1024 / 2048 (RTX 4070 SUPER)
             gpuPlan = gpuPlan with { Ubatch = 1024, EstVramMib = GpuPlanner.StreamVramMib(info, 1024) };
         }
 
-        // v6.3.1 (Step 24): On LFM2.5 (lfm2moe) at >=32K, DSpark uses dense KV outside mneme-kv and drags decode
+        // v6.3.1 (Step 24): On LFM2.5 (lfm2moe) at >=32K, DSpark uses dense KV outside mnemo-kv and drags decode
         // from 9.22 down to 5.2 tok/s (+77% speedup & -400 MiB RAM by disabling DSpark at >=32K!).
         string? resolvedDraft = !string.IsNullOrWhiteSpace(draftPath) ? draftPath : null;
         if (resolvedDraft != null && info.Arch == "lfm2moe" && ctxSize >= 32768)
@@ -432,10 +433,10 @@ public static class RunPlanCalculator
                 : (long)(GpuPlanner.DenseGpuMib(info) * 1024 * 1024);
         }
         int kvMaxRamPages = effectiveKvRamFrac < 0.999 ? 256 : 0;
-        long stockKvBytes = info.ComputeKvBytes(ctxSize, useMnemeKv: false, effectiveKvRamFrac, maxRamPages: 0);
+        long stockKvBytes = info.ComputeKvBytes(ctxSize, useMnemoKv: false, effectiveKvRamFrac, maxRamPages: 0);
         long kvBytes = gpuPlan.KvInVram
             ? stockKvBytes * cpuDenseBlocks / Math.Max(1, info.NLayer) // in VRAM, except that of the CPU blocks
-            : info.ComputeKvBytes(ctxSize, useMnemeKv: mnemeKvActive, effectiveKvRamFrac, maxRamPages: kvMaxRamPages);
+            : info.ComputeKvBytes(ctxSize, useMnemoKv: mnemoKvActive, effectiveKvRamFrac, maxRamPages: kvMaxRamPages);
         long extraCtx = qwenMtp
             ? 520L * 1024 * 1024
             : (resolvedDraft != null ? 200L * 1024 * 1024 : 0L);
@@ -539,7 +540,7 @@ public static class RunPlanCalculator
             if (gpuPlan.KvGpuLayers > 0)
             {
                 env["LLAMA_KV_GPU_LAYERS"] = gpuPlan.KvGpuLayers.ToString(CultureInfo.InvariantCulture);
-                env["LLAMA_MNEME_KV_SPLIT"] = "1";
+                env["LLAMA_MNEMO_KV_SPLIT"] = "1";
             }
         }
         if (EngineCapabilities.HasAsciiFlag(srvBin, "LLAMA_N_OUTPUTS_MAX"))
@@ -693,91 +694,91 @@ public static class RunPlanCalculator
             }
         }
 
-        if (mnemeKvActive)
+        if (mnemoKvActive)
         {
-            // mneme-kv v4.1: Per-Head Min-Cosine Guard + Per-Head Anchor Protection + Focused-Head Twilight Coverage Auto-Expansion
+            // mnemo-kv v4.1: Per-Head Min-Cosine Guard + Per-Head Anchor Protection + Focused-Head Twilight Coverage Auto-Expansion
             // + Cache-Aware LRU Headroom (Step 24: -34%..-52% deep KLD, +16..+29pp multi-sample RULER, McNemar p=0.0005..0.0034)
-            env["LLAMA_MNEME_KV"] = "1";
+            env["LLAMA_MNEMO_KV"] = "1";
             // KV ablation vs F32 gold (16K depth): K8V8 dense KLD 0.033 ~= F16 floor 0.028 at the same speed as K8V4 (13.5 tok/s),
             // while V4 doubles the error (K8V4 0.055, +Hadamard 0.050). Lossless -> K8V8; Balanced/Turbo keep K8V4 (+31% less KV RAM).
-            env["LLAMA_MNEME_KV_QUANT"] = mode == "lossless" ? "q8_0" : "k8v4";
-            env["LLAMA_MNEME_KV_ALPHA"] = "0.25";
-            env["LLAMA_MNEME_KV_RAM_FRAC"] = effectiveKvRamFrac.ToString("F2", CultureInfo.InvariantCulture);
+            env["LLAMA_MNEMO_KV_QUANT"] = mode == "lossless" ? "q8_0" : "k8v4";
+            env["LLAMA_MNEMO_KV_ALPHA"] = "0.25";
+            env["LLAMA_MNEMO_KV_RAM_FRAC"] = effectiveKvRamFrac.ToString("F2", CultureInfo.InvariantCulture);
             // v6.8.2: flat page scan at every context. The two-level (8-page superblock) index, active from 1024 pages
             // (>= 32K), dropped pages that mattered: MiniCPM5 at 128K, KLD vs dense 0.378 -> 0.119 with the flat scan,
             // perplexity gap +45% -> +8%, same CPU attention time (step29 recheck, 495 teacher-forced tokens).
-            env["LLAMA_MNEME_KV_HIER"] = "0";
+            env["LLAMA_MNEMO_KV_HIER"] = "0";
             if (info.Arch != "qwen4exp")
             {
                 // v6.5: Orthogonal Walsh-Hadamard KV rotation (-7.5% overall / -11.7% natural 16K K8V4 KLD, ~0 ms overhead)
-                env["LLAMA_MNEME_KV_HADAMARD"] = "1";
+                env["LLAMA_MNEMO_KV_HADAMARD"] = "1";
             }
 
             bool pureRamLosslessDense = mode == "lossless" && effectiveKvRamFrac >= 0.999 && ctxSize <= 32768 && info.Arch != "qwen4exp";
             if (pureRamLosslessDense)
             {
                 // Zero-sparsity Pure-RAM K8V4 at <=32K: 8.40 tok/s @ 16K / 5.84 tok/s @ 32K (2.52x Stock FP16), KLD=0.047-0.055!
-                env["LLAMA_MNEME_KV_BUDGET"] = "1.00";
-                env["LLAMA_MNEME_KV_DENSE_THRESH"] = "32768";
-                env["LLAMA_MNEME_KV_STEP_REUSE"] = "1";
-                env["LLAMA_MNEME_KV_REUSE_COS"] = "0.0";
-                env["LLAMA_MNEME_KV_REUSE_MIN_COS"] = "0.0";
-                env["LLAMA_MNEME_KV_MAX_PAGES"] = "0";
-                env["LLAMA_MNEME_KV_MIN_PAGES"] = "0";
-                env["LLAMA_MNEME_KV_COV_TARGET"] = "0.0";
-                env["LLAMA_MNEME_KV_EXPAND_MAX"] = "0";
+                env["LLAMA_MNEMO_KV_BUDGET"] = "1.00";
+                env["LLAMA_MNEMO_KV_DENSE_THRESH"] = "32768";
+                env["LLAMA_MNEMO_KV_STEP_REUSE"] = "1";
+                env["LLAMA_MNEMO_KV_REUSE_COS"] = "0.0";
+                env["LLAMA_MNEMO_KV_REUSE_MIN_COS"] = "0.0";
+                env["LLAMA_MNEMO_KV_MAX_PAGES"] = "0";
+                env["LLAMA_MNEMO_KV_MIN_PAGES"] = "0";
+                env["LLAMA_MNEMO_KV_COV_TARGET"] = "0.0";
+                env["LLAMA_MNEMO_KV_EXPAND_MAX"] = "0";
             }
             else if (mode == "turbo")
             {
                 // v4.1 Turbo: 11.78 tok/s @ 32K / 11.75 tok/s @ 128K (4.30x Stock FP16), +18.8pp 32K / +16.2pp 128K RULER vs v4.0
-                env["LLAMA_MNEME_KV_BUDGET"] = ctxSize < MnemeKvAutoThreshold ? "0.25" : "0.125";
-                env["LLAMA_MNEME_KV_DENSE_THRESH"] = "2048";
-                env["LLAMA_MNEME_KV_STEP_REUSE"] = "6";
-                env["LLAMA_MNEME_KV_REUSE_COS"] = "0.85";
-                env["LLAMA_MNEME_KV_REUSE_MIN_COS"] = "0.65";
-                env["LLAMA_MNEME_KV_MAX_PAGES"] = "64";
-                env["LLAMA_MNEME_KV_MIN_PAGES"] = "12";
-                env["LLAMA_MNEME_KV_ADAPTIVE_TOPP"] = "0.75";
-                env["LLAMA_MNEME_KV_MIN_BUDGET"] = "0.04";
-                env["LLAMA_MNEME_KV_COV_TARGET"] = "0.86";
-                env["LLAMA_MNEME_KV_EXPAND_MAX"] = "112";
+                env["LLAMA_MNEMO_KV_BUDGET"] = ctxSize < MnemoKvAutoThreshold ? "0.25" : "0.125";
+                env["LLAMA_MNEMO_KV_DENSE_THRESH"] = "2048";
+                env["LLAMA_MNEMO_KV_STEP_REUSE"] = "6";
+                env["LLAMA_MNEMO_KV_REUSE_COS"] = "0.85";
+                env["LLAMA_MNEMO_KV_REUSE_MIN_COS"] = "0.65";
+                env["LLAMA_MNEMO_KV_MAX_PAGES"] = "64";
+                env["LLAMA_MNEMO_KV_MIN_PAGES"] = "12";
+                env["LLAMA_MNEMO_KV_ADAPTIVE_TOPP"] = "0.75";
+                env["LLAMA_MNEMO_KV_MIN_BUDGET"] = "0.04";
+                env["LLAMA_MNEMO_KV_COV_TARGET"] = "0.86";
+                env["LLAMA_MNEMO_KV_EXPAND_MAX"] = "112";
             }
             else if (mode == "balanced")
             {
                 // v4.1 Balanced: 10.75 tok/s @ 32K / 10.13 tok/s @ 128K (3.92x Stock FP16), 3x 128K MK-NIAH exact pairs vs v4.0
-                env["LLAMA_MNEME_KV_BUDGET"] = ctxSize < MnemeKvAutoThreshold ? "0.25" : "0.125";
-                env["LLAMA_MNEME_KV_DENSE_THRESH"] = "2048";
-                env["LLAMA_MNEME_KV_STEP_REUSE"] = "4";
-                env["LLAMA_MNEME_KV_REUSE_COS"] = "0.85";
-                env["LLAMA_MNEME_KV_REUSE_MIN_COS"] = "0.70";
-                env["LLAMA_MNEME_KV_MAX_PAGES"] = "96";
-                env["LLAMA_MNEME_KV_MIN_PAGES"] = "16";
-                env["LLAMA_MNEME_KV_ADAPTIVE_TOPP"] = "0.85";
-                env["LLAMA_MNEME_KV_MIN_BUDGET"] = "0.05";
-                env["LLAMA_MNEME_KV_COV_TARGET"] = "0.90";
-                env["LLAMA_MNEME_KV_EXPAND_MAX"] = "144";
+                env["LLAMA_MNEMO_KV_BUDGET"] = ctxSize < MnemoKvAutoThreshold ? "0.25" : "0.125";
+                env["LLAMA_MNEMO_KV_DENSE_THRESH"] = "2048";
+                env["LLAMA_MNEMO_KV_STEP_REUSE"] = "4";
+                env["LLAMA_MNEMO_KV_REUSE_COS"] = "0.85";
+                env["LLAMA_MNEMO_KV_REUSE_MIN_COS"] = "0.70";
+                env["LLAMA_MNEMO_KV_MAX_PAGES"] = "96";
+                env["LLAMA_MNEMO_KV_MIN_PAGES"] = "16";
+                env["LLAMA_MNEMO_KV_ADAPTIVE_TOPP"] = "0.85";
+                env["LLAMA_MNEMO_KV_MIN_BUDGET"] = "0.05";
+                env["LLAMA_MNEMO_KV_COV_TARGET"] = "0.90";
+                env["LLAMA_MNEMO_KV_EXPAND_MAX"] = "144";
             }
             else
             {
                 // v4.1 Agent-Safe (LOSSLESS on NVMe or >=64K): -52% KLD vs v4.0, 93.0% Top-1, 84.1% 32K RULER (p=0.0005), 7.8-11.7 tok/s
-                env["LLAMA_MNEME_KV_BUDGET"] = "0.25";
-                env["LLAMA_MNEME_KV_DENSE_THRESH"] = "2048";
-                env["LLAMA_MNEME_KV_STEP_REUSE"] = "1";
-                env["LLAMA_MNEME_KV_REUSE_COS"] = "0.0";
-                env["LLAMA_MNEME_KV_REUSE_MIN_COS"] = "0.0";
-                env["LLAMA_MNEME_KV_MAX_PAGES"] = "128";
-                env["LLAMA_MNEME_KV_MIN_PAGES"] = "24";
-                env["LLAMA_MNEME_KV_ADAPTIVE_TOPP"] = "0.0";
-                env["LLAMA_MNEME_KV_COV_TARGET"] = "0.92";
-                env["LLAMA_MNEME_KV_EXPAND_MAX"] = "192";
+                env["LLAMA_MNEMO_KV_BUDGET"] = "0.25";
+                env["LLAMA_MNEMO_KV_DENSE_THRESH"] = "2048";
+                env["LLAMA_MNEMO_KV_STEP_REUSE"] = "1";
+                env["LLAMA_MNEMO_KV_REUSE_COS"] = "0.0";
+                env["LLAMA_MNEMO_KV_REUSE_MIN_COS"] = "0.0";
+                env["LLAMA_MNEMO_KV_MAX_PAGES"] = "128";
+                env["LLAMA_MNEMO_KV_MIN_PAGES"] = "24";
+                env["LLAMA_MNEMO_KV_ADAPTIVE_TOPP"] = "0.0";
+                env["LLAMA_MNEMO_KV_COV_TARGET"] = "0.92";
+                env["LLAMA_MNEMO_KV_EXPAND_MAX"] = "192";
             }
 
             if (effectiveKvRamFrac < 0.999)
             {
-                env["LLAMA_MNEME_KV_MAX_RAM_PAGES"] = "256";
-                if (!string.IsNullOrWhiteSpace(mnemeKvDir))
+                env["LLAMA_MNEMO_KV_MAX_RAM_PAGES"] = "256";
+                if (!string.IsNullOrWhiteSpace(mnemoKvDir))
                 {
-                    env["LLAMA_MNEME_KV_DIR"] = mnemeKvDir;
+                    env["LLAMA_MNEMO_KV_DIR"] = mnemoKvDir;
                 }
             }
         }
@@ -810,9 +811,9 @@ public static class RunPlanCalculator
             : info.KTrain;
         double turboExtraEff = balancedSupported && info.Arch == "qwen4exp" ? 1.04 : 1.0;
 
-        double kvMsLossless = EstimateKvOverheadMs(info, ctxSize, mnemeKvActive, effectiveKvRamFrac, adaptiveScale: 1.0, hostBwGbs);
-        double kvMsBalanced = EstimateKvOverheadMs(info, ctxSize, mnemeKvActive, effectiveKvRamFrac, adaptiveScale: 0.88, hostBwGbs);
-        double kvMsTurbo = EstimateKvOverheadMs(info, ctxSize, mnemeKvActive, effectiveKvRamFrac, adaptiveScale: 0.78, hostBwGbs);
+        double kvMsLossless = EstimateKvOverheadMs(info, ctxSize, mnemoKvActive, effectiveKvRamFrac, adaptiveScale: 1.0, hostBwGbs);
+        double kvMsBalanced = EstimateKvOverheadMs(info, ctxSize, mnemoKvActive, effectiveKvRamFrac, adaptiveScale: 0.88, hostBwGbs);
+        double kvMsTurbo = EstimateKvOverheadMs(info, ctxSize, mnemoKvActive, effectiveKvRamFrac, adaptiveScale: 0.78, hostBwGbs);
 
         var predLossless = PredictSpeed(
             info, poolMb, cachePct, info.KTrain, hostBwGbs, turboBwGbs, archEff, coldWaitScale: 1.0, kvOverheadMs: kvMsLossless);
@@ -854,7 +855,7 @@ public static class RunPlanCalculator
                 dB = balancedSupported ? Math.Round(predBalanced.NetHostTps * g * mtpRescale, 1) : dL;
                 dT = balancedSupported ? Math.Round(predTurbo.NetHostTps * g * mtpRescale, 1) : dL;
                 // prompts: attention stays on the CPU between the resident matmuls (ub 512, 128K: MiniCPM5 411 vs 128 tok/s with
-                // mneme-kv; Qwen4, whose sparse attention reads ~2K cells, 455 vs 79)
+                // mnemo-kv; Qwen4, whose sparse attention reads ~2K cells, 455 vs 79)
                 double cpuPp = gpuPlan.EstCpuPrefillTps * 0.97;
                 double ppGain = info.Arch == "qwen4exp" ? 5.5 : gpuPlan.Ubatch >= 1024 ? 3.3 : gpuPlan.Ubatch >= 512 ? 2.65 : 1.9;
                 gpuPlan = gpuPlan with { EstPrefillTps = Math.Round(Math.Min(gpuPlan.EstPrefillTps, cpuPp * ppGain), 0) };
@@ -872,9 +873,9 @@ public static class RunPlanCalculator
             predTurbo = (dT, dT, 0.0, dT);
             gpuPlan = gpuPlan with { DecodeTpsGpu = mode == "turbo" ? dT : (mode == "balanced" ? dB : dL) };
         }
-        else if (gpuPlan.Mode == "stream" && mnemeKvActive)
+        else if (gpuPlan.Mode == "stream" && mnemoKvActive)
         {
-            // mneme-kv attention stays on the CPU between streamed matmuls. v4.3 prompt tiles, MiniCPM5 Balanced, 2K prompt:
+            // mnemo-kv attention stays on the CPU between streamed matmuls. v4.3 prompt tiles, MiniCPM5 Balanced, 2K prompt:
             // CPU 109 tok/s; streamed x1.2 / x1.9 / x2.7 / x3.4 at ub 128 / 256 / 512 / 1024+
             double cpuMkv = gpuPlan.EstCpuPrefillTps * 0.97;
             double mkvGain = gpuPlan.Ubatch >= 1024 ? 3.3 : gpuPlan.Ubatch >= 512 ? 2.65 : gpuPlan.Ubatch >= 256 ? 1.9 : 1.2;
@@ -917,9 +918,9 @@ public static class RunPlanCalculator
             DraftNMax: draftN,
             DraftPMin: draftP,
             ContextSize: ctxSize,
-            MnemeKvActive: mnemeKvActive,
-            MnemeKvSupported: mnemeKvSupported,
-            MnemeKvRamFraction: effectiveKvRamFrac,
+            MnemoKvActive: mnemoKvActive,
+            MnemoKvSupported: mnemoKvSupported,
+            MnemoKvRamFraction: effectiveKvRamFrac,
             EstimatedTokPerSec: activePred.NetHostTps,
             EstimatedDdr5TokPerSec: activePred.NetTurboTps,
             EnvVars: env,
@@ -938,15 +939,15 @@ public static class RunPlanCalculator
 
         if (gpuPlan.PartialDense && gpuPlan.Enabled)
         {
-            // a few GPU blocks (and, with the KV cache in VRAM, mneme-kv off for the CPU blocks too) may not pay: keep partial
+            // a few GPU blocks (and, with the KV cache in VRAM, mnemo-kv off for the CPU blocks too) may not pay: keep partial
             // generate only where it beats the CPU path clearly
-            var cpuPath = Compute(info, host, ramTargetGib, mode, ctxSize, draftPath, engineDir, threadsOverride, mnemeKvEnabled,
-                mnemeKvRamFrac, mnemeKvDir, isInstalled, gpu, gpuEnabled: false, gpuPreset: gpuPreset, gpuCapMib: gpuCapMib,
+            var cpuPath = Compute(info, host, ramTargetGib, mode, ctxSize, draftPath, engineDir, threadsOverride, mnemoKvEnabled,
+                mnemoKvRamFrac, mnemoKvDir, isInstalled, gpu, gpuEnabled: false, gpuPreset: gpuPreset, gpuCapMib: gpuCapMib,
                 presetForecasts: false);
             if (result.EstimatedTokPerSec < cpuPath.EstimatedTokPerSec * PartialDenseMinGain)
             {
-                return Compute(info, host, ramTargetGib, mode, ctxSize, draftPath, engineDir, threadsOverride, mnemeKvEnabled,
-                    mnemeKvRamFrac, mnemeKvDir, isInstalled, gpu, gpuEnabled, gpuPreset, gpuCapMib, presetForecasts,
+                return Compute(info, host, ramTargetGib, mode, ctxSize, draftPath, engineDir, threadsOverride, mnemoKvEnabled,
+                    mnemoKvRamFrac, mnemoKvDir, isInstalled, gpu, gpuEnabled, gpuPreset, gpuCapMib, presetForecasts,
                     lockedPresets | (1 << gpuPlan.Preset));
             }
         }
@@ -962,8 +963,8 @@ public static class RunPlanCalculator
                 foreach (int c in new[] { 65536, 32768, 16384, 8192, 4096 })
                 {
                     if (c >= ctxSize) continue;
-                    var shorter = Compute(info, host, ramTargetGib, mode, c, draftPath, engineDir, threadsOverride, mnemeKvEnabled,
-                        mnemeKvRamFrac, mnemeKvDir, isInstalled, gpu, gpuEnabled: true, gpuPreset: locked.Index, gpuCapMib: gpuCapMib,
+                    var shorter = Compute(info, host, ramTargetGib, mode, c, draftPath, engineDir, threadsOverride, mnemoKvEnabled,
+                        mnemoKvRamFrac, mnemoKvDir, isInstalled, gpu, gpuEnabled: true, gpuPreset: locked.Index, gpuCapMib: gpuCapMib,
                         presetForecasts: false);
                     if (shorter.Gpu?.Preset == locked.Index) return locked with { Lock = $"CONTEXT ≤{c / 1024}K" };
                 }
@@ -979,8 +980,8 @@ public static class RunPlanCalculator
                 }
                 var alt = gpuPlan.Enabled && pr.Index == gpuPlan.Preset
                     ? result
-                    : Compute(info, host, ramTargetGib, mode, ctxSize, draftPath, engineDir, threadsOverride, mnemeKvEnabled, mnemeKvRamFrac,
-                        mnemeKvDir, isInstalled, gpu, gpuEnabled: true, gpuPreset: pr.Index, gpuCapMib: gpuCapMib, presetForecasts: false);
+                    : Compute(info, host, ramTargetGib, mode, ctxSize, draftPath, engineDir, threadsOverride, mnemoKvEnabled, mnemoKvRamFrac,
+                        mnemoKvDir, isInstalled, gpu, gpuEnabled: true, gpuPreset: pr.Index, gpuCapMib: gpuCapMib, presetForecasts: false);
                 var g = alt.Gpu;
                 if (g == null || g.Preset != pr.Index)
                 {
@@ -998,8 +999,8 @@ public static class RunPlanCalculator
     private static double EstimateKvOverheadMs(
         GgufModelInfo info,
         int ctxSize,
-        bool mnemeKvActive,
-        double mnemeKvRamFrac,
+        bool mnemoKvActive,
+        double mnemoKvRamFrac,
         double adaptiveScale,
         double hostBwGbs)
     {
@@ -1008,7 +1009,7 @@ public static class RunPlanCalculator
         double layerScale = info.EffectiveAttnLayers / 28.0;
         double ctxScale32k = ctxSize / 32768.0;
 
-        if (!mnemeKvActive)
+        if (!mnemoKvActive)
         {
             // Stock llama.cpp dense KV scan (f16 <= 8K, Q8_0 >= 16K; Qwen4 Native QSA caps active cells to ~2048)
             if (info.Arch == "qwen4exp")
@@ -1016,7 +1017,7 @@ public static class RunPlanCalculator
                 double qsaStockMs = ctxSize <= 4096 ? 2.5 : (4.0 + 18.0 * ctxScale32k);
                 return Math.Max(1.0, qsaStockMs * bwRatio);
             }
-            double scanScale = ctxSize < MnemeKvAutoThreshold ? 1.0 : 0.54;
+            double scanScale = ctxSize < MnemoKvAutoThreshold ? 1.0 : 0.54;
             double scanGib = (ctxSize * kvBytesPerTokFp16 * scanScale) / (1024.0 * 1024.0 * 1024.0);
             double computeMs = (scanGib / (hostBwGbs * 0.42)) * 1000.0;
             // Nonlinear cache-thrash & attention overhead at 16K-32K (matches MiniCPM5 stock 4K=11.9, 16K=5.7, 32K=3.1 tok/s)
@@ -1024,13 +1025,13 @@ public static class RunPlanCalculator
             return Math.Max(1.5, computeMs + densePenalty);
         }
 
-        // mneme-kv v4.0 K8V4 (2-level Hierarchical Quest + Constant-Budget Cap + HiSparse 256-page Cap + FreeKV StepReuse=6):
+        // mnemo-kv v4.0 K8V4 (2-level Hierarchical Quest + Constant-Budget Cap + HiSparse 256-page Cap + FreeKV StepReuse=6):
         // Calibrated directly to live DDR4-3200 measurements (step23):
         //   MiniCPM5 (-t 3): 4K~2.0ms, 32K=3.42ms (14.71 tok/s), 64K=4.11ms (15.07 tok/s), 128K=3.74ms (16.00 tok/s!)
         //   Flint v1.1 (14L+sinks, -t 4): 32K=2.18ms (8.79 tok/s), 64K~2.4ms, 128K~2.6ms, 256K~3.0ms
         //   Qwen4 QSA (10L, -t 4): 32K=3.52ms (8.92 tok/s), 128K~4.5ms
         //   LFM2.5 (10L, -t 4): 32K~1.6ms, 128K~2.2ms
-        double ramFrac = Math.Clamp(mnemeKvRamFrac, 0.10, 1.0);
+        double ramFrac = Math.Clamp(mnemoKvRamFrac, 0.10, 1.0);
         double pages = Math.Max(16.0, ctxSize / 32.0);
         if (info.Arch == "qwen4exp")
         {
@@ -1042,7 +1043,7 @@ public static class RunPlanCalculator
             return Math.Max(1.2, (qsaAttnMs + qsaNvmeMs) * qsaModeScale);
         }
 
-        double budgetFrac = ctxSize < MnemeKvAutoThreshold ? 0.25 : 0.125;
+        double budgetFrac = ctxSize < MnemoKvAutoThreshold ? 0.25 : 0.125;
         double maxPages = adaptiveScale <= 0.80 ? 64.0 : 96.0;
         double effBudgetPages = Math.Min(pages * budgetFrac, maxPages);
         double questIndexMs = (0.16 * Math.Log2(Math.Max(2.0, pages / 8.0)) + 0.00020 * pages) * layerScale * bwRatio;
@@ -1150,6 +1151,9 @@ public static class RunPlanCalculator
         double ms = GpuPlanner.EstimateDenseDecodeMs(info, routedMs, ssdWaitMs, tflops, ctxSize, kvType);
         return Math.Round(1000.0 / Math.Max(4.0, ms), 1);
     }
+
+    /// <summary>The pre-v6.9 prefix of the KV variables, kept in prompt-cache keys.</summary>
+    public const string LegacyKvEnvPrefix = "LLAMA_MN" + "EME_KV";
 
     /// <summary>Qwen4 built-in MTP (draft-mtp against its own MTP block) when the file has one and the engine supports it.</summary>
     public static bool SelfMtpSupported(GgufModelInfo info) => info.Arch == "qwen4exp" && info.MtpLayers > 0;

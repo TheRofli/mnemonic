@@ -44,9 +44,9 @@ index 84b346e..bda5bdd 100644
  
      this->mctx = mctx;
  
--    if (self_mneme_pos != nullptr) {
-+    // mneme-kv attends without the mask; it is allocated only when some layers keep a stock KV cache (split mode)
-+    if (self_mneme_pos != nullptr && !(self_attn_mask.raw && self_attn_mask.raw->buffer)) {
+-    if (self_mnemo_pos != nullptr) {
++    // mnemo-kv attends without the mask; it is allocated only when some layers keep a stock KV cache (split mode)
++    if (self_mnemo_pos != nullptr && !(self_attn_mask.raw && self_attn_mask.raw->buffer)) {
          return self_k_idxs->ne[0] == params.ubatch.n_tokens;
      }
  
@@ -87,14 +87,14 @@ index 3c71f53..41b9a53 100644
 --- a/src/llama-kv-cache.cpp
 +++ b/src/llama-kv-cache.cpp
 @@ -165,6 +165,25 @@ llama_kv_cache::llama_kv_cache(
-     // Check eligibility for mneme-kv sparse NVMe/RAM KV engine (opt-in via LLAMA_MNEME_KV=1)
-     bool use_mneme_kv = false;
-     int32_t mneme_n_layers = 0;
-+    // mnemonic: LLAMA_MNEME_KV_SPLIT=1 keeps the KV cache of offloaded layers on their device (stock attention, e.g. on the
-+    // GPU) and lets mneme-kv serve the rest from RAM / NVMe: a VRAM tier in front of mneme-kv's RAM and NVMe tiers
-+    const char * mneme_split_env = getenv("LLAMA_MNEME_KV_SPLIT");
-+    const bool mneme_split = mneme_split_env != nullptr && atoi(mneme_split_env) != 0;
-+    int32_t mneme_n_kv_layers = 0;
+     // Check eligibility for mnemo-kv sparse NVMe/RAM KV engine (opt-in via LLAMA_MNEMO_KV=1)
+     bool use_mnemo_kv = false;
+     int32_t mnemo_n_layers = 0;
++    // mnemonic: LLAMA_MNEMO_KV_SPLIT=1 keeps the KV cache of offloaded layers on their device (stock attention, e.g. on the
++    // GPU) and lets mnemo-kv serve the rest from RAM / NVMe: a VRAM tier in front of mnemo-kv's RAM and NVMe tiers
++    const char * mnemo_split_env = getenv("LLAMA_MNEMO_KV_SPLIT");
++    const bool mnemo_split = mnemo_split_env != nullptr && atoi(mnemo_split_env) != 0;
++    int32_t mnemo_n_kv_layers = 0;
 +    // mnemonic: LLAMA_KV_GPU_LAYERS=N with -nkvo keeps the KV cache of the last N layers on their device all the same: every
 +    // layer still computes on its device, only the KV cache placement differs (the main cache of the model only)
 +    const char * kv_gpu_env = getenv("LLAMA_KV_GPU_LAYERS");
@@ -109,19 +109,19 @@ index 3c71f53..41b9a53 100644
 +        auto * dev = model.dev_layer(il);
 +        return dev != nullptr && ggml_backend_dev_type(dev) != GGML_BACKEND_DEVICE_TYPE_CPU;
 +    };
-     int32_t mneme_n_q = 0, mneme_n_kv = 0, mneme_head_dim = 0;
-     if (llama_mneme_kv_env_enabled() && !no_alloc && !is_mla && !is_indexer &&
+     int32_t mnemo_n_q = 0, mnemo_n_kv = 0, mnemo_head_dim = 0;
+     if (llama_mnemo_kv_env_enabled() && !no_alloc && !is_mla && !is_indexer &&
          n_swa == 0 && swa_type == LLAMA_SWA_TYPE_NONE && other == nullptr && !reuse && !share &&
 @@ -173,9 +192,13 @@ llama_kv_cache::llama_kv_cache(
          for (uint32_t il = 0; il < n_layer; ++il) {
              if (!hparams.has_kv(il)) continue;
              if (filter && !filter(il)) continue;
 -            if (offload) {
-+            mneme_n_kv_layers++;
++            mnemo_n_kv_layers++;
 +            if (layer_offload(il)) {
                  auto * dev = model.dev_layer(il);
                  if (dev && ggml_backend_dev_type(dev) != GGML_BACKEND_DEVICE_TYPE_CPU) {
-+                    if (mneme_split) {
++                    if (mnemo_split) {
 +                        continue; // this layer's KV cache stays on its device
 +                    }
                      uniform = false;
@@ -131,21 +131,21 @@ index 3c71f53..41b9a53 100644
                  uniform = false;
                  break;
              }
-+            map_mneme_ids[il] = mneme_n_layers;
-             mneme_n_layers++;
++            map_mnemo_ids[il] = mnemo_n_layers;
+             mnemo_n_layers++;
          }
          // Skip tiny draft models (< 6 KV layers); activate on target GQA / hybrid-GQA models!
 @@ -208,6 +232,12 @@ llama_kv_cache::llama_kv_cache(
              }
          }
      }
-+    if (!use_mneme_kv) {
-+        map_mneme_ids.clear();
-+    } else if (mneme_n_layers < mneme_n_kv_layers) {
-+        LLAMA_LOG_INFO("%s: mneme-kv serves %d of %d KV layers, the other %d keep their KV cache on their device\n", __func__,
-+                mneme_n_layers, mneme_n_kv_layers, mneme_n_kv_layers - mneme_n_layers);
++    if (!use_mnemo_kv) {
++        map_mnemo_ids.clear();
++    } else if (mnemo_n_layers < mnemo_n_kv_layers) {
++        LLAMA_LOG_INFO("%s: mnemo-kv serves %d of %d KV layers, the other %d keep their KV cache on their device\n", __func__,
++                mnemo_n_layers, mnemo_n_kv_layers, mnemo_n_kv_layers - mnemo_n_layers);
 +    }
-     const uint32_t kv_alloc_size = use_mneme_kv ? std::min<uint32_t>(kv_size, 32u) : kv_size;
+     const uint32_t kv_alloc_size = use_mnemo_kv ? std::min<uint32_t>(kv_size, 32u) : kv_size;
  
      for (uint32_t il = 0; il < n_layer; il++) {
 @@ -261,7 +291,7 @@ llama_kv_cache::llama_kv_cache(
@@ -163,7 +163,7 @@ index 3c71f53..41b9a53 100644
  
 -        ggml_tensor * k = has_k ? ggml_new_tensor_3d(ctx, type_k, n_embd_k_gqa, kv_alloc_size, n_stream) : nullptr;
 -        ggml_tensor * v = has_v ? ggml_new_tensor_3d(ctx, type_v, n_embd_v_gqa, kv_alloc_size, n_stream) : nullptr;
-+        const uint32_t layer_alloc = use_mneme_kv && map_mneme_ids.count(il) ? kv_alloc_size : kv_size;
++        const uint32_t layer_alloc = use_mnemo_kv && map_mnemo_ids.count(il) ? kv_alloc_size : kv_size;
 +
 +        ggml_tensor * k = has_k ? ggml_new_tensor_3d(ctx, type_k, n_embd_k_gqa, layer_alloc, n_stream) : nullptr;
 +        ggml_tensor * v = has_v ? ggml_new_tensor_3d(ctx, type_v, n_embd_v_gqa, layer_alloc, n_stream) : nullptr;
@@ -186,7 +186,7 @@ index 3c71f53..41b9a53 100644
          }
          GGML_UNUSED(cells);
 -        return;
-+        if (map_mneme_ids.size() >= layers.size()) {
++        if (map_mnemo_ids.size() >= layers.size()) {
 +            return;
 +        }
 +        // split mode: the K/V of the layers kept on their device follow in the standard layout
@@ -194,7 +194,7 @@ index 3c71f53..41b9a53 100644
  
      const uint32_t v_trans = this->v_trans ? 1 : 0;
 -    const uint32_t n_layer = layers.size();
-+    const uint32_t n_layer = layers.size() - (mneme_kv ? map_mneme_ids.size() : 0);
++    const uint32_t n_layer = layers.size() - (mnemo_kv ? map_mnemo_ids.size() : 0);
  
      io.write(&v_trans, sizeof(v_trans));
      io.write(&n_layer, sizeof(n_layer));
@@ -202,8 +202,8 @@ index 3c71f53..41b9a53 100644
      // Get whole range at a time
      for (const auto & layer : layers) {
          const uint32_t il = layer.il;
-+        if (mneme_kv && map_mneme_ids.count(il)) {
-+            continue; // served by mneme-kv
++        if (mnemo_kv && map_mnemo_ids.count(il)) {
++            continue; // served by mnemo-kv
 +        }
  
          const uint32_t n_embd_k_gqa = hparams.n_embd_k_gqa(il);
@@ -212,8 +212,8 @@ index 3c71f53..41b9a53 100644
      if (!v_trans) {
          for (const auto & layer : layers) {
              const uint32_t il = layer.il;
-+            if (mneme_kv && map_mneme_ids.count(il)) {
-+                continue; // served by mneme-kv
++            if (mnemo_kv && map_mnemo_ids.count(il)) {
++                continue; // served by mnemo-kv
 +            }
  
              const uint32_t n_embd_v_gqa = hparams.n_embd_v_gqa(il);
@@ -222,8 +222,8 @@ index 3c71f53..41b9a53 100644
  
          for (const auto & layer : layers) {
              const uint32_t il = layer.il;
-+            if (mneme_kv && map_mneme_ids.count(il)) {
-+                continue; // served by mneme-kv
++            if (mnemo_kv && map_mnemo_ids.count(il)) {
++                continue; // served by mnemo-kv
 +            }
  
              const uint32_t n_embd_v_gqa = hparams.n_embd_v_gqa(il);
@@ -233,11 +233,11 @@ index 3c71f53..41b9a53 100644
          std::vector<uint8_t> blob((size_t) n);
          io.read(blob.data(), (size_t) n);
 -        GGML_UNUSED(cells); GGML_UNUSED(cell_count); GGML_UNUSED(sinfo);
--        return mneme_kv->state_load(blob.data(), blob.size());
-+        if (!mneme_kv->state_load(blob.data(), blob.size())) {
+-        return mnemo_kv->state_load(blob.data(), blob.size());
++        if (!mnemo_kv->state_load(blob.data(), blob.size())) {
 +            return false;
 +        }
-+        if (map_mneme_ids.size() >= layers.size()) {
++        if (map_mnemo_ids.size() >= layers.size()) {
 +            GGML_UNUSED(cells); GGML_UNUSED(cell_count); GGML_UNUSED(sinfo);
 +            return true;
 +        }
@@ -251,7 +251,7 @@ index 3c71f53..41b9a53 100644
  
 -    if (n_layer != layers.size()) {
 -        LLAMA_LOG_ERROR("%s: mismatched layer count (%u instead of %u)\n", __func__, n_layer, (uint32_t) layers.size());
-+    const uint32_t n_layer_std = layers.size() - (mneme_kv ? map_mneme_ids.size() : 0);
++    const uint32_t n_layer_std = layers.size() - (mnemo_kv ? map_mnemo_ids.size() : 0);
 +    if (n_layer != n_layer_std) {
 +        LLAMA_LOG_ERROR("%s: mismatched layer count (%u instead of %u)\n", __func__, n_layer, n_layer_std);
          return false;
@@ -261,8 +261,8 @@ index 3c71f53..41b9a53 100644
      // For each layer, read the keys for each cell, one row is one cell, read as one contiguous block
      for (const auto & layer : layers) {
          const uint32_t il = layer.il;
-+        if (mneme_kv && map_mneme_ids.count(il)) {
-+            continue; // served by mneme-kv
++        if (mnemo_kv && map_mnemo_ids.count(il)) {
++            continue; // served by mnemo-kv
 +        }
  
          const uint32_t n_embd_k_gqa = hparams.n_embd_k_gqa(il);
@@ -271,8 +271,8 @@ index 3c71f53..41b9a53 100644
      if (!this->v_trans) {
          for (const auto & layer : layers) {
              const uint32_t il = layer.il;
-+            if (mneme_kv && map_mneme_ids.count(il)) {
-+                continue; // served by mneme-kv
++            if (mnemo_kv && map_mnemo_ids.count(il)) {
++                continue; // served by mnemo-kv
 +            }
  
              const uint32_t n_embd_v_gqa = hparams.n_embd_v_gqa(il);
@@ -281,32 +281,32 @@ index 3c71f53..41b9a53 100644
          // For each layer, read the values for each cell (transposed)
          for (const auto & layer : layers) {
              const uint32_t il = layer.il;
-+            if (mneme_kv && map_mneme_ids.count(il)) {
-+                continue; // served by mneme-kv
++            if (mnemo_kv && map_mnemo_ids.count(il)) {
++                continue; // served by mnemo-kv
 +            }
  
              const uint32_t n_embd_v_gqa = hparams.n_embd_v_gqa(il);
  
-@@ -3246,8 +3306,8 @@ ggml_tensor * llama_kv_cache::build_mneme_kv_attn(
+@@ -3246,8 +3306,8 @@ ggml_tensor * llama_kv_cache::build_mnemo_kv_attn(
          int32_t        il,
          ggml_tensor  * sinks) const {
-     if (!mneme_kv || !mneme_kv->is_valid()) return nullptr;
+     if (!mnemo_kv || !mnemo_kv->is_valid()) return nullptr;
 -    auto it = map_layer_ids.find(il);
 -    if (it == map_layer_ids.end()) return nullptr;
-+    auto it = map_mneme_ids.find(il);
-+    if (it == map_mneme_ids.end()) return nullptr;
-     return mneme_kv->build_attn_op(ctx, q_cur, k_cur, v_cur, pos_meta, kq_scale, it->second, sinks);
++    auto it = map_mnemo_ids.find(il);
++    if (it == map_mnemo_ids.end()) return nullptr;
+     return mnemo_kv->build_attn_op(ctx, q_cur, k_cur, v_cur, pos_meta, kq_scale, it->second, sinks);
  }
  
-@@ -3261,8 +3321,8 @@ ggml_tensor * llama_kv_cache::build_mneme_kv_attn_qsa(
+@@ -3261,8 +3321,8 @@ ggml_tensor * llama_kv_cache::build_mnemo_kv_attn_qsa(
          float          kq_scale,
          int32_t        il) const {
-     if (!mneme_kv || !mneme_kv->is_valid()) return nullptr;
+     if (!mnemo_kv || !mnemo_kv->is_valid()) return nullptr;
 -    auto it = map_layer_ids.find(il);
 -    if (it == map_layer_ids.end()) return nullptr;
-+    auto it = map_mneme_ids.find(il);
-+    if (it == map_mneme_ids.end()) return nullptr;
-     return mneme_kv->build_attn_op_qsa(ctx, q_cur, k_cur, v_cur, pos_meta, sel_idx, kq_scale, it->second);
++    auto it = map_mnemo_ids.find(il);
++    if (it == map_mnemo_ids.end()) return nullptr;
+     return mnemo_kv->build_attn_op_qsa(ctx, q_cur, k_cur, v_cur, pos_meta, sel_idx, kq_scale, it->second);
  }
  
 diff --git a/src/llama-kv-cache.h b/src/llama-kv-cache.h
@@ -316,19 +316,19 @@ index 7ae5c49..6c26b4a 100644
 @@ -176,7 +176,7 @@ public:
      uint32_t get_stream(llama_seq_id seq_id) const;
  
-     bool has_mneme_kv() const { return mneme_kv != nullptr && mneme_kv->is_valid(); }
--    bool is_mneme_kv_layer(int32_t il) const { return has_mneme_kv() && map_layer_ids.find(il) != map_layer_ids.end(); }
-+    bool is_mneme_kv_layer(int32_t il) const { return has_mneme_kv() && map_mneme_ids.find(il) != map_mneme_ids.end(); }
-     ggml_tensor * build_mneme_kv_attn(
+     bool has_mnemo_kv() const { return mnemo_kv != nullptr && mnemo_kv->is_valid(); }
+-    bool is_mnemo_kv_layer(int32_t il) const { return has_mnemo_kv() && map_layer_ids.find(il) != map_layer_ids.end(); }
++    bool is_mnemo_kv_layer(int32_t il) const { return has_mnemo_kv() && map_mnemo_ids.find(il) != map_mnemo_ids.end(); }
+     ggml_tensor * build_mnemo_kv_attn(
              ggml_context * ctx,
              ggml_tensor  * q_cur,
 @@ -367,6 +367,10 @@ private:
-     // Optional mneme-kv sparse NVMe/RAM KV engine (enabled via LLAMA_MNEME_KV=1)
-     std::unique_ptr<llama_mneme_kv_bridge> mneme_kv;
+     // Optional mnemo-kv sparse NVMe/RAM KV engine (enabled via LLAMA_MNEMO_KV=1)
+     std::unique_ptr<llama_mnemo_kv_bridge> mnemo_kv;
  
-+    // model layer id -> mneme-kv layer id: every KV layer, or with LLAMA_MNEME_KV_SPLIT=1 only the layers not offloaded
++    // model layer id -> mnemo-kv layer id: every KV layer, or with LLAMA_MNEMO_KV_SPLIT=1 only the layers not offloaded
 +    // (the others keep a full-size KV cache on their device and stock attention)
-+    std::unordered_map<int32_t, int32_t> map_mneme_ids;
++    std::unordered_map<int32_t, int32_t> map_mnemo_ids;
 +
      size_t total_size() const;
  

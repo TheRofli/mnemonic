@@ -1210,7 +1210,7 @@ struct Engine {
                 max_exp = std::max(max_exp, L.n_experts);
             }
         }
-        std::fprintf(fp, "MNEMO_PROF_V1 %d %d\n", n_written_layers, max_exp);
+        std::fprintf(fp, "MNEME_PROF_V1 %d %d\n", n_written_layers, max_exp);  // file-format magic, unchanged since v5
         for (const auto & L : layers) {
             if (L.n_slices == 0 || L.profile_counts.empty()) continue;
             std::vector<std::pair<uint64_t, int>> ranked;
@@ -1244,7 +1244,7 @@ struct Engine {
         char header[64] = {};
         int hdr_layers = 0, hdr_max_exp = 0;
         if (std::fscanf(fp, "%63s %d %d", header, &hdr_layers, &hdr_max_exp) != 3 ||
-            std::strcmp(header, "MNEMO_PROF_V1") != 0) {
+            (std::strcmp(header, "MNEME_PROF_V1") != 0 && std::strcmp(header, "MNEMO_PROF_V1") != 0)) {
             std::fprintf(stderr, "[moe-ssd] WARN: invalid profile header in %s\n", profile_load_path.c_str());
             std::fclose(fp);
             return;

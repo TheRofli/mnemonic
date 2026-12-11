@@ -47,7 +47,7 @@ public sealed class V55FeaturesTests
     }
 
     [Fact]
-    public void RunPlanCalculator_Lfm25LocksBalanced_AndMiniCpm5EnablesMnemeKvAt256K()
+    public void RunPlanCalculator_Lfm25LocksBalanced_AndMiniCpm5EnablesMnemoKvAt256K()
     {
         var host = new HardwareInfo("AMD Ryzen 5 5600 6-Core", 6, 12, 16.0, 10.5, 34, "DDR4", 3200, @"D:\", 120.0, false);
 
@@ -63,31 +63,31 @@ public sealed class V55FeaturesTests
 
         var planKv = RunPlanCalculator.Compute(
             mini, host, 7.2, "balanced", 262144, null, @"D:\engine",
-            mnemeKvEnabled: true, mnemeKvRamFrac: 0.20, mnemeKvDir: @"D:\mnemonic-models");
+            mnemoKvEnabled: true, mnemoKvRamFrac: 0.20, mnemoKvDir: @"D:\mnemonic-models");
 
         Assert.True(planKv.BalancedSupported);
         Assert.Equal("balanced", planKv.Mode);
-        Assert.True(planKv.MnemeKvSupported);
-        Assert.True(planKv.MnemeKvActive);
-        Assert.Equal("1", planKv.EnvVars["LLAMA_MNEME_KV"]);
-        Assert.Equal("0.20", planKv.EnvVars["LLAMA_MNEME_KV_RAM_FRAC"]);
+        Assert.True(planKv.MnemoKvSupported);
+        Assert.True(planKv.MnemoKvActive);
+        Assert.Equal("1", planKv.EnvVars["LLAMA_MNEMO_KV"]);
+        Assert.Equal("0.20", planKv.EnvVars["LLAMA_MNEMO_KV_RAM_FRAC"]);
         Assert.True(planKv.KvBytesGib < planKv.StockKvBytesGib * 0.55,
-            $"Expected mneme-kv 20/80 ({planKv.KvBytesGib}G) << stock Q8_0 ({planKv.StockKvBytesGib}G) at 256K");
+            $"Expected mnemo-kv 20/80 ({planKv.KvBytesGib}G) << stock Q8_0 ({planKv.StockKvBytesGib}G) at 256K");
 
         // LFM2.5 has KTrain=4 -> Balanced MUST be locked & coerced to lossless
         var lfm = mini with { Arch = "lfm2moe", KTrain = 4, NExperts = 64, NAttnLayers = 10, NKvHeads = 8, HeadDim = 64 };
-        var lfmPlan = RunPlanCalculator.Compute(lfm, host, 7.0, "balanced", 131072, null, @"D:\engine", mnemeKvEnabled: true);
+        var lfmPlan = RunPlanCalculator.Compute(lfm, host, 7.0, "balanced", 131072, null, @"D:\engine", mnemoKvEnabled: true);
         Assert.False(lfmPlan.BalancedSupported);
         Assert.Equal("lossless", lfmPlan.Mode);
-        Assert.True(lfmPlan.MnemeKvActive);
+        Assert.True(lfmPlan.MnemoKvActive);
 
-        // Qwen4 v6.1 + mneme-kv v2.1 supports Native QSA K8V4 offloading at >=16K!
+        // Qwen4 v6.1 + mnemo-kv v2.1 supports Native QSA K8V4 offloading at >=16K!
         var qwen = mini with { Arch = "qwen4exp", KTrain = 8, NExperts = 256, NAttnLayers = 10 };
-        var qwenPlan = RunPlanCalculator.Compute(qwen, host, 7.9, "balanced", 131072, null, @"D:\engine", mnemeKvEnabled: true);
+        var qwenPlan = RunPlanCalculator.Compute(qwen, host, 7.9, "balanced", 131072, null, @"D:\engine", mnemoKvEnabled: true);
         Assert.True(qwenPlan.BalancedSupported);
-        Assert.True(qwenPlan.MnemeKvSupported);
-        Assert.True(qwenPlan.MnemeKvActive);
-        Assert.Equal("k8v4", qwenPlan.EnvVars["LLAMA_MNEME_KV_QUANT"]);
+        Assert.True(qwenPlan.MnemoKvSupported);
+        Assert.True(qwenPlan.MnemoKvActive);
+        Assert.Equal("k8v4", qwenPlan.EnvVars["LLAMA_MNEMO_KV_QUANT"]);
     }
 
     [Fact]
@@ -101,7 +101,7 @@ public sealed class V55FeaturesTests
     }
 
     [Fact]
-    public void AppSettings_Persists256KContextAndMnemeKvFlag()
+    public void AppSettings_Persists256KContextAndMnemoKvFlag()
     {
         var tmp = Path.Combine(Path.GetTempPath(), $"mnemo_v55_{Guid.NewGuid():N}.json");
         try
@@ -109,15 +109,15 @@ public sealed class V55FeaturesTests
             var cfg = new AppSettings
             {
                 ContextSize = 262144,
-                MnemeKvEnabled = true,
-                MnemeKvRamFraction = 0.20,
+                MnemoKvEnabled = true,
+                MnemoKvRamFraction = 0.20,
                 AutoE5 = false,
             };
             cfg.Save(tmp);
             var loaded = AppSettings.Load(tmp);
             Assert.Equal(262144, loaded.ContextSize);
-            Assert.True(loaded.MnemeKvEnabled);
-            Assert.Equal(0.20, loaded.MnemeKvRamFraction);
+            Assert.True(loaded.MnemoKvEnabled);
+            Assert.Equal(0.20, loaded.MnemoKvRamFraction);
             Assert.False(loaded.AutoE5);
         }
         finally

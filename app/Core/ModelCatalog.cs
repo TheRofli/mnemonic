@@ -59,33 +59,6 @@ public static class ModelCatalog
             }
         ),
         new CatalogModelSpec(
-            Id: "lfm25",
-            DisplayName: "LFM2.5-24B-A2B",
-            Badge: "100% LOSSLESS · 24B / 2.3B ACTIVE",
-            Subtitle: "E5 Q4 + DSpark draft · 11.5–18.2 tok/s · <5 ms 128K KV",
-            Arch: "lfm2moe",
-            DownloadGib: 14.15,
-            FinalDiskGib: 12.84,
-            PeakDiskGib: 26.8,
-            SupportsE5: true,
-            E5Description: "E5 C2: 18 ffn_down_exps -> Q4_K (-891 MiB, PPL -0.49%, +21% SSD) + DSpark Q4",
-            Files: new[]
-            {
-                new CatalogModelFile(
-                    Role: "main",
-                    FileName: "LFM2.5-24B-A2B-Q4_K_M.gguf",
-                    Url: "https://huggingface.co/LiquidAI/LFM2.5-24B-A2B-GGUF/resolve/main/LFM2.5-24B-A2B-Q4_K_M.gguf",
-                    ExpectedBytes: 14_527_000_000L
-                ),
-                new CatalogModelFile(
-                    Role: "draft",
-                    FileName: "LFM2.5-24B-A2B-DSpark-F16.gguf",
-                    Url: "https://huggingface.co/LiquidAI/LFM2.5-24B-A2B-DSpark-GGUF/resolve/main/LFM2.5-24B-A2B-DSpark-F16.gguf",
-                    ExpectedBytes: 663_500_000L
-                ),
-            }
-        ),
-        new CatalogModelSpec(
             Id: "flint11",
             DisplayName: "Flint v1.1 (40B-A2.5B)",
             Badge: "256K CODING MoE · 6–8 GB RAM",
@@ -188,32 +161,6 @@ public static class ModelCatalog
                     NAttnLayers: 28,
                     MaxContext: 524288),
                 null
-            ),
-            "lfm25" => (
-                new GgufModelInfo(
-                    Path: "",
-                    SplitFiles: Array.Empty<string>(),
-                    Arch: "lfm2moe",
-                    Name: spec.DisplayName,
-                    NLayer: 40,
-                    NEmbd: 2048,
-                    NExperts: 64,
-                    KTrain: 4,
-                    FfnExpDim: 1536,
-                    NKvHeads: 8,
-                    HeadDim: 64,
-                    TotalBytes: assumeE5 ? 13_590_000_000L : 14_527_000_000L,
-                    RoutedBytes: assumeE5 ? 12_915_000_000L : 13_850_000_000L,
-                    DenseBytes: 675_000_000L,
-                    LazyBytes: 0L,
-                    BlkNextnBytes: 0L,
-                    ActiveBytesPerTok: assumeE5 ? 1_450_000_000L : 1_650_000_000L,
-                    HasRouterBias: true,
-                    HasAttnNorm: true,
-                    KvQ84kBytes: 64_000_000L,
-                    NAttnLayers: 10,
-                    MaxContext: 131072),
-                assumeE5 ? "LFM2.5-24B-A2B-DSpark-Q4_K_M.gguf" : "LFM2.5-24B-A2B-DSpark-F16.gguf"
             ),
             "flint11" => (
                 new GgufModelInfo(
@@ -349,26 +296,6 @@ public static class ModelCatalog
                     if (c2 != null) { q4Main = c2; q4IsE5 = true; }
                     else q4Main = FirstExisting(Path.Combine(sub, "MiniCPM5-15B-A2.5B-Q4_K_M.gguf"));
                 }
-            }
-            else if (spec.Id == "lfm25")
-            {
-                q3Main ??= FirstExisting(Path.Combine(sub, "LFM2.5-24B-A2B-Q3_K_exps.gguf"));
-                if (q4Main == null)
-                {
-                    var e5 = FirstExisting(Path.Combine(sub, "LFM2.5-24B-A2B-Q4_K_E5.gguf"));
-                    var main = e5 ?? FirstExisting(Path.Combine(sub, "LFM2.5-24B-A2B-Q4_K_M.gguf"));
-                    if (main != null)
-                    {
-                        q4Main = main;
-                        installedDraft ??= FirstExisting(
-                            Path.Combine(sub, "LFM2.5-24B-A2B-DSpark-Q4_K_M.gguf"),
-                            Path.Combine(sub, "LFM2.5-24B-A2B-DSpark-F16.gguf"));
-                        q4IsE5 = e5 != null || (installedDraft != null && installedDraft.Contains("Q4_K_M", StringComparison.OrdinalIgnoreCase));
-                    }
-                }
-                installedDraft ??= FirstExisting(
-                    Path.Combine(sub, "LFM2.5-24B-A2B-DSpark-Q4_K_M.gguf"),
-                    Path.Combine(sub, "LFM2.5-24B-A2B-DSpark-F16.gguf"));
             }
             else if (spec.Id == "flint11")
             {

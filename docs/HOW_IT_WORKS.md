@@ -24,7 +24,7 @@ When a `20–45 GB` GGUF model spills out of RAM, stock `llama.cpp` and `mmap`-b
    - **Turbo (`Cache-Aware Cold Tail-Skip` on the exact same `Q4` file):** Queries the live RAM-resident expert mask (`ggml_moe_ssd_query_hot_mask`) to keep cheap RAM-cached experts while pruning cold NVMe tail misses (`Qwen4` `9.4–9.5 tok/s` with only **`+0.96%` ΔPPL**, up to `10.0 tok/s` on `Turbo-B`; `MiniCPM5` enforces `cold_min_k >= 8` for clean KLD).
 4. **Zero-Lag 50% CPU Thread Locking:**
    - Dual-channel DDR4-3200 (`~40 GB/s`) saturates at **4–5 threads** (`-t 4` `noomp --prio -1 --poll 50` on narrow experts; `-t 5` `clang-omp KMP_BLOCKTIME=1` on wide-dense/speculative models), leaving 30–50% of CPU cores free → **`0` Windows UI frame drops `> 16.6 ms`**.
-5. **Integrated [`mneme-kv v2.1`](https://github.com/TheRofli/mneme-kv) (`4K–256K` Sparse KV-Cache):**
+5. **Integrated [`mnemo-kv v2.1`](https://github.com/TheRofli/mnemo-kv) (`4K–256K` Sparse KV-Cache):**
    - `GQA+Token-Tiled AVX2` + `K8V4` (`28 KiB` pages, `2.29×` smaller than FP16) + `Quest alpha=0.25 + (b+1)` co-fetch + Score-Adaptive pruning + Native QSA & MTP `n<=4` → **`18/18` (`100.0%`) real `16K–32K` RULER** and up to **`3.06×` faster 32K decode**.
 
 ---
@@ -45,17 +45,17 @@ Qwen4's `MAX` alone may take 2.5 GiB. Its dense part is 2.4 GiB, so with 2 GiB i
 
 `GENERATE` and `MAX` take the first of these layouts that fits in 92% of the preset's ceiling:
 
-1. **All dense weights and the KV cache in VRAM** (`f16`, else `q8_0`), attention on the GPU. `mneme-kv` is a CPU
+1. **All dense weights and the KV cache in VRAM** (`f16`, else `q8_0`), attention on the GPU. `mnemo-kv` is a CPU
    kernel, so it is off here. Short contexts, small dense parts (MiniCPM5: up to 8K in `GENERATE`, 32K in `MAX`).
 2. **All dense weights in VRAM, the KV cache in three tiers.** The KV cache of the last layers stays in VRAM as
-   `q8_0`, with attention on the GPU. `mneme-kv` keeps serving the other layers' KV cache from RAM and NVMe. Every
+   `q8_0`, with attention on the GPU. `mnemo-kv` keeps serving the other layers' KV cache from RAM and NVMe. Every
    layer still computes on the GPU; only the KV placement differs (engine: `-nkvo`, `LLAMA_KV_GPU_LAYERS=N`,
-   `LLAMA_MNEME_KV_SPLIT=1`). The preset's leftover room decides N. MiniCPM5: 14 of 28 layers at 32K in
+   `LLAMA_MNEMO_KV_SPLIT=1`). The preset's leftover room decides N. MiniCPM5: 14 of 28 layers at 32K in
    `GENERATE` (34.1 instead of 29.5 tok/s), 7 at 128K in `MAX` (32.1 instead of 29.2). When no room is left, all of the
    KV cache stays in RAM and VRAM no longer depends on the context (MiniCPM5: `~1.05 GiB` at any context).
 3. **The output head and the dense part of the last layers**, as many as fit, for models whose dense part does not fit
-   (Qwen4: `2.4 GiB`). Their KV cache goes to VRAM if two conditions hold: the CPU path runs without `mneme-kv`, and
-   this still keeps at least 80% of the layers. Otherwise it stays in RAM with `mneme-kv`. Qwen4: in `GENERATE` the
+   (Qwen4: `2.4 GiB`). Their KV cache goes to VRAM if two conditions hold: the CPU path runs without `mnemo-kv`, and
+   this still keeps at least 80% of the layers. Otherwise it stays in RAM with `mnemo-kv`. Qwen4: in `GENERATE` the
    last 11 of 41 layers next to its MTP context; in `MAX` the last 32 with the KV cache in VRAM up to 8K, the last 36
    with the KV cache in RAM from 16K on.
 4. **Nothing fits:** the preset is locked, shows its own ceiling and, if a shorter context would fit, that context

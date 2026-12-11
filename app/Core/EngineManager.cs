@@ -64,7 +64,7 @@ public sealed class EngineManager : IDisposable
     public bool GpuIdleBoostEnabled { get; set; } = true;
     private CancellationTokenSource? _monitorCts;
     private string _lastStderrLine = "";
-    private string? _lastMnemeKvDir;
+    private string? _lastMnemoKvDir;
     private EngineTelemetry _current = new("stopped", AppSettings.DefaultApiPort, "", "", 0, 0, 0, 0, 0, "Engine idle");
 
     public EngineTelemetry Current
@@ -135,12 +135,12 @@ public sealed class EngineManager : IDisposable
             lock (_lock)
             {
                 _lastStderrLine = "";
-                if (plan.EnvVars.TryGetValue("LLAMA_MNEME_KV_DIR", out var kvDir) && !string.IsNullOrWhiteSpace(kvDir))
+                if (plan.EnvVars.TryGetValue("LLAMA_MNEMO_KV_DIR", out var kvDir) && !string.IsNullOrWhiteSpace(kvDir))
                 {
-                    _lastMnemeKvDir = kvDir;
+                    _lastMnemoKvDir = kvDir;
                 }
             }
-            CleanupStaleKvSlabs(_lastMnemeKvDir);
+            CleanupStaleKvSlabs(_lastMnemoKvDir);
             UpdateTelemetry(new EngineTelemetry("loading", port, modelId, plan.Info.Name, 0, 0, 0, 0, 0, $"Launching {Path.GetFileName(plan.BinaryServerPath)}..."));
 
             var job = new Win32JobObject();
@@ -294,7 +294,7 @@ public sealed class EngineManager : IDisposable
         catch { }
         try { proc?.Dispose(); } catch { }
         try { job?.Dispose(); } catch { }
-        CleanupStaleKvSlabs(_lastMnemeKvDir);
+        CleanupStaleKvSlabs(_lastMnemoKvDir);
 
         UpdateTelemetry(new EngineTelemetry("stopped", Current.Port, Current.ModelId, Current.ModelName, 0, 0, 0, 0, 0, "Engine stopped"));
     }
@@ -527,10 +527,10 @@ public sealed class EngineManager : IDisposable
         };
         foreach (var a in args) psi.ArgumentList.Add(a);
 
-        // Remove stale LLAMA_MOE_*, LLAMA_MNEME_KV*, OMP_*, KMP_* vars before applying plan overrides
+        // Remove stale LLAMA_MOE_*, LLAMA_MNEMO_KV*, OMP_*, KMP_* vars before applying plan overrides
         var toRemove = psi.Environment.Keys
             .Where(k => k.StartsWith("LLAMA_MOE_", StringComparison.OrdinalIgnoreCase)
-                     || k.StartsWith("LLAMA_MNEME_KV", StringComparison.OrdinalIgnoreCase)
+                     || k.StartsWith("LLAMA_MNEMO_KV", StringComparison.OrdinalIgnoreCase)
                      || k.StartsWith("OMP_", StringComparison.OrdinalIgnoreCase)
                      || k.StartsWith("KMP_", StringComparison.OrdinalIgnoreCase)
                      || k.StartsWith("GGML_VK_", StringComparison.OrdinalIgnoreCase)
@@ -582,7 +582,9 @@ public sealed class EngineManager : IDisposable
         {
             try
             {
-                foreach (string f in Directory.EnumerateFiles(dir, "mneme_kv_slab_*.bin"))
+                // pre-v6.9 engines named their slabs with the old prefix
+                foreach (string f in Directory.EnumerateFiles(dir, "mnemo_kv_slab_*.bin")
+                    .Concat(Directory.EnumerateFiles(dir, "mn" + "eme_kv_slab_*.bin")))
                 {
                     try { File.Delete(f); } catch { /* Active process still holds handle — safely skip */ }
                 }

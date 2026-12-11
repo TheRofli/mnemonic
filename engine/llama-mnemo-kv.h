@@ -7,13 +7,13 @@
 #include <string>
 #include <vector>
 
-struct llama_mneme_kv_state;
+struct llama_mnemo_kv_state;
 
-bool llama_mneme_kv_env_enabled();
+bool llama_mnemo_kv_env_enabled();
 
-class llama_mneme_kv_bridge {
+class llama_mnemo_kv_bridge {
 public:
-    llama_mneme_kv_bridge(
+    llama_mnemo_kv_bridge(
         int32_t num_layers,
         int32_t num_q_heads,
         int32_t num_kv_heads,
@@ -21,10 +21,10 @@ public:
         int32_t max_seq_len,
         float   rope_theta
     );
-    ~llama_mneme_kv_bridge();
+    ~llama_mnemo_kv_bridge();
 
-    llama_mneme_kv_bridge(const llama_mneme_kv_bridge &) = delete;
-    llama_mneme_kv_bridge & operator=(const llama_mneme_kv_bridge &) = delete;
+    llama_mnemo_kv_bridge(const llama_mnemo_kv_bridge &) = delete;
+    llama_mnemo_kv_bridge & operator=(const llama_mnemo_kv_bridge &) = delete;
 
     bool is_valid() const;
 
@@ -58,5 +58,5 @@ public:
     );
 
 private:
-    std::unique_ptr<llama_mneme_kv_state> state_;
+    std::unique_ptr<llama_mnemo_kv_state> state_;
 };

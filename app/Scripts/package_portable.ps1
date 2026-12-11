@@ -1,9 +1,9 @@
 ﻿# Package portable Windows x64 distribution + GUI Setup .exe -> dist/mnemonic-win64/ + zip + setup.exe + SHA256SUMS.txt
-# Includes self-contained .NET 9 mnemonic.exe, all 5 patched v6.5.0 engine binaries (kq256 AVX2 + .prof + mneme-kv),
+# Includes self-contained .NET 9 mnemonic.exe, all 5 patched v6.5.0 engine binaries (kq256 AVX2 + .prof + mnemo-kv),
 # bundled .prof hot-expert profiles, and all 4 verified VC++/OpenMP runtime DLLs (checked via llvm-objdump -p!).
 $ErrorActionPreference = "Stop"
 
-$Version         = "v6.8.9"
+$Version         = "v6.9.0"
 $RepoRoot        = Resolve-Path (Join-Path $PSScriptRoot "..\..")
 $OutDir          = Join-Path $RepoRoot "dist\mnemonic-win64"
 $ZipPath         = Join-Path $RepoRoot "dist\mnemonic-win64-$Version.zip"
@@ -25,7 +25,7 @@ Write-Host "=== 2. Publishing self-contained .NET 9 mnemonic.exe (win-x64) ==="
 dotnet publish $AppCsproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=false -p:DebugType=none -p:DebugSymbols=false -o $OutDir
 if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed with exit code $LASTEXITCODE" }
 
-Write-Host "=== 3. Copying patched $Version C++ engine binaries (with mneme-kv) ==="
+Write-Host "=== 3. Copying patched $Version C++ engine binaries (with mnemo-kv) ==="
 $BinMap = @(
     @{ Src = "third_party\llama.cpp\build-mnemo-noomp\bin\llama-server.exe";   Dst = "llama-server-noomp.exe" },
     @{ Src = "third_party\llama.cpp\build-mnemo-noomp\bin\llama-cli.exe";      Dst = "llama-cli-noomp.exe" },
@@ -82,15 +82,15 @@ Write-Host "=== 6. Writing QUICKSTART.txt & license notices ==="
 Copy-Item -Force (Join-Path $RepoRoot "LICENSE") (Join-Path $OutDir "LICENSE")
 Copy-Item -Force (Join-Path $RepoRoot "THIRD_PARTY_NOTICES.md") (Join-Path $OutDir "THIRD_PARTY_NOTICES.md")
 $qs = @"
-mnemonic $Version — Portable Pure-CPU + NVMe Direct I/O MoE + mneme-kv Launcher (Windows x64)
+mnemonic $Version — Portable Pure-CPU + NVMe Direct I/O MoE + mnemo-kv Launcher (Windows x64)
 =============================================================================================
 
 1. Extract this folder onto your NVMe SSD (recommended: D:\mnemonic\ — avoid full C: drives).
 2. Double-click mnemonic.exe — on first launch the System Analysis & Quick Setup Wizard opens automatically:
    - Detects your CPU, RAM, DDR4/DDR5 clock speed, and recommended zero-lag threads.
    - Confirms your NVMe Models & Cache folder (defaults to D:\mnemonic-models when D: exists).
-   - Enables 20/80 NVMe mneme-kv automatically at >=16K context (compact RAM KV at 4K) and Auto E5 compression.
-3. Click INITIALIZE mnemonic, pick one of the 4 curated MoE models (MiniCPM5-15B, LFM2.5-24B, Flint v1.1 40B, or Qwen4 57B),
+   - Enables 20/80 NVMe mnemo-kv automatically at >=16K context (compact RAM KV at 4K) and Auto E5 compression.
+3. Click INITIALIZE mnemonic, pick one of the 3 curated MoE models (MiniCPM5-15B, Flint v1.1 40B or Qwen4 57B),
    adjust the RAM slider, and click LAUNCH ENGINE.
 4. After first-run setup, mnemonic starts cleanly in the system tray at low idle RAM (0 background WebView2 processes).
    Double-click the 'm' tray icon to open CTRL, CHAT, BENCH (1-click hardware report), or CFG (KV Cache Tier, API port, GitHub Auto-Updates).

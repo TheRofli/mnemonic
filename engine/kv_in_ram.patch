@@ -14,7 +14,7 @@ index 5aff105..43e0bfd 100644
      s_l.resize(n_layer);
      p_l.resize(n_layer);
  
-+    // mnemonic: with the attention KV cache kept in RAM (-nkvo, so that mneme-kv can serve it), the recurrent states of
++    // mnemonic: with the attention KV cache kept in RAM (-nkvo, so that mnemo-kv can serve it), the recurrent states of
 +    // GPU layers can still live with their layer: they are a few MiB, independent of the context, and in RAM every
 +    // linear-attention layer on the GPU would hand off to the CPU and back for its state update
 +    const char * rs_env = std::getenv("LLAMA_RS_OFFLOAD");

@@ -29,7 +29,7 @@ public sealed record GpuPlan(
     string KvType = "f16",        // generate / max: KV cache type in VRAM ("f16", "q8_0", "q8_0/q4_0")
     int DenseLayers = 0,          // dense: 0 = the dense part of every block; N = only that of the last N blocks (+ the LM head)
     bool HeadOnGpu = false,       // the LM head (output.weight) in VRAM (dense mode)
-    bool KvOnGpu = true,          // dense: false = KV cache and attention stay in RAM (-nkvo, mneme-kv kept on)
+    bool KvOnGpu = true,          // dense: false = KV cache and attention stay in RAM (-nkvo, mnemo-kv kept on)
     int KvGpuLayers = 0,          // KV in RAM: the KV cache of the last N blocks in VRAM all the same (three-tier KV)
     bool MtpOff = false)          // the built-in MTP did not fit next to this preset's layers: run without it
 {
@@ -41,7 +41,7 @@ public sealed record GpuPlan(
     /// <summary>Dense mode with only the last DenseLayers blocks (and the LM head) on the GPU.</summary>
     public bool PartialDense => Mode == "dense" && DenseLayers > 0;
 
-    /// <summary>Dense / hybrid mode with the KV cache in VRAM (mneme-kv off); false for the long-context weights-only plan.</summary>
+    /// <summary>Dense / hybrid mode with the KV cache in VRAM (mnemo-kv off); false for the long-context weights-only plan.</summary>
     public bool KvInVram => ResidentLayers && KvOnGpu;
 
     public double PrefillSpeedup => EstCpuPrefillTps > 0 && EstPrefillTps > 0 ? Math.Round(EstPrefillTps / EstCpuPrefillTps, 1) : 1.0;
@@ -60,7 +60,7 @@ public sealed record GpuPresetInfo(int Index, string Key, string Mode, int Ubatc
 /// 275/309/367/492/719 MiB at ub 128..2048). Prefill per ubatch = transfer of all streamed weights + compute per token
 /// (MiniCPM5 0.74 s + 0.25 ms/token, Qwen4 1.12 s + 0.64 ms/token on that card). Dense mode (all non-expert layers + KV on
 /// the GPU): decode = routed experts on the CPU + ~0.74 ms of CPU/GPU hand-off per layer (MiniCPM5 23.1 / Qwen4 19.7 tok/s
-/// at depth 0; 28.3 / 26.1 tok/s at 8K / 16K vs 16.9 / 13.7 on mneme-kv Balanced, CPU).
+/// at depth 0; 28.3 / 26.1 tok/s at 8K / 16K vs 16.9 / 13.7 on mnemo-kv Balanced, CPU).
 /// Weak GPUs are scaled by a coarse FP32 TFLOPS / PCIe class from the device name; the numbers are estimates.
 /// </summary>
 public static class GpuPlanner
@@ -172,12 +172,12 @@ public static class GpuPlanner
 
     /// <summary>
     /// Where partial generate with the KV cache in VRAM pays: from a quarter of the blocks, and only when the CPU path does not
-    /// use mneme-kv (it turns off when a layer's KV cache is offloaded, and stock CPU attention then costs more than the GPU
-    /// blocks save: MiniCPM5 at 2.4K, 14.7 tok/s stock vs 22.3 mneme-kv on the CPU); with mneme-kv the KV-in-RAM plan keeps
+    /// use mnemo-kv (it turns off when a layer's KV cache is offloaded, and stock CPU attention then costs more than the GPU
+    /// blocks save: MiniCPM5 at 2.4K, 14.7 tok/s stock vs 22.3 mnemo-kv on the CPU); with mnemo-kv the KV-in-RAM plan keeps
     /// it. Measured Qwen4 e6 (8K, 2.4K prompt, -t 4): CPU 10.7 tok/s, head + the last 9 / 19 / 33 of 41 blocks 12.3 / 14.7 /
     /// 20.5, all blocks 32.6 (2.4 GiB); 32K, the last 18 blocks: 14.7 vs 11.4 on the CPU.
     /// </summary>
-    public static bool PartialDenseAllowed(GgufModelInfo info, bool mnemeKv) => info.OutputBytes > 0 && !mnemeKv;
+    public static bool PartialDenseAllowed(GgufModelInfo info, bool mnemoKv) => info.OutputBytes > 0 && !mnemoKv;
 
     /// <summary>
     /// When both fit, the KV cache stays in VRAM while it leaves at least this share of the blocks the KV-in-RAM plan would
@@ -198,14 +198,14 @@ public static class GpuPlanner
     public const int SelfMtpGpuMib = 224;
 
     /// <summary>
-    /// Contexts where the CPU path uses mneme-kv: the dense weights in VRAM (all of them, or the head and those of the last
-    /// blocks), KV cache and attention in RAM (llama.cpp -nkvo), which keeps mneme-kv on; VRAM does not depend on the
+    /// Contexts where the CPU path uses mnemo-kv: the dense weights in VRAM (all of them, or the head and those of the last
+    /// blocks), KV cache and attention in RAM (llama.cpp -nkvo), which keeps mnemo-kv on; VRAM does not depend on the
     /// context. The engine keeps Qwen4's linear-attention states with their GPU layer (LLAMA_RS_OFFLOAD=1) and runs its QSA
     /// indexer next to its cache in RAM (kv_in_ram.patch). Measured at 128K (20% RAM / 80% NVMe tier, 2.4K prompt):
     /// MiniCPM5 all weights 23.5 tok/s at 1054 MiB vs 18.3 on the CPU (prompt 411 vs 128); Qwen4 head + last 30 blocks
     /// 17.2 tok/s at 1953 MiB vs 11.4 (prompt 455 vs 79).
     /// </summary>
-    public static bool KvInRamDenseAllowed(GgufModelInfo info, bool mnemeKv) => mnemeKv || info.Arch == "qwen4exp";
+    public static bool KvInRamDenseAllowed(GgufModelInfo info, bool mnemoKv) => mnemoKv || info.Arch == "qwen4exp";
 
     /// <summary>Linear-attention / recurrent state of one GPU block, kept with it (Qwen4: 63 MiB for 40 layers).</summary>
     public static double RecurrentStateMib(GgufModelInfo info) => info.Arch == "qwen4exp" ? 2.0 : 0.0;
@@ -231,14 +231,14 @@ public static class GpuPlanner
     public const string KvSplitType = "q8_0";
 
     /// <summary>
-    /// Three-tier KV (v6.8.8, engine LLAMA_KV_GPU_LAYERS + LLAMA_MNEME_KV_SPLIT): with all dense weights in VRAM and mneme-kv
+    /// Three-tier KV (v6.8.8, engine LLAMA_KV_GPU_LAYERS + LLAMA_MNEMO_KV_SPLIT): with all dense weights in VRAM and mnemo-kv
     /// serving the KV cache from RAM / NVMe (-nkvo), the KV cache of the last N blocks stays in VRAM. Every layer keeps
     /// computing on the GPU (placing the KV with -ngl N instead moved the first layers' small ops to the CPU: -20%).
-    /// mneme-kv paths only, not Qwen4 (its attention layers hold 256 MiB of KV each at 128K, and MAX fills its room with
+    /// mnemo-kv paths only, not Qwen4 (its attention layers hold 256 MiB of KV each at 128K, and MAX fills its room with
     /// dense blocks).
     /// </summary>
-    public static bool KvSplitAllowed(GgufModelInfo info, bool mnemeKv, bool engineSplit) =>
-        engineSplit && mnemeKv && info.Arch != "qwen4exp" && info.NLayer > 1;
+    public static bool KvSplitAllowed(GgufModelInfo info, bool mnemoKv, bool engineSplit) =>
+        engineSplit && mnemoKv && info.Arch != "qwen4exp" && info.NLayer > 1;
 
     /// <summary>
     /// VRAM of N blocks' KV cache (q8_0) and of their GPU attention (the f16 mask, ub x ctx, twice, + 20 MiB). MiniCPM5
@@ -396,7 +396,7 @@ public static class GpuPlanner
     /// (v6.8.4; Qwen4 e6 at 8K: 14 / 26 of 41 blocks, 13.6 / 17.1 tok/s vs 10.7 on the CPU).
     /// </summary>
     public static GpuPlan Plan(GgufModelInfo info, GpuInfo? gpu, bool enabled, int preset, int ctxSize, int prefillThreads,
-        bool vulkanEngineFound, bool mnemeKv = false, int capMib = 0, bool selfMtp = false, bool engineKvSplit = false)
+        bool vulkanEngineFound, bool mnemoKv = false, int capMib = 0, bool selfMtp = false, bool engineKvSplit = false)
     {
         if (!vulkanEngineFound) return GpuPlan.Locked("ENGINE WITHOUT VULKAN");
         if (gpu == null) return GpuPlan.Locked("NO VULKAN GPU");
@@ -423,20 +423,20 @@ public static class GpuPlanner
         int vLite = StreamVramMib(info, ubLite);
         presets.Add(new(0, "lite", "stream", ubLite, vLite, 0, vLite <= Room(0), vLite <= Room(0) ? "" : Need(vLite)));
 
-        // mneme-kv attention stays on the CPU and peaks at ub 1024 (v4.3 tiles); the llama.cpp path keeps gaining up to 2048
-        int ubPrompt = mnemeKv ? 1024 : 2048;
+        // mnemo-kv attention stays on the CPU and peaks at ub 1024 (v4.3 tiles); the llama.cpp path keeps gaining up to 2048
+        int ubPrompt = mnemoKv ? 1024 : 2048;
         while (ubPrompt > ubLite && StreamVramMib(info, ubPrompt) > Room(1)) ubPrompt /= 2;
         int vPrompt = StreamVramMib(info, ubPrompt);
         bool promptOk = vPrompt <= Room(1) && ubPrompt > ubLite;
-        presets.Add(new(1, "prompt", "stream", ubPrompt, vPrompt, 0, promptOk, promptOk ? "" : Need(StreamVramMib(info, mnemeKv ? 1024 : 2048))));
+        presets.Add(new(1, "prompt", "stream", ubPrompt, vPrompt, 0, promptOk, promptOk ? "" : Need(StreamVramMib(info, mnemoKv ? 1024 : 2048))));
 
         // generate: lossless f16 KV first, q8_0 (KLD 0.003 on MiniCPM5) when f16 does not fit; then all dense weights with the
-        // KV cache and attention in RAM (mneme-kv paths and Qwen4), whose VRAM does not grow with the context; then the head +
+        // KV cache and attention in RAM (mnemo-kv paths and Qwen4), whose VRAM does not grow with the context; then the head +
         // the dense part of the last blocks, with their f16 KV in VRAM (the CPU blocks keep theirs in RAM, where quantized KV
         // is slow) while that keeps most of the blocks, else with the KV cache in RAM
-        bool kvInRamOk = KvInRamDenseAllowed(info, mnemeKv);
+        bool kvInRamOk = KvInRamDenseAllowed(info, mnemoKv);
         int mtpMib = selfMtp ? SelfMtpGpuMib : 0;   // the resident presets keep the LM head, and the MTP context, on the GPU
-        bool splitOk = KvSplitAllowed(info, mnemeKv, engineKvSplit);
+        bool splitOk = KvSplitAllowed(info, mnemoKv, engineKvSplit);
         GpuPresetInfo? Resident(int index, string key, int ctx, (string Kv, int Ub)[] order, int partialUb, int[] kvInRamUbs)
         {
             // with the built-in MTP when it fits next to enough layers, else the same preset without it (GENERATE's 1.5 GB holds
@@ -466,7 +466,7 @@ public static class GpuPlanner
                 }
             }
             int min = MinPartialLayers(info);
-            int lv = PartialDenseAllowed(info, mnemeKv) ? LargestPartialLayers(info, ctx, partialUb, Room(index) - mtp) : 0;
+            int lv = PartialDenseAllowed(info, mnemoKv) ? LargestPartialLayers(info, ctx, partialUb, Room(index) - mtp) : 0;
             int lr = kvInRamOk && info.OutputBytes > 0 ? LargestKvInRamLayers(info, partialUb, Room(index) - mtp, ctx) : 0;
             if (lv >= min && lv >= KvInVramMinBlockShare * lr)
             {

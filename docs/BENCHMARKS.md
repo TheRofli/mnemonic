@@ -1,4 +1,4 @@
-# `mnemonic v6.0–v6.8` + `mneme-kv v2.0–v4.3` — Complete Benchmark & Verification Archive
+# `mnemonic v6.0–v6.8` + `mnemo-kv v2.0–v4.3` — Complete Benchmark & Verification Archive
 
 **Date:** December 8, 2026  
 **Host Hardware:** `AMD Ryzen 7 5800XT` (8C/16T Zen 3) · Dual-Channel **DDR4-3200** (`~40 GB/s` practical CPU bandwidth) · `Samsung 970 EVO Plus` PCIe 3.0 NVMe · Windows 11 · **Pure CPU (`CUDA_VISIBLE_DEVICES=""`, 0% GPU)** in sections 1-8; section 9 adds GPU Assist (Vulkan)  
@@ -140,10 +140,10 @@ All 3 configs per model produced **100% identical SHA-256 output hashes** (`64d2
 
 ---
 
-## 4. Phase B2 & C: `mneme-kv v2.0` Live `16K–32K` Speed & Real End-to-End RULER
+## 4. Phase B2 & C: `mnemo-kv v2.0` Live `16K–32K` Speed & Real End-to-End RULER
 
 **Raw JSONs:** [`benchmarks/v20_live_kv.json`](benchmarks/v20_live_kv.json) · [`benchmarks/v20_ruler_eval.json`](benchmarks/v20_ruler_eval.json)  
-**Engine Upgrades (`mneme-kv v2.0`):** `Quest alpha=0.25` + `(b+1)` co-fetch · Group-32 `Q8_0` KV + `Sparse-V` skip (`1.88×` smaller RAM/NVMe) · Cross-step 1-hop `(p+1, p-1)` async neighbor prefetch · Density-ranked Native QSA paging for `Qwen4-35B-A3B` (`12/12` C++ unit tests PASS).
+**Engine Upgrades (`mnemo-kv v2.0`):** `Quest alpha=0.25` + `(b+1)` co-fetch · Group-32 `Q8_0` KV + `Sparse-V` skip (`1.88×` smaller RAM/NVMe) · Cross-step 1-hop `(p+1, p-1)` async neighbor prefetch · Density-ranked Native QSA paging for `Qwen4-35B-A3B` (`12/12` C++ unit tests PASS).
 
 ### 4.1 Live `llama.cpp` Speed & Memory (`MiniCPM5` & `Qwen4-35B` Native QSA)
 
@@ -151,21 +151,21 @@ All 3 configs per model produced **100% identical SHA-256 output hashes** (`64d2
 |---|---|---:|---:|---:|---:|---:|---:|---:|---|
 | `MiniCPM5 16K` | Stock `llama.cpp` FP16 | `66.8 t/s` | `5.7 tok/s` | `8.28 GiB` | — | — | `0` | — | PASS |
 | `MiniCPM5 16K` | Stock `llama.cpp` Q8_0 `-fa on` | `20.6 t/s` | `4.4 tok/s` | `8.08 GiB` | — | — (`130` UI drops!) | `0` | — | PASS |
-| `MiniCPM5 16K` | **`mneme-kv v2.0` FP16** | **`77.9 t/s`** | **`11.2 tok/s` (`1.96×`)** | `7.93 GiB` | `87.4%` | `1,044` / `3,784` | `150.9 / 314.8 MiB` | `225.1 ms` | **PASS** |
-| **`MiniCPM5 16K`** | **`mneme-kv v2.0` Q8_0 Sparse-V** | **`77.4 t/s`** | **`11.5 tok/s` (`2.02×` / `2.61×` vs Q8)** | **`7.90 GiB`** | **`87.8%`** | **`1,059` / `3,674`** | **`92.4 / 196.4 MiB`** | `237.1 ms` | **PASS** |
+| `MiniCPM5 16K` | **`mnemo-kv v2.0` FP16** | **`77.9 t/s`** | **`11.2 tok/s` (`1.96×`)** | `7.93 GiB` | `87.4%` | `1,044` / `3,784` | `150.9 / 314.8 MiB` | `225.1 ms` | **PASS** |
+| **`MiniCPM5 16K`** | **`mnemo-kv v2.0` Q8_0 Sparse-V** | **`77.4 t/s`** | **`11.5 tok/s` (`2.02×` / `2.61×` vs Q8)** | **`7.90 GiB`** | **`87.8%`** | **`1,059` / `3,674`** | **`92.4 / 196.4 MiB`** | `237.1 ms` | **PASS** |
 | `MiniCPM5 32K` | Stock `llama.cpp` FP16 | `42.7 t/s` | `3.1 tok/s` | `8.73 GiB` | — | — | `0` | — | PASS |
-| `MiniCPM5 32K` | **`mneme-kv v2.0` FP16** | **`56.7 t/s`** | **`8.6 tok/s` (`2.77×`)** | `8.04 GiB` | `84.5%` | `1,132` / `14,451` | `487.0 / 632.1 MiB` | `709.1 ms` | **PASS** |
-| **`MiniCPM5 32K`** | **`mneme-kv v2.0` Q8_0 Sparse-V** | **`56.1 t/s`** | **`9.1 tok/s` (`2.94×`)** | **`7.98 GiB`** | **`84.6%`** | **`1,129` / `14,343`** | **`302.2 / 394.4 MiB`** | `673.2 ms` | **PASS** |
-| **`MiniCPM5 32K`** | **`mnemonic 4600M` + `mneme-kv v2.0 Q8_0`** | `47.5 t/s` | **`6.1 tok/s` (`1.97×` vs Full-RAM!)** | **`5.65 GiB` (`-3.08 GiB`!)** | **`84.6%`** | `1,129` / `14,343` | `302.2 / 394.4 MiB` | `719.7 ms` | **PASS** |
+| `MiniCPM5 32K` | **`mnemo-kv v2.0` FP16** | **`56.7 t/s`** | **`8.6 tok/s` (`2.77×`)** | `8.04 GiB` | `84.5%` | `1,132` / `14,451` | `487.0 / 632.1 MiB` | `709.1 ms` | **PASS** |
+| **`MiniCPM5 32K`** | **`mnemo-kv v2.0` Q8_0 Sparse-V** | **`56.1 t/s`** | **`9.1 tok/s` (`2.94×`)** | **`7.98 GiB`** | **`84.6%`** | **`1,129` / `14,343`** | **`302.2 / 394.4 MiB`** | `673.2 ms` | **PASS** |
+| **`MiniCPM5 32K`** | **`mnemonic 4600M` + `mnemo-kv v2.0 Q8_0`** | `47.5 t/s` | **`6.1 tok/s` (`1.97×` vs Full-RAM!)** | **`5.65 GiB` (`-3.08 GiB`!)** | **`84.6%`** | `1,129` / `14,343` | `302.2 / 394.4 MiB` | `719.7 ms` | **PASS** |
 | `Qwen4 16K` (`4250M` MoE) | Stock Native QSA FP16 | `44.6 t/s` | `5.0 tok/s` | `7.10 GiB` | — | — | `0` KV | — | PASS |
-| `Qwen4 16K` (`4250M` MoE) | **`mneme-kv v2.0` Native QSA FP16** | `43.1 t/s` | **`5.4 tok/s` (`+8.0%`)** | `6.88 GiB` | **`94.9%`** | `540` / `1,190` | `108.1 / 238.2 MiB` | **`94.9 ms`** | **PASS** |
-| **`Qwen4 16K` (`4250M` MoE)** | **`mneme-kv v2.0` Native QSA Q8_0** | `41.7 t/s` | **`5.5 tok/s` (`+10.0%`)** | **`6.84 GiB`** | **`95.0%`** | `540` / `1,173` | **`60.2 / 134.0 MiB`** | **`100.8 ms`** | **PASS** |
+| `Qwen4 16K` (`4250M` MoE) | **`mnemo-kv v2.0` Native QSA FP16** | `43.1 t/s` | **`5.4 tok/s` (`+8.0%`)** | `6.88 GiB` | **`94.9%`** | `540` / `1,190` | `108.1 / 238.2 MiB` | **`94.9 ms`** | **PASS** |
+| **`Qwen4 16K` (`4250M` MoE)** | **`mnemo-kv v2.0` Native QSA Q8_0** | `41.7 t/s` | **`5.5 tok/s` (`+10.0%`)** | **`6.84 GiB`** | **`95.0%`** | `540` / `1,173` | **`60.2 / 134.0 MiB`** | **`100.8 ms`** | **PASS** |
 | `Qwen4 32K` (`4250M` MoE) | Stock Native QSA FP16 | `42.2 t/s` | `6.0 tok/s` | `7.51 GiB` | — | — | `0` KV | — | PASS |
-| `Qwen4 32K` (`4250M` MoE) | `mneme-kv v2.0` Native QSA Q8_0 | `41.3 t/s` | `5.5 tok/s` | **`6.98 GiB` (`-0.53 GiB`)** | **`92.7%`** | `1,620` / `5,165` | `238.5 / 281.6 MiB` | `320.1 ms` | *(`n=32` verbose cutoff)* |
+| `Qwen4 32K` (`4250M` MoE) | `mnemo-kv v2.0` Native QSA Q8_0 | `41.3 t/s` | `5.5 tok/s` | **`6.98 GiB` (`-0.53 GiB`)** | **`92.7%`** | `1,620` / `5,165` | `238.5 / 281.6 MiB` | `320.1 ms` | *(`n=32` verbose cutoff)* |
 
 > **Notes:**  
-> 1. Stock `llama.cpp` CPU Q8_0 KV (`-fa on -ctk q8_0 -ctv q8_0`) suffered a severe `-3.2×` prefill regression (`66.8 → 20.6 t/s`) and `130` UI drops, while `mneme-kv v2.0 Q8_0` achieved `77.4 t/s` prefill and `11.5 tok/s` decode (`2.61×` faster).  
-> 2. On `Qwen4-35B` Native QSA, density-ranked page selection cut sync NVMe reads **`55.6×`** (`66,148 → 1,190`) and `io_wait` **`52×`** (`4,932 ms → 94.9 ms`). In the `32K` quick smoke run (`n_predict=32`), `q4_32k_mneme_qsa_q8` produced a verbose preamble that hit the 32-token cap before printing the catalog ID; see Section 4.2 for the full 4-family RULER accuracy proof.
+> 1. Stock `llama.cpp` CPU Q8_0 KV (`-fa on -ctk q8_0 -ctv q8_0`) suffered a severe `-3.2×` prefill regression (`66.8 → 20.6 t/s`) and `130` UI drops, while `mnemo-kv v2.0 Q8_0` achieved `77.4 t/s` prefill and `11.5 tok/s` decode (`2.61×` faster).  
+> 2. On `Qwen4-35B` Native QSA, density-ranked page selection cut sync NVMe reads **`55.6×`** (`66,148 → 1,190`) and `io_wait` **`52×`** (`4,932 ms → 94.9 ms`). In the `32K` quick smoke run (`n_predict=32`), `q4_32k_mnemo_qsa_q8` produced a verbose preamble that hit the 32-token cap before printing the catalog ID; see Section 4.2 for the full 4-family RULER accuracy proof.
 
 ### 4.2 Real End-to-End `16K–32K` RULER Evaluation (4 Task Families, `n_predict=64`)
 Tasks: **S-NIAH** (single needle @ 50% depth), **MK-NIAH** (2 needles @ 22% & 78% depth among 4 distractors), **VT-4hop** (4-hop variable tracking `ALPHA → BETA → GAMMA → OMEGA` across 15%/40%/65%/85% depth), **CWE-top5** (top-5 most frequent tag words dispersed uniformly across the full context).
@@ -173,25 +173,25 @@ Tasks: **S-NIAH** (single needle @ 50% depth), **MK-NIAH** (2 needles @ 22% & 78
 | Model & Context | Engine | S-NIAH | MK-NIAH | VT-4hop | CWE-top5 | **Mean RULER** | Decode (`tg`) |
 |---|---|---:|---:|---:|---:|---:|---:|
 | `MiniCPM5 16K` | Stock Dense FP16 | `1.00` | `1.00` | `1.00` | `1.00` | `100.0%` | `7.4–7.7 tok/s` |
-| `MiniCPM5 16K` | `mneme-kv v1.x` (`alpha=1.0`, no co-fetch) | `1.00` | **`0.00` (FAIL!)** | `1.00`* | `1.00` | **`75.0%`** | `14.8–15.3 tok/s` |
-| `MiniCPM5 16K` | **`mneme-kv v2.0` FP16 (`alpha=0.25 + b+1`)** | **`1.00`** | **`1.00`** | **`1.00`** | **`1.00`** | **`100.0%`** | **`12.0–13.8 tok/s`** |
-| **`MiniCPM5 16K`** | **`mneme-kv v2.0` Q8_0 Sparse-V** | **`1.00`** | **`1.00`** | **`1.00`** | **`1.00`** | **`100.0%`** | **`8.6–13.4 tok/s`** |
+| `MiniCPM5 16K` | `mnemo-kv v1.x` (`alpha=1.0`, no co-fetch) | `1.00` | **`0.00` (FAIL!)** | `1.00`* | `1.00` | **`75.0%`** | `14.8–15.3 tok/s` |
+| `MiniCPM5 16K` | **`mnemo-kv v2.0` FP16 (`alpha=0.25 + b+1`)** | **`1.00`** | **`1.00`** | **`1.00`** | **`1.00`** | **`100.0%`** | **`12.0–13.8 tok/s`** |
+| **`MiniCPM5 16K`** | **`mnemo-kv v2.0` Q8_0 Sparse-V** | **`1.00`** | **`1.00`** | **`1.00`** | **`1.00`** | **`100.0%`** | **`8.6–13.4 tok/s`** |
 | `Qwen4-35B 16K` | Stock Native QSA FP16 (`4250M` MoE) | `1.00` | `1.00` | `1.00` | `1.00` | `100.0%` | `5.9–6.8 tok/s` |
-| **`Qwen4-35B 16K`** | **`mneme-kv v2.0` Native QSA Q8_0 (25/75 NVMe)** | **`1.00`** | **`1.00`** | **`1.00`** | **`1.00`** | **`100.0%`** | **`6.4–6.9 tok/s`** |
+| **`Qwen4-35B 16K`** | **`mnemo-kv v2.0` Native QSA Q8_0 (25/75 NVMe)** | **`1.00`** | **`1.00`** | **`1.00`** | **`1.00`** | **`100.0%`** | **`6.4–6.9 tok/s`** |
 | `MiniCPM5 32K` | Stock Dense FP16 | — | `1.00` | `1.00` | `1.00` | `100.0%` | `4.7 tok/s` (`307–328 s`) |
-| `MiniCPM5 32K` | `mneme-kv v1.x` (`alpha=1.0`, no co-fetch) | — | `1.00` | `1.00`* | **`0.40` (COLLAPSE!)** | **`80.0%`** | `12.1–13.0 tok/s` |
-| **`MiniCPM5 32K`** | **`mneme-kv v2.0` Q8_0 Sparse-V** | *(PASS in §4.1)* | **`1.00`** | **`1.00`** | **`1.00`** | **`100.0%`** | **`10.6–10.9 tok/s` (`278–292 s`)** |
+| `MiniCPM5 32K` | `mnemo-kv v1.x` (`alpha=1.0`, no co-fetch) | — | `1.00` | `1.00`* | **`0.40` (COLLAPSE!)** | **`80.0%`** | `12.1–13.0 tok/s` |
+| **`MiniCPM5 32K`** | **`mnemo-kv v2.0` Q8_0 Sparse-V** | *(PASS in §4.1)* | **`1.00`** | **`1.00`** | **`1.00`** | **`100.0%`** | **`10.6–10.9 tok/s` (`278–292 s`)** |
 
-> `*` Note: On `VT-4hop`, `v1.x` skipped `VAR_GAMMA` in its reasoning chain (`VAR_OMEGA = VAR_BETA = VAR_ALPHA`), whereas `mneme-kv v2.0` traced all 4 hops identically to Dense FP16 (`VAR_OMEGA = VAR_GAMMA = VAR_BETA = VAR_ALPHA = 73915`) and solved `16K MK-NIAH` (`0% → 100%`) and `32K CWE-top5` (`40% → 100%`) cleanly while running **`2.3×` faster decode** and **faster total wall-clock** (`278–292 s` vs `307–328 s`) than Dense FP16!
+> `*` Note: On `VT-4hop`, `v1.x` skipped `VAR_GAMMA` in its reasoning chain (`VAR_OMEGA = VAR_BETA = VAR_ALPHA`), whereas `mnemo-kv v2.0` traced all 4 hops identically to Dense FP16 (`VAR_OMEGA = VAR_GAMMA = VAR_BETA = VAR_ALPHA = 73915`) and solved `16K MK-NIAH` (`0% → 100%`) and `32K CWE-top5` (`40% → 100%`) cleanly while running **`2.3×` faster decode** and **faster total wall-clock** (`278–292 s` vs `307–328 s`) than Dense FP16!
 
 ---
 
-## 5. `mnemonic v6.1` + `mneme-kv v2.1`: Runtime Turbo on Q4, Steady `4K` Context & `18/18` RULER
+## 5. `mnemonic v6.1` + `mnemo-kv v2.1`: Runtime Turbo on Q4, Steady `4K` Context & `18/18` RULER
 
 **Raw JSON:** [`benchmarks/v61_turbo_kv21.json`](benchmarks/v61_turbo_kv21.json)
 
 > **Product Principle — Runtime Modes vs. Model Quantization:**  
-> In `v6.1`, **Runtime Turbo** (`Cache-Aware Cold Tail-Skip` + early NVMe dispatch + `mneme-kv v2.1 K8V4/Adaptive`) operates strictly on the **EXACT SAME Q4 GGUF file** (`Qwen4 V2a`, `MiniCPM5 C2`) — zero model re-quantization required. Switching base weights to `Q3_K` (`E6` / `C3`) remains a separate model-quant choice.
+> In `v6.1`, **Runtime Turbo** (`Cache-Aware Cold Tail-Skip` + early NVMe dispatch + `mnemo-kv v2.1 K8V4/Adaptive`) operates strictly on the **EXACT SAME Q4 GGUF file** (`Qwen4 V2a`, `MiniCPM5 C2`) — zero model re-quantization required. Switching base weights to `Q3_K` (`E6` / `C3`) remains a separate model-quant choice.
 
 ### 5.1 Runtime Turbo Mode on the Exact Same Q4 Model (`64–128` Context + `4,096`-Token KLD Audit)
 
@@ -210,46 +210,46 @@ Tasks: **S-NIAH** (single needle @ 50% depth), **MK-NIAH** (2 needles @ 22% & 78
 
 ### 5.2 True Steady-State `4,000`-Token Context (`n_gen=128`, `0` UI Drops Across All 14 Runs)
 
-| Model & Tier | Configuration (Stock KV vs `mneme-kv v2.1 K8V4`) | Prefill (`pp`) | Decode (`tg`) | Peak WS | `hit+pf` / `decode_wait` | UI Drops |
+| Model & Tier | Configuration (Stock KV vs `mnemo-kv v2.1 K8V4`) | Prefill (`pp`) | Decode (`tg`) | Peak WS | `hit+pf` / `decode_wait` | UI Drops |
 |---|---|---:|---:|---:|---|---:|
 | `MiniCPM5` (`3100M` SSD) | `Lossless` (`v6.0` LFU → **`v6.1` Prefill-LFU**) | `58.0 → 59.2 t/s` | `8.8 → 8.9 tok/s` | `4.65 GiB` | `85.6%` · `26.50 → 24.45 ms` | **`0`** |
 | `MiniCPM5` (`3100M` SSD) | `Balanced` / `Turbo-A` (Stock FP16 KV) | `63.1 / 62.0 t/s` | **`10.1 / 10.1 tok/s`** | `4.65 GiB` | `93.0%` · **`13.17 ms`** | **`0`** |
 | `MiniCPM5` (`4600M` SSD) | `Lossless` / `Turbo-A` (Stock FP16 KV) | `57.4 / 61.0 t/s` | `9.9 / 10.9 tok/s` | `6.13 GiB` | `95.6%` · `10.11 ms` | **`0`** |
-| **`MiniCPM5` (`4600M` SSD)** | **`Turbo-A + mneme-kv v2.1 K8V4`** | **`66.1 t/s`** | **`14.1 tok/s` (`+29.4%`!)** | **`5.62 GiB` (`-0.51 GiB`)** | `KV RAM hit 100.0%, io 0.0 ms` | **`0`** |
+| **`MiniCPM5` (`4600M` SSD)** | **`Turbo-A + mnemo-kv v2.1 K8V4`** | **`66.1 t/s`** | **`14.1 tok/s` (`+29.4%`!)** | **`5.62 GiB` (`-0.51 GiB`)** | `KV RAM hit 100.0%, io 0.0 ms` | **`0`** |
 | `MiniCPM5` (Full-RAM) | `Lossless` / `Balanced` (Stock FP16 KV) | `62.6 / 68.3 t/s` | `11.9 / 13.0 tok/s` | `8.54 GiB` | — | **`0`** |
-| **`MiniCPM5` (Full-RAM)** | **`Lossless + mneme-kv v2.1 K8V4`** | **`75.6 t/s`** | **`16.9 tok/s` (`+42.0%`!)** | **`8.02 GiB` (`-0.52 GiB`)** | `KV RAM hit 100.0%, io 0.0 ms` | **`0`** |
+| **`MiniCPM5` (Full-RAM)** | **`Lossless + mnemo-kv v2.1 K8V4`** | **`75.6 t/s`** | **`16.9 tok/s` (`+42.0%`!)** | **`8.02 GiB` (`-0.52 GiB`)** | `KV RAM hit 100.0%, io 0.0 ms` | **`0`** |
 | `Qwen4 V2a + 65k` (`4250M`) | `Lossless` (`v6.0` LFU → **`v6.1` Prefill-LFU**) | `42.7 → 44.4 t/s` | **`7.7 → 8.1 tok/s` (`+5.2%` free!)** | `8.96 GiB` | `76.9%` · `35.36 → 31.89 ms` | **`0`** |
 | **`Qwen4 V2a + 65k` (`4250M`)** | `Balanced` / **`Turbo-A`** (`ub=2048`) | `45.6 / 40.6 t/s` | `8.5` / **`9.0 tok/s`** | `8.96 GiB` | `80.6%` · **`24.30 ms`** | **`0`** |
 
-### 5.3 `mneme-kv v2.1` Live `16K–32K` Speed & `18/18` (`100.0%`) Real End-to-End RULER
+### 5.3 `mnemo-kv v2.1` Live `16K–32K` Speed & `18/18` (`100.0%`) Real End-to-End RULER
 
-**Engine Upgrades (`mneme-kv v2.1`, `15/15` C++ unit tests PASS):** GQA+Token-Tiled Multi-Query AVX2 Attention + 1-to-1 parallel `SpinThreadPool` + Parallel GQA-Tiled `QuestIndex` (`2.02×` faster 32K microbench: `1,197.7 → 592.5 µs`, `14.88×` vs `v2.0` Dense) · Asymmetric `K8V4` (`28 KiB` pages, `2.29×` smaller than FP16) · Score-Adaptive per-layer budget (`top_p=0.75`) · Speculative MTP (`n<=4`) cross-step prefetch & rollback.
+**Engine Upgrades (`mnemo-kv v2.1`, `15/15` C++ unit tests PASS):** GQA+Token-Tiled Multi-Query AVX2 Attention + 1-to-1 parallel `SpinThreadPool` + Parallel GQA-Tiled `QuestIndex` (`2.02×` faster 32K microbench: `1,197.7 → 592.5 µs`, `14.88×` vs `v2.0` Dense) · Asymmetric `K8V4` (`28 KiB` pages, `2.29×` smaller than FP16) · Score-Adaptive per-layer budget (`top_p=0.75`) · Speculative MTP (`n<=4`) cross-step prefetch & rollback.
 
 | Model & Context | Configuration | Prefill (`pp`) | Decode (`tg`) | Peak WS | Real RULER (`18/18` = `100.0%` PASS) |
 |---|---|---:|---:|---:|---|
-| `MiniCPM5 16K` | **`mneme-kv v2.1 K8V4`** (`4T`) | `68.0 t/s` | **`12.2 tok/s`** (`0` UI drops) | `7.88 GiB` | **`4/4` (`100%`)**: `S 13.0, MK 10.4, VT 12.1, CWE 11.7` |
-| **`MiniCPM5 16K`** | **`mneme-kv v2.1 K8V4 + Adaptive 0.75`** | `68.9–80.6 t/s` | **`11.5–16.1 tok/s` (`2.1×` vs Dense)** | `7.88 GiB` | **`4/4` (`100%`)**: `S 11.5,` **`MK 16.1, VT 15.9, CWE 13.3`** |
+| `MiniCPM5 16K` | **`mnemo-kv v2.1 K8V4`** (`4T`) | `68.0 t/s` | **`12.2 tok/s`** (`0` UI drops) | `7.88 GiB` | **`4/4` (`100%`)**: `S 13.0, MK 10.4, VT 12.1, CWE 11.7` |
+| **`MiniCPM5 16K`** | **`mnemo-kv v2.1 K8V4 + Adaptive 0.75`** | `68.9–80.6 t/s` | **`11.5–16.1 tok/s` (`2.1×` vs Dense)** | `7.88 GiB` | **`4/4` (`100%`)**: `S 11.5,` **`MK 16.1, VT 15.9, CWE 13.3`** |
 | `MiniCPM5 16K` | **`mnemonic 4600M + Turbo + v2.1 K8V4`** | `57.3 t/s` | **`8.7 tok/s` (`1.53×` vs Stock Full-RAM)** | **`5.56 GiB`** | `hit 85.0%, 101.6/178.1 MiB rd/wr` |
-| **`MiniCPM5 32K`** | **`mneme-kv v2.1 K8V4`** (`+ Adaptive 0.75`) | `52.2–63.6 t/s` | **`9.5–11.9 tok/s` (`3.06×` vs Stock `3.1`)** | `7.96 GiB` | **`6/6` (`100%`)**: `MK 11.4/11.3, VT 10.1/11.4, CWE 11.9/10.3` |
+| **`MiniCPM5 32K`** | **`mnemo-kv v2.1 K8V4`** (`+ Adaptive 0.75`) | `52.2–63.6 t/s` | **`9.5–11.9 tok/s` (`3.06×` vs Stock `3.1`)** | `7.96 GiB` | **`6/6` (`100%`)**: `MK 11.4/11.3, VT 10.1/11.4, CWE 11.9/10.3` |
 | `MiniCPM5 32K` | **`mnemonic 4600M + Turbo + v2.1 K8V4`** | `50.6 t/s` | **`7.5 tok/s` (`+23%` vs v2.0 `6.1`, `2.42×` vs Stock)** | **`5.63 GiB`** | `hit 81.9%, io 836 ms, 5 drops` |
 | **`Qwen4-35B 16K`** | **`v2.1 Native QSA K8V4 + 65k MTP + Turbo-A`** | `39.7–43.7 t/s` | **`7.1–8.0 tok/s` (`+44%` vs Stock `5.0`)** | `8.19 GiB` | **`4/4` (`100%`)**: `S 7.1,` **`MK 8.0, VT 7.4, CWE 7.7`** (`0` drops on MTP) |
 | **`Qwen4-35B 32K`** | **`v2.1 Native QSA K8V4 + 65k MTP + Turbo-A`** | `39.1 t/s` | **`7.7 tok/s` (`+28.3%` vs Stock `6.0`, `+40%` vs v2.0)** | `8.36 GiB` | `wall 629.8 s` (beats Stock `648.6 s`!), `hit 91.8%` |
 
 ---
 
-## 6. `mnemonic v6.2.0` + `mneme-kv v3.0.0`: 4× Lower KV Overhead (`14.1–17.8 tok/s` at 32K) & Zero-Lag Windows EcoQoS
+## 6. `mnemonic v6.2.0` + `mnemo-kv v3.0.0`: 4× Lower KV Overhead (`14.1–17.8 tok/s` at 32K) & Zero-Lag Windows EcoQoS
 
 **Raw JSONs:** [`benchmarks/v62_kv30_speed_ruler.json`](benchmarks/v62_kv30_speed_ruler.json) · [`benchmarks/v62_zerolag_165hz.json`](benchmarks/v62_zerolag_165hz.json)
 
-### 6.1 `mneme-kv v3.0.0` Engine Upgrades (`16/16` C++ Tests PASS, 0 Warnings)
+### 6.1 `mnemo-kv v3.0.0` Engine Upgrades (`16/16` C++ Tests PASS, 0 Warnings)
 - **Cooperative `ggml-MT` (`n_tasks = GGML_N_TASKS_MAX`):** Eliminates secondary `SpinThreadPool` OS threads completely (zero oversubscription, zero `ggml_barrier` spin-fighting).
 - **Offset-Binary Unsigned `K` (`vpxor 0x80` + 7-bit `Q in [-64..+64]`):** Removes **100% of `_mm256_sign_epi8`** from both the 4-query K-scan and Q8 Quest scoring kernels, halving live K YMM registers (`8 → 4`) to eliminate x86-64 register spills while preserving `cos = 0.999986` (`Q8_0`) / `0.995706` (`K8V4`).
 - **Peak-First Page-Tiled 2-Pass Block-Max Softmax + 8-Wide AVX2 Minimax `fast_exp` + Bitmask Sparse-V Skip:** Evaluates intra-batch & recent tokens first to lock `m[q]` before scanning middle pages, skipping 90%+ of V dequantization blocks.
-- **`LServe`-Style Temporal Step Reuse (`LLAMA_MNEME_KV_STEP_REUSE = 4`):** Reuses selected page indices across 4 decode tokens (always forcing fresh Quest on decode step `0` after prefill, after `truncate`, and on every closed page), cutting Quest compute and NVMe sync wait by `~3×–4×`.
+- **`LServe`-Style Temporal Step Reuse (`LLAMA_MNEMO_KV_STEP_REUSE = 4`):** Reuses selected page indices across 4 decode tokens (always forcing fresh Quest on decode step `0` after prefill, after `truncate`, and on every closed page), cutting Quest compute and NVMe sync wait by `~3×–4×`.
 
 ### 6.2 Live Steady-State `4K / 16K / 32K` Speed (`n_gen=64`, Zero-Lag `-t 3` MiniCPM5 / `-t 4` Qwen4)
 
-| Model & Context | Configuration (`mneme-kv v3.0 K8V4`) | Prefill (`pp`) | Decode (`tg`) | Peak WS | `attn` / `io_wait` | `ram_hit` | vs Stock / `v2.1` |
+| Model & Context | Configuration (`mnemo-kv v3.0 K8V4`) | Prefill (`pp`) | Decode (`tg`) | Peak WS | `attn` / `io_wait` | `ram_hit` | vs Stock / `v2.1` |
 |---|---|---:|---:|---:|---|---:|---|
 | `MiniCPM5 4K` | `5.56 GiB` SSD (`4600M`) + Pure-RAM `K8V4` (`-t 3`) | `65.1 t/s` | **`14.70 tok/s`** | `5.56 GiB` | **`2.28` / `0.00 ms/t`** | `100.0%` | **`1.75×` vs Stock Q8** (`8.4`) |
 | `MiniCPM5 4K` | Full-RAM + Pure-RAM `K8V4` (`-t 3`) | `71.2 t/s` | **`15.30–19.40 tok/s`** | `7.84 GiB` | **`2.55–3.39` / `0.00 ms/t`** | `100.0%` | **`1.8×–2.3×` vs Stock Q8** |
@@ -261,7 +261,7 @@ Tasks: **S-NIAH** (single needle @ 50% depth), **MK-NIAH** (2 needles @ 22% & 78
 | **`Qwen4-35B 16K`** | **`4250M` SSD + `65k` MTP + `v3.0 QSA` Turbo (`-t 4`)** | `42.9 t/s` | **`9.10 tok/s`** | `8.18 GiB` | **`4.68` / `4.60 ms/t`** | `88.3%` | **`+82.0%` vs Stock `5.0`** |
 | **`Qwen4-35B 32K`** | **`4250M` SSD + `65k` MTP + `v3.0 QSA` Turbo (`-t 4`)** | **`42.0 t/s`** | **`7.50 tok/s`** | `8.37 GiB` | **`9.05` / `7.31 ms/t`** | **`91.0%`** | **`+25.0%` vs Stock `6.0`** (Zero-Lag `-t 4`) |
 
-### 6.3 Real End-to-End `16K–32K` RULER Verification (`mneme-kv v3.0`, `StepReuse=4` + `adapt=0.75`: **`12/12` = `100.0%` PASS**)
+### 6.3 Real End-to-End `16K–32K` RULER Verification (`mnemo-kv v3.0`, `StepReuse=4` + `adapt=0.75`: **`12/12` = `100.0%` PASS**)
 
 | Model & Context | KV Mode (`20/80` NVMe) | `S-NIAH-50` | `MK-NIAH` | `VT-4hop` | `CWE-top5` | **Mean RULER** | Decode (`tg`) |
 |---|---|---:|---:|---:|---:|---:|---:|
@@ -282,14 +282,14 @@ Concurrent probe running `DwmFlush` (165 Hz = `6.06 ms` target) + 12 MB strided 
 
 ---
 
-## 7. `mnemonic v6.3.0` + `mneme-kv v4.0.0`: Sub-Linear `64K–256K` KV (`16.0 tok/s` @ `128K`), `Flint v1.1` 40B, `LFM2.5` E5 & `Qwen4` Turbo-3%
+## 7. `mnemonic v6.3.0` + `mnemo-kv v4.0.0`: Sub-Linear `64K–256K` KV (`16.0 tok/s` @ `128K`), `Flint v1.1` 40B, `LFM2.5` E5 & `Qwen4` Turbo-3%
 
 **Raw JSONs:** [`benchmarks/v63_kv40_ultralong_ruler.json`](benchmarks/v63_kv40_ultralong_ruler.json) · [`benchmarks/v63_flint_orig_calibration.json`](benchmarks/v63_flint_orig_calibration.json) · [`benchmarks/v63_lfm25_e5_and_flint_ablation.json`](benchmarks/v63_lfm25_e5_and_flint_ablation.json) · [`benchmarks/v63_qwen4_turbo3.json`](benchmarks/v63_qwen4_turbo3.json)
 
-### 7.1 `mneme-kv v4.0.0` Live `32K / 64K / 128K / 256K` Speed & Real RULER (`0` UI Drops Across All Runs)
-**Upgrades (`20/20` C++ Tests PASS, 0 Warnings):** 2-level Hierarchical Quest (`SUPER_PAGES=8` super-page bounding boxes) · Constant-budget cap (`max_budget_pages = 64` Turbo / `96` Balanced) + `min_budget_pages` retrieval floor · `HiSparse` `max_ram_pages = 256` constant RAM cap · `FreeKV` cosine-guarded `step_reuse_interval = 6` (`cos = 0.85`) · Native `attn_sinks` softmax (`mneme_kv_step_batch_sinks_mt_fp32`) for `Flint v1.1` ISWA.
+### 7.1 `mnemo-kv v4.0.0` Live `32K / 64K / 128K / 256K` Speed & Real RULER (`0` UI Drops Across All Runs)
+**Upgrades (`20/20` C++ Tests PASS, 0 Warnings):** 2-level Hierarchical Quest (`SUPER_PAGES=8` super-page bounding boxes) · Constant-budget cap (`max_budget_pages = 64` Turbo / `96` Balanced) + `min_budget_pages` retrieval floor · `HiSparse` `max_ram_pages = 256` constant RAM cap · `FreeKV` cosine-guarded `step_reuse_interval = 6` (`cos = 0.85`) · Native `attn_sinks` softmax (`mnemo_kv_step_batch_sinks_mt_fp32`) for `Flint v1.1` ISWA.
 
-| Model & Context | Configuration (`mneme-kv v4.0` `20/80` NVMe) | Prompt Toks | Prefill (`pp`) | Steady Decode (`tg`) | Peak WS | `kv_attn` / `kv_io` | `ram_hit` | UI Drops | Live RULER Breakdown |
+| Model & Context | Configuration (`mnemo-kv v4.0` `20/80` NVMe) | Prompt Toks | Prefill (`pp`) | Steady Decode (`tg`) | Peak WS | `kv_attn` / `kv_io` | `ram_hit` | UI Drops | Live RULER Breakdown |
 |---|---|---:|---:|---:|---:|---|---:|---:|---|
 | `MiniCPM5 32K` | `v3.0` baseline (`4600M` SSD, `-t 3`) | `22,955` | `60.8 t/s` | `13.82 tok/s` | `6.04 GiB` | `4.53` / `0.46 ms/t` | `97.6%` | `0` | `S 1/1, MK 2/2, VT 1/1` *(CWE raw-prompt cont.)* |
 | **`MiniCPM5 32K`** | **`v4.0` (`4600M` SSD, `-t 3`, `maxP=64`)** | `22,955` | **`68.8 t/s`** | **`14.71 tok/s`** | `6.04 GiB` | **`2.89` / `0.53 ms/t`** | `97.4%` | **`0`** | **`S 1/1, MK 2/2, VT 1/1`** *(100% parity w/ v3.0)* |
@@ -300,7 +300,7 @@ Concurrent probe running `DwmFlush` (165 Hz = `6.06 ms` target) + 12 MB strided 
 | **`Qwen4-35B 32K`** | **`v4.0` QSA + `65k` MTP + Turbo-3% (`4250M`, `-t 4`)** | **`26,053`** | **`55.8 t/s`** | **`8.92 tok/s` (`+48.7%`)** | **`9.24 GiB`** | **`1.71` / `1.81 ms/t`** | **`92.6%`** | **`0`** | **`S-NIAH 1/1, MK-NIAH 2/2` (`3/3 = 100%`)** |
 | `LFM2.5 32K` | `v4.0` `10L` + `DSpark-Q4` (`6000M` SSD, `-t 4`) | `25,859` | **`104.2 t/s`** | `6.40 tok/s`* | `7.79 GiB` | **`0.22` / `0.22 ms/t`** | **`95.0%`** | **`0`** | *`DSpark` draft uses dense 26K KV (`LFM` KV itself is `0.22 ms/t`)* |
 
-> **C++ Bare-Metal `64K / 128K / 256K` Scaling (`bench_mneme_kv.exe --v40-only`, real DDR4-3200 + NVMe `20/80`):**  
+> **C++ Bare-Metal `64K / 128K / 256K` Scaling (`bench_mnemo_kv.exe --v40-only`, real DDR4-3200 + NVMe `20/80`):**  
 > - `MiniCPM5 (28L, -t 3)`: `32K` `15.08 → 7.94 ms/t` (`1.90×`), `64K` `30.20 → 7.66 ms` (`3.94×`), `128K` `60.30 → 8.76 ms` RAM (`6.89×`) / `13.22 ms` NVMe (`io=0.37ms`), **`256K` `179.83 → 13.69 ms` RAM (`13.14×`) / `14.19 ms` NVMe (`io=0.30ms`)**.  
 > - `Flint v1.1 (14L+sinks, -t 4)`: `128K` `50.09 → 8.00 ms` (`6.26×`) / `9.48 ms` NVMe, **`256K` `98.55 → 7.46 ms` (`13.21×`) / `11.96 ms` NVMe**.  
 > - `LFM2.5 (10L)` & `Qwen4 (10L)`: **`< 5 ms/tok` at `128K`** (`4.61 ms` & `4.46 ms`), **`4.19–5.20 ms` at `256K`** (`12.8×–14.9×` vs v3.0).
@@ -319,14 +319,14 @@ Concurrent probe running `DwmFlush` (165 Hz = `6.06 ms` target) + 12 MB strided 
 
 ---
 
-## 8. `mnemonic v6.4.0` + `mneme-kv v4.1.0`: Deep-Position KLD Audit, Multi-Sample Paired `32K`/`128K` RULER & `LFM2.5` `+77%` Long-Context Unlock
+## 8. `mnemonic v6.4.0` + `mnemo-kv v4.1.0`: Deep-Position KLD Audit, Multi-Sample Paired `32K`/`128K` RULER & `LFM2.5` `+77%` Long-Context Unlock
 
 **Raw JSONs:** [`benchmarks/v64_deep_kld_16k.jsonl`](benchmarks/v64_deep_kld_16k.jsonl) · [`benchmarks/v64_deep_kld_16k_32k_summary.json`](benchmarks/v64_deep_kld_16k_32k_summary.json) · [`benchmarks/v64_multisample_ruler_32k.json`](benchmarks/v64_multisample_ruler_32k.json) · [`benchmarks/v64_multisample_ruler_128k.json`](benchmarks/v64_multisample_ruler_128k.json) · [`benchmarks/v64_multisample_ruler_crossmodel_32k.json`](benchmarks/v64_multisample_ruler_crossmodel_32k.json) · [`benchmarks/v64_alpha_ablation_32k.json`](benchmarks/v64_alpha_ablation_32k.json)
 
 ### 8.1 Engine Upgrades (`25/25` C++ Tests PASS, `40/40` xUnit Tests PASS, `0` Warnings)
-- **Per-Head `min`-Cosine Guard (`LLAMA_MNEME_KV_REUSE_MIN_COS`):** prevents 30 streaming heads from masking 1–2 pivoting retrieval heads during `FreeKV` step reuse (**Test 21**).
+- **Per-Head `min`-Cosine Guard (`LLAMA_MNEMO_KV_REUSE_MIN_COS`):** prevents 30 streaming heads from masking 1–2 pivoting retrieval heads during `FreeKV` step reuse (**Test 21**).
 - **Per-Head Top-1/Top-2 Retrieval Anchor Protection + Per-Head Safe `adaptive_top_p`:** protects retrieval peaks in both Level-1 superblocks and Level-2 fine pages (**Tests 22, 24**).
-- **Focused-Head Twilight Coverage Auto-Expansion (`LLAMA_MNEME_KV_COV_TARGET`, `LLAMA_MNEME_KV_EXPAND_MAX`) + Cache-Aware LRU Headroom (`≤ 7/8 ram_slots`):** expands budget only for starved focused heads without thrashing the NVMe LRU cache (**Test 23**).
+- **Focused-Head Twilight Coverage Auto-Expansion (`LLAMA_MNEMO_KV_COV_TARGET`, `LLAMA_MNEMO_KV_EXPAND_MAX`) + Cache-Aware LRU Headroom (`≤ 7/8 ram_slots`):** expands budget only for starved focused heads without thrashing the NVMe LRU cache (**Test 23**).
 - **Hybrid NVMe Recent-Page Safety Fix (`spill_temp`):** fixes `budget_pages > ram_slots` recent-page truncation (`16k/v41_agent_safe`: `KLD 9.19 → 0.1060`, **Test 25**).
 - **Hierarchical Threshold `>= 1024` Pages (`>= 32K`)** + **Multi-Turn `attn_ms`/`io_wait` Telemetry Fix** + **`LFM2.5` Auto-Disable `DSpark` at `>= 32K` (`+77%` decode, `-400 MiB` RAM)** + **Zero-Sparsity Pure-RAM Dense `K8V4`** in `Lossless` mode (`≤ 32K`).
 
@@ -369,7 +369,7 @@ Concurrent probe running `DwmFlush` (165 Hz = `6.06 ms` target) + 12 MB strided 
 
 **Host:** as above plus an `RTX 4070 SUPER` (12 GB) through Vulkan. **Method:** `llama-server` started with exactly the
 arguments and environment that `mnemonic v6.8.6` builds for each preset, with the engines from the release package;
-`Balanced`, `mneme-kv K8V4` at a 20% RAM / 80% NVMe tier; four natural-text prompts of 2.1K-2.8K tokens, 160 new tokens
+`Balanced`, `mnemo-kv K8V4` at a 20% RAM / 80% NVMe tier; four natural-text prompts of 2.1K-2.8K tokens, 160 new tokens
 each, no speculative decoding, no prompt cache; generation and prompt speed are the mean of runs 2-4. VRAM is the
 process's dedicated GPU memory after the runs, next to the planner's estimate. The PC was otherwise idle (no other
 inference engine, more than 40 GB of RAM free).
@@ -398,7 +398,7 @@ inference engine, more than 40 GB of RAM free).
 - Every run stayed under its preset's ceiling (`GENERATE` 1.5 GiB, `MAX` 2 GiB). The largest estimate miss is MiniCPM5
   `MAX` at 8K (`ub 2048`): 1653 MiB measured against 1434 estimated, still within the ceiling.
 - At 32K MiniCPM5's `MAX` still fits the KV cache in VRAM and generates 38.6 tok/s; `GENERATE`, with the KV cache in RAM,
-  29.5. The difference is attention: on the CPU with `mneme-kv` versus on the GPU.
+  29.5. The difference is attention: on the CPU with `mnemo-kv` versus on the GPU.
 - Qwen4 with the KV cache in RAM at 128K, last 30 layers + head, before and after `kv_in_ram.patch`: 7.0 tok/s, 8.0 with
   the linear-attention states kept on the GPU, 17.2 with the QSA indexer run on the CPU next to its cache (CPU only: 11.4).
 - What the 2 GB ceiling costs: Qwen4 at 128K with the dense weights of all 41 layers on the GPU and the KV cache in RAM (2407 MiB, over the ceiling) generates 24.9 tok/s, against 18.2 in `MAX` (1845 MiB, the last 27 layers).
@@ -417,8 +417,8 @@ inference engine, more than 40 GB of RAM free).
 
 | Run | PPL GPU / CPU | Mean KLD | 99% KLD | Same top token |
 | --- | ---: | ---: | ---: | ---: |
-| MiniCPM5, `Balanced`, `mneme-kv` | 15.67 / 16.33 | 0.093 | 0.656 | 84.6% |
-| Qwen4, `Balanced`, `mneme-kv` QSA | 5.99 / 6.07 | 0.199 | 1.859 | 83.1% |
+| MiniCPM5, `Balanced`, `mnemo-kv` | 15.67 / 16.33 | 0.093 | 0.656 | 84.6% |
+| Qwen4, `Balanced`, `mnemo-kv` QSA | 5.99 / 6.07 | 0.199 | 1.859 | 83.1% |
 | MiniCPM5, `Lossless`, stock attention | 14.76 / 14.86 | 0.013 | 0.082 | 93.5% |
 
 ## 10. GPU Assist v6.8.8: Qwen4's Own MTP, 2.5 GB MAX for Qwen4, Three-Tier KV
@@ -437,7 +437,7 @@ estimate.
 | --- | ---: | --- | --- | ---: | ---: | ---: |
 | MiniCPM5-15B-A2.5B | 8K | GENERATE | all dense weights, KV cache (`q8_0`) in VRAM | 1295 / 1415 MiB | 39.5 | 1908 |
 | MiniCPM5-15B-A2.5B | 8K | MAX | all dense weights, KV cache (`q8_0`) in VRAM | 1434 / 1653 MiB | 39.5 | 2515 |
-| MiniCPM5-15B-A2.5B | 32K | GENERATE | all dense weights, KV of the last 14 of 28 layers in VRAM, the rest with `mneme-kv` | 1398 / 1325 MiB | 34.1 | 637 |
+| MiniCPM5-15B-A2.5B | 32K | GENERATE | all dense weights, KV of the last 14 of 28 layers in VRAM, the rest with `mnemo-kv` | 1398 / 1325 MiB | 34.1 | 637 |
 | MiniCPM5-15B-A2.5B | 32K | MAX | all dense weights, KV cache (`q8_0`) in VRAM | 1750 / 1733 MiB | 39.7 | 1812 |
 | MiniCPM5-15B-A2.5B | 128K | GENERATE | all dense weights, KV cache in RAM | 1076 / 1054 MiB | 29.8 | 434 |
 | MiniCPM5-15B-A2.5B | 128K | MAX | all dense weights, KV of the last 7 of 28 layers in VRAM | 1828 / 1660 MiB | 32.1 | 515 |
@@ -477,7 +477,7 @@ estimate.
   output before the MTP block's MoE gives the same drafts (acceptance 12/18 and 15/16, as with v6.8.7). It brings
   prompts back from -12% to -3% in `GENERATE` at 8K.
 - **Three-tier KV**, MiniCPM5, all dense weights in VRAM, the KV cache of the last N layers in VRAM (`q8_0`), the rest
-  with `mneme-kv` (`-nkvo`, `LLAMA_KV_GPU_LAYERS=N`, `LLAMA_MNEME_KV_SPLIT=1`):
+  with `mnemo-kv` (`-nkvo`, `LLAMA_KV_GPU_LAYERS=N`, `LLAMA_MNEMO_KV_SPLIT=1`):
 
 | N of 28 layers | 32K tok/s | 32K VRAM | 32K prompt | 128K tok/s | 128K VRAM | 128K prompt |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -502,3 +502,70 @@ estimate.
 | Qwen4, `MAX` with 36 of 41 layers | 5.99 / 6.07 | 0.199 | 1.859 | 83.1% |
 
   Speculative decoding with MTP does not change the output: every drafted token is checked by the model itself.
+
+## 11. v6.9.0: the README numbers on a filled context
+
+**Raw runs:** [`benchmarks/v690_filled_context.jsonl`](benchmarks/v690_filled_context.jsonl)
+
+Ryzen 7 5800XT, DDR4-3200, RTX 4070 SUPER (GPU Assist), weights on the Samsung 970 EVO Plus (expert reads are
+`FILE_FLAG_NO_BUFFERING`: direct, no file cache), the `mnemo-kv` slab in `%TEMP%` on the TEAM TM8FPK001T. Idle PC, one
+run at a time. Each run is `llama-server` with the v6.9 app's own plan (`Balanced`, threads, batches, GPU placement,
+`mnemo-kv` 20% RAM, Qwen4's built-in MTP, `--cache-ram 4096`); removed: `--cache-disk*` and MiniCPM5's n-gram drafts.
+
+- **Short:** the 4K plan, four different 2,048-token Wikipedia prompts, 160 new tokens each; generation = mean of runs 2-4.
+- **32K / 128K:** the 32K / 128K plan. One prompt fills the context (ctx - 1024 tokens), then three chat turns append a
+  question each (the server reuses the prefix: 15-19 new prompt tokens per turn); generation = mean of turns 2-4 at the
+  full depth, prompt speed = the fill.
+- MiniCPM5 `Q4_K` (E5), RAM target 6 GiB (SSD) or 20 GiB (Full RAM); Qwen4 `Q3_K` (E6), 9 or 40 GiB.
+- Peak RAM = peak working set of `llama-server`; VRAM = dedicated GPU memory of the process at the end of the run;
+  NVMe MiB/token = PhysicalDrive1 (weights) bytes read during the turns.
+- Runs started 12:40-12:56 are not used: the desktop app hung and restarted then (Application Hang at 12:56:21), and the
+  same arms repeated at 13:10 came out 5-20% faster.
+
+| Run | Plan | Gen tok/s | Prompt tok/s | Prompt tokens | Peak RAM GiB | VRAM MiB | NVMe MiB/token | Turns (gen tok/s) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| `M_ssd@short` | cpu | 20.80 | 141.2 | 2065 | 5.98 | 0 |  | 19.2 / 21.0 / 20.9 / 20.6 |
+| `M_ssd@32` | cpu | 11.95 | 98.4 | 31758 | 5.89 | 0 | 26.9 | 11.2 / 10.9 / 12.4 / 12.5 |
+| `M_ssd@128` | cpu | 11.06 | 97.7 | 130062 | 6.02 | 0 | 28.76 | 11.0 / 11.4 / 11.6 / 10.2 |
+| `M_ram@short` | cpu | 23.45 | 140.8 | 2065 | 8.36 | 0 |  | 22.8 / 24.0 / 23.1 / 23.3 |
+| `M_ram@32` | cpu | 12.77 | 101.4 | 31758 | 8.31 | 0 | 0.0 | 12.3 / 12.1 / 13.1 / 13.1 |
+| `M_ram@128` | cpu | 11.80 | 105.9 | 130062 | 8.49 | 0 | 0.0 | 11.9 / 11.9 / 12.5 / 11.0 |
+| `M_lite@short` | stream preset 0 ub 256 layers 0 kvOnGpu true kv f16 kvGpuLayers 0 | 23.11 | 335.5 | 2065 | 8.31 | 282 |  | 23.0 / 22.7 / 23.3 / 23.3 |
+| `M_lite@32` | stream preset 0 ub 256 layers 0 kvOnGpu true kv f16 kvGpuLayers 0 | 13.21 | 168.7 | 31758 | 8.34 | 282 | 0.0 | 13.1 / 12.9 / 13.6 / 13.1 |
+| `M_prompt@short` | stream preset 1 ub 1024 layers 0 kvOnGpu true kv f16 kvGpuLayers 0 | 22.89 | 452.9 | 2065 | 8.40 | 432 |  | 23.0 / 22.2 / 23.3 / 23.1 |
+| `M_prompt@32` | stream preset 1 ub 1024 layers 0 kvOnGpu true kv f16 kvGpuLayers 0 | 13.11 | 190.8 | 31758 | 8.48 | 432 | 0.0 | 13.0 / 12.4 / 13.4 / 13.5 |
+| `M_gen@short` | dense preset 2 ub 1024 layers 0 kvOnGpu true kv f16 kvGpuLayers 0 | 41.10 | 2035.9 | 2065 | 7.84 | 1453 |  | 39.9 / 41.3 / 40.9 / 41.1 |
+| `M_gen@32` | dense preset 2 ub 512 layers 0 kvOnGpu false kv q8_0 kvGpuLayers 14 | 15.57 | 357.1 | 31758 | 7.85 | 1644 | 0.0 | 18.6 / 15.3 / 15.7 / 15.8 |
+| `M_max@short` | dense preset 3 ub 2048 layers 0 kvOnGpu true kv q8_0 kvGpuLayers 0 | 40.42 | 2696.7 | 2065 | 8.05 | 1490 |  | 39.9 / 40.8 / 40.5 / 40.0 |
+| `M_max@32` | dense preset 3 ub 1024 layers 0 kvOnGpu true kv q8_0 kvGpuLayers 0 | 31.59 | 1891.8 | 31758 | 8.01 | 2023 | 0.0 | 37.2 / 33.4 / 31.6 / 29.8 |
+| `M_max@128` | dense preset 3 ub 512 layers 0 kvOnGpu false kv q8_0 kvGpuLayers 7 | 13.10 | 235.6 | 130062 | 8.23 | 2075 | 0.0 | 13.4 / 12.2 / 13.6 / 13.5 |
+| `Q_ssd@short` | cpu | 12.28 | 76.9 | 2066 | 10.90 | 0 |  | 13.3 / 12.7 / 11.4 / 12.8 |
+| `Q_ssd@32` | cpu | 12.31 | 62.4 | 31759 | 11.39 | 0 | 18.26 | 11.7 / 12.1 / 12.4 / 12.4 |
+| `Q_ssd@128` | cpu | 10.53 | 51.2 | 130063 | 15.23 | 0 | 14.06 | 10.6 / 10.4 / 10.9 / 10.2 |
+| `Q_ram@short` | cpu | 13.66 | 81.9 | 2066 | 17.82 | 0 |  | 14.9 / 13.7 / 12.7 / 14.5 |
+| `Q_ram@32` | cpu | 13.45 | 70.7 | 31759 | 18.36 | 0 | 0.0 | 13.4 / 13.6 / 13.2 / 13.6 |
+| `Q_ram@128` | cpu | 10.54 | 53.4 | 130063 | 21.87 | 0 | 0.0 | 11.3 / 10.3 / 11.1 / 10.2 |
+| `Q_lite@short` | stream preset 0 ub 256 layers 0 kvOnGpu true kv f16 kvGpuLayers 0 | 15.57 | 336.8 | 2066 | 17.47 | 335 |  | 14.4 / 15.9 / 15.3 / 15.5 |
+| `Q_lite@32` | stream preset 0 ub 256 layers 0 kvOnGpu true kv f16 kvGpuLayers 0 | 13.53 | 186.5 | 31759 | 18.43 | 523 | 0.01 | 13.8 / 12.9 / 14.0 / 13.7 |
+| `Q_prompt@short` | stream preset 1 ub 1024 layers 0 kvOnGpu true kv f16 kvGpuLayers 0 | 14.86 | 604.0 | 2066 | 17.52 | 531 |  | 15.8 / 13.9 / 15.2 / 15.5 |
+| `Q_prompt@32` | stream preset 1 ub 1024 layers 0 kvOnGpu true kv f16 kvGpuLayers 0 | 13.74 | 245.2 | 31759 | 18.45 | 499 | 0.01 | 14.2 / 13.2 / 14.0 / 14.1 |
+| `Q_gen@short` | dense preset 2 ub 512 layers 11 kvOnGpu false kv f16 kvGpuLayers 0 | 17.12 | 458.4 | 2066 | 16.61 | 1314 |  | 18.5 / 16.2 / 17.1 / 18.0 |
+| `Q_gen@32` | dense preset 2 ub 512 layers 11 kvOnGpu false kv f16 kvGpuLayers 0 | 8.09 | 247.8 | 31759 | 17.62 | 1315 | 0.01 | 8.7 / 8.0 / 8.4 / 7.9 |
+| `Q_max@short` | dense preset 3 ub 512 layers 34 kvOnGpu true kv f16 kvGpuLayers 0 | 29.80 | 790.8 | 2066 | 15.77 | 2183 |  | 30.3 / 29.9 / 30.1 / 29.4 |
+| `Q_max@32` | dense preset 3 ub 512 layers 36 kvOnGpu false kv f16 kvGpuLayers 0 | 10.20 | 257.1 | 31759 | 16.75 | 2258 | 0.0 | 11.1 / 9.8 / 10.5 / 10.2 |
+| `Q_max@128` | dense preset 3 ub 512 layers 36 kvOnGpu false kv f16 kvGpuLayers 0 | 4.03 | 95.7 | 130063 | 21.21 | 2276 | 0.0 | 3.6 / 3.8 / 4.2 / 4.1 |
+
+What the runs show:
+
+- Filled contexts are much slower than short prompts in a long context window, which the v6.8.x GPU Assist table
+  measured (section 10). MiniCPM5 on the CPU: 23.4 -> 12.8 -> 11.8 tok/s. The
+  `mnemo-kv` log at 128K: 16 ms attention + 19 ms waiting for NVMe pages per token (RAM hit 74%), about 40% of the
+  token. Full RAM keeps the KV cache at 20% RAM too.
+- Qwen4 has 10 attention layers: 32K costs nothing on the CPU (13.7 -> 13.4), 128K
+  about 20%. With GPU Assist it is the other way round: `MAX` 29.8 -> 10.2 ->
+  4.0 tok/s, `GENERATE` 17.1 -> 8.1, below the CPU alone. The
+  `mnemo-kv` time per token is the same as on the CPU, so the loss is elsewhere in the GPU path (not yet located).
+- Qwen4's working set grows by about 4 GiB from a short prompt to 128K in every mode: SSD 10.9
+  -> 15.2 GiB with a 9 GiB target.
+- VRAM above the preset's ceiling: MiniCPM5 `MAX` at 128K 2,075 MiB (ceiling 2,048); Qwen4 `LITE` at 32K 523 MiB
+  (ceiling 384).

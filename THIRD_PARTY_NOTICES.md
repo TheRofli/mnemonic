@@ -6,7 +6,7 @@
 
 ## 1. `llama.cpp` & `ggml` (MIT License)
 
-The C++ patches (`engine/moe_ssd_llama_b12499.patch`, `minicpm5-moe.cpp`, `llama-mneme-kv.*`), engine integration, and compiled `llama-server` / `llama-cli` / `llama-quantize` binaries distributed in GitHub Releases are derived from [**ggml-org/llama.cpp**](https://github.com/ggml-org/llama.cpp).
+The C++ patches (`engine/moe_ssd_llama_b12499.patch`, `minicpm5-moe.cpp`, `llama-mnemo-kv.*`), engine integration, and compiled `llama-server` / `llama-cli` / `llama-quantize` binaries distributed in GitHub Releases are derived from [**ggml-org/llama.cpp**](https://github.com/ggml-org/llama.cpp).
 
 ```text
 MIT License
@@ -34,9 +34,9 @@ SOFTWARE.
 
 ---
 
-## 2. `mneme-kv` (MIT License)
+## 2. `mnemo-kv` (MIT License)
 
-The embedded sparse KV-cache library (`engine/mneme_kv/`) is from [**TheRofli/mneme-kv**](https://github.com/TheRofli/mneme-kv), licensed under the MIT License (`Copyright (c) 2026 TheRofli`).
+The embedded sparse KV-cache library (`engine/mnemo_kv/`) is from [**TheRofli/mnemo-kv**](https://github.com/TheRofli/mnemo-kv), licensed under the MIT License (`Copyright (c) 2026 TheRofli`).
 
 ---
 

@@ -37,7 +37,7 @@
 <text x="382.5" y="382.0" text-anchor="middle" font-size="13" fill="#59636e">hot routed experts, fixed</text>
 <text x="382.5" y="400.0" text-anchor="middle" font-size="13" fill="#59636e">LFU pool, pre-pinned (.prof)</text>
 <rect x="514" y="328" width="207" height="90" rx="10" fill="#ffffff" stroke="#c8d1da" stroke-width="1.2"/>
-<text x="617.5" y="360.0" text-anchor="middle" font-size="15.5" font-weight="700" fill="#1f2328">KV cache · mneme-kv</text>
+<text x="617.5" y="360.0" text-anchor="middle" font-size="15.5" font-weight="700" fill="#1f2328">KV cache · mnemo-kv</text>
 <text x="617.5" y="382.0" text-anchor="middle" font-size="13" fill="#59636e">sparse attention over</text>
 <text x="617.5" y="400.0" text-anchor="middle" font-size="13" fill="#59636e">pages, 4K–256K context</text>
 <rect x="749" y="328" width="207" height="90" rx="10" fill="#ddf4ff" stroke="#0969da" stroke-width="2"/>
