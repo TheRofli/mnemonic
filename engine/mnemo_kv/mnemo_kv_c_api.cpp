@@ -193,6 +193,10 @@ MNEMO_KV_API void mnemo_kv_get_stats(const mnemo_kv_handle_t* h, mnemo_kv_stats_
     if (h && out_stats) *out_stats = h->engine.get_stats();
 }
 
+MNEMO_KV_API void mnemo_kv_get_profile(const mnemo_kv_handle_t* h, mnemo_kv_profile_t* out_profile) {
+    if (h && out_profile) *out_profile = h->engine.get_profile();
+}
+
 MNEMO_KV_API void mnemo_kv_reset_stats(mnemo_kv_handle_t* h) {
     if (h) h->engine.reset_stats();
 }

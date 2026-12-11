@@ -1040,14 +1040,18 @@ public:
                                 }
                             }
                         } else {
+                            // v5.1: row by row (each head's probabilities are contiguous over the pages), same sums
+                            // in the same order per page as the page-major loop it replaces, without its strided reads
+                            if (mt_exp_acc_.size() < static_cast<size_t>(num_complete_pages)) mt_exp_acc_.resize(num_complete_pages);
+                            float* acc = mt_exp_acc_.data();
+                            std::fill(acc + sink_end, acc + recent_start, 0.0f);
+                            for (int32_t s = 0; s < n_starved; ++s) {
+                                const float  w   = starved_w[s];
+                                const float* row = q_prob_rows[starved_q[s]];
+                                for (int32_t p = sink_end; p < recent_start; ++p) acc[p] += w * row[p];
+                            }
                             for (int32_t p = sink_end; p < recent_start; ++p) {
-                                if (!mt_picked_[p]) {
-                                    float sc = 0.0f;
-                                    for (int32_t s = 0; s < n_starved; ++s) {
-                                        sc += starved_w[s] * q_prob_rows[starved_q[s]][p];
-                                    }
-                                    if (sc > 1e-6f) mt_mid_rank_.push_back({sc, p});
-                                }
+                                if (!mt_picked_[p] && acc[p] > 1e-6f) mt_mid_rank_.push_back({acc[p], p});
                             }
                         }
                         const int32_t exp_avail = static_cast<int32_t>(mt_mid_rank_.size());
@@ -1237,6 +1241,7 @@ private:
     mutable std::vector<float>     mt_coarse_head_cov_;
     mutable std::vector<std::vector<int32_t>> mt_cand_pages_;
     mutable std::vector<std::pair<float, int32_t>> mt_mid_rank_;
+    mutable std::vector<float>     mt_exp_acc_;   // v5.1 coverage expansion: weighted mass of the starved heads per page
 };
 
 } // namespace mnemo_kv

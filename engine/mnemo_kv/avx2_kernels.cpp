@@ -4,6 +4,7 @@
   #include <intrin.h>
 #endif
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -33,10 +34,14 @@ SpinThreadPool::SpinThreadPool(int32_t num_threads) {
 #endif
             uint64_t my_gen = 0;
             while (true) {
+                // v5.1: spin ~100 us before sleeping: a decode step calls the pool twice per layer (page scoring, then
+                // attention after a short single-threaded selection), and a sleeping worker takes tens of us to wake
                 int spins = 0;
+                const auto spin_t0 = std::chrono::steady_clock::now();
                 while (gen_.load(std::memory_order_acquire) == my_gen) {
                     if (stop_.load(std::memory_order_relaxed)) return;
-                    if (++spins < 250) {
+                    if (++spins < 250 || ((spins & 63) != 0) ||
+                        std::chrono::steady_clock::now() - spin_t0 < std::chrono::microseconds(100)) {
                         _mm_pause();
                     } else {
                         std::unique_lock<std::mutex> lk(wake_mtx_);
@@ -1633,11 +1638,17 @@ void sparse_gqa_attend_group_avx2(
     int32_t             num_kv_heads,
     int32_t             kv_head_idx,
     const float*        sinks_q,
-    bool                prefill_tiles
+    bool                prefill_tiles,
+    float*              part_m,
+    float*              part_l
 ) {
     if (n_q <= 0) return;
     constexpr int32_t MAX_GQ = 32;
     if (n_q > MAX_GQ || head_dim > 512) {
+        if (part_m != nullptr) {   // split-K callers stay within the fast path's limits
+            for (int32_t q = 0; q < n_q; ++q) { part_m[q] = -std::numeric_limits<float>::infinity(); part_l[q] = 0.0f; }
+            return;
+        }
         for (int32_t q = 0; q < n_q; ++q) {
             int32_t itok = intra_toks ? intra_toks[q] : 0;
             if (kv_quant_mode == MNEMO_KV_QUANT_FP16) {
@@ -1796,6 +1807,9 @@ void sparse_gqa_attend_group_avx2(
 
     // v4.3 prompt tiles: the V rows of one 32-token block in fp32 (head_dim a multiple of 64, at most 256)
     const bool use_vblk = prefill_tiles && (head_dim % 64) == 0 && head_dim <= 256;
+    // v5.1: decode steps accumulate P*V the same way (the rows of a block dequantized once, the outputs in registers;
+    // bit-identical sums, -31% time at 16 queries per KV head)
+    const bool use_vacc = (head_dim % 64) == 0 && head_dim <= 256;
     alignas(32) static thread_local float vblk_store[32 * 256];
     float* vblk = vblk_store;
     // v4.3 prompt tiles: the K rows of a block transposed to [head_dim][32] fp32, so 2 queries x 32 keys are scored with
@@ -1872,7 +1886,7 @@ void sparse_gqa_attend_group_avx2(
             l[q] += hsum256(v_lsum);
         }
 
-        if (use_vblk) {
+        if (use_vacc) {
             // Pass 3 (v4.3 prompt tiles): every V row of the block dequantized once, then each query accumulates its
             // weighted rows in 8 YMM registers per 64 output dims: one load/store of o per block instead of per row.
             uint32_t vm = blk_tok_mask;
@@ -2242,7 +2256,11 @@ void sparse_gqa_attend_group_avx2(
         }
     }
 
-    // ---- 2. Final normalization ----
+    // ---- 2. Final normalization (split-K parts hand over their running max and sum instead) ----
+    if (part_m != nullptr) {
+        for (int32_t q = 0; q < n_q; ++q) { part_m[q] = m[q]; part_l[q] = l[q]; }
+        return;
+    }
     for (int32_t q = 0; q < n_q; ++q) {
         if (l[q] > 0.0f) {
             avx2_scale_fp32(o_ptrs[q], 1.0f / l[q], head_dim);

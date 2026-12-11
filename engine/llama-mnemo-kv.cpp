@@ -251,6 +251,22 @@ static void llama_mnemo_kv_custom_op(struct ggml_tensor * dst, int ith, int nth,
                     static_cast<unsigned long long>(s.coverage_warnings),
                     s.last_uncovered_mass_mean, s.last_uncovered_mass_worst);
                 std::fflush(stderr);
+                static const bool prof_on = [] { const char * e = std::getenv("LLAMA_MNEMO_KV_PROF"); return e && std::atoi(e) != 0; }();
+                if (prof_on) {
+                    // per decode step (one graph eval, all mnemo-kv layers), mean over the last 32 steps
+                    static mnemo_kv_profile_t prev{};
+                    mnemo_kv_profile_t pr{};
+                    mnemo_kv_get_profile(st->handle, &pr);
+                    const double n = 32.0;
+                    std::fprintf(stderr,
+                        "[mnemo-kv PROF] ms/step: total=%.2f prep=%.2f score=%.2f select+io=%.2f spans=%.2f attend=%.2f post=%.2f | calls/step=%.1f quest=%.1f reuse=%.1f inflight=%.1f\n",
+                        (pr.total_ms - prev.total_ms) / n, (pr.prep_ms - prev.prep_ms) / n, (pr.score_ms - prev.score_ms) / n,
+                        (pr.select_ms - prev.select_ms) / n, (pr.spans_ms - prev.spans_ms) / n, (pr.attend_ms - prev.attend_ms) / n,
+                        (pr.post_ms - prev.post_ms) / n, (pr.calls - prev.calls) / n, (pr.quest_calls - prev.quest_calls) / n,
+                        (pr.reuse_calls - prev.reuse_calls) / n, (pr.inflight_calls - prev.inflight_calls) / n);
+                    std::fflush(stderr);
+                    prev = pr;
+                }
             }
         }
     }
@@ -325,7 +341,8 @@ llama_mnemo_kv_bridge::llama_mnemo_kv_bridge(
     cfg.ram_fraction               = st->ram_fraction;
     cfg.eviction_mode              = MNEMO_KV_EVICT_AUTO;
     // v3.0 runs directly on ggml's own worker threads (n_tasks = GGML_N_TASKS_MAX), so SpinThreadPool spawns 0 extra OS threads!
-    cfg.num_threads                = 1;
+    // v5.1: LLAMA_MNEMO_KV_DECODE_THREADS=N > the graph's threads runs decode attention on the engine's pool of N threads
+    cfg.num_threads                = env_int("LLAMA_MNEMO_KV_DECODE_THREADS", 1, 1, 32);
     cfg.rope_theta                 = (rope_theta > 0.0f) ? rope_theta : 1000000.0f;
     cfg.quest_alpha                = st->quest_alpha;
     cfg.enable_successor_cofetch   = st->cofetch;

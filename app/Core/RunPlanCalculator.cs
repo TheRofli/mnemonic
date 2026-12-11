@@ -119,7 +119,8 @@ public sealed record EngineRunPlan(
             // attention feeds later layers' K/V). A Turbo state must never be restored into a Lossless session, so every
             // math-affecting env var is part of the key; operational ones (slab dir, prefetch, threads) are not.
             var keyVars = EnvVars
-                .Where(e => (e.Key.StartsWith("LLAMA_MNEMO_KV", StringComparison.Ordinal) && e.Key != "LLAMA_MNEMO_KV_DIR")
+                .Where(e => (e.Key.StartsWith("LLAMA_MNEMO_KV", StringComparison.Ordinal) && e.Key != "LLAMA_MNEMO_KV_DIR"
+                             && e.Key != RunPlanCalculator.DecodeThreadsVar)
                          || e.Key.StartsWith("LLAMA_MOE_TAIL", StringComparison.Ordinal)
                          || e.Key.StartsWith("LLAMA_MOE_NORM", StringComparison.Ordinal)
                          || e.Key.StartsWith("LLAMA_MOE_AMAX", StringComparison.Ordinal))
@@ -493,6 +494,24 @@ public static class RunPlanCalculator
             }
             break;
         }
+
+        // v6.9.1: with the whole model in RAM (no expert pool to share the budget with) the KV cache goes to RAM too when it
+        // fits: the NVMe tier exists to save RAM. MiniCPM5 at 128K waited 19 ms per token on page reads with 60 GB free.
+        double kvRamFracRun = effectiveKvRamFrac;
+        if (mnemoKvActive && effectiveKvRamFrac < 0.999 && poolMb == 0 && info.IsMoe)
+        {
+            long kvAll = info.ComputeKvBytes(ctxSize, useMnemoKv: true, 1.0, maxRamPages: 0);
+            double extraGib = Math.Max(0L, kvAll - kvBytes) / (1024.0 * 1024 * 1024);
+            if (targetGib + extraGib <= host.AvailRamGib - 1.5)
+            {
+                kvRamFracRun = 1.0;
+                kvBytes = Math.Max(kvBytes, kvAll);
+                fixedBytes += (long)(extraGib * 1024 * 1024 * 1024);
+                ramMinGib = Math.Round(ramMinGib + extraGib, 2);
+                ramMaxGib = Math.Round(ramMaxGib + extraGib, 2);
+                targetGib = Math.Round(targetGib + extraGib, 2);
+            }
+        }
         if (gpuPlan.ResidentLayers)
         {
             long gpuRouted = gpuPlan.Mode == "hybrid"
@@ -703,7 +722,10 @@ public static class RunPlanCalculator
             // while V4 doubles the error (K8V4 0.055, +Hadamard 0.050). Lossless -> K8V8; Balanced/Turbo keep K8V4 (+31% less KV RAM).
             env["LLAMA_MNEMO_KV_QUANT"] = mode == "lossless" ? "q8_0" : "k8v4";
             env["LLAMA_MNEMO_KV_ALPHA"] = "0.25";
-            env["LLAMA_MNEMO_KV_RAM_FRAC"] = effectiveKvRamFrac.ToString("F2", CultureInfo.InvariantCulture);
+            env["LLAMA_MNEMO_KV_RAM_FRAC"] = kvRamFracRun.ToString("F2", CultureInfo.InvariantCulture);
+            // v6.9.1 (mnemo-kv 5.1): a decode step's page scoring and attention run on mnemo-kv's own pool, one thread per
+            // physical core, while the graph keeps its few threads for the experts (MiniCPM5 32K, attention 15.5 -> 7.4 ms)
+            env[DecodeThreadsVar] = Math.Clamp(host.PhysicalCores, 2, 16).ToString(CultureInfo.InvariantCulture);
             // v6.8.2: flat page scan at every context. The two-level (8-page superblock) index, active from 1024 pages
             // (>= 32K), dropped pages that mattered: MiniCPM5 at 128K, KLD vs dense 0.378 -> 0.119 with the flat scan,
             // perplexity gap +45% -> +8%, same CPU attention time (step29 recheck, 495 teacher-forced tokens).
@@ -773,7 +795,7 @@ public static class RunPlanCalculator
                 env["LLAMA_MNEMO_KV_EXPAND_MAX"] = "192";
             }
 
-            if (effectiveKvRamFrac < 0.999)
+            if (kvRamFracRun < 0.999)
             {
                 env["LLAMA_MNEMO_KV_MAX_RAM_PAGES"] = "256";
                 if (!string.IsNullOrWhiteSpace(mnemoKvDir))
@@ -811,9 +833,9 @@ public static class RunPlanCalculator
             : info.KTrain;
         double turboExtraEff = balancedSupported && info.Arch == "qwen4exp" ? 1.04 : 1.0;
 
-        double kvMsLossless = EstimateKvOverheadMs(info, ctxSize, mnemoKvActive, effectiveKvRamFrac, adaptiveScale: 1.0, hostBwGbs);
-        double kvMsBalanced = EstimateKvOverheadMs(info, ctxSize, mnemoKvActive, effectiveKvRamFrac, adaptiveScale: 0.88, hostBwGbs);
-        double kvMsTurbo = EstimateKvOverheadMs(info, ctxSize, mnemoKvActive, effectiveKvRamFrac, adaptiveScale: 0.78, hostBwGbs);
+        double kvMsLossless = EstimateKvOverheadMs(info, ctxSize, mnemoKvActive, kvRamFracRun, adaptiveScale: 1.0, hostBwGbs);
+        double kvMsBalanced = EstimateKvOverheadMs(info, ctxSize, mnemoKvActive, kvRamFracRun, adaptiveScale: 0.88, hostBwGbs);
+        double kvMsTurbo = EstimateKvOverheadMs(info, ctxSize, mnemoKvActive, kvRamFracRun, adaptiveScale: 0.78, hostBwGbs);
 
         var predLossless = PredictSpeed(
             info, poolMb, cachePct, info.KTrain, hostBwGbs, turboBwGbs, archEff, coldWaitScale: 1.0, kvOverheadMs: kvMsLossless);
@@ -920,7 +942,7 @@ public static class RunPlanCalculator
             ContextSize: ctxSize,
             MnemoKvActive: mnemoKvActive,
             MnemoKvSupported: mnemoKvSupported,
-            MnemoKvRamFraction: effectiveKvRamFrac,
+            MnemoKvRamFraction: kvRamFracRun,
             EstimatedTokPerSec: activePred.NetHostTps,
             EstimatedDdr5TokPerSec: activePred.NetTurboTps,
             EnvVars: env,
@@ -1154,6 +1176,9 @@ public static class RunPlanCalculator
 
     /// <summary>The pre-v6.9 prefix of the KV variables, kept in prompt-cache keys.</summary>
     public const string LegacyKvEnvPrefix = "LLAMA_MN" + "EME_KV";
+
+    /// <summary>mnemo-kv's decode pool size: where it runs, not what it computes, so it is not part of a prompt cache key.</summary>
+    public const string DecodeThreadsVar = "LLAMA_MNEMO_KV_DECODE_THREADS";
 
     /// <summary>Qwen4 built-in MTP (draft-mtp against its own MTP block) when the file has one and the engine supports it.</summary>
     public static bool SelfMtpSupported(GgufModelInfo info) => info.Arch == "qwen4exp" && info.MtpLayers > 0;

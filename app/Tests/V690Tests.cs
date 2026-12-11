@@ -50,7 +50,8 @@ public sealed class V690Tests
 
         // the tag the v6.8 app computed: same variables under their old names
         var legacy = plan.EnvVars
-            .Where(e => (e.Key.StartsWith("LLAMA_MNEMO_KV", StringComparison.Ordinal) && e.Key != "LLAMA_MNEMO_KV_DIR")
+            .Where(e => (e.Key.StartsWith("LLAMA_MNEMO_KV", StringComparison.Ordinal) && e.Key != "LLAMA_MNEMO_KV_DIR"
+                         && e.Key != RunPlanCalculator.DecodeThreadsVar)   // v6.9.1, not in the v6.8 key
                      || e.Key.StartsWith("LLAMA_MOE_TAIL", StringComparison.Ordinal)
                      || e.Key.StartsWith("LLAMA_MOE_NORM", StringComparison.Ordinal)
                      || e.Key.StartsWith("LLAMA_MOE_AMAX", StringComparison.Ordinal))

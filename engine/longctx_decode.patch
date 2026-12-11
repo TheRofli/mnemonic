@@ -1,0 +1,348 @@
+diff --git a/ggml/src/ggml-backend.cpp b/ggml/src/ggml-backend.cpp
+index d4d35a5..408ae19 100644
+--- a/ggml/src/ggml-backend.cpp
++++ b/ggml/src/ggml-backend.cpp
+@@ -2112,6 +2112,31 @@ static bool ggml_backend_sched_is_host_weight(const struct ggml_tensor * t) {
+         ggml_backend_buffer_is_host(t->buffer);
+ }
+ 
++
++// ---- mnemonic: GGML_SCHED_PROF=N split profiler (diagnostics only) ----
++struct ggml_sched_prof_split { double ms; double copy_ms; size_t in_bytes; int backend; int n_nodes; const char * first; const char * last; };
++struct ggml_sched_prof_acc {
++    const void * sched = nullptr;
++    int n_graphs = 0;
++    double compute_ms[GGML_SCHED_MAX_BACKENDS] = {0};
++    double copy_ms[GGML_SCHED_MAX_BACKENDS] = {0};
++    double in_mb[GGML_SCHED_MAX_BACKENDS] = {0};
++    double w_mb[GGML_SCHED_MAX_BACKENDS] = {0};
++    int n_splits[GGML_SCHED_MAX_BACKENDS] = {0};
++    std::vector<ggml_sched_prof_split> last;
++};
++static int ggml_sched_prof_every() {
++    static const int v = [] { const char * e = getenv("GGML_SCHED_PROF"); return e ? atoi(e) : 0; }();
++    return v;
++}
++static ggml_sched_prof_acc * ggml_sched_prof_get(const void * sched) {
++    static ggml_sched_prof_acc accs[8];
++    for (auto & a : accs) { if (a.sched == sched) return &a; }
++    for (auto & a : accs) { if (a.sched == nullptr) { a.sched = sched; return &a; } }
++    return &accs[0];
++}
++static double ggml_sched_prof_now_ms() { return ggml_time_us() / 1000.0; }
++
+ static void ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggml_backend_sched_split * split, struct ggml_tensor * input) {
+     const int split_backend_id = split->backend_id;
+     ggml_backend_t split_backend = sched->backends[split_backend_id];
+@@ -2230,11 +2255,25 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
+     struct ggml_backend_sched_split * splits = sched->splits;
+ 
+     int prev_backend_id = -1;
++    const int prof_every = ggml_sched_prof_every();
++    ggml_sched_prof_acc * prof = prof_every > 0 ? ggml_sched_prof_get(sched) : nullptr;
++    if (prof) prof->last.clear();
+ 
+     for (int split_id = 0; split_id < sched->n_splits; split_id++) {
+         struct ggml_backend_sched_split * split = &splits[split_id];
+         int split_backend_id = split->backend_id;
+         ggml_backend_t split_backend = sched->backends[split_backend_id];
++        double prof_t0 = 0.0;
++        size_t prof_in = 0, prof_w = 0;
++        if (prof) {
++            for (int i = 0; i < sched->n_backends; i++) ggml_backend_synchronize(sched->backends[i]);
++            prof_t0 = ggml_sched_prof_now_ms();
++            for (int input_id = 0; input_id < split->n_inputs; input_id++) {
++                struct ggml_tensor * input = split->inputs[input_id];
++                if (!sched->hv_tensor_requires_copy[hash_id(input)]) continue;
++                if (ggml_backend_sched_is_host_weight(input)) prof_w += ggml_nbytes(input); else prof_in += ggml_nbytes(input);
++            }
++        }
+ 
+         // ensure the previous split's async work has completed before we start
+         // this split, the allocator may have reused buffer regions across splits
+@@ -2307,11 +2346,28 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
+             }
+         }
+ 
++        double prof_t1 = 0.0;
++        if (prof) {
++            for (int i = 0; i < sched->n_backends; i++) ggml_backend_synchronize(sched->backends[i]);
++            prof_t1 = ggml_sched_prof_now_ms();
++        }
+         if (!sched->callback_eval) {
+             enum ggml_status ec = ggml_backend_graph_compute_async(split_backend, &split->graph);
+             if (ec != GGML_STATUS_SUCCESS) {
+                 return ec;
+             }
++            if (prof) {
++                ggml_backend_synchronize(split_backend);
++                const double t2 = ggml_sched_prof_now_ms();
++                prof->compute_ms[split_backend_id] += t2 - prof_t1;
++                prof->copy_ms[split_backend_id]    += prof_t1 - prof_t0;
++                prof->in_mb[split_backend_id]      += prof_in / 1048576.0;
++                prof->w_mb[split_backend_id]       += prof_w / 1048576.0;
++                prof->n_splits[split_backend_id]   += 1;
++                const int nn = split->graph.n_nodes;
++                prof->last.push_back({ t2 - prof_t1, prof_t1 - prof_t0, prof_in, split_backend_id, nn,
++                                       nn > 0 ? split->graph.nodes[0]->name : "", nn > 0 ? split->graph.nodes[nn - 1]->name : "" });
++            }
+         } else {
+             // similar to ggml_backend_compare_graph_backend
+             for (int j0 = 0; j0 < split->graph.n_nodes; j0++) {
+@@ -2354,6 +2410,31 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
+         prev_backend_id = split_backend_id;
+     }
+ 
++    if (prof && ++prof->n_graphs % prof_every == 0) {
++        const double n = prof->n_graphs;
++        double tot = 0.0;
++        for (int i = 0; i < sched->n_backends; i++) tot += prof->compute_ms[i] + prof->copy_ms[i];
++        fprintf(stderr, "[sched-prof %p] graphs=%d splits=%d total=%.2f ms/graph\n", (const void *) sched, prof->n_graphs, sched->n_splits, tot / n);
++        for (int i = 0; i < sched->n_backends; i++) {
++            if (prof->n_splits[i] == 0) continue;
++            fprintf(stderr, "[sched-prof]   %-10s compute=%.2f ms copy-in=%.2f ms in=%.2f MiB weights=%.2f MiB splits=%.1f per graph\n",
++                ggml_backend_name(sched->backends[i]), prof->compute_ms[i] / n, prof->copy_ms[i] / n, prof->in_mb[i] / n,
++                prof->w_mb[i] / n, prof->n_splits[i] / n);
++        }
++        static const bool prof_all = getenv("GGML_SCHED_PROF_ALL") != nullptr;   // every split of the last graph, in order
++        std::vector<ggml_sched_prof_split> top = prof->last;
++        if (!prof_all) {
++            std::sort(top.begin(), top.end(), [](const ggml_sched_prof_split & x, const ggml_sched_prof_split & y) { return x.ms + x.copy_ms > y.ms + y.copy_ms; });
++        }
++        for (size_t k = 0; k < top.size() && (prof_all || k < 8); k++) {
++            fprintf(stderr, "[sched-prof]   top%zu %-8s %.3f ms (+%.3f copy, %.2f MiB in) nodes=%d %s .. %s\n", k, ggml_backend_name(sched->backends[top[k].backend]),
++                top[k].ms, top[k].copy_ms, top[k].in_bytes / 1048576.0, top[k].n_nodes, top[k].first, top[k].last);
++        }
++        fflush(stderr);
++        for (int i = 0; i < sched->n_backends; i++) { prof->compute_ms[i] = prof->copy_ms[i] = prof->in_mb[i] = prof->w_mb[i] = 0; prof->n_splits[i] = 0; }
++        prof->n_graphs = 0;
++    }
++
+     return GGML_STATUS_SUCCESS;
+ }
+ 
+diff --git a/ggml/src/ggml-cpu/ggml-cpu.c b/ggml/src/ggml-cpu/ggml-cpu.c
+index 4b1fa8a..7b576da 100644
+--- a/ggml/src/ggml-cpu/ggml-cpu.c
++++ b/ggml/src/ggml-cpu/ggml-cpu.c
+@@ -3227,8 +3227,9 @@ struct ggml_cplan ggml_graph_plan(
+                 case GGML_OP_LIGHTNING_INDEXER:
+                     {
+                         // temp buffer for dequantizing lightning indexer keys
++                        // mnemonic: a tile of 64 keys per thread (see ggml_compute_forward_lightning_indexer)
+                         const int64_t ne10 = node->src[1]->ne[0];
+-                        cur += sizeof(float)*ne10*n_tasks;
++                        cur += sizeof(float)*(ne10*64 + CACHE_LINE_SIZE_F32)*n_tasks;
+                     } break;
+                 default:
+                     break;
+diff --git a/ggml/src/ggml-cpu/ops.cpp b/ggml/src/ggml-cpu/ops.cpp
+index 7c25427..aebd456 100644
+--- a/ggml/src/ggml-cpu/ops.cpp
++++ b/ggml/src/ggml-cpu/ops.cpp
+@@ -8741,7 +8741,13 @@ static void ggml_compute_forward_top_k_f32(
+             tmp[j] = j;
+         }
+ 
+-        std::partial_sort(tmp, tmp + top_k, tmp + ne00, cmp_top_k{src_data});
++        // mnemonic: the result is unordered, so a selection is enough: O(n) instead of partial_sort's O(n log k)
++        // (Qwen4's indexer picks 512 of 32K pools per token at a 128K context); ties go to the lower index
++        if (top_k < ne00) {
++            std::nth_element(tmp, tmp + top_k - 1, tmp + ne00, [src_data](int32_t a, int32_t b) {
++                return src_data[a] > src_data[b] || (src_data[a] == src_data[b] && a < b);
++            });
++        }
+ 
+         int32_t * dst_data = (int32_t *)((char *) dst->data + i*nb1);
+ 
+@@ -12419,6 +12425,76 @@ void ggml_compute_forward_lightning_indexer(
+     const int ir0 = dr*ith;
+     const int ir1 = MIN(ir0 + dr, nr);
+ 
++#if defined(__AVX2__)
++    // mnemonic: keys in tiles of 64, each converted once for all the tokens of the batch, and 4 heads share each load of a
++    // key (the generic loop below converts every key once per token and runs one dot product with its horizontal sum per
++    // head). Qwen4 scores 8K..32K pooled keys per token and layer at 32K..128K, and a 128K prompt n^2/8 key-token pairs.
++    if (n_embd % 8 == 0) {
++        constexpr int KT = 64;
++        float * k_tile = (float *) params->wdata + ith*(n_embd*KT + CACHE_LINE_SIZE_F32);
++        for (int s = 0; s < n_stream; ++s) {
++            for (int ik0 = ir0; ik0 < ir1; ik0 += KT) {
++                const int nk = MIN(KT, ir1 - ik0);
++                const float * kt[KT];
++                for (int j = 0; j < nk; ++j) {
++                    char * k_row = (char *) k->data + (ik0 + j)*nbk2 + s*nbk3;
++                    if (k_to_float) {
++                        k_to_float(k_row, k_tile + (size_t) j*n_embd, n_embd);
++                        kt[j] = k_tile + (size_t) j*n_embd;
++                    } else {
++                        kt[j] = (const float *) k_row;
++                    }
++                }
++                for (int t = 0; t < n_tokens; ++t)
++                for (int j = 0; j < nk; ++j) {
++                const int     ik = ik0 + j;
++                const float * kf = kt[j];
++                {
++                    const float       * w_row = (const float *)       ((const char *) w->data + t*nbw1 +        s*nbw3);
++                    const ggml_fp16_t * m_row = (const ggml_fp16_t *) ((const char *) m->data + t*nbm1 + (s%nem3)*nbm3);
++                    const char        * q_t   = (const char *) q->data + t*nbq2 + s*nbq3;
++                    float score = 0.0f;
++                    int h = 0;
++                    for (; h + 4 <= n_head; h += 4) {
++                        const float * q0 = (const float *) (q_t + (h + 0)*nbq1);
++                        const float * q1 = (const float *) (q_t + (h + 1)*nbq1);
++                        const float * q2 = (const float *) (q_t + (h + 2)*nbq1);
++                        const float * q3 = (const float *) (q_t + (h + 3)*nbq1);
++                        __m256 a0 = _mm256_setzero_ps(), a1 = _mm256_setzero_ps(), a2 = _mm256_setzero_ps(), a3 = _mm256_setzero_ps();
++                        for (int d = 0; d < n_embd; d += 8) {
++                            const __m256 kv = _mm256_loadu_ps(kf + d);
++                            a0 = _mm256_add_ps(a0, _mm256_mul_ps(_mm256_loadu_ps(q0 + d), kv));
++                            a1 = _mm256_add_ps(a1, _mm256_mul_ps(_mm256_loadu_ps(q1 + d), kv));
++                            a2 = _mm256_add_ps(a2, _mm256_mul_ps(_mm256_loadu_ps(q2 + d), kv));
++                            a3 = _mm256_add_ps(a3, _mm256_mul_ps(_mm256_loadu_ps(q3 + d), kv));
++                        }
++                        // the four sums at once: [a0 a1 a2 a3] -> 4 lanes
++                        const __m256 s01 = _mm256_hadd_ps(a0, a1);
++                        const __m256 s23 = _mm256_hadd_ps(a2, a3);
++                        const __m256 s4  = _mm256_hadd_ps(s01, s23);
++                        const __m128 r   = _mm_add_ps(_mm256_castps256_ps128(s4), _mm256_extractf128_ps(s4, 1));
++                        alignas(16) float qk[4];
++                        _mm_store_ps(qk, r);
++                        score += MAX(qk[0], 0.0f) * w_row[h + 0];
++                        score += MAX(qk[1], 0.0f) * w_row[h + 1];
++                        score += MAX(qk[2], 0.0f) * w_row[h + 2];
++                        score += MAX(qk[3], 0.0f) * w_row[h + 3];
++                    }
++                    for (; h < n_head; ++h) {
++                        float qk = 0.0f;
++                        ggml_vec_dot_f32(n_embd, &qk, 0, (const float *) (q_t + h*nbq1), 0, kf, 0, 1);
++                        score += MAX(qk, 0.0f) * w_row[h];
++                    }
++                    float * dst_row = (float *) ((char *) dst->data + t*nb1 + s*nb3);
++                    dst_row[ik] = score + GGML_CPU_FP16_TO_FP32(m_row[ik]);
++                }
++                }
++            }
++        }
++        return;
++    }
++#endif
++
+     for (int s = 0; s < n_stream; ++s) {
+         for (int t = 0; t < n_tokens; ++t) {
+             const float       *   w_row =       (float *) ((char *)   w->data + t*nbw1 +        s*nbw3);
+diff --git a/src/models/qwen4exp.cpp b/src/models/qwen4exp.cpp
+index 8d27c15..b98cf40 100644
+--- a/src/models/qwen4exp.cpp
++++ b/src/models/qwen4exp.cpp
+@@ -903,6 +903,18 @@ ggml_tensor * llama_model_qwen4exp::graph::build_qsa_sel(
+     ggml_tensor * k_raw = build_lora_mm(model.layers[il].index_k_proj, cur);
+     cb(k_raw, "indexer_k_raw", il);
+ 
++    // mnemonic: the indexer query first too, so that a GPU layer computes both projections before the indexer ops on the
++    // CPU start (one hand-over per layer instead of three; see build_layer_attn)
++    ggml_tensor * q = build_lora_mm(model.layers[il].index_q_proj, cur);
++    q = ggml_reshape_3d(ctx0, q, idx_dim, n_idx_h, n_tokens);
++    q = build_norm(q, model.layers[il].index_q_norm, nullptr, LLM_NORM_RMS, il);
++    q = build_rope(q, inp_pos, il);
++    cb(q, "indexer_q", il);
++    if (idx_on_cpu && !layer_on_cpu) {
++        ggml_build_forward_expand(gf, k_raw);
++        ggml_build_forward_expand(gf, q);
++    }
++
+     ggml_tensor * pzero  = ggml_fill(ctx0, ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, idx_dim, n_tokens), 0.0f);
+     ggml_tensor * packed = ggml_reshape_3d(ctx0, ggml_concat(ctx0, k_raw, pzero, 0), 2*idx_dim, 1, n_tokens);
+     ggml_build_forward_expand(gf, on_cpu(mctx_idx->cpy_k(ctx0, packed, inp_kpool->k_idxs, il)));
+@@ -938,12 +950,6 @@ ggml_tensor * llama_model_qwen4exp::graph::build_qsa_sel(
+     pooled = ggml_reshape_3d(ctx0, pooled, idx_dim, 1, n_pool);
+     cb(pooled, "indexer_k", il);
+ 
+-    ggml_tensor * q = build_lora_mm(model.layers[il].index_q_proj, cur);
+-    q = ggml_reshape_3d(ctx0, q, idx_dim, n_idx_h, n_tokens);
+-    q = build_norm(q, model.layers[il].index_q_norm, nullptr, LLM_NORM_RMS, il);
+-    q = build_rope(q, inp_pos, il);
+-    cb(q, "indexer_q", il);
+-
+     // the reference sums the rectified head scores unweighted, scaled by 1/sqrt(head_dim),
+     // which is the lightning indexer with every head weight set to that scale
+     ggml_tensor * weights = ggml_fill(ctx0, ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, n_idx_h, n_tokens), 1.0f/sqrtf((float) idx_dim));
+@@ -972,10 +978,12 @@ ggml_tensor * llama_model_qwen4exp::graph::build_qsa_sel(
+     }
+ 
+     // the top blocks, then the incomplete tail with n_kv for missing cells
+-    ggml_tensor * sel_idx = ggml_get_rows(ctx0, inp_kpool->pool_idxs,
+-            ggml_reshape_1d(ctx0, top_k, n_top_pool*n_tokens)); // [kpool, n_top_pool*n_tokens]
++    // mnemonic: for the CPU attention paths (mnemo-kv, rows) the cell indices stay on the CPU (they went to the GPU and back)
++    auto on_cpu_sel = [&](ggml_tensor * t) { return return_sel_idx_only ? on_cpu(t) : t; };
++    ggml_tensor * sel_idx = on_cpu_sel(ggml_get_rows(ctx0, inp_kpool->pool_idxs,
++            ggml_reshape_1d(ctx0, top_k, n_top_pool*n_tokens))); // [kpool, n_top_pool*n_tokens]
+     sel_idx = ggml_reshape_2d(ctx0, sel_idx, kpool*n_top_pool, n_tokens);
+-    sel_idx = ggml_concat(ctx0, sel_idx, inp_kpool->tail_idxs, 0);
++    sel_idx = on_cpu_sel(ggml_concat(ctx0, sel_idx, inp_kpool->tail_idxs, 0));
+     const int64_t n_sel = sel_idx->ne[0];
+     GGML_ASSERT(n_sel == inp_kpool->n_sel);
+ 
+@@ -1081,6 +1089,27 @@ ggml_tensor * llama_model_qwen4exp::graph::build_attn_qsa(
+     ggml_tensor * k = mctx_cur->get_k(ctx0, il);
+     ggml_tensor * v = mctx_cur->get_v(ctx0, il);
+ 
++    if (sel->type == GGML_TYPE_I32) {
++        // mnemonic: sel holds the picked cells [n_sel, n_tokens], n_kv where a slot is missing. Flash attention reads those
++        // rows of the cache (each token its own slice) instead of every cell under a -inf mask: O(n_sel), not O(n_kv).
++        const int64_t n_kv_c = k->ne[2];
++        GGML_ASSERT(k->ne[3] == 1);
++        auto pin = [&](ggml_tensor * x) { ggml_backend_sched_set_tensor_backend(sched, x, backend_cpu); return x; };
++        ggml_tensor * idx_f = pin(ggml_cast(ctx0, sel, GGML_TYPE_F32));
++        ggml_tensor * live  = pin(ggml_clamp(ctx0, pin(ggml_scale_bias(ctx0, idx_f, -1.0f, (float) n_kv_c)), 0.0f, 1.0f));
++        ggml_tensor * mrow  = pin(ggml_cast(ctx0, pin(ggml_scale_bias(ctx0, live, 65504.0f, -65504.0f)), GGML_TYPE_F16));
++        mrow = ggml_reshape_4d(ctx0, mrow, sel->ne[0], 1, 1, sel->ne[1]);
++        ggml_tensor * rows = pin(ggml_cast(ctx0, pin(ggml_clamp(ctx0, idx_f, 0.0f, (float) (n_kv_c - 1))), GGML_TYPE_I32));
++        cb(rows, "qsa_rows", il);
++
++        ggml_tensor * cur = build_attn_mha(q, k, v, nullptr, mrow, rows, nullptr, nullptr, sel->ne[0], kq_scale, il);
++        cb(cur, "kqv_out", il);
++        if (inp->self_v_rot[il]) {
++            cur = llama_mul_mat_hadamard(ctx0, cur, inp->self_v_rot[il]);
++        }
++        return cur;
++    }
++
+     // the selection replaces the kq_mask: split it into the streams of the K view
+     const int64_t n_stream = k->ne[3];
+     GGML_ASSERT(sel->ne[0] == k->ne[2] && sel->ne[1] % n_stream == 0);
+@@ -1113,7 +1142,14 @@ ggml_tensor * llama_model_qwen4exp::graph::build_layer_attn(
+     const bool use_mnemo_qsa = qsa && !cparams.training && inp->self_mnemo_pos != nullptr &&
+                                inp->mctx->is_mnemo_kv_layer(il) && !inp->self_k_rot[il] && !inp->self_v_rot[il];
+ 
+-    ggml_tensor * sel = qsa ? build_qsa_sel(mctx_hyb, inp_kpool, cur, inp_pos, il, use_mnemo_qsa) : nullptr;
++    // mnemonic: the MTP layer is not a mnemo-kv layer; with few tokens and its cache in RAM it reads only the picked cells
++    static const bool qsa_rows_on = [] { const char * e = getenv("LLAMA_QSA_ROWS"); return e == nullptr || atoi(e) != 0; }();
++    bool use_rows_qsa = false;
++    if (qsa && !use_mnemo_qsa && qsa_rows_on && n_tokens <= 8 && il >= (int) hparams.n_layer() && !cparams.training) {
++        const ggml_tensor * kc   = inp->mctx->get_k(ctx0, il);
++        const ggml_tensor * root = kc->view_src != nullptr ? kc->view_src : kc;
++        use_rows_qsa = kc->ne[3] == 1 && root->buffer != nullptr && ggml_backend_buffer_is_host(root->buffer);
++    }
+ 
+     // Qwen3Next uses a single Q projection that outputs query + gate
+     ggml_tensor * Qcur_full = build_lora_mm(model.layers[il].wq, cur, model.layers[il].wq_s); // [ (n_embd_head * 2) * n_head, n_tokens ]
+@@ -1154,6 +1190,17 @@ ggml_tensor * llama_model_qwen4exp::graph::build_layer_attn(
+     cb(Kcur, "Kcur", il);
+     cb(Vcur, "Vcur", il);
+ 
++    // mnemonic: q/k/v and the gate enter the graph before the indexer (which also puts its two projections first): with
++    // the KV and indexer caches in RAM (-nkvo) a GPU layer then runs all its projections in one GPU split and the indexer
++    // and the attention in one CPU split after it (it handed over between them four times; Qwen4 MAX 32K)
++    if (qsa) {
++        ggml_build_forward_expand(gf, Qcur);
++        ggml_build_forward_expand(gf, Kcur);
++        ggml_build_forward_expand(gf, Vcur);
++        ggml_build_forward_expand(gf, gate);
++    }
++    ggml_tensor * sel = qsa ? build_qsa_sel(mctx_hyb, inp_kpool, cur, inp_pos, il, use_mnemo_qsa || use_rows_qsa) : nullptr;
++
+     const float kq_scale = hparams.f_attention_scale == 0.0f ? 1.0f / sqrtf(float(n_embd_head)) : hparams.f_attention_scale;
+ 
+     if (sel) {

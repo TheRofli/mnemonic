@@ -138,6 +138,7 @@ public:
     );
 
     mnemo_kv_stats_t get_stats() const { return stats_; }
+    mnemo_kv_profile_t get_profile() const { return prof_; }
     void reset_stats();
     // serialize / restore the full KV state (all layers, sequence 0) for prefix snapshots.
     // Pages come from the RAM pool or the NVMe slab; restore replays the append-time pin/unpin order so the
@@ -218,6 +219,21 @@ private:
         int32_t nth
     ) const;
 
+    // v5.1 decode attention split across pages ("split-K"): every job scans a share of a KV head's pages for all of its
+    // query heads, then the parts of each query are merged. Runs on the engine pool; returns false when it does not apply.
+    bool run_attend_splitk(
+        int32_t n_tokens,
+        const float* q_rot_fp32,
+        float* out_fp32,
+        float kq_scale,
+        const std::vector<std::vector<PageSpan>>& group_spans,
+        const float* attn_sinks_fp32,
+        int32_t n_threads
+    );
+    std::vector<float> sk_o_;   // [job][gqa][head_dim]
+    std::vector<float> sk_m_;   // [job][gqa]
+    std::vector<float> sk_l_;   // [job][gqa]
+
     int32_t compute_budget_pages(int32_t num_complete_pages) const;
     void update_auto_policy(int32_t layer, int32_t num_complete_pages);
     void flush_page_if_needed(int32_t layer, int32_t group, int32_t page_id, int32_t slot_id);
@@ -265,6 +281,7 @@ private:
     TeamBarrier mt_barrier_;
     int32_t mt_rc_ = 0;
     bool    mt_need_quest_ = false;
+    int32_t mt_score_nth_  = 0;      // threads of this step's flat scoring (the graph's, or the engine pool's)
     bool    mt_reuse_step_ = false;
     bool    mt_use_dense_ = false;
     bool    mt_use_qsa_ = false;
@@ -279,6 +296,8 @@ private:
     std::chrono::steady_clock::time_point mt_ta0_;
 
     mnemo_kv_stats_t stats_{};
+    mnemo_kv_profile_t prof_{};
+    std::chrono::steady_clock::time_point mt_tp_[4];
     uint64_t sparse_select_steps_ = 0;
     uint64_t sparse_select_pages_sum_ = 0;
 };

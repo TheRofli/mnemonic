@@ -3,7 +3,9 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <numeric>
 #include <thread>
 #ifdef _WIN32
@@ -1002,6 +1004,106 @@ void MnemoKVEngine::run_attend_worker(
     }
 }
 
+bool MnemoKVEngine::run_attend_splitk(
+    int32_t n_tokens,
+    const float* q_rot_fp32,
+    float* out_fp32,
+    float kq_scale,
+    const std::vector<std::vector<PageSpan>>& group_spans,
+    const float* attn_sinks_fp32,
+    int32_t n_threads
+) {
+    // diagnostics: MNEMO_KV_SPLITK=0 restores the v5.0 split of a KV head's query heads over threads
+    static const bool enabled = [] { const char* e = std::getenv("MNEMO_KV_SPLITK"); return !(e && e[0] == '0'); }();
+    const int32_t n_qh  = cfg_.num_q_heads;
+    const int32_t n_kv  = cfg_.num_kv_heads;
+    const int32_t d     = cfg_.head_dim;
+    const int32_t pt    = cfg_.page_tokens;
+    const int32_t hgs   = cfg_.head_group_size;
+    const int32_t gqa   = cfg_.gqa_group_size();
+    const int32_t qmode = cfg_.kv_quant_mode;
+    if (!enabled || !pool_ || n_threads < 2 || n_tokens < 1 || n_tokens > 4 || gqa < 1 || gqa > 32 || d > 512) return false;
+
+    const int32_t base = n_tokens * n_kv;
+    int32_t max_spans = 0;
+    for (const auto& s : group_spans) max_spans = std::max<int32_t>(max_spans, static_cast<int32_t>(s.size()));
+    // enough jobs for every pool thread, but no part shorter than 8 pages
+    int32_t n_chunks = std::max<int32_t>(1, (n_threads + base - 1) / base);
+    n_chunks = std::min<int32_t>(n_chunks, std::max<int32_t>(1, max_spans / 8));
+    const int32_t n_jobs = base * n_chunks;
+    const size_t part = static_cast<size_t>(gqa) * d;
+    if (sk_o_.size() < static_cast<size_t>(n_jobs) * part) sk_o_.resize(static_cast<size_t>(n_jobs) * part);
+    if (sk_m_.size() < static_cast<size_t>(n_jobs) * gqa) { sk_m_.resize(static_cast<size_t>(n_jobs) * gqa); sk_l_.resize(sk_m_.size()); }
+    const size_t q_tok_stride = static_cast<size_t>(n_qh) * d;
+
+    pool_->parallel_for(n_jobs, [&](int32_t j0, int32_t j1) {
+        for (int32_t j = j0; j < j1; ++j) {
+            const int32_t c  = j % n_chunks;
+            const int32_t tk = j / n_chunks;
+            const int32_t t  = tk / n_kv;
+            const int32_t kh = tk % n_kv;
+            const auto& spans = group_spans[kh / hgs];
+            const int32_t ns  = static_cast<int32_t>(spans.size());
+            const int32_t s0  = static_cast<int32_t>((static_cast<int64_t>(ns) * c) / n_chunks);
+            const int32_t s1  = static_cast<int32_t>((static_cast<int64_t>(ns) * (c + 1)) / n_chunks);
+            const float* q_ptrs[32];
+            float*       o_ptrs[32];
+            int32_t      itoks[32];
+            float        sinks_local[32];
+            for (int32_t qi = 0; qi < gqa; ++qi) {
+                const int32_t qh = kh * gqa + qi;
+                q_ptrs[qi] = q_rot_fp32 + static_cast<size_t>(t) * q_tok_stride + static_cast<size_t>(qh) * d;
+                o_ptrs[qi] = sk_o_.data() + static_cast<size_t>(j) * part + static_cast<size_t>(qi) * d;
+                itoks[qi]  = t + 1;
+                if (attn_sinks_fp32) sinks_local[qi] = attn_sinks_fp32[qh];
+            }
+            // the first part also takes this batch's own keys (peak-first) and the sinks: each counted once
+            const bool first = (c == 0);
+            sparse_gqa_attend_group_avx2(
+                q_ptrs, o_ptrs, itoks, gqa, qmode,
+                kh % hgs, hgs, pt, d, kq_scale,
+                spans.data() + s0, s1 - s0,
+                first ? batch_k16_.data() : nullptr, first ? batch_v16_.data() : nullptr, n_kv, kh,
+                (first && attn_sinks_fp32) ? sinks_local : nullptr,
+                /*prefill_tiles=*/false,
+                sk_m_.data() + static_cast<size_t>(j) * gqa, sk_l_.data() + static_cast<size_t>(j) * gqa
+            );
+        }
+    });
+
+    // merge the parts of every query: o = sum_c o_c e^(m_c - M) / sum_c l_c e^(m_c - M)
+    float coef[64];
+    for (int32_t tk = 0; tk < base; ++tk) {
+        const int32_t t  = tk / n_kv;
+        const int32_t kh = tk % n_kv;
+        for (int32_t qi = 0; qi < gqa; ++qi) {
+            float* o = out_fp32 + static_cast<size_t>(t) * q_tok_stride + static_cast<size_t>(kh * gqa + qi) * d;
+            float mx = -std::numeric_limits<float>::infinity();
+            for (int32_t c = 0; c < n_chunks; ++c) {
+                const size_t ix = static_cast<size_t>(tk * n_chunks + c) * gqa + qi;
+                if (sk_l_[ix] > 0.0f && sk_m_[ix] > mx) mx = sk_m_[ix];
+            }
+            float L = 0.0f;
+            for (int32_t c = 0; c < n_chunks && c < 64; ++c) {
+                const size_t ix = static_cast<size_t>(tk * n_chunks + c) * gqa + qi;
+                coef[c] = (sk_l_[ix] > 0.0f) ? std::exp(sk_m_[ix] - mx) : 0.0f;
+                L += sk_l_[ix] * coef[c];
+            }
+            const float inv = (L > 0.0f) ? 1.0f / L : 0.0f;
+            const float* p0 = sk_o_.data() + static_cast<size_t>(tk * n_chunks) * part + static_cast<size_t>(qi) * d;
+            for (int32_t i = 0; i < d; ++i) o[i] = p0[i] * coef[0];
+            for (int32_t c = 1; c < n_chunks && c < 64; ++c) {
+                if (coef[c] == 0.0f) continue;
+                const float* pc = p0 + static_cast<size_t>(c) * part;
+                const float  w  = coef[c];
+                for (int32_t i = 0; i < d; ++i) o[i] += pc[i] * w;
+            }
+            for (int32_t i = 0; i < d; ++i) o[i] *= inv;
+        }
+    }
+    return true;
+}
+
 int MnemoKVEngine::step_batch_mt_impl(
     int32_t layer,
     int32_t pos0,
@@ -1032,6 +1134,7 @@ int MnemoKVEngine::step_batch_mt_impl(
 
     // ---- Phase 0 (ith == 0): Validate, convert batch K/V, prepare parallel Quest ----
     if (ith == 0) {
+        mt_tp_[0] = std::chrono::steady_clock::now();
         mt_rc_ = 0;
         mt_need_quest_ = false;
         mt_reuse_step_ = false;
@@ -1112,7 +1215,10 @@ int MnemoKVEngine::step_batch_mt_impl(
                             mt_reuse_step_ = true;
                             reuse_countdown_[layer] -= 1;
                         } else {
-                            quest_.prepare_mt(layer, mt_prior_complete_, q_last, nth);
+                            // v5.1: flat scoring of a decode step runs on the engine's pool when it is wider than the graph
+                            const int32_t pool_sz = pool_ ? pool_->size() : 1;
+                            mt_score_nth_ = (n_tokens <= 4 && pool_sz > nth && !quest_.is_hierarchical_active()) ? pool_sz : nth;
+                            quest_.prepare_mt(layer, mt_prior_complete_, q_last, mt_score_nth_);
                             mt_need_quest_ = true;
                             if (n_tokens <= 4) {
                                 reuse_countdown_[layer] = cfg_.step_reuse_interval - 1;
@@ -1136,6 +1242,14 @@ int MnemoKVEngine::step_batch_mt_impl(
     }
     mt_barrier_.wait(nth);
     if (mt_rc_ != 0) return mt_rc_;
+    if (ith == 0) {
+        mt_tp_[1] = std::chrono::steady_clock::now();
+        prof_.calls += 1;
+        prof_.prep_ms += std::chrono::duration<double, std::milli>(mt_tp_[1] - mt_tp_[0]).count();
+        if (mt_need_quest_) prof_.quest_calls += 1;
+        if (mt_reuse_step_) prof_.reuse_calls += 1;
+        if (mt_reuse_inflight_) prof_.inflight_calls += 1;
+    }
 
     // ---- Phase 1 (ALL nth threads): Parallel Q8 Quest scoring (2-Level Hierarchical at >=16K, else Flat 1-Level) ----
     if (mt_need_quest_) {
@@ -1148,6 +1262,14 @@ int MnemoKVEngine::step_batch_mt_impl(
             mt_barrier_.wait(nth);
             quest_.score_fine_mt_worker(layer, ith, nth);
             mt_barrier_.wait(nth);
+        } else if (mt_score_nth_ != nth) {
+            if (ith == 0) {
+                const int32_t sn = mt_score_nth_;
+                pool_->parallel_for(sn, [&](int32_t t0, int32_t t1) {
+                    for (int32_t t = t0; t < t1; ++t) quest_.score_mt_worker(layer, mt_prior_complete_, t, sn);
+                });
+            }
+            mt_barrier_.wait(nth);
         } else {
             quest_.score_mt_worker(layer, mt_prior_complete_, ith, nth);
             mt_barrier_.wait(nth);
@@ -1156,6 +1278,8 @@ int MnemoKVEngine::step_batch_mt_impl(
 
     // ---- Phase 2 (ith == 0): Finalize page selection, cache lookup, NVMe I/O, peak-first spans ----
     if (ith == 0) {
+        mt_tp_[2] = std::chrono::steady_clock::now();
+        prof_.score_ms += std::chrono::duration<double, std::milli>(mt_tp_[2] - mt_tp_[1]).count();
         if (mt_prior_complete_ > 0) {
             if (mt_reuse_inflight_) {
                 drain_inflight_reads();
@@ -1327,14 +1451,37 @@ int MnemoKVEngine::step_batch_mt_impl(
             }
         }
         mt_ta0_ = std::chrono::steady_clock::now();
+        prof_.select_ms += std::chrono::duration<double, std::milli>(mt_ta0_ - mt_tp_[2]).count();
         build_peak_first_spans(layer, mt_prior_complete_, mt_prior_tail_, mt_sel_pages_, mt_sel_slots_, mt_dense_temp_bufs_, mt_group_spans_);
     }
     mt_barrier_.wait(nth);
+    if (ith == 0) {
+        mt_tp_[3] = std::chrono::steady_clock::now();
+        prof_.spans_ms += std::chrono::duration<double, std::milli>(mt_tp_[3] - mt_ta0_).count();
+    }
 
     // ---- Phase 3 (ALL nth threads): Parallel GQA sparse attention ----
     const float* q_eff_mt = cfg_.enable_hadamard ? had_q_.data() : q_rot_fp32;
-    run_attend_worker(n_tokens, q_eff_mt, out_fp32, kq_scale, mt_group_spans_, attn_sinks_fp32, ith, nth);
+    const int32_t pool_n = pool_ ? pool_->size() : 1;
+    if (n_tokens <= 4 && pool_n > nth) {
+        // v5.1: decode attention is compute bound and the graph may have few threads (-t 3): thread 0 runs it on the
+        // engine's own pool (num_threads), the other graph threads wait at the barrier
+        if (ith == 0 && !run_attend_splitk(n_tokens, q_eff_mt, out_fp32, kq_scale, mt_group_spans_, attn_sinks_fp32, pool_n)) {
+            pool_->parallel_for(pool_n, [&](int32_t t0, int32_t t1) {
+                for (int32_t t = t0; t < t1; ++t) {
+                    run_attend_worker(n_tokens, q_eff_mt, out_fp32, kq_scale, mt_group_spans_, attn_sinks_fp32, t, pool_n);
+                }
+            });
+        }
+    } else {
+        run_attend_worker(n_tokens, q_eff_mt, out_fp32, kq_scale, mt_group_spans_, attn_sinks_fp32, ith, nth);
+    }
     mt_barrier_.wait(nth);
+    if (ith == 0) {
+        const auto now = std::chrono::steady_clock::now();
+        prof_.attend_ms += std::chrono::duration<double, std::milli>(now - mt_tp_[3]).count();
+        mt_tp_[3] = now;
+    }
 
     // v4.2 Inverse Walsh-Hadamard transform on attention output (parallel across nth threads, H^-1 == H!)
     if (cfg_.enable_hadamard) {
@@ -1372,6 +1519,11 @@ int MnemoKVEngine::step_batch_mt_impl(
         }
     }
     mt_barrier_.wait(nth);
+    if (ith == 0) {
+        const auto now = std::chrono::steady_clock::now();
+        prof_.post_ms  += std::chrono::duration<double, std::milli>(now - mt_tp_[3]).count();
+        prof_.total_ms += std::chrono::duration<double, std::milli>(now - mt_tp_[0]).count();
+    }
     return mt_rc_;
 }
 
@@ -1661,11 +1813,13 @@ int MnemoKVEngine::step_batch_impl(
 
     const int32_t n_thr = pool_->size();
     if (n_thr > 1) {
-        pool_->parallel_for(n_thr, [&](int32_t t0, int32_t t1) {
-            for (int32_t t = t0; t < t1; ++t) {
-                run_attend_worker(n_tokens, q_eff, out_fp32, kq_scale, group_spans, attn_sinks_fp32, t, n_thr);
-            }
-        });
+        if (!(n_tokens <= 4 && run_attend_splitk(n_tokens, q_eff, out_fp32, kq_scale, group_spans, attn_sinks_fp32, n_thr))) {
+            pool_->parallel_for(n_thr, [&](int32_t t0, int32_t t1) {
+                for (int32_t t = t0; t < t1; ++t) {
+                    run_attend_worker(n_tokens, q_eff, out_fp32, kq_scale, group_spans, attn_sinks_fp32, t, n_thr);
+                }
+            });
+        }
     } else {
         run_attend_worker(n_tokens, q_eff, out_fp32, kq_scale, group_spans, attn_sinks_fp32, 0, 1);
     }

@@ -258,8 +258,10 @@ void sparse_gqa_attend_group_avx2(
     int32_t             num_kv_heads,
     int32_t             kv_head_idx,
     const float*        sinks_q = nullptr, // v4.0 optional per-query learnable softmax sink logit [n_q]
-    bool                prefill_tiles = false // v4.3: many queries share each KV block (prompt processing): blocked
-                                              // intra-batch attention + register-accumulated P*V (same math, ~3x faster)
+    bool                prefill_tiles = false, // v4.3: many queries share each KV block (prompt processing): blocked
+                                               // intra-batch attention + register-accumulated P*V (same math, ~3x faster)
+    float*              part_m = nullptr,      // v5.1 split-K: when set, o stays unnormalized and the running max / sum of
+    float*              part_l = nullptr       // each query go here [n_q] (the caller merges the parts of a query)
 );
 
 // v4.2 Normalized Fast Walsh-Hadamard Transform (orthogonal, self-inverse H*H = I) across `n_rows` of power-of-2 length `d` (32..512).
