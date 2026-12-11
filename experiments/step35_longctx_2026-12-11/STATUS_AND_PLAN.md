@@ -100,9 +100,26 @@
 ### Этап 3 (GPU): не начат
 Только анализ, см. план ниже.
 
-## 3. Прогоны, которые остались в фоне
+## 3. Прогоны, которые нужно запустить первыми (Neon)
 
-Цепочки запущены через WMI и сами пишут результаты в папку step35:
+**Состояние:** цепочки остановлены в 20:04 по просьбе Gleb. Из `run_s2c.ps1` успели только два прогона:
+- `M_max@short_s2c_prof`: 29.84 tok/s, VRAM 1578, с профилировщиком.
+- `M_max@128_s2c_split7`: 17.69 tok/s, VRAM 1585, с профилировщиком.
+
+Прогон M_max@128 без KV split прерван на заполнении контекста. Остальное из s2c и вся s2d не запускались.
+
+**Что сделать (Neon):**
+1. ПК должен простаивать, второго llama-server быть не должно.
+2. Удалить недописанный кэш: `Remove-Item D:\tmp\mb_cache_nosplit -Recurse -Force; New-Item -ItemType Directory D:\tmp\mb_cache_nosplit`. Кэш `D:\tmp\mb_cache\M128_ram` и `M128_max` целый, его можно переиспользовать.
+3. Запустить обе цепочки через WMI. s2c сама пересоберёт движки, s2d стартует после `s2c.done`. Займёт около 1 ч 10 мин.
+   ```
+   cd D:\Research\moe-ssd-cpu\experiments\step35_longctx_2026-12-11
+   Remove-Item s2c.done, s2d.done -EA 0
+   foreach ($s in 'run_s2c.ps1','run_s2d.ps1') { Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = "powershell.exe -NoProfile -ExecutionPolicy Bypass -File $PWD\$s"; CurrentDirectory = "$PWD" } }
+   ```
+4. Затем шаг A ниже.
+
+Что делают цепочки (результаты пишутся в папку step35):
 - `run_s2c.ps1` → `diag_s2c.jsonl`, `kld_s2.jsonl`, `s2c_*.log`. Содержимое:
   - M_max@128 без KV split (`LLAMA_KV_GPU_LAYERS=0`), кэш `D:\tmp\mb_cache_nosplit`.
   - Q_max@32: новый порядок графа, затем `-ngl 41`, затем `-t 8`.
@@ -114,9 +131,7 @@
   - M_ssd@128 с KV в RAM и пулом экспертов 2970 MB, то есть с тем же объёмом RAM.
   - Q_max@32 и Q_max@128 с тайловым индексатором.
 
-Конец ориентировочно около 21:00.
-
-Остановить:
+Остановить при необходимости:
 ```
 Get-CimInstance Win32_Process | ? { $_.CommandLine -match 'run_s2[cd]\.ps1|diag_bench|kld_s2' } | % { Stop-Process -Id $_.ProcessId -Force }; Get-Process llama-server -EA 0 | Stop-Process -Force
 ```
@@ -138,7 +153,7 @@ Get-Content kld_s2.jsonl
 
 ## 5. План дальше (по шагам)
 
-### Шаг A. Разобрать фоновые результаты
+### Шаг A. Разобрать результаты s2c/s2d (после запуска из раздела 3)
 1. Сравнить `diag_s2c` M_max@128 split0 и split7. Если без split быстрее и VRAM ниже, в планировщике отключить KV split при mnemo-kv на длинном контексте (`GpuPlanner.KvSplitAllowed` / `ResidentWith`). Это заодно убирает превышение 2048 MiB.
 2. Qwen4, порядок графа (s2c_4). Проверить, что `gen_head` совпадает с s2b (`Q_max@32_s2b_dt8`): должен совпадать побитно. Прогнать сплит-профиль `GGML_SCHED_PROF=16;GGML_SCHED_PROF_ALL=1` и убедиться, что у QSA-слоя один CPU-сплит.
 3. `-ngl 41` (s2c_5). Если VRAM ≤ 2560 и прирост заметный, откалибровать `LayerDenseMib`/`KvInRamDenseVramMib` для Qwen4 и дать MAX все 41 слой.
