@@ -11,23 +11,22 @@
 
 | Your Free RAM | Recommended Model | Mode (`Balanced` on filled context) | Measured DDR4-3200 (Short / 32K / 128K) | With GPU Assist `MAX` (≤2–2.5 GB VRAM) |
 |---|---|---|---:|---:|
-| **`5.9–6.0 GiB`** *(Standard 16 GB PC)* | **MiniCPM5-15B-A2.5B** (`E5 Q4_K`, `8.0 GB`) | SSD (`mnemo-kv v5.1`) | **`21.7 / 19.0 / 15.3 tok/s`** | `39.4 / 30.4 / 29.2 tok/s` *(Full RAM)* |
-| **`5.9–6.0 GiB`** *(Standard 16 GB PC)* | **mneme-1 Preview (15B-A2.5B)** (`E5 Q4_K`, `8.0 GB`) | SSD (`mnemo-kv v5.1`) | **`20.5 / 18.3 / 14.7 tok/s`** | `38.3 / 31.7 / 28.7 tok/s` *(Full RAM)* |
-| **`6.5–9.3 GiB`** *(256K Coding MoE)* | **Flint v1.1 (40B-A2.5B)** (`Q4_K`, `23 GB`) | SSD (`AMAX_SKIP + Naive1L`) | **`8.6–9.4 tok/s`** (`8.8` @ 32K) | — |
 | **`10.9–15.1 GiB`** *(Flagship 57B)* | **Qwen4-35B-A3B** (`E6 Q3_K`, `26 GB`, own MTP) | SSD (`mnemo-kv v5.1`) | **`12.5 / 14.0 / 12.2 tok/s`** | **`32.3 / 27.8 / 26.1 tok/s`** *(Full RAM)* |
+| **`5.9–6.0 GiB`** *(Standard 16 GB PC)* | **mneme-1 Preview (15B-A2.5B)** (`E5 Q4_K`, `8.0 GB`) | SSD (`mnemo-kv v5.1`) | **`20.5 / 18.3 / 14.7 tok/s`** | `38.3 / 31.7 / 28.7 tok/s` *(Full RAM)* |
+| **`5.9–6.0 GiB`** *(Standard 16 GB PC)* | **MiniCPM5-15B-A2.5B** (`E5 Q4_K`, `8.0 GB`) | SSD (`mnemo-kv v5.1`) | **`21.7 / 19.0 / 15.3 tok/s`** | `39.4 / 30.4 / 29.2 tok/s` *(Full RAM)* |
+| **`6.5–9.3 GiB`** *(256K Coding MoE)* | **Flint v1.1 (40B-A2.5B)** (`Q4_K`, `23 GB`) | SSD (`AMAX_SKIP + Naive1L`) | **`8.6–9.4 tok/s`** (`8.8` @ 32K) | — |
 
 ---
 
 ## Detailed Model Notes
 
-### 1. `MiniCPM5-15B-A2.5B` (OpenBMB)
-- **Architecture:** `28` layers, `160` narrow (`512`-row) experts, `top-16` active (`90.1%` routed, `~1.45 GiB/tok` active).
-- **Optimal Profile:** `build-mnemo-noomp`, `-nr -t 3 --prio -1 --poll 0` (`EcoQoS`, leaves 5 of 8 physical cores free, `0` UI drops).
-- **Auto E5 (`C2`):** Requantizes only the 13 `Q6_K` `ffn_down_exps` tensors to `Q4_K` (`-536 MiB`, `ΔPPL +0.40%`, `KLD 0.026`). Keep `output.weight` at `Q6_K`!
-- **Turbo Safety Rule:** Cache-Aware Turbo enforces `cold_min_k >= 8` (never dips below 8 experts on cold start).
-- **Long Context (`mnemo-kv v5.1 K8V4`, filled context, `Balanced`):** SSD (`5.9–6.0 GiB`): **`21.7 / 19.0 / 15.3 tok/s`** (Short / 32K / 128K); Full RAM (`8.4–10.1 GiB`): **`25.4 / 21.0 / 21.7 tok/s`**.
-- **GPU Assist (`v7.0.0`, RTX 4070 SUPER):** native Vulkan GPU sparse attention (`LLAMA_MNEMO_KV_GPU=1`) runs `GENERATE` at **`29.1 tok/s` (32K, `1.26 GB`)** and **`29.2 tok/s` (128K, `1.30 GB`)**; `MAX` runs **`39.4 / 30.4 / 29.2 tok/s`** at Short / 32K / 128K (`1.30–2.02 GB` VRAM).
-- **Source:** [openbmb/MiniCPM5-15B-A2.5B-GGUF](https://huggingface.co/openbmb/MiniCPM5-15B-A2.5B-GGUF)
+### 1. `Qwen4-35B-A3B` (`57B` incl. 20B Engram)
+- **Architecture:** `40` layers (`30` DeltaNet + `10` Native QSA attention) + built-in MTP block (`blk.40`), `256` experts, `top-8` active (`~3.04 GiB/tok` active in Q4, `~2.40 GiB/tok` in E6 Q3_K).
+- **Optimal Profile:** `build-mnemo-clang` (`KMP_BLOCKTIME=1 -t 4` EcoQoS) + built-in self-MTP (`--spec-type draft-mtp`, no separate draft file).
+- **Auto E5 (`V2a`):** `-617.5 MiB` dense savings with **`PPL -0.89%`** (keeps `hc_*` at `Q8_0`). Optional `E6 Q3_K` (`26 GiB`) further cuts active bytes and fits all 41 dense layers inside `MAX`'s `2.5 GiB` ceiling.
+- **Long Context (`mnemo-kv v5.1` Native QSA + self-MTP, filled context, `Balanced`, `E6 Q3_K`):** SSD (`10.9–15.1 GiB`): **`12.5 / 14.0 / 12.2 tok/s`** (Short / 32K / 128K); Full RAM (`17.8–23.3 GiB`): **`14.0 / 14.5 / 14.3 tok/s`**.
+- **GPU Assist (`v7.0.0`, RTX 4070 SUPER):** `MAX` keeps all 41 dense layers on the GPU (`-ngl 99 -nkvo`, `2.51 GB ≤ 2.56 GB`) at 32K and 128K with zero-copy CPU indexer: **`32.3 tok/s`** (Short, `2.28 GB`), **`27.8 tok/s`** (32K, `2.51 GB`), and **`26.1 tok/s`** (128K, `2.51 GB`, `14.6 min` fill).
+- **Source:** [unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF)
 
 ### 2. `mneme-1 Preview (15B-A2.5B)` (TheRofli)
 - **Architecture:** `28` layers (`minicpm5_moe`), `160` narrow (`512`-row) experts, `top-16` active, `512K` context window (`8.55 GiB` `Q4_K_M`, `8.02 GiB` after Auto E5 `Q4_K` down-projection compression `-536 MiB`).
@@ -38,20 +37,21 @@
   - GPU Assist (`RTX 4070 SUPER`): `GENERATE` **`30.6 tok/s`** at 32K (`1.32 GB` VRAM); `MAX` **`38.3 / 31.7 / 28.7 tok/s`** at Short / 32K (`1.68 GB`, `q8_0/q4_0`) / 128K (`1.36 GB`, GPU sparse KV).
 - **Source:** [TheRofli/mneme-1-15B-A2.5B-preview-GGUF](https://huggingface.co/TheRofli/mneme-1-15B-A2.5B-preview-GGUF)
 
-### 3. `Flint v1.1 (40B-A2.5B)` (Recursive SI, Apache 2.0)
+### 3. `MiniCPM5-15B-A2.5B` (OpenBMB)
+- **Architecture:** `28` layers, `160` narrow (`512`-row) experts, `top-16` active (`90.1%` routed, `~1.45 GiB/tok` active).
+- **Optimal Profile:** `build-mnemo-noomp`, `-nr -t 3 --prio -1 --poll 0` (`EcoQoS`, leaves 5 of 8 physical cores free, `0` UI drops).
+- **Auto E5 (`C2`):** Requantizes only the 13 `Q6_K` `ffn_down_exps` tensors to `Q4_K` (`-536 MiB`, `ΔPPL +0.40%`, `KLD 0.026`). Keep `output.weight` at `Q6_K`!
+- **Turbo Safety Rule:** Cache-Aware Turbo enforces `cold_min_k >= 8` (never dips below 8 experts on cold start).
+- **Long Context (`mnemo-kv v5.1 K8V4`, filled context, `Balanced`):** SSD (`5.9–6.0 GiB`): **`21.7 / 19.0 / 15.3 tok/s`** (Short / 32K / 128K); Full RAM (`8.4–10.1 GiB`): **`25.4 / 21.0 / 21.7 tok/s`**.
+- **GPU Assist (`v7.0.0`, RTX 4070 SUPER):** native Vulkan GPU sparse attention (`LLAMA_MNEMO_KV_GPU=1`) runs `GENERATE` at **`29.1 tok/s` (32K, `1.26 GB`)** and **`29.2 tok/s` (128K, `1.30 GB`)**; `MAX` runs **`39.4 / 30.4 / 29.2 tok/s`** at Short / 32K / 128K (`1.30–2.02 GB` VRAM).
+- **Source:** [openbmb/MiniCPM5-15B-A2.5B-GGUF](https://huggingface.co/openbmb/MiniCPM5-15B-A2.5B-GGUF)
+
+### 4. `Flint v1.1 (40B-A2.5B)` (Recursive SI, Apache 2.0)
 - **Architecture:** `49` layers (`35` SWA(513) + `14` NoPE full-attention with learned `attn_sinks`), `256` narrow (`512`-row) experts, `top-6` active (`~2.25 GiB/tok` active), native `256K` context.
 - **Optimal Profile:** `build-mnemo-noomp`, `-nr -t 4 --prio -1 --poll 0`, `LLAMA_MOE_AMAX_SKIP=1` (`+7.8%` decode / `+9.7%` prefill FREE, `Mean KLD = 0.000000`, `100.000%` Top-1), `Naive1L (k=4, m=2)` (`+11.4%` SSD, 100% SHA-256 bit-exact).
 - **Why dense `Q8_0` stays untouched (`SupportsE5 = false`):** Flint's NoPE + `attn_sinks` massive activations make dense `Q8_0` requantization sensitive; keeping the official `Flint-v1.1-Q4_K_M.gguf` unmodified preserves full accuracy.
 - **Measured DDR4-3200:** `12.8–13.4 tok/s` (Full-RAM), `8.6–9.4 tok/s` (`8.5 GiB` SSD), `7.4–8.6 tok/s` (`6.5 GiB` SSD), **`8.79 tok/s` @ `32K`** (`1.32 ms/t` KV, `100%` S-NIAH/MK-NIAH/VT-4hop), **`9.63 tok/s` @ `256K` allocation (`9.32 GiB` WS, `0.32 GiB` KV vs `7.17 GiB` FP16!)**.
 - **Source:** [ggml-org/Flint-v1.1-GGUF](https://huggingface.co/ggml-org/Flint-v1.1-GGUF)
-
-### 4. `Qwen4-35B-A3B` (`57B` incl. 20B Engram)
-- **Architecture:** `40` layers (`30` DeltaNet + `10` Native QSA attention) + built-in MTP block (`blk.40`), `256` experts, `top-8` active (`~3.04 GiB/tok` active in Q4, `~2.40 GiB/tok` in E6 Q3_K).
-- **Optimal Profile:** `build-mnemo-clang` (`KMP_BLOCKTIME=1 -t 4` EcoQoS) + built-in self-MTP (`--spec-type draft-mtp`, no separate draft file).
-- **Auto E5 (`V2a`):** `-617.5 MiB` dense savings with **`PPL -0.89%`** (keeps `hc_*` at `Q8_0`). Optional `E6 Q3_K` (`26 GiB`) further cuts active bytes and fits all 41 dense layers inside `MAX`'s `2.5 GiB` ceiling.
-- **Long Context (`mnemo-kv v5.1` Native QSA + self-MTP, filled context, `Balanced`, `E6 Q3_K`):** SSD (`10.9–15.1 GiB`): **`12.5 / 14.0 / 12.2 tok/s`** (Short / 32K / 128K); Full RAM (`17.8–23.3 GiB`): **`14.0 / 14.5 / 14.3 tok/s`**.
-- **GPU Assist (`v7.0.0`, RTX 4070 SUPER):** `MAX` keeps all 41 dense layers on the GPU (`-ngl 99 -nkvo`, `2.51 GB ≤ 2.56 GB`) at 32K and 128K with zero-copy CPU indexer: **`32.3 tok/s`** (Short, `2.28 GB`), **`27.8 tok/s`** (32K, `2.51 GB`), and **`26.1 tok/s`** (128K, `2.51 GB`, `14.6 min` fill).
-- **Source:** [unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF)
 
 ---
 

@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>mnemonic v7.0.0</title>
+  <title>mnemonic v7.0.1</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
@@ -13,7 +13,7 @@
       <div class="brand" id="drag-zone" title="Drag panel">
         <div class="brand-text">
           <span class="brand-name">mnemonic</span>
-          <span class="brand-ver" id="app-ver">v7.0.0</span>
+          <span class="brand-ver" id="app-ver">v7.0.1</span>
         </div>
       </div>
 
@@ -117,7 +117,7 @@
         </div>
         <label class="wiz-e5-inline">
           <input type="checkbox" id="wiz-chk-e5" checked />
-          <span class="mono">Auto E5 Compression (-0.5 GiB RAM, +12–18% speed)</span>
+          <span class="mono">Auto optimize E5/E6 (-0.5..2.3 GB RAM, +12–25% speed)</span>
         </label>
         <div class="wiz-kv-micro mono" id="wiz-kv-hint">4K uses compact RAM KV · mnemo-kv 20/80 auto-activates at &gt;=16K</div>
       </section>
@@ -363,13 +363,16 @@
           <button class="btn-micro" id="btn-default-dir" title="Use the suggested folder">DEFAULT</button>
           <button class="btn-micro" id="btn-open-dir">OPEN</button>
         </div>
-        <label class="cfg-toggle-row" title="Compresses cold down-projections and draft sidecars after a download (-0.5 to -0.9 GiB RAM, +12-21% speed)">
+        <label class="cfg-toggle-row" title="Optimizes Q4 -> E5 and Q3 -> E6 after download (-0.5 to -2.3 GB RAM, +12-25% speed, virtually identical quality)">
           <input type="checkbox" id="chk-e5" checked />
           <div class="cfg-toggle-text">
-            <span class="cfg-toggle-title">Auto E5 compression after download</span>
-            <span class="cfg-toggle-sub">-0.5..0.9 GiB RAM, +12–21% speed</span>
+            <span class="cfg-toggle-title">Auto optimize after download (E5 / E6)</span>
+            <span class="cfg-toggle-sub">Q4 &rarr; E5, Q3 &rarr; E6 (-0.5..2.3 GB RAM, +12–25% speed)</span>
           </div>
         </label>
+        <div class="cfg-e5-warn mono hidden" id="cfg-e5-warn">
+          &#9888; Not recommended: raw HuggingFace files run 10–25% slower and use more RAM for virtually identical quality.
+        </div>
         <label class="cfg-toggle-row" title="After 4 s without mouse/keyboard the engine uses every core at full clocks (+24% prompt, +5-11% generation); your first input restores zero-lag mode">
           <input type="checkbox" id="chk-idle-boost" checked />
           <div class="cfg-toggle-text">
@@ -427,7 +430,7 @@
         <div class="cfg-divider"></div>
         <div class="cfg-inline-row">
           <span class="section-label">UPDATES</span>
-          <span class="mono cfg-free" id="cfg-cur-ver">v7.0.0</span>
+          <span class="mono cfg-free" id="cfg-cur-ver">v7.0.1</span>
         </div>
         <div class="cfg-update-status mono" id="cfg-update-status">
           Click CHECK UPDATES to query github.com/TheRofli/mnemonic/releases.

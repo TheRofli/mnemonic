@@ -1665,6 +1665,15 @@ button:focus-visible {
 .cfg-panel .cfg-toggle-head { background: transparent; border: 0; padding: 0 1px; }
 .cfg-panel .cfg-toggle-head .cfg-toggle-text { flex-direction: column; align-items: flex-start; gap: 1px; }
 .cfg-panel .cfg-toggle-head.cfg-hazard { padding: 4px 7px; border: 1px solid rgba(255, 136, 0, 0.5); }
+.cfg-e5-warn {
+  margin-top: 4px;
+  padding: 5px 8px;
+  font-size: 10px;
+  line-height: 1.35;
+  color: var(--arc-amber, #ffb800);
+  background: rgba(255, 184, 0, 0.08);
+  border: 1px solid rgba(255, 184, 0, 0.45);
+}
 
 .gpu-presets { display: grid; grid-template-columns: repeat(4, 1fr); gap: 5px; }
 .gpu-preset {

@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/TheRofli/mnemonic/releases/latest"><img src="https://img.shields.io/badge/DOWNLOAD-v7.0.0-2EE6C5?style=for-the-badge&labelColor=111015" alt="Download v7.0.0" /></a>
+  <a href="https://github.com/TheRofli/mnemonic/releases/latest"><img src="https://img.shields.io/badge/DOWNLOAD-v7.0.1-2EE6C5?style=for-the-badge&labelColor=111015" alt="Download v7.0.1" /></a>
   <img src="https://img.shields.io/badge/GPU%20REQUIRED-NONE%20(PURE%20CPU)-FFB800?style=for-the-badge&labelColor=111015" alt="No GPU Required" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/LICENSE-MIT-18D860?style=for-the-badge&labelColor=111015" alt="MIT License" /></a>
 </p>
@@ -43,17 +43,17 @@ Generation speed, tok/s, `Balanced` mode. **Short**: a 2K-token prompt at the de
 the context filled with text, then three more chat turns at that depth.
 
 <details open>
-<summary><img src="assets/models/openbmb.png" width="22" alt="" align="middle"> &nbsp;<b>MiniCPM5-15B-A2.5B</b> &nbsp;·&nbsp; <code>Q4_K</code> 8.0 GB</summary>
+<summary><img src="assets/models/qwen.svg" width="22" alt="" align="middle"> &nbsp;<b>Qwen4-35B-A3B (57B)</b> &nbsp;·&nbsp; <code>Q3_K</code> 26 GB</summary>
 
 <br>
 
 | DDR4-3200 | Memory | Short | 32K | 128K |
 | --- | --- | ---: | ---: | ---: |
-| SSD | 5.9–6.0 GB RAM | 21.7 | 19.0 | 15.3 |
-| Full RAM | 8.4–10.1 GB RAM | 25.4 | 21.0 | 21.7 |
-| Full RAM + GPU Assist `MAX` | + 1.3–2.0 GB VRAM | **39.4** | **30.4** | **29.2** |
+| SSD | 10.9–15.1 GB RAM | 12.5 | 14.0 | 12.2 |
+| Full RAM | 17.8–23.3 GB RAM | 14.0 | 14.5 | 14.3 |
+| Full RAM + GPU Assist `MAX` | + 2.3–2.5 GB VRAM | **32.3** | **27.8** | **26.1** |
 
-<sub>[openbmb/MiniCPM5-15B-A2.5B-GGUF](https://huggingface.co/openbmb/MiniCPM5-15B-A2.5B-GGUF)</sub>
+<sub>Drafts with the MTP block inside its own model file. [unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF)</sub>
 
 </details>
 
@@ -73,17 +73,17 @@ the context filled with text, then three more chat turns at that depth.
 </details>
 
 <details open>
-<summary><img src="assets/models/qwen.svg" width="22" alt="" align="middle"> &nbsp;<b>Qwen4-35B-A3B (57B)</b> &nbsp;·&nbsp; <code>Q3_K</code> 26 GB</summary>
+<summary><img src="assets/models/openbmb.png" width="22" alt="" align="middle"> &nbsp;<b>MiniCPM5-15B-A2.5B</b> &nbsp;·&nbsp; <code>Q4_K</code> 8.0 GB</summary>
 
 <br>
 
 | DDR4-3200 | Memory | Short | 32K | 128K |
 | --- | --- | ---: | ---: | ---: |
-| SSD | 10.9–15.1 GB RAM | 12.5 | 14.0 | 12.2 |
-| Full RAM | 17.8–23.3 GB RAM | 14.0 | 14.5 | 14.3 |
-| Full RAM + GPU Assist `MAX` | + 2.3–2.5 GB VRAM | **32.3** | **27.8** | **26.1** |
+| SSD | 5.9–6.0 GB RAM | 21.7 | 19.0 | 15.3 |
+| Full RAM | 8.4–10.1 GB RAM | 25.4 | 21.0 | 21.7 |
+| Full RAM + GPU Assist `MAX` | + 1.3–2.0 GB VRAM | **39.4** | **30.4** | **29.2** |
 
-<sub>Drafts with the MTP block inside its own model file. [unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF)</sub>
+<sub>[openbmb/MiniCPM5-15B-A2.5B-GGUF](https://huggingface.co/openbmb/MiniCPM5-15B-A2.5B-GGUF)</sub>
 
 </details>
 
@@ -139,12 +139,12 @@ NVMe; the rest of the card stays free for the desktop, 3D work or a game.
 
 ## Install
 
-**[Download mnemonic v7.0.0 for Windows →](https://github.com/TheRofli/mnemonic/releases/latest)**
+**[Download mnemonic v7.0.1 for Windows →](https://github.com/TheRofli/mnemonic/releases/latest)**
 
 1-click installer: no GPU, no Python, no Visual Studio. Four curated MoE models, 4K–256K context, the three modes,
 built-in chat and an OpenAI-compatible API.
 
-<sub>Files: `mnemonic-setup-v7.0.0.exe` · `mnemonic-win64-v7.0.0.zip` · `SHA256SUMS.txt`</sub>
+<sub>Files: `mnemonic-setup-v7.0.1.exe` · `mnemonic-win64-v7.0.1.zip` · `SHA256SUMS.txt`</sub>
 
 <details>
 <summary><b>CLI</b></summary>

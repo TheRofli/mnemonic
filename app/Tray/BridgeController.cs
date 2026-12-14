@@ -38,6 +38,7 @@ public sealed class BridgeController : IDisposable
     private bool _gpuProbed;
     private List<CatalogModelStatus> _catalog = new();
     private readonly ConcurrentDictionary<string, CancellationTokenSource> _activeDownloads = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, Task> _activeDownloadTasks = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, DownloadProgress> _activeDownloadProgress = new(StringComparer.OrdinalIgnoreCase);
     private readonly object _benchLock = new();
     private CancellationTokenSource? _benchCts;
@@ -266,10 +267,11 @@ public sealed class BridgeController : IDisposable
                     break;
 
                 case "cancel_download":
-                    if (root.TryGetProperty("id", out var cidEl) && cidEl.GetString() is string cid)
-                    {
-                        if (_activeDownloads.TryGetValue(cid, out var cts)) cts.Cancel();
-                    }
+                    _ = HandleCancelDownloadAsync(root);
+                    break;
+
+                case "discard_download":
+                    _ = HandleDiscardDownloadAsync(root);
                     break;
 
                 case "delete_model":
@@ -591,9 +593,12 @@ public sealed class BridgeController : IDisposable
             PostObject(new { @event = "download_progress", data = p });
         });
 
+        Task dlTask = _downloader.DownloadAndOptimizeAsync(spec, _settings.ModelsDir, quantExe, optE5, qThreads, progress, cts.Token, targetQuant);
+        _activeDownloadTasks[id] = dlTask;
+
         try
         {
-            await _downloader.DownloadAndOptimizeAsync(spec, _settings.ModelsDir, quantExe, optE5, qThreads, progress, cts.Token, targetQuant).ConfigureAwait(false);
+            await dlTask.ConfigureAwait(false);
             _activeDownloadProgress.TryRemove(id, out _);
             _hardware = HardwareProbe.Probe(_settings.ModelsDir);
             RefreshCatalog();
@@ -601,12 +606,13 @@ public sealed class BridgeController : IDisposable
             _settings.RamTargetGib = 0;
             _settings.Save(_settingsPath);
             PushFullState();
-            PushToast("ok", $"{spec.DisplayName} is ready!");
+            PushToast("ok", $"{spec.DisplayName} ({targetQuant.ToUpperInvariant()}) is ready!");
         }
         catch (OperationCanceledException)
         {
             _activeDownloadProgress.TryRemove(id, out _);
             PostObject(new { @event = "download_progress", data = new DownloadProgress(id, 0, spec.Files.Count, "", 0, 1, 0, "cancelled", "Paused (resumable)") });
+            _hardware = HardwareProbe.Probe(_settings.ModelsDir);
             RefreshCatalog();
             PushFullState();
         }
@@ -619,20 +625,88 @@ public sealed class BridgeController : IDisposable
         finally
         {
             _activeDownloads.TryRemove(id, out _);
+            _activeDownloadTasks.TryRemove(id, out _);
             _activeDownloadProgress.TryRemove(id, out _);
             cts.Dispose();
         }
+    }
+
+    private async Task HandleCancelDownloadAsync(JsonElement root)
+    {
+        string id = root.TryGetProperty("id", out var cidEl) ? (cidEl.GetString() ?? "") : "";
+        if (string.IsNullOrWhiteSpace(id)) return;
+        bool deletePartial = root.TryGetProperty("deletePartial", out var dpEl) && dpEl.GetBoolean();
+
+        if (_activeDownloads.TryGetValue(id, out var cts))
+        {
+            try { cts.Cancel(); } catch { }
+        }
+        if (deletePartial)
+        {
+            await WaitDownloadExitAndDiscardAsync(id).ConfigureAwait(false);
+        }
+    }
+
+    private async Task HandleDiscardDownloadAsync(JsonElement root)
+    {
+        string id = root.TryGetProperty("id", out var idEl) ? (idEl.GetString() ?? "") : "";
+        if (string.IsNullOrWhiteSpace(id)) return;
+
+        if (_activeDownloads.TryGetValue(id, out var cts))
+        {
+            try { cts.Cancel(); } catch { }
+        }
+        await WaitDownloadExitAndDiscardAsync(id).ConfigureAwait(false);
+    }
+
+    private async Task WaitDownloadExitAndDiscardAsync(string id)
+    {
+        if (_activeDownloadTasks.TryGetValue(id, out var task))
+        {
+            try { await Task.WhenAny(task, Task.Delay(5000)).ConfigureAwait(false); } catch { }
+        }
+        var spec = ModelCatalog.FindSpec(id);
+        if (spec == null) return;
+
+        long freed = ModelDownloader.DiscardPartialDownloads(spec, _settings.ModelsDir);
+        _activeDownloadProgress.TryRemove(id, out _);
+        _hardware = HardwareProbe.Probe(_settings.ModelsDir);
+        RefreshCatalog();
+        PushFullState();
+        string freedStr = freed > 0 ? $" (freed {freed / (1024.0 * 1024.0 * 1024.0):F2} GB)" : "";
+        PushToast("ok", $"Deleted partial download for {spec.DisplayName}{freedStr}");
     }
 
     private void HandleDeleteModel(JsonElement root)
     {
         string id = root.TryGetProperty("id", out var idEl) ? (idEl.GetString() ?? "") : "";
         if (string.IsNullOrWhiteSpace(id)) return;
+        string quant = root.TryGetProperty("quant", out var qEl)
+            ? AppSettings.ValidateQuant(qEl.GetString())
+            : _settings.GetModelQuant(id);
 
         if (_engine.Current.State is "ready" or "loading" && _engine.Current.ModelId.Equals(id, StringComparison.OrdinalIgnoreCase))
         {
             PushToast("warn", "Stop the running engine before deleting this model.");
             return;
+        }
+
+        var spec = ModelCatalog.FindSpec(id);
+        if (spec != null)
+        {
+            var (deleted, otherKept) = ModelDownloader.DeleteQuantFiles(spec, _settings.ModelsDir, quant);
+            if (deleted)
+            {
+                _hardware = HardwareProbe.Probe(_settings.ModelsDir);
+                RefreshCatalog();
+                PushFullState();
+                string qLabel = quant.ToUpperInvariant();
+                string otherLabel = quant == "q3" ? "Q4" : "Q3";
+                PushToast("ok", otherKept
+                    ? $"Deleted {qLabel} of {spec.DisplayName} ({otherLabel} kept)"
+                    : $"Deleted {spec.DisplayName} ({qLabel}) from {_settings.ModelsDir}");
+                return;
+            }
         }
 
         string targetDir = Path.Combine(_settings.ModelsDir, id);
@@ -817,6 +891,8 @@ public sealed class BridgeController : IDisposable
             badge = c.Spec.Badge,
             subtitle = c.Spec.Subtitle,
             downloadGib = c.Spec.DownloadGib,
+            q3DownloadGib = c.Spec.Q3DownloadGib > 0 ? c.Spec.Q3DownloadGib : c.Spec.DownloadGib,
+            hasDirectQ3 = c.Spec.Q3Files is { Count: > 0 },
             finalDiskGib = c.Spec.FinalDiskGib,
             peakDiskGib = c.Spec.PeakDiskGib,
             supportsE5 = c.Spec.SupportsE5,
@@ -825,6 +901,7 @@ public sealed class BridgeController : IDisposable
             isOptimizedE5 = c.IsOptimizedE5,
             quant = c.SelectedQuant,
             hasQ4Base = c.HasQ4Base,
+            hasQ3 = c.HasQ3,
             installedPath = c.InstalledPath,
             draftPath = c.DraftPath,
             partialBytes = c.PartialBytes,
