@@ -150,6 +150,14 @@ public:
         return (layer >= 0 && layer < cfg_.num_layers) ? seq_len_[layer] : -1;
     }
 
+    // v5.2 GPU zero-copy bridge (pure-RAM direct-mapped page slabs + Quest Q8 index sync)
+    size_t chunk_disk_bytes() const { return chunk_disk_bytes_; }
+    int bind_external_slab(void* base_ptr, size_t layer_stride_bytes, void* tail_base_ptr, size_t tail_stride_bytes);
+    int export_quest_q8(int32_t layer, int32_t page_start, int32_t page_count, void* out_mid_q8, void* out_rad_q8) const;
+    int export_minmax_page(int32_t layer, int32_t page_id, uint16_t* out_min_fp16, uint16_t* out_max_fp16) const;
+    int sync_from_gpu(int32_t layer, int32_t new_seq_len, int32_t page_start, int32_t page_count,
+                      const uint16_t* in_min_fp16, const uint16_t* in_max_fp16);
+
 private:
     struct GroupPool {
         AdaptivePageCache cache;
@@ -242,6 +250,8 @@ private:
     EngineConfig cfg_;
     bool valid_ = false;
     bool hybrid_nvme_ = false;
+    bool direct_ram_ = false;
+    bool external_ram_ = false;
     size_t chunk_disk_bytes_ = 0;
     size_t chunk_payload_bytes_ = 0;
 
@@ -293,6 +303,9 @@ private:
     std::vector<std::vector<int32_t>> mt_sel_slots_;
     std::vector<uint8_t*>             mt_dense_temp_bufs_;
     std::vector<std::vector<PageSpan>> mt_group_spans_;
+    std::vector<int32_t>              mt_qsa_hits_;
+    std::vector<std::pair<int32_t, int32_t>> mt_qsa_scored_;
+    std::vector<int32_t>              mt_qsa_pages_;
     std::chrono::steady_clock::time_point mt_ta0_;
 
     mnemo_kv_stats_t stats_{};

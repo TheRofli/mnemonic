@@ -32,6 +32,16 @@ ARMS = {
     "noexp32": (32, {"LLAMA_MNEMO_KV_EXPAND_MAX": "96"}),
     "cov85_128": (128, {"LLAMA_MNEMO_KV_COV_TARGET": "0.85"}),
     "p64_128": (128, {"LLAMA_MNEMO_KV_MAX_PAGES": "64", "LLAMA_MNEMO_KV_EXPAND_MAX": "112"}),
+    "r8_32": (32, {"LLAMA_MNEMO_KV_STEP_REUSE": "8", "LLAMA_MNEMO_KV_REUSE_COS": "0.75", "LLAMA_MNEMO_KV_REUSE_MIN_COS": "0.50"}),
+    "r8_e112_32": (32, {"LLAMA_MNEMO_KV_STEP_REUSE": "8", "LLAMA_MNEMO_KV_REUSE_COS": "0.75", "LLAMA_MNEMO_KV_REUSE_MIN_COS": "0.50", "LLAMA_MNEMO_KV_EXPAND_MAX": "112", "LLAMA_MNEMO_KV_COV_TARGET": "0.85"}),
+    "r8_128": (128, {"LLAMA_MNEMO_KV_STEP_REUSE": "8", "LLAMA_MNEMO_KV_REUSE_COS": "0.75", "LLAMA_MNEMO_KV_REUSE_MIN_COS": "0.50"}),
+    "r8_e112_128": (128, {"LLAMA_MNEMO_KV_STEP_REUSE": "8", "LLAMA_MNEMO_KV_REUSE_COS": "0.75", "LLAMA_MNEMO_KV_REUSE_MIN_COS": "0.50", "LLAMA_MNEMO_KV_EXPAND_MAX": "112", "LLAMA_MNEMO_KV_COV_TARGET": "0.85"}),
+    "r8_strict_32": (32, {"LLAMA_MNEMO_KV_STEP_REUSE": "8", "LLAMA_MNEMO_KV_REUSE_COS": "0.80", "LLAMA_MNEMO_KV_REUSE_MIN_COS": "0.60"}),
+    "r8_strict_128": (128, {"LLAMA_MNEMO_KV_STEP_REUSE": "8", "LLAMA_MNEMO_KV_REUSE_COS": "0.80", "LLAMA_MNEMO_KV_REUSE_MIN_COS": "0.60"}),
+    "base32_gpu": (32, {"LLAMA_MNEMO_KV_GPU": "1", "LLAMA_MNEMO_KV_SPLIT": "0", "LLAMA_KV_GPU_LAYERS": "0"}),
+    "base128_gpu": (128, {"LLAMA_MNEMO_KV_GPU": "1", "LLAMA_MNEMO_KV_SPLIT": "0", "LLAMA_KV_GPU_LAYERS": "0"}),
+    "r8_strict_128_gpu": (128, {"LLAMA_MNEMO_KV_GPU": "1", "LLAMA_MNEMO_KV_SPLIT": "0", "LLAMA_KV_GPU_LAYERS": "0", "LLAMA_MNEMO_KV_STEP_REUSE": "8", "LLAMA_MNEMO_KV_REUSE_COS": "0.80", "LLAMA_MNEMO_KV_REUSE_MIN_COS": "0.60"}),
+    "r8_e112_128_gpu": (128, {"LLAMA_MNEMO_KV_GPU": "1", "LLAMA_MNEMO_KV_SPLIT": "0", "LLAMA_KV_GPU_LAYERS": "0", "LLAMA_MNEMO_KV_STEP_REUSE": "8", "LLAMA_MNEMO_KV_REUSE_COS": "0.80", "LLAMA_MNEMO_KV_REUSE_MIN_COS": "0.60", "LLAMA_MNEMO_KV_EXPAND_MAX": "112", "LLAMA_MNEMO_KV_COV_TARGET": "0.85"}),
 }
 
 
@@ -59,6 +69,10 @@ def run_arm(name):
         env.update(COMMON_ENV)
         if over is None:
             args = DENSE_GPU
+        elif name.endswith("_gpu"):
+            args = ["-ngl", "99", "-ot", "exps=CPU", "-nkvo", "-fa", "on", "-ub", "512", "-b", "2048"]
+            env.update({k: v for k, v in PLANS[plan]["env"].items() if k.startswith("LLAMA_MNEMO_KV")})
+            env.update(over)
         else:
             args = STREAM
             # mnemo-kv only, as step29 (expert tail-skip off: the KLD measures the KV approximation alone)
@@ -99,6 +113,8 @@ def run_arm(name):
         print(f"{name}: reference written", flush=True)
         return
     cand = load_arm(out_path)
+    cand.setdefault("steady_tg_tps", round(1000.0 / cand["tf_step_ms"], 2) if cand.get("tf_step_ms") else 0.0)
+    cand.setdefault("kv_summary", None)
     ref = load_arm(S29 / "arm_b_dense_gpu.json") if ctx_k == 128 else load_arm(HERE / "kld_arm_dense32.json")
     s = B.summarize_vs_ref(ref, cand, ev, n_a)
     s = {"arm": name, "ctx": ctx_k, "env": over, "kld": s["kld_all"]["mean"], "kld_p95": s["kld_all"]["p95"],

@@ -31,7 +31,8 @@ public sealed record GpuPlan(
     bool HeadOnGpu = false,       // the LM head (output.weight) in VRAM (dense mode)
     bool KvOnGpu = true,          // dense: false = KV cache and attention stay in RAM (-nkvo, mnemo-kv kept on)
     int KvGpuLayers = 0,          // KV in RAM: the KV cache of the last N blocks in VRAM all the same (three-tier KV)
-    bool MtpOff = false)          // the built-in MTP did not fit next to this preset's layers: run without it
+    bool MtpOff = false,          // the built-in MTP did not fit next to this preset's layers: run without it
+    bool KvGpuSparse = false)     // dense + mnemo-kv: native Vulkan GPU sparse attention over K8V4 pages in RAM/VRAM
 {
     public static GpuPlan Locked(string reason, GpuInfo? gpu = null) => new(
         false, reason, gpu?.Name ?? "", gpu?.Index ?? -1, gpu?.TotalMib ?? 0, false, "off", 0, 0, 0, 0, 0, 0, 0, 0, 0);
@@ -50,7 +51,7 @@ public sealed record GpuPlan(
 /// <summary>One of the four CFG presets, sized for the current model and context.</summary>
 public sealed record GpuPresetInfo(int Index, string Key, string Mode, int Ubatch, int VramMib, int ExpertLayers, bool Available, string Lock,
     double PromptTps = 0, double DecodeTps = 0, string KvType = "f16", int DenseLayers = 0, bool HeadOnGpu = false,
-    bool KvOnGpu = true, int KvGpuLayers = 0, bool MtpOff = false);
+    bool KvOnGpu = true, int KvGpuLayers = 0, bool MtpOff = false, bool KvGpuSparse = false);
 
 /// <summary>
 /// GPU Assist planning (v6.7). Calibrated on an RTX 4070 SUPER (MiniCPM5-15B-A2.5B Q4_K, Qwen4 e6 Q3_K):
@@ -128,16 +129,19 @@ public static class GpuPlanner
     /// 1376 MiB (est 1383), 8K ub 1024 f16 1320 (1382), 128K ub 2048 q8_0/q4_0 3487 (3479).
     /// </summary>
     public static int DenseVramMib(GgufModelInfo info, int ctx, int ubatch, string kvType = "f16") =>
-        (int)Math.Ceiling(DenseGpuMib(info) + KvMib(info, ctx, kvType) * (kvType == "f16" ? F16KvPeakFactor : 1.0)
+        (int)Math.Ceiling(DenseGpuMib(info) + KvMib(info, ctx, kvType) * (kvType == "f16" ? F16KvPeakFactor : kvType == "q8_0" ? Q8KvPeakFactor : 1.0)
             + 2.3 * ExpertTensorMib(info) + 80.0
-            + 0.12 * ubatch + 0.002 * Math.Max(512, ctx) + ubatch * (double)Math.Max(512, ctx) * 2.0 / MiB);
+            + 0.12 * ubatch + 0.002 * Math.Max(512, ctx) + 1.4 * ubatch * (double)Math.Max(512, ctx) * 2.0 / MiB);
 
     /// <summary>
     /// An f16 KV cache in VRAM peaks well above its size: MiniCPM5 8K, f16 ub 1024 / 512 1573-1598 / 1555 MiB (estimate
     /// without this 1399 / 1330), q8_0 ub 1024 1415 (1294). Counted 1.66x, GENERATE takes q8_0 there (KLD 0.003, 39.5 vs
-    /// 40.3 tok/s) instead of passing its ceiling.
+    /// 40.3 tok/s) instead of passing its ceiling. A q8_0 KV cache and large-ubatch 32K masks also peak above raw size
+    /// (mneme-1 32K ub 1024 q8_0 2064 MiB and ub 2048 q8_0/q4_0 2058 MiB > 2048 vs ub 1024 q8_0/q4_0 1772 MiB): 1.20x on
+    /// q8_0 plus 1.4x on the mask keeps mneme-1 32K MAX at q8_0/q4_0 ub 1024 (1772 MiB <= 2048).
     /// </summary>
     public const double F16KvPeakFactor = 1.66;
+    public const double Q8KvPeakFactor = 1.20;
 
     /// <summary>The LM head (output.weight) in MiB; 0 when the model ties it to the token embeddings.</summary>
     public static double HeadMib(GgufModelInfo info) => info.OutputBytes / MiB;
@@ -207,6 +211,12 @@ public static class GpuPlanner
     /// </summary>
     public static bool KvInRamDenseAllowed(GgufModelInfo info, bool mnemoKv) => mnemoKv || info.Arch == "qwen4exp";
 
+    /// <summary>
+    /// VRAM that Qwen4's built-in MTP adds when the KV cache is in RAM (-nkvo): MTP's own KV cache stays in RAM too, so VRAM
+    /// holds only h_nextn (64.0 MiB) + MTP compute buffer at ub 64 (8.5 MiB) + margin (measured 72.6 MiB via -lv 4).
+    /// </summary>
+    public const int SelfMtpKvInRamGpuMib = 96;
+
     /// <summary>Linear-attention / recurrent state of one GPU block, kept with it (Qwen4: 63 MiB for 40 layers).</summary>
     public static double RecurrentStateMib(GgufModelInfo info) => info.Arch == "qwen4exp" ? 2.0 : 0.0;
 
@@ -226,6 +236,18 @@ public static class GpuPlanner
             : (int)Math.Ceiling(StreamVramMib(info, ubatch) + HeadMib(info) + 40.0 + longCtx
                 + (layers + NextnLayers(info)) * (LayerDenseMib(info) + RecurrentStateMib(info)));
     }
+
+    /// <summary>
+    /// Native Vulkan GPU sparse attention (mnemo-kv C4, LLAMA_MNEMO_KV_GPU=1): keeps a fixed 512-slot K8V4 page cache +
+    /// Q8 Quest index in VRAM (~245 MiB at 128K) and runs Quest + paged attention on the GPU in the same split as dense
+    /// weights (MiniCPM5 128K MAX: 13.1 -> 27-30 tok/s at ~1.33 GiB VRAM, well under 1.5/2.0 GiB ceilings).
+    /// </summary>
+    public static bool KvGpuSparseAllowed(GgufModelInfo info, bool mnemoKv, int ctx, bool engineKvGpu, bool kvGpuModeOk) =>
+        engineKvGpu && kvGpuModeOk && mnemoKv && info.Arch == "minicpm5_moe" && info.HeadDim == 128 && info.NKvHeads == 2 && ctx <= 131072;
+
+    /// <summary>VRAM added by C4 GPU sparse attention: 512-slot VramStore (182 MiB) + Q8 Quest index (~60 MiB at 128K) + scratch.</summary>
+    public static int KvGpuSparseVramMib(GgufModelInfo info, int ctx) =>
+        192 + (int)Math.Ceiling(60.0 * Math.Max(512, ctx) / 131072.0);
 
     /// <summary>KV cache type of the blocks whose KV goes to VRAM in the three-tier layout (KLD 0.003 vs f16 on MiniCPM5).</summary>
     public const string KvSplitType = "q8_0";
@@ -396,7 +418,8 @@ public static class GpuPlanner
     /// (v6.8.4; Qwen4 e6 at 8K: 14 / 26 of 41 blocks, 13.6 / 17.1 tok/s vs 10.7 on the CPU).
     /// </summary>
     public static GpuPlan Plan(GgufModelInfo info, GpuInfo? gpu, bool enabled, int preset, int ctxSize, int prefillThreads,
-        bool vulkanEngineFound, bool mnemoKv = false, int capMib = 0, bool selfMtp = false, bool engineKvSplit = false)
+        bool vulkanEngineFound, bool mnemoKv = false, int capMib = 0, bool selfMtp = false, bool engineKvSplit = false,
+        bool engineKvGpu = false, bool kvGpuModeOk = true)
     {
         if (!vulkanEngineFound) return GpuPlan.Locked("ENGINE WITHOUT VULKAN");
         if (gpu == null) return GpuPlan.Locked("NO VULKAN GPU");
@@ -453,11 +476,19 @@ public static class GpuPlanner
             }
             if (kvInRamOk)
             {
+                int mtpRam = mtp > 0 && mnemoKv ? SelfMtpKvInRamGpuMib : mtp;
                 foreach (int ub in kvInRamUbs)
                 {
-                    int v = KvInRamDenseVramMib(info, ub, 0, ctx) + mtp;
+                    int v = KvInRamDenseVramMib(info, ub, 0, ctx) + mtpRam;
                     if (v <= Room(index))
                     {
+                        int gpuSparseMib = KvGpuSparseAllowed(info, mnemoKv, ctx, engineKvGpu, kvGpuModeOk)
+                            ? KvGpuSparseVramMib(info, ctx) : 0;
+                        if (gpuSparseMib > 0 && v + gpuSparseMib <= Room(index))
+                        {
+                            return new(index, key, "dense", ub, v + gpuSparseMib, 0, true, "", HeadOnGpu: true,
+                                KvOnGpu: false, KvType: "k8v4", KvGpuLayers: 0, KvGpuSparse: true);
+                        }
                         int split = splitOk ? LargestKvSplitLayers(info, ctx, ub, Room(index) - v) : 0;
                         if (split < KvSplitMinLayers) split = 0;
                         return new(index, key, "dense", ub, v + KvSplitVramMib(info, ctx, ub, split), 0, true, "", HeadOnGpu: true,
@@ -512,7 +543,7 @@ public static class GpuPlanner
             (int)Math.Ceiling(genNeed / SafetyFraction / 32.0) * 32, chosen.Ubatch, chosen.VramMib, Math.Round(gpuTps, 0), Math.Round(cpuTps, 0), 0.0,
             chosen.Index, chosen.ExpertLayers, moeLayers, presets, capMib, KvType: chosen.KvType,
             DenseLayers: chosen.DenseLayers, HeadOnGpu: chosen.HeadOnGpu, KvOnGpu: chosen.KvOnGpu, KvGpuLayers: chosen.KvGpuLayers,
-            MtpOff: chosen.MtpOff);
+            MtpOff: chosen.MtpOff, KvGpuSparse: chosen.KvGpuSparse);
     }
 
     /// <summary>Plan of another (lower) preset of the same list, e.g. when the model does not fit in RAM for max.</summary>
@@ -544,6 +575,7 @@ public static class GpuPlanner
             Presets = list, Preset = p.Index, Mode = plan.Enabled ? p.Mode : "off", Ubatch = p.Ubatch, EstVramMib = p.VramMib,
             BudgetMib = p.VramMib, GpuExpertLayers = p.ExpertLayers, EstPrefillTps = Math.Round(gpuTps, 0), KvType = p.KvType,
             DenseLayers = p.DenseLayers, HeadOnGpu = p.HeadOnGpu, KvOnGpu = p.KvOnGpu, KvGpuLayers = p.KvGpuLayers, MtpOff = p.MtpOff,
+            KvGpuSparse = p.KvGpuSparse,
         };
     }
 

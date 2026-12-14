@@ -1,0 +1,118 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : enable
+// C4 v2 Shader 2: Parallel Q8 Quest page scorer in VRAM with COALESCED [page][32 Q-head] qlogits layout!
+// Early-exits in <0.5 us when do_quest != 1 (reuse or dense).
+
+#define D 128u
+#define NB 4u
+#define GQA 16u
+#define NKV 2u
+#define NQ 32u
+#define K_WORDS 34u
+
+layout(local_size_x = 64) in;
+
+struct LayerState {
+    uint do_quest;
+    uint n_selected;
+    uint n_promote;
+    uint reuse_countdown;
+    int  last_prior_complete;
+    uint vram_next;
+    uint last_q_valid;
+    uint pad0;
+};
+
+layout(std430, binding = 0) readonly  buffer QHad        { vec4  q4[]; };
+layout(std430, binding = 1) readonly  buffer VramQMid    { uint  qmid[]; };
+layout(std430, binding = 2) readonly  buffer VramQRad    { uint  qrad[]; };
+// Transposed layout: qlogits[p * 32 + qh] -> 100% coalesced 128B warp reads in mnemo_quest_select!
+layout(std430, binding = 3) writeonly buffer QuestLogits { float qlogits[]; };
+layout(std430, binding = 4) buffer           QuestMaxOrd { uint  qmax_ord[]; };
+layout(std430, binding = 5) readonly  buffer StateBuf    { LayerState st[]; };
+
+layout(push_constant) uniform PC {
+    uint  layer;
+    uint  num_complete;
+    uint  max_pages;
+    float inv_sqrt_d;
+    float alpha;
+} pc;
+
+shared vec4  sq4[GQA * 32];
+shared vec4  sa4[GQA * 32];
+shared float wg_max[GQA * 64];
+
+float sbyte(uint w, uint b) { return float(int(bitfieldExtract(w, int(b * 8u), 8) << 24) >> 24); }
+
+uint float_to_ordered(float f) {
+    uint u = floatBitsToUint(f);
+    return ((u & 0x80000000u) != 0u) ? ~u : (u | 0x80000000u);
+}
+
+void main() {
+    if (st[pc.layer].do_quest != 1u) return;
+
+    const uint tid = gl_LocalInvocationID.x;
+    const uint kvh = gl_WorkGroupID.y;
+    const uint p   = gl_WorkGroupID.x * 64u + tid;
+
+    const uint qbase = kvh * GQA * 32u;
+    for (uint i = tid; i < GQA * 32u; i += 64u) {
+        vec4 v = q4[qbase + i] * pc.inv_sqrt_d;
+        sq4[i] = v;
+        sa4[i] = abs(v) * pc.alpha;
+    }
+    barrier();
+
+    float acc[GQA];
+    [[unroll]] for (uint q = 0u; q < GQA; ++q) acc[q] = -1.0e30;
+
+    if (p < pc.num_complete) {
+        [[unroll]] for (uint q = 0u; q < GQA; ++q) acc[q] = 0.0;
+        const uint wbase = ((pc.layer * NKV + kvh) * pc.max_pages + p) * K_WORDS;
+        uint wm[34], wr[34];
+        [[unroll]] for (uint i = 0u; i < 34u; ++i) wm[i] = qmid[wbase + i];
+        [[unroll]] for (uint i = 0u; i < 34u; ++i) wr[i] = qrad[wbase + i];
+
+        [[unroll]] for (uint b = 0u; b < NB; ++b) {
+            const uint off = b * 34u;
+            const float sm = unpackHalf2x16(wm[off >> 2] >> ((off & 2u) * 8u)).x;
+            const float sr = unpackHalf2x16(wr[off >> 2] >> ((off & 2u) * 8u)).x;
+            [[unroll]] for (uint i4 = 0u; i4 < 8u; ++i4) {
+                const uint a = off + 2u + i4 * 4u;
+                const vec4 mv = vec4(sbyte(wm[a >> 2], a & 3u), sbyte(wm[(a + 1u) >> 2], (a + 1u) & 3u),
+                                     sbyte(wm[(a + 2u) >> 2], (a + 2u) & 3u), sbyte(wm[(a + 3u) >> 2], (a + 3u) & 3u)) * sm;
+                const vec4 rv = vec4(sbyte(wr[a >> 2], a & 3u), sbyte(wr[(a + 1u) >> 2], (a + 1u) & 3u),
+                                     sbyte(wr[(a + 2u) >> 2], (a + 2u) & 3u), sbyte(wr[(a + 3u) >> 2], (a + 3u) & 3u)) * sr;
+                const uint qi = b * 8u + i4;
+                [[unroll]] for (uint q = 0u; q < GQA; ++q) {
+                    acc[q] += dot(mv, sq4[q * 32u + qi]) + dot(rv, sa4[q * 32u + qi]);
+                }
+            }
+        }
+        const uint dst_base = p * NQ + kvh * GQA;
+        [[unroll]] for (uint q = 0u; q < GQA; ++q) {
+            qlogits[dst_base + q] = acc[q];
+        }
+    }
+
+    [[unroll]] for (uint q = 0u; q < GQA; ++q) {
+        wg_max[q * 64u + tid] = acc[q];
+    }
+    barrier();
+    for (uint off = 32u; off > 0u; off >>= 1u) {
+        if (tid < off) {
+            [[unroll]] for (uint q = 0u; q < GQA; ++q) {
+                wg_max[q * 64u + tid] = max(wg_max[q * 64u + tid], wg_max[q * 64u + tid + off]);
+            }
+        }
+        barrier();
+    }
+    if (tid < GQA) {
+        float mx = wg_max[tid * 64u];
+        if (mx > -1.0e29) {
+            atomicMax(qmax_ord[kvh * GQA + tid], float_to_ordered(mx));
+        }
+    }
+}

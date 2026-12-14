@@ -1,0 +1,44 @@
+#version 450
+// C4 Shader 4: Promote missed K8V4 pages from HostStore (pinned RAM) -> VramStore (DEVICE_LOCAL).
+// Early-exits in <0.5 us when n_promote == 0 (all reuse steps & warm cache hits!).
+
+#define CHUNK_WORDS 3328u
+
+layout(local_size_x = 256) in;
+
+struct LayerState {
+    uint do_quest;
+    uint n_selected;
+    uint n_promote;
+    uint reuse_countdown;
+    int  last_prior_complete;
+    uint vram_next;
+    uint last_q_valid;
+    uint pad0;
+};
+
+layout(std430, binding = 0) readonly  buffer HostStore   { uint  host_store[]; };
+layout(std430, binding = 1) writeonly buffer VramStore   { uint  vram_store[]; };
+layout(std430, binding = 2) readonly  buffer PromoteList { uvec2 prom[]; };
+layout(std430, binding = 3) readonly  buffer StateBuf    { LayerState st[]; };
+
+layout(push_constant) uniform PC {
+    uint layer;
+    uint max_pages;
+    uint n_vram_slots;
+    uint host_stride_words;
+} pc;
+
+void main() {
+    const uint n_prom = st[pc.layer].n_promote;
+    if (gl_WorkGroupID.x >= n_prom) return;
+    const uint tid = gl_LocalInvocationID.x;
+    for (uint k = gl_WorkGroupID.x; k < n_prom; k += gl_NumWorkGroups.x) {
+        const uvec2 item = prom[k];
+        const uint src_base = (pc.layer * pc.max_pages + item.x) * pc.host_stride_words;
+        const uint dst_base = (pc.layer * pc.n_vram_slots + item.y) * CHUNK_WORDS;
+        for (uint w = tid; w < CHUNK_WORDS; w += 256u) {
+            vram_store[dst_base + w] = host_store[src_base + w];
+        }
+    }
+}

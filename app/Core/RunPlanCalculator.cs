@@ -120,7 +120,9 @@ public sealed record EngineRunPlan(
             // math-affecting env var is part of the key; operational ones (slab dir, prefetch, threads) are not.
             var keyVars = EnvVars
                 .Where(e => (e.Key.StartsWith("LLAMA_MNEMO_KV", StringComparison.Ordinal) && e.Key != "LLAMA_MNEMO_KV_DIR"
-                             && e.Key != RunPlanCalculator.DecodeThreadsVar)
+                             && e.Key != RunPlanCalculator.DecodeThreadsVar
+                             && e.Key != RunPlanCalculator.GpuSparseKvVar
+                             && e.Key != "LLAMA_MNEMO_KV_GPU_SLOTS")
                          || e.Key.StartsWith("LLAMA_MOE_TAIL", StringComparison.Ordinal)
                          || e.Key.StartsWith("LLAMA_MOE_NORM", StringComparison.Ordinal)
                          || e.Key.StartsWith("LLAMA_MOE_AMAX", StringComparison.Ordinal))
@@ -372,7 +374,9 @@ public static class RunPlanCalculator
         string vulkanSrv = ResolveVulkanServer(engineDir, preferNoompEarly);
         var gpuPlan = GpuPlanner.Plan(info, gpu, gpuEnabled, gpuPreset, ctxSize, Math.Max(2, host.LogicalCores / 2), File.Exists(vulkanSrv),
             mnemoKvActive, gpuCapMib, selfMtp: SelfMtpSupported(info),
-            engineKvSplit: File.Exists(vulkanSrv) && EngineCapabilities.HasAsciiFlag(vulkanSrv, "LLAMA_KV_GPU_LAYERS"));
+            engineKvSplit: File.Exists(vulkanSrv) && EngineCapabilities.HasAsciiFlag(vulkanSrv, "LLAMA_KV_GPU_LAYERS"),
+            engineKvGpu: File.Exists(vulkanSrv) && EngineCapabilities.HasAsciiFlag(vulkanSrv, GpuSparseKvVar),
+            kvGpuModeOk: mode != "lossless");
         gpuPlan = GpuPlanner.WithLockedPresets(gpuPlan, info, gpuPreset, lockedPresets, PartialDenseNoGainLock);
         // the chosen resident preset had no room for the built-in MTP next to its layers: it runs without it
         bool mtpOffByGpu = gpuPlan.Enabled && gpuPlan.ResidentLayers && gpuPlan.MtpOff;
@@ -495,8 +499,11 @@ public static class RunPlanCalculator
             break;
         }
 
-        // v6.9.1: with the whole model in RAM (no expert pool to share the budget with) the KV cache goes to RAM too when it
-        // fits: the NVMe tier exists to save RAM. MiniCPM5 at 128K waited 19 ms per token on page reads with 60 GB free.
+        // v7.0.0: keep the whole mnemo-kv cache in RAM whenever it fits without starving the expert pool:
+        // - Full RAM (poolMb == 0): when host has headroom (target + extra <= avail - 1.5 GiB).
+        // - SSD mode (poolMb > 0, Balanced/Turbo K8V4): when full K8V4 KV <= 35% of the RAM budget and leaves >= 2.5 GiB for
+        //   routed experts; expert pool shrinks by the extra KV bytes so total RAM stays identical (MiniCPM5 6 GiB @ 128K:
+        //   pool 4730 -> 2990 MiB, 11.1 -> 13.6+ tok/s, zero KV NVMe wait).
         double kvRamFracRun = effectiveKvRamFrac;
         if (mnemoKvActive && effectiveKvRamFrac < 0.999 && poolMb == 0 && info.IsMoe)
         {
@@ -511,6 +518,31 @@ public static class RunPlanCalculator
                 ramMaxGib = Math.Round(ramMaxGib + extraGib, 2);
                 targetGib = Math.Round(targetGib + extraGib, 2);
             }
+        }
+        else if (mnemoKvActive && effectiveKvRamFrac < 0.999 && poolMb > 0 && info.IsMoe && mode != "lossless")
+        {
+            long kvAll = info.ComputeKvBytes(ctxSize, useMnemoKv: true, 1.0, maxRamPages: 0);
+            long extraBytes = Math.Max(0L, kvAll - kvBytes);
+            long targetBytes = (long)(targetGib * 1024.0 * 1024 * 1024);
+            int extraMb = (int)((extraBytes + (1024L * 1024 - 1)) / (1024L * 1024));
+            int newPoolMb = poolMb - extraMb;
+            long gpuRoutedBytes2 = gpuPlan.Mode == "hybrid"
+                ? Math.Min(info.RoutedBytes, (long)(gpuPlan.GpuExpertLayers * GpuPlanner.ExpertLayerMib(info) * 1024 * 1024)) : 0L;
+            long routedRamBytes2 = Math.Max(1L, info.RoutedBytes - gpuRoutedBytes2);
+            if (kvAll <= (long)(targetBytes * 0.35) && newPoolMb >= 2500)
+            {
+                kvRamFracRun = 1.0;
+                kvBytes = Math.Max(kvBytes, kvAll);
+                fixedBytes += extraBytes;
+                poolMb = newPoolMb;
+                cachePct = Math.Min(100.0, 100.0 * (poolMb * 1024.0 * 1024.0) / routedRamBytes2);
+            }
+        }
+        // C4 GPU sparse attention requires pure-RAM K8V4 mnemo-kv; if KV stayed on NVMe, disable C4 cleanly
+        bool kvGpuSparseActive = gpuPlan.Enabled && gpuPlan.KvGpuSparse && mnemoKvActive && kvRamFracRun >= 0.999 && mode != "lossless";
+        if (gpuPlan.KvGpuSparse && !kvGpuSparseActive)
+        {
+            gpuPlan = gpuPlan with { KvGpuSparse = false };
         }
         if (gpuPlan.ResidentLayers)
         {
@@ -556,7 +588,11 @@ public static class RunPlanCalculator
             // cache to RAM, where every GPU layer handed off to the CPU and back for its state update (128K, 30 GPU layers:
             // 7.0 -> 8.0 tok/s, then 17.2 with the QSA indexer kept in RAM by the same engine patch)
             env["LLAMA_RS_OFFLOAD"] = "1";
-            if (gpuPlan.KvGpuLayers > 0)
+            if (kvGpuSparseActive)
+            {
+                env[GpuSparseKvVar] = "1";
+            }
+            else if (gpuPlan.KvGpuLayers > 0)
             {
                 env["LLAMA_KV_GPU_LAYERS"] = gpuPlan.KvGpuLayers.ToString(CultureInfo.InvariantCulture);
                 env["LLAMA_MNEMO_KV_SPLIT"] = "1";
@@ -868,14 +904,29 @@ public static class RunPlanCalculator
             }
             else if (!gpuPlan.KvOnGpu)
             {
-                // dense weights in VRAM (all, or the head and those of the last blocks), attention on the CPU: every GPU layer
-                // hands off twice more than in dense mode and the attention cost is the CPU path's, so it is scaled from the CPU
-                // path (128K: MiniCPM5 all blocks 1.28x, Qwen4 30 of 41 1.50x)
-                double g = GpuPlanner.KvInRamGain(info, gpuPlan.PartialDense ? gpuPlan.DenseLayers / (double)Math.Max(1, info.NLayer) : 1.0)
-                    * GpuPlanner.KvSplitGain(info, gpuPlan.KvGpuLayers);
-                dL = Math.Round(predLossless.NetHostTps * g * mtpRescale, 1);
-                dB = balancedSupported ? Math.Round(predBalanced.NetHostTps * g * mtpRescale, 1) : dL;
-                dT = balancedSupported ? Math.Round(predTurbo.NetHostTps * g * mtpRescale, 1) : dL;
+                if (gpuPlan.KvGpuSparse)
+                {
+                    // Native Vulkan GPU sparse attention (C4): single-split GPU dense + Quest + paged K8V4 decode.
+                    // Adds ~6.5 ms (32K) / ~8.5 ms (128K) over short dense GPU decode (MiniCPM5 MAX 128K: ~28-30 tok/s).
+                    double sparseMs = 6.5 + 2.0 * Math.Clamp((ctxSize - 32768.0) / 98304.0, 0.0, 1.0);
+                    double baseL = PredictDenseGpuTps(info, poolMb, cachePct, info.KTrain, hostBwGbs, archEffGpu, 1.0, tf, 4096, "q8_0");
+                    double baseB = balancedSupported ? PredictDenseGpuTps(info, poolMb, cachePct, kBalEff, hostBwGbs, archEffGpu, 0.88, tf, 4096, "q8_0") : baseL;
+                    double baseT = balancedSupported ? PredictDenseGpuTps(info, poolMb, cachePct, kTurboEff, hostBwGbs, archEffGpu * turboExtraEff, 0.50, tf, 4096, "q8_0") : baseL;
+                    dL = Math.Round(1000.0 / (1000.0 / Math.Max(1.0, baseL) + sparseMs), 1);
+                    dB = Math.Round(1000.0 / (1000.0 / Math.Max(1.0, baseB) + sparseMs), 1);
+                    dT = Math.Round(1000.0 / (1000.0 / Math.Max(1.0, baseT) + sparseMs), 1);
+                }
+                else
+                {
+                    // dense weights in VRAM (all, or the head and those of the last blocks), attention on the CPU: every GPU layer
+                    // hands off twice more than in dense mode and the attention cost is the CPU path's, so it is scaled from the CPU
+                    // path (128K: MiniCPM5 all blocks 1.28x, Qwen4 30 of 41 1.50x)
+                    double g = GpuPlanner.KvInRamGain(info, gpuPlan.PartialDense ? gpuPlan.DenseLayers / (double)Math.Max(1, info.NLayer) : 1.0)
+                        * GpuPlanner.KvSplitGain(info, gpuPlan.KvGpuLayers);
+                    dL = Math.Round(predLossless.NetHostTps * g * mtpRescale, 1);
+                    dB = balancedSupported ? Math.Round(predBalanced.NetHostTps * g * mtpRescale, 1) : dL;
+                    dT = balancedSupported ? Math.Round(predTurbo.NetHostTps * g * mtpRescale, 1) : dL;
+                }
                 // prompts: attention stays on the CPU between the resident matmuls (ub 512, 128K: MiniCPM5 411 vs 128 tok/s with
                 // mnemo-kv; Qwen4, whose sparse attention reads ~2K cells, 455 vs 79)
                 double cpuPp = gpuPlan.EstCpuPrefillTps * 0.97;
@@ -1179,6 +1230,9 @@ public static class RunPlanCalculator
 
     /// <summary>mnemo-kv's decode pool size: where it runs, not what it computes, so it is not part of a prompt cache key.</summary>
     public const string DecodeThreadsVar = "LLAMA_MNEMO_KV_DECODE_THREADS";
+
+    /// <summary>mnemo-kv Vulkan GPU sparse attention flag: shares the exact K8V4 snapshot format with CPU, excluded from cache keys.</summary>
+    public const string GpuSparseKvVar = "LLAMA_MNEMO_KV_GPU";
 
     /// <summary>Qwen4 built-in MTP (draft-mtp against its own MTP block) when the file has one and the engine supports it.</summary>
     public static bool SelfMtpSupported(GgufModelInfo info) => info.Arch == "qwen4exp" && info.MtpLayers > 0;

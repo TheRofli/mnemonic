@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/TheRofli/mnemonic/releases/latest"><img src="https://img.shields.io/badge/DOWNLOAD-v6.9.0-2EE6C5?style=for-the-badge&labelColor=111015" alt="Download v6.9.0" /></a>
+  <a href="https://github.com/TheRofli/mnemonic/releases/latest"><img src="https://img.shields.io/badge/DOWNLOAD-v7.0.0-2EE6C5?style=for-the-badge&labelColor=111015" alt="Download v7.0.0" /></a>
   <img src="https://img.shields.io/badge/GPU%20REQUIRED-NONE%20(PURE%20CPU)-FFB800?style=for-the-badge&labelColor=111015" alt="No GPU Required" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/LICENSE-MIT-18D860?style=for-the-badge&labelColor=111015" alt="MIT License" /></a>
 </p>
@@ -49,11 +49,26 @@ the context filled with text, then three more chat turns at that depth.
 
 | DDR4-3200 | Memory | Short | 32K | 128K |
 | --- | --- | ---: | ---: | ---: |
-| SSD | 5.9–6.0 GB RAM | 20.8 | 11.9 | 11.1 |
-| Full RAM | 8.3–8.5 GB RAM | 23.4 | 12.8 | 11.8 |
-| Full RAM + GPU Assist `MAX` | + 1.5–2.0 GB VRAM | **40.4** | **31.6** | **13.1** |
+| SSD | 5.9–6.0 GB RAM | 21.7 | 19.0 | 15.3 |
+| Full RAM | 8.4–10.1 GB RAM | 25.4 | 21.0 | 21.7 |
+| Full RAM + GPU Assist `MAX` | + 1.3–2.0 GB VRAM | **39.4** | **30.4** | **29.2** |
 
 <sub>[openbmb/MiniCPM5-15B-A2.5B-GGUF](https://huggingface.co/openbmb/MiniCPM5-15B-A2.5B-GGUF)</sub>
+
+</details>
+
+<details open>
+<summary><img src="assets/models/mneme1.png" width="22" alt="" align="middle"> &nbsp;<b>mneme-1 Preview (15B-A2.5B)</b> &nbsp;·&nbsp; <code>Q4_K</code> 8.0 GB</summary>
+
+<br>
+
+| DDR4-3200 | Memory | Short | 32K | 128K |
+| --- | --- | ---: | ---: | ---: |
+| SSD | 5.9–6.0 GB RAM | 20.5 | 18.3 | 14.7 |
+| Full RAM | 8.4–10.2 GB RAM | 23.6 | 22.3 | 18.5 |
+| Full RAM + GPU Assist `MAX` | + 1.4–1.7 GB VRAM | **38.3** | **31.7** | **28.7** |
+
+<sub>[TheRofli/mneme-1-15B-A2.5B-preview-GGUF](https://huggingface.co/TheRofli/mneme-1-15B-A2.5B-preview-GGUF)</sub>
 
 </details>
 
@@ -64,13 +79,11 @@ the context filled with text, then three more chat turns at that depth.
 
 | DDR4-3200 | Memory | Short | 32K | 128K |
 | --- | --- | ---: | ---: | ---: |
-| SSD | 10.9–15.2 GB RAM | 12.3 | 12.3 | 10.5 |
-| Full RAM | 17.8–21.9 GB RAM | 13.7 | 13.4 | 10.5 |
-| Full RAM + GPU Assist `MAX` | + 2.1–2.2 GB VRAM | **29.8** | 10.2 | 4.0 |
+| SSD | 10.9–15.1 GB RAM | 12.5 | 14.0 | 12.2 |
+| Full RAM | 17.8–23.3 GB RAM | 14.0 | 14.5 | 14.3 |
+| Full RAM + GPU Assist `MAX` | + 2.3–2.5 GB VRAM | **32.3** | **27.8** | **26.1** |
 
-<sub>Drafts with the MTP block inside its own model file. Known issue: with a filled 32K or 128K context, GPU Assist is
-slower than the CPU alone, and RAM grows by about 4 GB from a short prompt to 128K.
-[unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF)</sub>
+<sub>Drafts with the MTP block inside its own model file. [unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF)</sub>
 
 </details>
 
@@ -88,17 +101,17 @@ In the app's list, 256K native context. Not measured for this release.
 
 | | MiniCPM5, 2K | MiniCPM5, 32K | Qwen4, 2K | Qwen4, 32K |
 | --- | ---: | ---: | ---: | ---: |
-| SSD | 141 | 98 | 77 | 62 |
-| Full RAM | 141 | 101 | 82 | 71 |
-| GPU Assist `LITE` | 336 | 169 | 337 | 186 |
-| GPU Assist `PROMPT` | 453 | 191 | 604 | 245 |
-| GPU Assist `GENERATE` | 2,036 | 357 | 458 | 248 |
-| GPU Assist `MAX` | **2,697** | **1,892** | **791** | **257** |
+| SSD | 140 | 103 | 80 | 63 |
+| Full RAM | 154 | 113 | 82 | 71 |
+| GPU Assist `LITE` | 352 | 183 | 297 | 197 |
+| GPU Assist `PROMPT` | 474 | 187 | 497 | 261 |
+| GPU Assist `GENERATE` | 1,906 | 154 | 468 | 261 |
+| GPU Assist `MAX` | **2,716** | **1,886** | **772** | **279** |
 
-<sub>A whole 128K prompt: MiniCPM5 20.5 min in RAM, 9.2 min with `MAX`; Qwen4
-40.6 min, 22.7 min. Measured on a Ryzen 7 5800XT, DDR4-3200, Samsung 970 EVO Plus
-(direct I/O, no file cache), RTX 4070 SUPER. MiniCPM5 without n-gram drafts, which only help when the answer repeats
-the prompt. Every run: [Benchmarks](docs/BENCHMARKS.md).</sub>
+<sub>A whole 128K prompt: MiniCPM5 19.8 min in RAM, 15.4 min with `MAX`; Qwen4
+40.4 min, 14.6 min. Measured on a Ryzen 7 5800XT, DDR4-3200, Samsung 970 EVO Plus
+(direct I/O, no file cache), RTX 4070 SUPER. MiniCPM5 and mneme-1 without n-gram drafts, which only help when the answer
+repeats the prompt. Every run: [Benchmarks](docs/BENCHMARKS.md).</sub>
 
 ## Modes
 
@@ -126,12 +139,12 @@ NVMe; the rest of the card stays free for the desktop, 3D work or a game.
 
 ## Install
 
-**[Download mnemonic v6.9.0 for Windows →](https://github.com/TheRofli/mnemonic/releases/latest)**
+**[Download mnemonic v7.0.0 for Windows →](https://github.com/TheRofli/mnemonic/releases/latest)**
 
-1-click installer: no GPU, no Python, no Visual Studio. Three curated MoE models, 4K–256K context, the three modes,
+1-click installer: no GPU, no Python, no Visual Studio. Four curated MoE models, 4K–256K context, the three modes,
 built-in chat and an OpenAI-compatible API.
 
-<sub>Files: `mnemonic-setup-v6.9.0.exe` · `mnemonic-win64-v6.9.0.zip` · `SHA256SUMS.txt`</sub>
+<sub>Files: `mnemonic-setup-v7.0.0.exe` · `mnemonic-win64-v7.0.0.zip` · `SHA256SUMS.txt`</sub>
 
 <details>
 <summary><b>CLI</b></summary>

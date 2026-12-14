@@ -310,6 +310,40 @@ MNEMO_KV_API int32_t mnemo_kv_seq_len(const mnemo_kv_handle_t* h, int32_t layer)
 MNEMO_KV_API size_t mnemo_kv_quantized_bytes(int32_t rows, int32_t cols, int32_t wq_type);
 MNEMO_KV_API int mnemo_kv_quantize_wq(const float* src_fp32, int32_t rows, int32_t cols, int32_t wq_type, void* dst_buf);
 
+/* v5.2 GPU zero-copy bridge (pure-RAM direct-mapped page slabs + Quest Q8 index sync) */
+MNEMO_KV_API size_t mnemo_kv_chunk_disk_bytes(const mnemo_kv_handle_t* h);
+MNEMO_KV_API int mnemo_kv_bind_external_slab(
+    mnemo_kv_handle_t* h,
+    void* base_ptr,
+    size_t layer_stride_bytes,
+    void* tail_base_ptr,
+    size_t tail_stride_bytes
+);
+MNEMO_KV_API int mnemo_kv_export_quest_q8(
+    const mnemo_kv_handle_t* h,
+    int32_t layer,
+    int32_t page_start,
+    int32_t page_count,
+    void* out_mid_q8,
+    void* out_rad_q8
+);
+MNEMO_KV_API int mnemo_kv_export_minmax_page(
+    const mnemo_kv_handle_t* h,
+    int32_t layer,
+    int32_t page_id,
+    uint16_t* out_min_fp16,
+    uint16_t* out_max_fp16
+);
+MNEMO_KV_API int mnemo_kv_sync_from_gpu(
+    mnemo_kv_handle_t* h,
+    int32_t layer,
+    int32_t new_seq_len,
+    int32_t page_start,
+    int32_t page_count,
+    const uint16_t* in_min_fp16,
+    const uint16_t* in_max_fp16
+);
+
 #ifdef __cplusplus
 }
 #endif

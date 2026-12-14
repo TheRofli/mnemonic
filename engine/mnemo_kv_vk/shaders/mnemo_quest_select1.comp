@@ -1,0 +1,441 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : enable
+#extension GL_KHR_shader_subgroup_basic : enable
+#extension GL_KHR_shader_subgroup_arithmetic : enable
+#extension GL_KHR_shader_subgroup_ballot : enable
+#extension GL_KHR_shader_subgroup_shuffle : enable
+// C4 v4 Shader 3a: Quest Select Part 1 (Steps A + B + C + Twilight starved-head check).
+// Writes SelectScratch so Step D scoring runs in parallel across 64 WGs (all 56 SMs!) instead of 1 SM!
+
+#define NQ 32u
+#define MAX_P_SH 4096u
+#define N_WARPS 8u
+
+layout(local_size_x = 256) in;
+
+struct LayerState {
+    uint do_quest;
+    uint n_selected;
+    uint n_promote;
+    uint reuse_countdown;
+    int  last_prior_complete;
+    uint vram_next;
+    uint last_q_valid;
+    uint pad0;
+};
+
+struct SelectScratch {
+    uint  need_exp;
+    uint  n_sel;
+    uint  added;
+    uint  sink_end;
+    uint  recent_start;
+    uint  max_dyn_k;
+    uint  pad0;
+    uint  pad1;
+    uint  picked[128];
+    float head_cov[32];
+    uint  focused[32];
+    float starved_w[32];
+    uint  sel[256];
+};
+
+layout(std430, binding = 0) readonly  buffer QuestLogits   { float qlogits[]; };
+layout(std430, binding = 1) readonly  buffer GsBuf         { float gs_buf[]; };
+layout(std430, binding = 2) readonly  buffer WgTop1Val     { float wg_t1v[]; };
+layout(std430, binding = 3) readonly  buffer WgTop1Idx     { uint  wg_t1i[]; };
+layout(std430, binding = 4) buffer           StateBuf      { LayerState st[]; };
+layout(std430, binding = 5) writeonly buffer ScratchBuf    { SelectScratch sc; };
+layout(std430, binding = 6) writeonly buffer IndirectBuf   { uvec4 ind[]; };
+
+layout(push_constant) uniform PC {
+    uint  layer;
+    uint  num_complete;
+    uint  max_pages;
+    uint  n_vram_slots;
+    uint  max_sel;
+    uint  sink_pages;
+    uint  recent_pages;
+    uint  budget_pages;
+    uint  min_budget_pages;
+    uint  expand_max_pages;
+    uint  cofetch;
+    uint  n_wgs;
+    float adapt_top_p;
+    float cov_target;
+} pc;
+
+shared float s_gs[MAX_P_SH];
+shared uint  s_picked[128];
+shared float s_head_cov[NQ];
+shared uint  s_top1_idx[NQ];
+shared float s_top1_prob[NQ];
+shared uint  s_focused[NQ];
+shared float s_wsum[256];
+shared uint  s_widx[256];
+shared uint  s_wcnt[N_WARPS];
+shared uint  s_sel[256];
+shared uint  s_n_sel;
+shared uint  s_added;
+shared uint  s_ncand;
+shared uint  s_lo;
+shared uint  s_hi;
+
+bool is_picked(uint p) { return ((s_picked[p >> 5u] >> (p & 31u)) & 1u) != 0u; }
+void mark_picked(uint p) { s_picked[p >> 5u] |= (1u << (p & 31u)); }
+
+void top_k_bsearch_bitonic(uint tid, uint wid, uint lane, uint sink_end, uint recent_start, uint want_k) {
+    uint lmax = 0u;
+    uint lcnt = 0u;
+    for (uint p = sink_end + tid; p < recent_start; p += 256u) {
+        if (!is_picked(p)) {
+            float v = s_gs[p];
+            if (v > 0.0) {
+                uint ub = floatBitsToUint(v);
+                lmax = max(lmax, ub);
+                lcnt += 1u;
+            }
+        }
+    }
+    uint wmax = subgroupMax(lmax);
+    uint wcnt = subgroupAdd(lcnt);
+    if (lane == 0u) {
+        s_widx[wid] = wmax;
+        s_wcnt[wid] = wcnt;
+    }
+    barrier();
+
+    if (tid == 0u) {
+        uint gmax = 0u, gcnt = 0u;
+        [[unroll]] for (uint w = 0u; w < N_WARPS; ++w) {
+            gmax = max(gmax, s_widx[w]);
+            gcnt += s_wcnt[w];
+        }
+        s_lo = 0u;
+        s_hi = gmax + 1u;
+        s_ncand = gcnt;
+    }
+    barrier();
+
+    const uint target_lo = min(256u, max(want_k, 16u));
+    uint thr_bits = 0u;
+    uint tie_bits = 0u;
+    bool has_ties = false;
+    if (s_ncand > 256u && s_hi > s_lo) {
+        uint lo = s_lo, hi = s_hi;
+        bool exact = false;
+        // Invariant: count(>= lo) > 256 >= target_lo > count(>= hi).
+        // 28 iters spans full positive IEEE-754 exponent/mantissa range (typically exits in 6-10 iters).
+        for (uint it = 0u; it < 28u; ++it) {
+            if (lo + 1u >= hi) break;
+            uint mid = lo + ((hi - lo) >> 1u);
+            uint c = 0u;
+            for (uint p = sink_end + tid; p < recent_start; p += 256u) {
+                if (!is_picked(p) && floatBitsToUint(max(0.0, s_gs[p])) >= mid) c += 1u;
+            }
+            uint wc = subgroupAdd(c);
+            if (lane == 0u) s_wcnt[wid] = wc;
+            barrier();
+            uint tot = s_wcnt[0] + s_wcnt[1] + s_wcnt[2] + s_wcnt[3] + s_wcnt[4] + s_wcnt[5] + s_wcnt[6] + s_wcnt[7];
+            if (tot >= target_lo && tot <= 256u) { thr_bits = mid; exact = true; break; }
+            if (tot > 256u) lo = mid; else hi = mid;
+        }
+        if (!exact) {
+            // count(>= hi) < target_lo <= 256 and count(>= lo) > 256: take all >= hi, then fill ties == lo!
+            thr_bits = hi;
+            tie_bits = lo;
+            has_ties = true;
+        }
+    }
+
+    if (tid == 0u) s_ncand = 0u;
+    barrier();
+
+    for (uint p = sink_end + tid; p < recent_start; p += 256u) {
+        bool take = false;
+        float v = 0.0;
+        if (!is_picked(p)) {
+            v = s_gs[p];
+            if (v > 0.0 && floatBitsToUint(v) >= thr_bits) take = true;
+        }
+        uint w_off = subgroupExclusiveAdd(take ? 1u : 0u);
+        uint w_tot = subgroupAdd(take ? 1u : 0u);
+        uint base = 0u;
+        if (lane == 0u && w_tot > 0u) base = atomicAdd(s_ncand, w_tot);
+        base = subgroupBroadcastFirst(base);
+        if (take && base + w_off < 256u) {
+            s_wsum[base + w_off] = v;
+            s_widx[base + w_off] = p;
+        }
+    }
+    barrier();
+
+    if (has_ties && s_ncand < 256u) {
+        for (uint p = sink_end + tid; p < recent_start; p += 256u) {
+            bool take = false;
+            float v = 0.0;
+            if (!is_picked(p)) {
+                v = s_gs[p];
+                if (v > 0.0 && floatBitsToUint(v) == tie_bits) take = true;
+            }
+            uint w_off = subgroupExclusiveAdd(take ? 1u : 0u);
+            uint w_tot = subgroupAdd(take ? 1u : 0u);
+            uint base = 0u;
+            if (lane == 0u && w_tot > 0u) base = atomicAdd(s_ncand, w_tot);
+            base = subgroupBroadcastFirst(base);
+            if (take && base + w_off < 256u) {
+                s_wsum[base + w_off] = v;
+                s_widx[base + w_off] = p;
+            }
+        }
+        barrier();
+    }
+
+    const uint nc = min(256u, s_ncand);
+    if (tid == 0u) s_ncand = nc;
+    if (tid >= nc) {
+        s_wsum[tid] = -1.0e30;
+        s_widx[tid] = 0xffffffffu;
+    }
+    barrier();
+
+    // 6-barrier warp-shuffle 256-element bitonic sort (0 barriers for j < 32, only 6 barriers for j >= 32!)
+    float rv = s_wsum[tid];
+    uint  ri = s_widx[tid];
+    // Phase 1: k = 2, 4, 8, 16, 32 entirely in warp registers (0 barriers!)
+    [[unroll]] for (uint k = 2u; k <= 32u; k <<= 1u) {
+        const bool desc = (tid & k) == 0u;
+        [[unroll]] for (uint j = k >> 1u; j > 0u; j >>= 1u) {
+            const float pv = subgroupShuffleXor(rv, j);
+            const uint  pi = subgroupShuffleXor(ri, j);
+            const bool is_lo = (lane & j) == 0u;
+            const bool gt = (rv > pv) || (rv == pv && ri < pi);
+            const bool take_p = (is_lo == desc) ? !gt : gt;
+            if (take_p) { rv = pv; ri = pi; }
+        }
+    }
+    s_wsum[tid] = rv; s_widx[tid] = ri;
+    barrier();
+    // Phase 2: k = 64, 128, 256 (j >= 32 via shared mem, j < 32 via warp shuffle!)
+    [[unroll]] for (uint k = 64u; k <= 256u; k <<= 1u) {
+        const bool desc = (tid & k) == 0u;
+        for (uint j = k >> 1u; j >= 32u; j >>= 1u) {
+            const uint ixj = tid ^ j;
+            if (ixj > tid) {
+                const float v1 = s_wsum[tid], v2 = s_wsum[ixj];
+                const uint  i1 = s_widx[tid], i2 = s_widx[ixj];
+                const bool gt = (v1 > v2) || (v1 == v2 && i1 < i2);
+                if ((desc && !gt) || (!desc && gt)) {
+                    s_wsum[tid] = v2; s_wsum[ixj] = v1;
+                    s_widx[tid] = i2; s_widx[ixj] = i1;
+                }
+            }
+            barrier();
+        }
+        rv = s_wsum[tid]; ri = s_widx[tid];
+        [[unroll]] for (uint j = 16u; j > 0u; j >>= 1u) {
+            const float pv = subgroupShuffleXor(rv, j);
+            const uint  pi = subgroupShuffleXor(ri, j);
+            const bool is_lo = (lane & j) == 0u;
+            const bool gt = (rv > pv) || (rv == pv && ri < pi);
+            const bool take_p = (is_lo == desc) ? !gt : gt;
+            if (take_p) { rv = pv; ri = pi; }
+        }
+        s_wsum[tid] = rv; s_widx[tid] = ri;
+        barrier();
+    }
+}
+
+void main() {
+    const uint tid  = gl_LocalInvocationID.x;
+    const uint wid  = tid >> 5u;
+    const uint lane = tid & 31u;
+    const uint mode = st[pc.layer].do_quest;
+
+    if (mode == 0u) {
+        if (tid == 0u) {
+            sc.need_exp = 0u;
+            st[pc.layer].n_promote = 0u;
+        }
+        return;
+    }
+
+    const uint N = min(pc.num_complete, MAX_P_SH);
+
+    if (mode == 2u) {
+        const uint n_sel = min(N, pc.max_sel);
+        for (uint i = tid; i < n_sel; i += 256u) sc.sel[i] = i;
+        if (tid == 0u) {
+            sc.need_exp     = 0u;
+            sc.n_sel        = n_sel;
+            sc.added        = n_sel;
+            sc.sink_end     = 0u;
+            sc.recent_start = N;
+            sc.max_dyn_k    = 0u;
+        }
+        return;
+    }
+
+    // mode == 1: Quest Steps A + B + C
+    for (uint p = tid; p < N; p += 256u) s_gs[p] = gs_buf[p];
+    if (tid < 128u) s_picked[tid] = 0u;
+    if (wid == 0u) {
+        float bv = -1.0;
+        uint  bi = 0xffffffffu;
+        for (uint w = 0u; w < pc.n_wgs; ++w) {
+            float v = wg_t1v[w * NQ + lane];
+            uint  i = wg_t1i[w * NQ + lane];
+            if (i != 0xffffffffu && (v > bv || (v == bv && i < bi))) { bv = v; bi = i; }
+        }
+        s_top1_idx[lane]  = bi;
+        s_top1_prob[lane] = max(0.0, bv);
+        s_focused[lane]   = (bv >= 0.08) ? 1u : 0u;
+    }
+    barrier();
+
+    const uint sink_end     = min(pc.sink_pages, N);
+    const uint recent_start = max(sink_end, N - pc.recent_pages);
+    const uint fixed_cnt    = sink_end + (N - recent_start);
+    const uint mid_count    = recent_start - sink_end;
+    const uint eff_budget   = min(pc.budget_pages, pc.max_sel);
+    const uint base_dyn_k   = (eff_budget > fixed_cnt) ? min(mid_count, eff_budget - fixed_cnt) : 0u;
+    const uint expand_cap   = (pc.cov_target > 0.0 && pc.expand_max_pages > eff_budget)
+                            ? min(min(N, pc.expand_max_pages), pc.max_sel) : eff_budget;
+    const uint max_dyn_k    = max(base_dyn_k, (expand_cap > fixed_cnt) ? min(mid_count, expand_cap - fixed_cnt) : 0u);
+    const uint min_tot      = max(fixed_cnt + 2u, pc.min_budget_pages);
+    const uint min_dyn_k    = clamp(min_tot > fixed_cnt ? (min_tot - fixed_cnt) : 1u, 1u, max(1u, base_dyn_k));
+
+    if (tid == 0u) {
+        s_n_sel = 0u;
+        s_added = 0u;
+        for (uint p = 0u; p < sink_end; ++p) { mark_picked(p); s_sel[s_n_sel++] = p; }
+        for (uint p = recent_start; p < N; ++p) { mark_picked(p); }
+    }
+    if (tid < NQ) {
+        float c = 0.0;
+        for (uint p = 0u; p < sink_end; ++p) c += qlogits[p * NQ + tid];
+        for (uint p = recent_start; p < N; ++p) c += qlogits[p * NQ + tid];
+        s_head_cov[tid] = c;
+    }
+    barrier();
+
+    if (base_dyn_k > 0u) {
+        // Step B: Per-Head Top-1 Anchor Protection
+        const uint anchor_cap = max(1u, base_dyn_k >> 1u);
+        if (wid == 0u) {
+            uint used_h = 0u;
+            for (uint iter = 0u; iter < NQ && s_added < anchor_cap; ++iter) {
+                float bv = 0.059999;
+                int bh = -1;
+                for (uint q = 0u; q < NQ; ++q) {
+                    if (((used_h >> q) & 1u) == 0u && s_top1_prob[q] > bv) { bv = s_top1_prob[q]; bh = int(q); }
+                }
+                if (bh < 0) break;
+                used_h |= (1u << uint(bh));
+                uint p = s_top1_idx[bh];
+                if (p >= sink_end && p < recent_start && !is_picked(p)) {
+                    if (lane == 0u) { mark_picked(p); s_sel[s_n_sel++] = p; s_added += 1u; }
+                    s_head_cov[lane] += qlogits[p * NQ + lane];
+                    memoryBarrierShared();
+                    subgroupBarrier();
+                    if (pc.cofetch != 0u && s_added < anchor_cap) {
+                        uint succ = p + 1u;
+                        if (succ < recent_start && !is_picked(succ)) {
+                            if (lane == 0u) { mark_picked(succ); s_sel[s_n_sel++] = succ; s_added += 1u; }
+                            s_head_cov[lane] += qlogits[succ * NQ + lane];
+                            memoryBarrierShared();
+                            subgroupBarrier();
+                        }
+                    }
+                }
+            }
+        }
+        barrier();
+
+        // Step C: Zero-atomic binary-search Top-K + Adaptive Stop
+        if (s_added < base_dyn_k) {
+            top_k_bsearch_bitonic(tid, wid, lane, sink_end, recent_start, base_dyn_k - s_added);
+            if (wid == 0u) {
+                const bool use_adapt = (pc.adapt_top_p > 0.50 && pc.adapt_top_p < 0.9995);
+                const float min_head_stop = max(0.55, pc.adapt_top_p - 0.12);
+                const uint cofetch_anchors = (pc.cofetch != 0u) ? max(1u, base_dyn_k / 3u) : 0u;
+                const uint nc = s_ncand;
+                uint picked_cnt = 0u;
+                for (uint ci = 0u; ci < nc && s_added < base_dyn_k; ++ci) {
+                    uint p = s_widx[ci];
+                    if (p == 0xffffffffu || is_picked(p)) continue;
+                    if (use_adapt && s_added >= min_dyn_k) {
+                        float ec = min(1.0, s_head_cov[lane]);
+                        bool foc = (s_focused[lane] != 0u);
+                        float mc  = subgroupAdd(ec) * (1.0 / 32.0);
+                        float sf  = subgroupAdd(foc ? ec : 0.0);
+                        float mf  = subgroupMin(foc ? ec : 1.0);
+                        uint  cf  = subgroupAdd(foc ? 1u : 0u);
+                        float fmc = (cf > 0u) ? (sf / float(cf)) : mc;
+                        float fwc = (cf > 0u) ? mf : mc;
+                        if (mc >= pc.adapt_top_p && fmc >= pc.adapt_top_p && fwc >= min_head_stop) break;
+                    }
+                    if (lane == 0u) { mark_picked(p); s_sel[s_n_sel++] = p; s_added += 1u; }
+                    s_head_cov[lane] += qlogits[p * NQ + lane];
+                    memoryBarrierShared();
+                    subgroupBarrier();
+                    if (picked_cnt < cofetch_anchors && s_added < base_dyn_k) {
+                        uint succ = p + 1u;
+                        if (succ < recent_start && !is_picked(succ)) {
+                            if (lane == 0u) { mark_picked(succ); s_sel[s_n_sel++] = succ; s_added += 1u; }
+                            s_head_cov[lane] += qlogits[succ * NQ + lane];
+                            memoryBarrierShared();
+                            subgroupBarrier();
+                        }
+                    }
+                    picked_cnt += 1u;
+                }
+            }
+            barrier();
+        }
+    }
+
+    // Decide whether Twilight Step D expansion is needed & compute per-head starved_w[0..31] in warp 0!
+    if (wid == 0u) {
+        const float sharp_floor = max(0.55, pc.cov_target - 0.14);
+        float sw = 0.0;
+        uint need = 0u;
+        if (pc.cov_target > 0.0 && max_dyn_k > s_added) {
+            float ec = min(1.0, s_head_cov[lane]);
+            bool foc = (s_focused[lane] != 0u);
+            float mc  = subgroupAdd(ec) * (1.0 / 32.0);
+            float sf  = subgroupAdd(foc ? ec : 0.0);
+            float mf  = subgroupMin(foc ? ec : 1.0);
+            uint  cf  = subgroupAdd(foc ? 1u : 0u);
+            float fmc = (cf > 0u) ? (sf / float(cf)) : mc;
+            float fwc = (cf > 0u) ? mf : mc;
+            float gf  = (cf > 0u) ? (pc.cov_target * 0.82) : pc.cov_target;
+            if (fwc < sharp_floor || fmc < pc.cov_target || mc < gf) {
+                if (foc) {
+                    float q_tgt = (fwc < sharp_floor) ? sharp_floor : pc.cov_target;
+                    if (ec < max(sharp_floor, pc.cov_target)) {
+                        float boost = (ec < sharp_floor) ? 2.0 : 1.0;
+                        sw = boost * max(0.05, q_tgt - ec);
+                    }
+                } else if (mc < gf && ec < gf) {
+                    sw = max(0.05, gf - ec);
+                }
+                need = (subgroupAdd(sw > 0.0 ? 1u : 0u) > 0u) ? 1u : 0u;
+            }
+        }
+        sc.starved_w[lane] = sw;
+        sc.head_cov[lane]  = s_head_cov[lane];
+        sc.focused[lane]   = s_focused[lane];
+        if (lane == 0u) {
+            sc.need_exp     = need;
+            sc.n_sel        = s_n_sel;
+            sc.added        = s_added;
+            sc.sink_end     = sink_end;
+            sc.recent_start = recent_start;
+            sc.max_dyn_k    = max_dyn_k;
+            ind[3]          = uvec4((need != 0u) ? pc.n_wgs : 0u, 1u, 1u, 0u);
+        }
+    }
+    if (tid < 128u) sc.picked[tid] = s_picked[tid];
+    if (tid < s_n_sel) sc.sel[tid] = s_sel[tid];
+}

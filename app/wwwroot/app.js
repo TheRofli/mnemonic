@@ -1,4 +1,4 @@
-// mnemonic v6.9.0 — WebView2 Frontend Controller (zero external deps, safe DOM rendering)
+// mnemonic v7.0.0 — WebView2 Frontend Controller (zero external deps, safe DOM rendering)
 
 const post = (payload) => {
   if (window.chrome?.webview) {
@@ -209,7 +209,7 @@ $("chk-gpu-idle").addEventListener("change", () => {
 });
 
 const GPU_PRESET_TITLES = ["LITE", "PROMPT", "GENERATE", "MAX"];
-const KV_LABELS = { "f16": "KV 16-bit", "q8_0": "KV 8-bit", "q8_0/q4_0": "KV 8/4-bit" };
+const KV_LABELS = { "f16": "KV 16-bit", "q8_0": "KV 8-bit", "q8_0/q4_0": "KV 8/4-bit", "k8v4": "GPU sparse KV" };
 
 function formatVram(mib) {
   return mib >= 1000 ? `~${(mib / 1024).toFixed(1)} GB` : `~${Math.round(mib)} MB`;
@@ -550,6 +550,8 @@ function renderGpuBudget(p) {
       : (x.kvOnGpu === false
         ? (x.denseLayers > 0 && g.nLayer > 0
           ? `Output head plus attention, router and shared expert weights of the last ${x.denseLayers} of ${g.nLayer} layers in VRAM; the KV cache and attention stay in RAM, so VRAM does not grow with the context; experts and the first layers stay in RAM`
+          : x.kvGpuSparse
+          ? `Attention, router, shared expert weights and mnemo-kv sparse attention on the GPU (512-page K8V4 hot cache in VRAM, full cache in RAM); experts stay in RAM`
           : x.kvGpuLayers > 0 && g.nLayer > 0
           ? `Attention, router and shared expert weights in VRAM, with the ${kvLabel} cache of the last ${x.kvGpuLayers} of ${g.nLayer} layers; mnemo-kv keeps the other layers' KV cache in RAM and on the NVMe; experts stay in RAM`
           : `Attention, router and shared expert weights in VRAM; the KV cache and attention stay in RAM, so VRAM does not grow with the context; experts stay in RAM`)
@@ -645,11 +647,11 @@ function renderSettingsTab() {
   } else if (ctx < 16384 && p && p.mnemoKvActive && (p.mnemoKvRamFraction || 0) >= 0.99) {
     kvBadge.className = "pill pill-green";
     kvBadge.textContent = "K8V4 RAM";
-    $("cfg-kv-savings").textContent = `${ctxK}K Pure-RAM K8V4 (v4.0): ${p.kvBytesGib.toFixed(2)} GiB · 0 SSD I/O · ${tierShort} NVMe auto-activates at >=16K`;
+    $("cfg-kv-savings").textContent = `${ctxK}K Pure-RAM K8V4 (v5.1): ${p.kvBytesGib.toFixed(2)} GiB · 0 SSD I/O · ${tierShort} NVMe auto-activates at >=16K`;
   } else if (ctx < 16384) {
     kvBadge.className = "pill pill-cyan";
     kvBadge.textContent = isQsa ? "QSA AUTO >=16K" : "AUTO >=16K";
-    $("cfg-kv-savings").textContent = `${ctxK}K uses compact RAM KV · mnemo-kv v5.0 K8V4 (${tierShort}) auto-activates at >=16K`;
+    $("cfg-kv-savings").textContent = `${ctxK}K uses compact RAM KV · mnemo-kv v5.1 K8V4 (${tierShort}) auto-activates at >=16K`;
   } else {
     kvBadge.className = "pill pill-green";
     kvBadge.textContent = isQsa ? `QSA K8V4 ${tierShort}` : (tierVal === "1.00" ? "K8V4 RAM" : `K8V4 ${tierShort}`);
@@ -661,7 +663,7 @@ function renderSettingsTab() {
         $("cfg-kv-savings").textContent = `${ctxK}K K8V4 KV RAM: ${p.kvBytesGib.toFixed(2)} GiB vs stock Q8_0 ${p.stockKvBytesGib.toFixed(2)} GiB (saved ${saved.toFixed(2)} GiB · ${tierShort} NVMe)`;
       }
     } else {
-      $("cfg-kv-savings").textContent = `${ctxK}K: mnemo-kv v5.0 K8V4 ${tierShort} active (sparse pages · constant RAM 32K–256K)`;
+      $("cfg-kv-savings").textContent = `${ctxK}K: mnemo-kv v5.1 K8V4 ${tierShort} active (sparse pages · constant RAM 32K–256K)`;
     }
   }
 

@@ -1,0 +1,91 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : enable
+#extension GL_KHR_shader_subgroup_arithmetic : enable
+// C4 v3 Shader 2c: 64-WG parallel coalesced Quest Softmax Pass 2:
+// normalize qlogits[p, qh], compute gs[p] = sum_q prob & gmax[p] = max_q prob via subgroup ops,
+// and write per-WG top-1 (val, idx) per Q-head! (~0.05 ms across 28 layers!)
+
+#define NQ 32u
+#define N_WARPS 8u
+#define PAGES_PER_WG 64u
+
+layout(local_size_x = 256) in;
+
+struct LayerState {
+    uint do_quest;
+    uint n_selected;
+    uint n_promote;
+    uint reuse_countdown;
+    int  last_prior_complete;
+    uint vram_next;
+    uint last_q_valid;
+    uint pad0;
+};
+
+layout(std430, binding = 0) buffer           QuestLogits { float qlogits[]; };
+layout(std430, binding = 1) readonly  buffer WgSum       { float wg_sum[]; };
+layout(std430, binding = 2) writeonly buffer GsBuf       { float gs_buf[]; };
+layout(std430, binding = 3) writeonly buffer GmaxBuf     { float gmax_buf[]; };
+layout(std430, binding = 4) writeonly buffer WgTop1Val   { float wg_t1v[]; };
+layout(std430, binding = 5) writeonly buffer WgTop1Idx   { uint  wg_t1i[]; };
+layout(std430, binding = 6) readonly  buffer StateBuf    { LayerState st[]; };
+
+layout(push_constant) uniform PC {
+    uint layer;
+    uint num_complete;
+    uint n_wgs;
+} pc;
+
+shared float s_inv[NQ];
+shared float s_t1v[N_WARPS * NQ];
+shared uint  s_t1i[N_WARPS * NQ];
+
+void main() {
+    if (st[pc.layer].do_quest != 1u) return;
+
+    const uint tid  = gl_LocalInvocationID.x;
+    const uint wid  = tid >> 5u;
+    const uint lane = tid & 31u;
+    const uint wg   = gl_WorkGroupID.x;
+
+    // Sum all n_wgs (<= 64) partial sums per Q-head in warp 0 (tiny L2-resident read!)
+    if (wid == 0u) {
+        float tot = 0.0;
+        for (uint w = 0u; w < pc.n_wgs; ++w) tot += wg_sum[w * NQ + lane];
+        s_inv[lane] = (tot > 0.0) ? (1.0 / tot) : 0.0;
+    }
+    barrier();
+
+    const float inv_s = s_inv[lane];
+    const uint p_start = wg * PAGES_PER_WG;
+    const uint p_end   = min(pc.num_complete, p_start + PAGES_PER_WG);
+
+    float t1v = -1.0;
+    uint  t1i = 0xffffffffu;
+    for (uint p = p_start + wid; p < p_end; p += N_WARPS) {
+        float pr = qlogits[p * NQ + lane] * inv_s;
+        qlogits[p * NQ + lane] = pr;
+        if (pr > t1v) { t1v = pr; t1i = p; }
+        float gs = subgroupAdd(pr);
+        float gm = subgroupMax(pr);
+        if (lane == 0u) {
+            gs_buf[p]   = gs;
+            gmax_buf[p] = gm;
+        }
+    }
+    s_t1v[wid * NQ + lane] = t1v;
+    s_t1i[wid * NQ + lane] = t1i;
+    barrier();
+
+    if (wid == 0u) {
+        float bv = -1.0;
+        uint  bi = 0xffffffffu;
+        [[unroll]] for (uint w = 0u; w < N_WARPS; ++w) {
+            float v = s_t1v[w * NQ + lane];
+            uint  i = s_t1i[w * NQ + lane];
+            if (i != 0xffffffffu && (v > bv || (v == bv && i < bi))) { bv = v; bi = i; }
+        }
+        wg_t1v[wg * NQ + lane] = bv;
+        wg_t1i[wg * NQ + lane] = bi;
+    }
+}

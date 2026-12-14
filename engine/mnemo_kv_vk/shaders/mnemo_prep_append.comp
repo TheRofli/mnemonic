@@ -1,0 +1,340 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : enable
+#extension GL_KHR_shader_subgroup_basic : enable
+#extension GL_KHR_shader_subgroup_arithmetic : enable
+#extension GL_KHR_shader_subgroup_shuffle : enable
+// C4 v2 Shader 1: Warp-parallel zero-barrier FWHT + K8V4 quant/append + VramTailMM (0 PCIe reads!) +
+// close page into HostStore & VramQuestMid/Rad when (pos0 % 32 == 31) + FreeKV cosine reuse decision.
+// local_size_x = 512 (16 warps of 32 lanes). Every warp processes 128 floats (4 floats/lane) in registers!
+
+#define D 128u
+#define NQ 32u
+#define NKV 2u
+#define PT 32u
+#define K_WORDS 34u
+#define V_WORDS 18u
+#define VPLANE_WORDS (NKV * PT * K_WORDS)
+#define CHUNK_WORDS 3328u
+
+layout(local_size_x = 512) in;
+
+struct LayerState {
+    uint do_quest;
+    uint n_selected;
+    uint n_promote;
+    uint reuse_countdown;
+    int  last_prior_complete;
+    uint vram_next;
+    uint last_q_valid;
+    uint pad0;
+};
+
+layout(std430, binding = 0)  readonly  buffer QIn         { float q_in[]; };
+layout(std430, binding = 1)  readonly  buffer KIn         { float k_in[]; };
+layout(std430, binding = 2)  readonly  buffer VIn         { float v_in[]; };
+layout(std430, binding = 3)  buffer           QHad        { float q_had[]; };
+layout(std430, binding = 4)  buffer           VramTail    { uint  vram_tail[]; };
+layout(std430, binding = 5)  writeonly buffer HostTail    { uint  host_tail[]; };
+layout(std430, binding = 6)  writeonly buffer HostStore   { uint  host_store[]; };
+// HostMinMax: [num_layers][513 slots][256 uint32 words], slot 512 = active tail (write-only mirror from GPU!)
+layout(std430, binding = 7)  writeonly buffer HostMinMax  { uint  host_mm[]; };
+layout(std430, binding = 8)  writeonly buffer VramQMid    { uint  qmid[]; };
+layout(std430, binding = 9)  writeonly buffer VramQRad    { uint  qrad[]; };
+layout(std430, binding = 10) buffer           LastQuestQ  { float last_q[]; };
+layout(std430, binding = 11) buffer           StateBuf    { LayerState st[]; };
+layout(std430, binding = 12) writeonly buffer QuestMaxOrd { uint  qmax_ord[]; };
+// VramTailMM: [num_layers][256 uint32 words] (DEVICE_LOCAL active tail min/max -> ZERO PCIe reads!)
+layout(std430, binding = 13) buffer           VramTailMM  { uint  vram_mm[]; };
+// IndirectBuf: 5 x uvec4 (stride 16 B): [0]=score, [1]=soft1/2, [2]=select1/2, [3]=exp_score, [4]=promote
+layout(std430, binding = 14) writeonly buffer IndirectBuf { uvec4 ind[]; };
+
+layout(push_constant) uniform PC {
+    uint  layer;
+    uint  pos0;
+    uint  max_pages;
+    uint  host_stride_words;
+    uint  q_off;
+    uint  k_off;
+    uint  v_off;
+    uint  use_hadamard;
+    uint  budget_pages;
+    uint  dense_thresh;
+    uint  step_reuse;
+    float reuse_cos;
+    float reuse_min_cos;
+} pc;
+
+shared float s_head_cos[32];
+// Per-warp staging for byte packing (warps 0..3 only: 4 * 136 bytes)
+shared uint  s_bytes[4][136];
+
+// Zero-barrier 128-point Walsh-Hadamard transform on a 32-lane warp (4 contiguous elements per lane)
+void fwht_128_warp(inout vec4 v, uint lane) {
+    float a0 = v.x + v.y, a1 = v.x - v.y;
+    float a2 = v.z + v.w, a3 = v.z - v.w;
+    v = vec4(a0 + a2, a1 + a3, a0 - a2, a1 - a3);
+    [[unroll]] for (uint bit = 1u; bit < 32u; bit <<= 1u) {
+        vec4 p = subgroupShuffleXor(v, bit);
+        v = ((lane & bit) != 0u) ? (p - v) : (v + p);
+    }
+    v *= 0.08838834764831845;
+}
+
+// Quantize 128 floats held across a 32-lane warp (lane l holds elements 4*l..4*l+3) into 4 BlockQ8KV blocks (136 B)
+// Each block of 32 floats spans 8 consecutive lanes (group = lane >> 3, sub = lane & 7).
+void quant_q8kv_warp(vec4 v, uint wid, uint lane) {
+    float amax = max(max(abs(v.x), abs(v.y)), max(abs(v.z), abs(v.w)));
+    amax = max(amax, subgroupShuffleXor(amax, 1u));
+    amax = max(amax, subgroupShuffleXor(amax, 2u));
+    amax = max(amax, subgroupShuffleXor(amax, 4u));
+    const float sc = (amax > 1e-12) ? (amax / 127.0) : 0.0;
+    const uint h16 = packHalf2x16(vec2(sc, 0.0)) & 0xffffu;
+    const float se = unpackHalf2x16(h16).x;
+    const float inv = (se > 0.0) ? (1.0 / se) : 0.0;
+    const uint blk = lane >> 3u;
+    const uint sub = lane & 7u;
+    const uint boff = blk * 34u;
+    if (sub == 0u) {
+        s_bytes[wid][boff + 0u] = h16 & 0xffu;
+        s_bytes[wid][boff + 1u] = (h16 >> 8u) & 0xffu;
+    }
+    const uint base = boff + 2u + sub * 4u;
+    s_bytes[wid][base + 0u] = uint(clamp(int(roundEven(v.x * inv)), -127, 127)) & 0xffu;
+    s_bytes[wid][base + 1u] = uint(clamp(int(roundEven(v.y * inv)), -127, 127)) & 0xffu;
+    s_bytes[wid][base + 2u] = uint(clamp(int(roundEven(v.z * inv)), -127, 127)) & 0xffu;
+    s_bytes[wid][base + 3u] = uint(clamp(int(roundEven(v.w * inv)), -127, 127)) & 0xffu;
+}
+
+// Quantize 128 floats held across a 32-lane warp into 4 BlockQ4KV blocks (72 B)
+// In each 32-elem block: lo nibbles are elems 0..15 (sub 0..3), hi nibbles are elems 16..31 (sub 4..7).
+void quant_q4kv_warp(vec4 v, uint wid, uint lane) {
+    float amax = max(max(abs(v.x), abs(v.y)), max(abs(v.z), abs(v.w)));
+    amax = max(amax, subgroupShuffleXor(amax, 1u));
+    amax = max(amax, subgroupShuffleXor(amax, 2u));
+    amax = max(amax, subgroupShuffleXor(amax, 4u));
+    const float sc = (amax > 1e-12) ? (amax / 7.0) : 0.0;
+    const uint h16 = packHalf2x16(vec2(sc, 0.0)) & 0xffffu;
+    const float se = unpackHalf2x16(h16).x;
+    const float inv = (se > 0.0) ? (1.0 / se) : 0.0;
+    const ivec4 q4 = clamp(ivec4(roundEven(v * inv)), ivec4(-7), ivec4(7)) + ivec4(8);
+    // Partner lane (lane ^ 4) holds the upper 16 elements of the same 32-elem block!
+    const ivec4 hi = subgroupShuffleXor(q4, 4u);
+    const uint blk = lane >> 3u;
+    const uint sub = lane & 7u;
+    const uint boff = blk * 18u;
+    if (sub == 0u) {
+        s_bytes[wid][boff + 0u] = h16 & 0xffu;
+        s_bytes[wid][boff + 1u] = (h16 >> 8u) & 0xffu;
+    }
+    if (sub < 4u) {
+        const uint base = boff + 2u + sub * 4u;
+        s_bytes[wid][base + 0u] = uint((q4.x & 15) | ((hi.x & 15) << 4));
+        s_bytes[wid][base + 1u] = uint((q4.y & 15) | ((hi.y & 15) << 4));
+        s_bytes[wid][base + 2u] = uint((q4.z & 15) | ((hi.z & 15) << 4));
+        s_bytes[wid][base + 3u] = uint((q4.w & 15) | ((hi.w & 15) << 4));
+    }
+}
+
+uint pack_w(uint wid, uint w) {
+    uint i = w * 4u;
+    return s_bytes[wid][i] | (s_bytes[wid][i + 1u] << 8u) | (s_bytes[wid][i + 2u] << 16u) | (s_bytes[wid][i + 3u] << 24u);
+}
+
+void main() {
+    const uint tid  = gl_LocalInvocationID.x;
+    const uint wid  = tid >> 5u; // 0..15
+    const uint lane = tid & 31u; // 0..31
+    const uint page_id  = pc.pos0 >> 5u;
+    const uint tail_tok = pc.pos0 & 31u;
+    const uint vtail_base = pc.layer * CHUNK_WORDS;
+    const uint htail_base = pc.layer * pc.host_stride_words;
+    const uint lq_base    = pc.layer * NQ * D;
+
+    const LayerState ls = st[pc.layer];
+    const uint num_complete = page_id;
+    const bool is_dense = (pc.dense_thresh > 0u && (pc.pos0 + 1u) <= pc.dense_thresh) || (num_complete <= pc.budget_pages);
+    const bool may_reuse = (!is_dense) && (pc.step_reuse > 1u) && (ls.reuse_countdown > 0u) &&
+                           (ls.last_prior_complete == int(num_complete)) && (ls.n_selected > 0u) && (ls.last_q_valid != 0u);
+    const bool check_cos = may_reuse && (pc.reuse_cos > 0.0);
+
+    // 1. ALL 32 Q heads across 16 warps (2 heads/warp), ZERO barriers!
+    [[unroll]] for (uint h_it = 0u; h_it < 2u; ++h_it) {
+        const uint qh = wid + h_it * 16u;
+        const uint off = pc.q_off + qh * D + lane * 4u;
+        vec4 v = vec4(q_in[off], q_in[off + 1u], q_in[off + 2u], q_in[off + 3u]);
+        if (pc.use_hadamard != 0u) fwht_128_warp(v, lane);
+        const uint qh_off = qh * D + lane * 4u;
+        q_had[qh_off]      = v.x;
+        q_had[qh_off + 1u] = v.y;
+        q_had[qh_off + 2u] = v.z;
+        q_had[qh_off + 3u] = v.w;
+        if (check_cos) {
+            const uint lo = lq_base + qh_off;
+            vec4 pv = vec4(last_q[lo], last_q[lo + 1u], last_q[lo + 2u], last_q[lo + 3u]);
+            float dd = subgroupAdd(dot(v, pv));
+            float na = subgroupAdd(dot(v, v));
+            float nb = subgroupAdd(dot(pv, pv));
+            if (lane == 0u) {
+                float den = sqrt(na * nb);
+                s_head_cos[qh] = (den > 1e-12) ? (dd / den) : 0.0;
+            }
+        }
+    }
+
+    // 2. K[0..1] on warps 0..1, V[0..1] on warps 2..3 — ALL IN PARALLEL, ZERO barriers!
+    const uint mm_vram_base = pc.layer * 256u;
+    const uint mm_host_base = pc.layer * 513u * 256u;
+    const uint mm_htail     = mm_host_base + 512u * 256u;
+
+    if (wid < 2u) {
+        const uint kvh = wid;
+        const uint off = pc.k_off + kvh * D + lane * 4u;
+        vec4 v = vec4(k_in[off], k_in[off + 1u], k_in[off + 2u], k_in[off + 3u]);
+        if (pc.use_hadamard != 0u) fwht_128_warp(v, lane);
+        // Round through fp16 to match CPU mnemo-kv
+        uint p0 = packHalf2x16(v.xy);
+        uint p1 = packHalf2x16(v.zw);
+        v = vec4(unpackHalf2x16(p0), unpackHalf2x16(p1));
+
+        quant_q8kv_warp(v, wid, lane);
+        memoryBarrierShared();
+        subgroupBarrier();
+        const uint k_off_w = (kvh * PT + tail_tok) * K_WORDS;
+        for (uint w = lane; w < K_WORDS; w += 32u) {
+            uint pw = pack_w(wid, w);
+            vram_tail[vtail_base + k_off_w + w] = pw;
+            host_tail[htail_base + k_off_w + w] = pw;
+        }
+
+        // Update active tail min/max in DEVICE_LOCAL VramTailMM (0 PCIe reads!) + write-only mirror to HostMinMax[512]
+        const uint min_w0 = kvh * 64u + lane * 2u;
+        const uint max_w0 = 128u + kvh * 64u + lane * 2u;
+        vec2 mn0, mn1, mx0, mx1;
+        if (tail_tok == 0u) {
+            mn0 = v.xy; mn1 = v.zw;
+            mx0 = v.xy; mx1 = v.zw;
+        } else {
+            mn0 = min(unpackHalf2x16(vram_mm[mm_vram_base + min_w0]),      v.xy);
+            mn1 = min(unpackHalf2x16(vram_mm[mm_vram_base + min_w0 + 1u]), v.zw);
+            mx0 = max(unpackHalf2x16(vram_mm[mm_vram_base + max_w0]),      v.xy);
+            mx1 = max(unpackHalf2x16(vram_mm[mm_vram_base + max_w0 + 1u]), v.zw);
+        }
+        const uint u_mn0 = packHalf2x16(mn0), u_mn1 = packHalf2x16(mn1);
+        const uint u_mx0 = packHalf2x16(mx0), u_mx1 = packHalf2x16(mx1);
+        vram_mm[mm_vram_base + min_w0]      = u_mn0;
+        vram_mm[mm_vram_base + min_w0 + 1u] = u_mn1;
+        vram_mm[mm_vram_base + max_w0]      = u_mx0;
+        vram_mm[mm_vram_base + max_w0 + 1u] = u_mx1;
+        host_mm[mm_htail + min_w0]          = u_mn0;
+        host_mm[mm_htail + min_w0 + 1u]     = u_mn1;
+        host_mm[mm_htail + max_w0]          = u_mx0;
+        host_mm[mm_htail + max_w0 + 1u]     = u_mx1;
+
+        if (tail_tok == 31u) {
+            const uint mm_ring = mm_host_base + (page_id & 511u) * 256u;
+            host_mm[mm_ring + min_w0]      = u_mn0;
+            host_mm[mm_ring + min_w0 + 1u] = u_mn1;
+            host_mm[mm_ring + max_w0]      = u_mx0;
+            host_mm[mm_ring + max_w0 + 1u] = u_mx1;
+
+            const vec4 mid = 0.5 * vec4(mn0 + mx0, mn1 + mx1);
+            const vec4 rad = max(vec4(0.0), 0.5 * vec4(mx0 - mn0, mx1 - mn1));
+            const uint q8_off = ((pc.layer * NKV + kvh) * pc.max_pages + page_id) * K_WORDS;
+
+            quant_q8kv_warp(mid, wid, lane);
+            memoryBarrierShared();
+            subgroupBarrier();
+            for (uint w = lane; w < K_WORDS; w += 32u) qmid[q8_off + w] = pack_w(wid, w);
+            subgroupBarrier();
+
+            quant_q8kv_warp(rad, wid, lane);
+            memoryBarrierShared();
+            subgroupBarrier();
+            for (uint w = lane; w < K_WORDS; w += 32u) qrad[q8_off + w] = pack_w(wid, w);
+        }
+    } else if (wid < 4u) {
+        const uint kvh = wid - 2u;
+        const uint off = pc.v_off + kvh * D + lane * 4u;
+        vec4 v = vec4(v_in[off], v_in[off + 1u], v_in[off + 2u], v_in[off + 3u]);
+        if (pc.use_hadamard != 0u) fwht_128_warp(v, lane);
+        uint p0 = packHalf2x16(v.xy);
+        uint p1 = packHalf2x16(v.zw);
+        v = vec4(unpackHalf2x16(p0), unpackHalf2x16(p1));
+
+        quant_q4kv_warp(v, wid, lane);
+        memoryBarrierShared();
+        subgroupBarrier();
+        const uint v_off_w = VPLANE_WORDS + (kvh * PT + tail_tok) * V_WORDS;
+        if (lane < V_WORDS) {
+            uint pw = pack_w(wid, lane);
+            vram_tail[vtail_base + v_off_w + lane] = pw;
+            host_tail[htail_base + v_off_w + lane] = pw;
+        }
+    }
+
+    // 3. Reset QuestMaxOrd[0..31] to 0u (-inf in ordered float encoding)
+    if (tid < NQ) {
+        qmax_ord[tid] = 0u;
+    }
+
+    // ---- Barrier 1: ensures s_head_cos[] and vram_tail[] writes are visible ----
+    memoryBarrierBuffer();
+    barrier();
+
+    // 4. If page just closed (tail_tok == 31), mirror full VramTail -> HostStore[layer][page_id] across all 512 threads!
+    if (tail_tok == 31u) {
+        const uint hdst = (pc.layer * pc.max_pages + page_id) * pc.host_stride_words;
+        for (uint w = tid; w < CHUNK_WORDS; w += 512u) {
+            host_store[hdst + w] = vram_tail[vtail_base + w];
+        }
+    }
+
+    // 5. Decide do_quest (0=reuse, 1=quest, 2=dense) on warp 0 (32 threads -> 1 subgroupAdd + subgroupMin!)
+    if (wid == 0u) {
+        bool do_reuse = may_reuse;
+        if (check_cos) {
+            float c = s_head_cos[lane];
+            float mean_c = subgroupAdd(c) * (1.0 / 32.0);
+            float min_c  = subgroupMin(c);
+            do_reuse = (mean_c >= pc.reuse_cos) && (pc.reuse_min_cos <= 0.0 || min_c >= pc.reuse_min_cos);
+        }
+        if (lane == 0u) {
+            uint dq = 0u;
+            if (is_dense) {
+                dq = 2u;
+                st[pc.layer].do_quest = 2u;
+                st[pc.layer].reuse_countdown = 0u;
+                st[pc.layer].last_prior_complete = -1;
+                st[pc.layer].last_q_valid = 0u;
+            } else if (do_reuse) {
+                dq = 0u;
+                st[pc.layer].do_quest = 0u;
+                st[pc.layer].reuse_countdown = ls.reuse_countdown - 1u;
+                st[pc.layer].n_promote = 0u;
+            } else {
+                dq = 1u;
+                st[pc.layer].do_quest = 1u;
+                st[pc.layer].reuse_countdown = (pc.step_reuse > 0u) ? (pc.step_reuse - 1u) : 0u;
+                st[pc.layer].last_prior_complete = int(num_complete);
+                st[pc.layer].last_q_valid = 1u;
+            }
+            const uint swgs = (num_complete + 63u) >> 6u;
+            ind[0] = uvec4((dq == 1u) ? swgs : 0u, NKV, 1u, 0u);
+            ind[1] = uvec4((dq == 1u) ? swgs : 0u, 1u,  1u, 0u);
+            ind[2] = uvec4((dq != 0u) ? 1u   : 0u, 1u,  1u, 0u);
+            ind[3] = uvec4(0u, 1u, 1u, 0u);
+            ind[4] = uvec4(0u, 1u, 1u, 0u);
+        }
+    }
+
+    // ---- Barrier 2: ensures st[pc.layer].do_quest is visible ----
+    memoryBarrierBuffer();
+    barrier();
+
+    // 6. Save q_had -> last_q[layer] across all 512 threads when running Quest (4096 floats / 512 = 8 floats/thread!)
+    if (st[pc.layer].do_quest == 1u) {
+        for (uint i = tid; i < NQ * D; i += 512u) {
+            last_q[lq_base + i] = q_had[i];
+        }
+    }
+}

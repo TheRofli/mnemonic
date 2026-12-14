@@ -26,6 +26,12 @@ Copy-Item "$R\engine\ggml-moe-ssd.h" "$wt\ggml\src\ggml-cpu\" -Force
 Copy-Item "$R\engine\ggml-moe-ssd.cpp" "$wt\ggml\src\ggml-cpu\" -Force
 Copy-Item "$R\engine\minicpm5-moe.cpp" "$wt\src\models\" -Force
 Copy-Item "$R\engine\llama-$kvName-kv.h", "$R\engine\llama-$kvName-kv.cpp" "$wt\src\" -Force
+if (Test-Path "$R\engine\llama-$kvName-kv-vk.cpp") {
+    Copy-Item "$R\engine\llama-$kvName-kv-vk.h", "$R\engine\llama-$kvName-kv-vk.cpp" "$wt\src\" -Force
+}
+if (Test-Path "$R\engine\${kvName}_kv_vk") {
+    Copy-Item "$R\engine\${kvName}_kv_vk" "$wt\src\" -Recurse -Force
+}
 Copy-Item "$R\engine\${kvName}_kv" "$wt\src\" -Recurse -Force
 # compare: every file the working tree changed or added (sources only)
 Push-Location $ll

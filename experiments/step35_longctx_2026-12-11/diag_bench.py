@@ -198,7 +198,7 @@ def run(arm):
         if log is not None: log.close()
         time.sleep(3)
     res["t_end"] = time.strftime("%H:%M:%S")
-    res["build"] = "v6.9.0 dev engines (mnemo-kv rename), idle PC"
+    res["build"] = "v7.0.0 release engines (mnemo-kv v5.1.0), idle PC"
     with open(RESULTS, "a", encoding="utf-8") as f: f.write(json.dumps(res) + "\n")
     print(json.dumps({k: v for k, v in res.items() if k != "turns"}), flush=True)
 

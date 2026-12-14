@@ -17,7 +17,18 @@ Get-ChildItem $kvt -Recurse -File | ForEach-Object {
     $dst = if ($rel -like "include\*") { "$lib\$rel" } else { "$lib\src\$rel" }
     Copy-Item $_.FullName $dst -Force
 }
-Copy-Item "$ll\src\llama-mnemo-kv.cpp", "$ll\src\llama-mnemo-kv.h" "$R\engine\" -Force
+Copy-Item "$ll\src\llama-mnemo-kv.cpp", "$ll\src\llama-mnemo-kv.h", "$ll\src\llama-mnemo-kv-vk.cpp", "$ll\src\llama-mnemo-kv-vk.h" "$R\engine\" -Force
+$vkSrc = "$ll\src\mnemo_kv_vk"
+if (Test-Path $vkSrc) {
+    $vkDst = "$R\engine\mnemo_kv_vk"
+    New-Item -ItemType Directory -Force -Path "$vkDst\shaders" | Out-Null
+    Get-ChildItem $vkSrc -Recurse -File | ForEach-Object {
+        $rel = $_.FullName.Substring($vkSrc.Length + 1)
+        $dst = Join-Path $vkDst $rel
+        New-Item -ItemType Directory -Force -Path (Split-Path $dst -Parent) | Out-Null
+        Copy-Item $_.FullName $dst -Force
+    }
+}
 Copy-Item "$ll\ggml\src\ggml-cpu\ggml-moe-ssd.cpp", "$ll\ggml\src\ggml-cpu\ggml-moe-ssd.h" "$R\engine\" -Force
 Copy-Item "$ll\src\models\minicpm5-moe.cpp" "$R\engine\" -Force
 "copied sources synced"
