@@ -79,6 +79,11 @@ public sealed class V710Tests
             Assert.Contains("-ctvd", args128k);
             Assert.Contains("q4_0", args128k);
             Assert.InRange(p128k.Gpu.EstVramMib, 3500, 4608);
+            // Regression (v7.1.1): BaseTokPerSec (0 ctx) must be >= NetTokPerSec (128K), never swapped!
+            Assert.True(p128k.EstimatedBaseTokPerSec > p128k.EstimatedTokPerSec,
+                $"Expected 0-ctx speed ({p128k.EstimatedBaseTokPerSec}) > 128K speed ({p128k.EstimatedTokPerSec})");
+            Assert.InRange(p128k.EstimatedTokPerSec, 15.0, 30.0);
+            Assert.InRange(p128k.EstimatedBaseTokPerSec, 65.0, 95.0);
         }
         finally
         {
@@ -155,6 +160,14 @@ public sealed class V710Tests
         Assert.Contains("gpu-active", appJs);
         Assert.Contains(".quant-select.gpu-active", css);
         Assert.Contains("DFLASH2", appJs);
+        // Regression (v7.1.1): renderGpuBudget(p) must use `p` (never undefined `plan.`) and check `g.enabled`
+        int fnStart = appJs.IndexOf("function renderGpuBudget(p)", StringComparison.Ordinal);
+        int fnEnd = appJs.IndexOf("function renderSettingsTab()", fnStart, StringComparison.Ordinal);
+        Assert.True(fnStart > 0 && fnEnd > fnStart);
+        string fnBody = appJs[fnStart..fnEnd];
+        Assert.DoesNotContain("plan.", fnBody);
+        Assert.Contains("g.enabled", fnBody);
+        Assert.Contains("p.arch === \"nanbeige\"", fnBody);
     }
 
     [Fact]

@@ -978,7 +978,7 @@ public static class RunPlanCalculator
                     netTps = Math.Round(depthTps * Math.Clamp(gpuScale, 0.70, 1.20), 1);
                 }
                 double kvPen = Math.Max(0.0, Math.Round(baseTps - netTps, 1));
-                predLossless = predBalanced = predTurbo = (netTps, baseTps, kvPen, netTps);
+                predLossless = predBalanced = predTurbo = (baseTps, netTps, kvPen, netTps);
                 gpuPlan = gpuPlan with { DecodeTpsGpu = netTps };
             }
             else
@@ -989,7 +989,7 @@ public static class RunPlanCalculator
                 double netCpu = Math.Round(baseCpu * depthFactor, 1);
                 double turboCpu = Math.Round(netCpu * (turboBwGbs / Math.Max(1.0, hostBwGbs)), 1);
                 double kvPen = Math.Max(0.0, Math.Round(baseCpu - netCpu, 1));
-                predLossless = predBalanced = predTurbo = (netCpu, baseCpu, kvPen, turboCpu);
+                predLossless = predBalanced = predTurbo = (baseCpu, netCpu, kvPen, turboCpu);
             }
         }
         else if (gpuPlan.ResidentLayers)
