@@ -20,7 +20,8 @@ public sealed record CatalogModelSpec(
     string E5Description,
     IReadOnlyList<CatalogModelFile> Files,
     IReadOnlyList<CatalogModelFile>? Q3Files = null,
-    double Q3DownloadGib = 0.0
+    double Q3DownloadGib = 0.0,
+    double Q3FinalDiskGib = 0.0
 );
 
 public sealed record CatalogModelStatus(
@@ -83,7 +84,8 @@ public static class ModelCatalog
                     ExpectedBytes: 11_520_000_000L
                 ),
             },
-            Q3DownloadGib: 28.76
+            Q3DownloadGib: 28.76,
+            Q3FinalDiskGib: 26.1
         ),
         new CatalogModelSpec(
             Id: "mneme1",
@@ -114,7 +116,8 @@ public static class ModelCatalog
                     ExpectedBytes: 7_290_000_000L
                 ),
             },
-            Q3DownloadGib: 6.79
+            Q3DownloadGib: 6.79,
+            Q3FinalDiskGib: 6.3
         ),
         new CatalogModelSpec(
             Id: "minicpm5",
@@ -135,7 +138,8 @@ public static class ModelCatalog
                     Url: "https://huggingface.co/openbmb/MiniCPM5-15B-A2.5B-GGUF/resolve/main/MiniCPM5-15B-A2.5B-Q4_K_M.gguf",
                     ExpectedBytes: 9_116_000_000L
                 ),
-            }
+            },
+            Q3FinalDiskGib: 6.3
         ),
         new CatalogModelSpec(
             Id: "flint11",
@@ -156,7 +160,8 @@ public static class ModelCatalog
                     Url: "https://huggingface.co/ggml-org/Flint-v1.1-GGUF/resolve/main/Flint-v1.1-Q4_K_M.gguf",
                     ExpectedBytes: 23_386_000_000L
                 ),
-            }
+            },
+            Q3FinalDiskGib: 16.0
         ),
     };
 
@@ -471,25 +476,17 @@ public static class ModelCatalog
         string? installedMain = quant == "q3" ? q3Main : q4Main;
         bool isE5 = quant == "q3" ? q3IsE6 : q4IsE5;
 
-        // Check partial download progress in primary modelsDir (both Q4 and Q3 files)
+        // Check partial download progress for the selected quant in primary modelsDir
         if (installedMain == null && roots.Count > 0)
         {
             string primarySub = Path.Combine(roots[0], spec.Id);
             if (Directory.Exists(primarySub))
             {
-                if (q4Main == null)
+                var checkFiles = (quant == "q3" && spec.Q3Files is { Count: > 0 }) ? spec.Q3Files : spec.Files;
+                bool quantComplete = quant == "q3" ? q3Main != null : q4Main != null;
+                if (!quantComplete)
                 {
-                    foreach (var f in spec.Files)
-                    {
-                        string part = Path.Combine(primarySub, f.FileName + ".part");
-                        string full = Path.Combine(primarySub, f.FileName);
-                        if (File.Exists(full)) partialBytes += new FileInfo(full).Length;
-                        else if (File.Exists(part)) partialBytes += new FileInfo(part).Length;
-                    }
-                }
-                if (q3Main == null && spec.Q3Files != null)
-                {
-                    foreach (var f in spec.Q3Files)
+                    foreach (var f in checkFiles)
                     {
                         string part = Path.Combine(primarySub, f.FileName + ".part");
                         string full = Path.Combine(primarySub, f.FileName);

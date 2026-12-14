@@ -113,34 +113,89 @@ public sealed class V701Tests
     }
 
     [Fact]
-    public async Task DownloadQ3_WithAutoOptimizeOn_AndNoPriorQ4_DeletesTemporaryQ4AfterBuild()
+    public async Task DownloadQ3_WithAutoOptimizeOn_DownloadsHfQ3DirectlyForMneme1AndQwen4_AndDeletesTempAfterE6()
     {
-        string root = Path.Combine(Path.GetTempPath(), "mnemo_v701_q3clean_" + Guid.NewGuid().ToString("N"));
+        string root = Path.Combine(Path.GetTempPath(), "mnemo_v702_q3hf_" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         try
         {
-            var spec = ModelCatalog.FindSpec("mneme1")!;
-            var handler = new DummyGgufHandler();
-            using var http = new HttpClient(handler);
-            var dl = new ModelDownloader(
-                http: http,
+            // 1. mneme-1: downloads Q3_K_M directly (6.8 GB), optimizes to Q3_K_exps, deletes temp Q3_K_M
+            var mnemeSpec = ModelCatalog.FindSpec("mneme1")!;
+            var h1 = new DummyGgufHandler();
+            using var http1 = new HttpClient(h1);
+            var dl1 = new ModelDownloader(
+                http: http1,
                 freeSpaceProvider: _ => 100L * 1024 * 1024 * 1024,
                 quantizeRunner: (_, args, _, _) =>
                 {
-                    // Simulate llama-quantize writing valid GGUF to tmp output path (args[^3] = tmp, args[^2] = COPY)
-                    string outPath = args[^3];
-                    ModelPlanningTests.WriteSyntheticGguf(outPath);
+                    ModelPlanningTests.WriteSyntheticGguf(args[^3]);
                     return Task.FromResult(0);
                 });
 
-            await dl.DownloadAndOptimizeAsync(
-                spec, root, "quantize.exe", optimizeE5: true, threads: 4,
+            await dl1.DownloadAndOptimizeAsync(
+                mnemeSpec, root, "quantize.exe", optimizeE5: true, threads: 4,
                 new Progress<DownloadProgress>(), CancellationToken.None, targetQuant: "q3");
 
-            string dir = Path.Combine(root, "mneme1");
-            Assert.True(File.Exists(Path.Combine(dir, "mneme-1-15B-A2.5B-preview-Q3_K_exps.gguf")));
-            Assert.False(File.Exists(Path.Combine(dir, "mneme-1-15B-A2.5B-preview-Q4_K_M.gguf")));
-            Assert.False(File.Exists(Path.Combine(dir, "mneme-1-15B-A2.5B-preview-Q4_K_exps.gguf")));
+            Assert.Single(h1.RequestedUrls);
+            Assert.Contains("Q3_K_M.gguf", h1.RequestedUrls[0]);
+            string mDir = Path.Combine(root, "mneme1");
+            Assert.True(File.Exists(Path.Combine(mDir, "mneme-1-15B-A2.5B-preview-Q3_K_exps.gguf")));
+            Assert.False(File.Exists(Path.Combine(mDir, "mneme-1-15B-A2.5B-preview-Q3_K_M.gguf")));
+            Assert.False(File.Exists(Path.Combine(mDir, "mneme-1-15B-A2.5B-preview-Q4_K_M.gguf")));
+
+            // 2. Qwen4: downloads UD-Q3_K_XL splits directly (28.8 GB), runs single-pass V2a+E6, deletes temp UD-Q3_K_XL
+            var qwenSpec = ModelCatalog.FindSpec("qwen4")!;
+            var h2 = new DummyGgufHandler();
+            using var http2 = new HttpClient(h2);
+            IReadOnlyList<string>? capturedArgs = null;
+            var dl2 = new ModelDownloader(
+                http: http2,
+                freeSpaceProvider: _ => 200L * 1024 * 1024 * 1024,
+                quantizeRunner: (_, args, _, _) =>
+                {
+                    capturedArgs = args;
+                    // args[^3] is tmpPrefix ("qwen4_q3k_tmp") -> split1 output is prefix-00001-of-00002.gguf
+                    ModelPlanningTests.WriteSyntheticGguf(args[^3] + "-00001-of-00002.gguf");
+                    return Task.FromResult(0);
+                });
+
+            await dl2.DownloadAndOptimizeAsync(
+                qwenSpec, root, "quantize.exe", optimizeE5: true, threads: 4,
+                new Progress<DownloadProgress>(), CancellationToken.None, targetQuant: "q3");
+
+            Assert.Equal(2, h2.RequestedUrls.Count);
+            Assert.All(h2.RequestedUrls, u => Assert.Contains("UD-Q3_K_XL", u));
+            Assert.NotNull(capturedArgs);
+            Assert.Contains("--output-tensor-type", capturedArgs!);
+            Assert.Contains(@"ffn_.*_exps\.weight$=q3_k", capturedArgs!);
+            string qDir = Path.Combine(root, "qwen4");
+            Assert.True(File.Exists(Path.Combine(qDir, "qwen4_e6_q3k-00001-of-00002.gguf")));
+            Assert.True(File.Exists(Path.Combine(qDir, "qwen4_e6_q3k-00002-of-00002.gguf")));
+            Assert.False(File.Exists(Path.Combine(qDir, "Qwen4-35B-A3B-UD-Q3_K_XL-00001-of-00002.gguf")));
+            Assert.False(File.Exists(Path.Combine(qDir, "Qwen4-35B-A3B-UD-Q3_K_XL-00002-of-00002.gguf")));
+
+            // 3. MiniCPM5 (no HF Q3): downloads Q4_K_M, builds Q3_K_exps, deletes temp Q4_K_M
+            var miniSpec = ModelCatalog.FindSpec("minicpm5")!;
+            var h3 = new DummyGgufHandler();
+            using var http3 = new HttpClient(h3);
+            var dl3 = new ModelDownloader(
+                http: http3,
+                freeSpaceProvider: _ => 100L * 1024 * 1024 * 1024,
+                quantizeRunner: (_, args, _, _) =>
+                {
+                    ModelPlanningTests.WriteSyntheticGguf(args[^3]);
+                    return Task.FromResult(0);
+                });
+
+            await dl3.DownloadAndOptimizeAsync(
+                miniSpec, root, "quantize.exe", optimizeE5: true, threads: 4,
+                new Progress<DownloadProgress>(), CancellationToken.None, targetQuant: "q3");
+
+            Assert.Single(h3.RequestedUrls);
+            Assert.Contains("Q4_K_M.gguf", h3.RequestedUrls[0]);
+            string mcDir = Path.Combine(root, "minicpm5");
+            Assert.True(File.Exists(Path.Combine(mcDir, "MiniCPM5-15B-A2.5B-Q3_K_exps.gguf")));
+            Assert.False(File.Exists(Path.Combine(mcDir, "MiniCPM5-15B-A2.5B-Q4_K_M.gguf")));
         }
         finally
         {

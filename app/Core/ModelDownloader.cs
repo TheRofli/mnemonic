@@ -47,13 +47,30 @@ public sealed class ModelDownloader
         Directory.CreateDirectory(modelDir);
 
         bool wantQ3 = string.Equals(targetQuant, "q3", StringComparison.OrdinalIgnoreCase);
-        bool directHfQ3 = wantQ3 && !optimizeE5 && spec.Q3Files is { Count: > 0 };
+        bool hasDirectHfQ3 = spec.Q3Files is { Count: > 0 };
         string? existingQ4 = FindLocalQ4Base(spec, modelDir);
         bool hadQ4Before = existingQ4 != null;
 
-        if (directHfQ3)
+        if (wantQ3 && hadQ4Before && optimizeE5)
         {
-            await DownloadFileSetAsync(spec.Id, spec.Q3Files!, modelDir, spec.Q3DownloadGib > 0 ? spec.Q3DownloadGib : spec.DownloadGib, progress, ct).ConfigureAwait(false);
+            // Fast local path: Q4 is already installed -> convert local Q4 to E6 Q3_K (0 download, keeps Q4 intact)
+            await BuildQ3VariantAsync(spec, modelDir, quantizeExePath, threads, optimizeE5, deleteSourceAfter: false, srcOverride: existingQ4, progress, ct).ConfigureAwait(false);
+            progress.Report(new DownloadProgress(spec.Id, 1, 1, spec.DisplayName, 1, 1, 0, "done", "Ready"));
+            return;
+        }
+
+        if (wantQ3 && hasDirectHfQ3)
+        {
+            // Download HF Q3 directly (smaller download + quantized from BF16/imatrix directly)
+            double q3DlGib = spec.Q3DownloadGib > 0 ? spec.Q3DownloadGib : spec.DownloadGib;
+            double reqGib = optimizeE5 ? (q3DlGib + (spec.Q3FinalDiskGib > 0 ? spec.Q3FinalDiskGib : q3DlGib * 0.85)) : q3DlGib;
+            await DownloadFileSetAsync(spec.Id, spec.Q3Files!, modelDir, reqGib, progress, ct).ConfigureAwait(false);
+
+            if (optimizeE5)
+            {
+                string hfQ3Main = Path.Combine(modelDir, spec.Q3Files![0].FileName);
+                await BuildQ3VariantAsync(spec, modelDir, quantizeExePath, threads, optimizeE5: true, deleteSourceAfter: true, srcOverride: hfQ3Main, progress, ct).ConfigureAwait(false);
+            }
             progress.Report(new DownloadProgress(spec.Id, spec.Q3Files!.Count, spec.Q3Files.Count, spec.DisplayName, 1, 1, 0, "done", "Ready"));
             return;
         }
@@ -64,7 +81,7 @@ public sealed class ModelDownloader
             await DownloadFileSetAsync(spec.Id, spec.Files, modelDir, requiredGib, progress, ct).ConfigureAwait(false);
 
             // For Q4 target: run E5 post-optimization now (replaces raw Q4_K_M atomically).
-            // For Q3 target: BuildQ3VariantAsync converts Q4_K_M -> E6 Q3_K in a single pass and deletes the temp Q4 source.
+            // For Q3 target (models without HF Q3 like MiniCPM5/Flint): BuildQ3VariantAsync converts Q4 -> E6 Q3_K in one pass and deletes temp Q4.
             if (!wantQ3 && optimizeE5 && spec.SupportsE5)
             {
                 await RunPostOptimizationAsync(spec, modelDir, quantizeExePath, threads, progress, ct).ConfigureAwait(false);
@@ -73,7 +90,7 @@ public sealed class ModelDownloader
 
         if (wantQ3)
         {
-            await BuildQ3VariantAsync(spec, modelDir, quantizeExePath, threads, optimizeE5, deleteSourceAfter: !hadQ4Before, progress, ct).ConfigureAwait(false);
+            await BuildQ3VariantAsync(spec, modelDir, quantizeExePath, threads, optimizeE5, deleteSourceAfter: !hadQ4Before, srcOverride: null, progress, ct).ConfigureAwait(false);
         }
 
         progress.Report(new DownloadProgress(spec.Id, spec.Files.Count, spec.Files.Count, spec.DisplayName, 1, 1, 0, "done", "Ready"));
@@ -275,11 +292,12 @@ public sealed class ModelDownloader
         int threads,
         bool optimizeE5,
         bool deleteSourceAfter,
+        string? srcOverride,
         IProgress<DownloadProgress> progress,
         CancellationToken ct)
     {
-        string? src = FindLocalQ4Base(spec, modelDir);
-        if (src == null) throw new FileNotFoundException($"Base Q4 GGUF not found in {modelDir} to build Q3_K.");
+        string? src = srcOverride ?? FindLocalQ4Base(spec, modelDir);
+        if (src == null || !File.Exists(src)) throw new FileNotFoundException($"Base GGUF not found in {modelDir} to build Q3_K.");
 
         var env = new Dictionary<string, string>(StringComparer.Ordinal) { ["LLAMA_QUANT_NO_MMAP"] = "1" };
         int qThreads = Math.Clamp(threads, 2, 12);
@@ -295,15 +313,17 @@ public sealed class ModelDownloader
             string s1Tmp = Path.Combine(modelDir, "qwen4_q3k_tmp-00001-of-00002.gguf");
             TryDelete(s1Tmp);
             string note = deleteSourceAfter
-                ? "Building Qwen4 E6 Q3_K (_exps -> Q3_K, removing temp Q4 after)..."
+                ? "Optimizing Qwen4 E6 Q3_K (_exps -> Q3_K, removing temp base after)..."
                 : "Building Qwen4 E6 Q3_K (_exps -> Q3_K, keeping Q4 intact)...";
             progress.Report(new DownloadProgress(spec.Id, 1, 1, "Qwen4 E6 Q3_K", 0, 1, 0, "optimizing_e5", note));
             env["LLAMA_QUANT_SKIP_UNCHANGED_SPLITS"] = "1";
-            bool srcIsRawQ4 = Path.GetFileName(src).Contains("UD-Q4_K_M", StringComparison.OrdinalIgnoreCase);
+            string srcName = Path.GetFileName(src);
+            bool srcNeedsV2aDense = srcName.Contains("UD-Q4_K_M", StringComparison.OrdinalIgnoreCase)
+                || srcName.Contains("UD-Q3_K_XL", StringComparison.OrdinalIgnoreCase);
             var qArgs = new List<string> { "--allow-requantize", "--keep-split" };
-            if (optimizeE5 && srcIsRawQ4)
+            if (optimizeE5 && srcNeedsV2aDense)
             {
-                // Single-pass E5 V2a dense + E6 Q3_K experts: saves 20 GB intermediate write and keeps 41 layers under 2.5 GB VRAM
+                // Single-pass E5 V2a dense + E6 Q3_K experts: saves intermediate write and keeps all 41 dense layers under 2.5 GB VRAM
                 qArgs.Add("--output-tensor-type");
                 qArgs.Add("q6_k");
                 qArgs.Add("--tensor-type");
@@ -344,7 +364,7 @@ public sealed class ModelDownloader
         string tmp = dst + ".e6tmp";
         TryDelete(tmp);
         string msg = deleteSourceAfter
-            ? $"Building {spec.DisplayName} E6 Q3_K (_exps -> Q3_K, removing temp Q4 after)..."
+            ? $"Optimizing {spec.DisplayName} E6 Q3_K (_exps -> Q3_K, removing temp base after)..."
             : $"Building {spec.DisplayName} E6 Q3_K (_exps -> Q3_K, keeping Q4 intact)...";
         progress.Report(new DownloadProgress(spec.Id, 1, 1, $"{spec.DisplayName} Q3_K", 0, 1, 0, "optimizing_e5", msg));
         var args = new[]

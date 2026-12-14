@@ -892,6 +892,7 @@ public sealed class BridgeController : IDisposable
             subtitle = c.Spec.Subtitle,
             downloadGib = c.Spec.DownloadGib,
             q3DownloadGib = c.Spec.Q3DownloadGib > 0 ? c.Spec.Q3DownloadGib : c.Spec.DownloadGib,
+            q3FinalDiskGib = c.Spec.Q3FinalDiskGib > 0 ? c.Spec.Q3FinalDiskGib : Math.Round(c.Spec.FinalDiskGib * 0.78, 1),
             hasDirectQ3 = c.Spec.Q3Files is { Count: > 0 },
             finalDiskGib = c.Spec.FinalDiskGib,
             peakDiskGib = c.Spec.PeakDiskGib,
