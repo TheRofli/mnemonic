@@ -500,7 +500,12 @@ public static class ModelCatalog
         GgufModelInfo? info = null;
         if (installedMain != null)
         {
-            try { info = GgufInspector.Inspect(installedMain); } catch { installedMain = null; }
+            try
+            {
+                // Prefer curated DisplayName (fine-tunes like mneme-1 carry the base model's GGUF general.name)
+                info = GgufInspector.Inspect(installedMain) with { Name = spec.DisplayName };
+            }
+            catch { installedMain = null; }
         }
 
         return new CatalogModelStatus(

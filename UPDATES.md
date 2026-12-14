@@ -3,6 +3,24 @@
 What changed in each version of `mnemonic`, newest first. Installers and checksums for every version are on the
 [Releases](https://github.com/TheRofli/mnemonic/releases) page; the app updates itself from there (CFG → *Updates*).
 
+## v7.0.3 — proper Markdown chat rendering, curated model names, honest GPU/128K RAM accounting & 3–5× faster GPU startup
+
+*2026-12-14*
+
+- **Proper Markdown rendering in CHAT:** chat messages now render Markdown headings (`#`–`####`), bullet and numbered
+  lists, blockquotes, horizontal rules, GFM tables, `*italic*`, `~~strikethrough~~`, `**bold**`, inline code, links,
+  and fenced code blocks using strictly safe DOM APIs (no raw `#` prefixes and no `innerHTML`).
+- **Accurate model names for fine-tunes (`mneme-1 Preview`):** curated models now always display their catalog display
+  name in `CHAT`, `BENCH`, and tray status instead of inheriting the base model's GGUF `general.name` (fixes
+  `mneme-1 Preview` showing up as `MiniCPM5 15B A2.5B`).
+- **Honest RAM slider accounting for GPU Assist & 128K context:** `RunPlanCalculator` now includes the Windows Working
+  Set overhead of the Vulkan driver / SPIR-V shader cache / staging buffers (`~520 MiB`) and long-context `mnemo-kv`
+  `QuestIndex` & server tables (`~64 MiB` per `32K` context), so the chosen RAM allocation closely matches real
+  `llama-server.exe` RAM usage instead of overshooting by `~1 GB`.
+- **3–5× faster engine launch in SSD + GPU Assist mode:** shortened the post-load Vulkan kernel warm-up prompt from
+  `576–2,112` tokens to `48` tokens (SSD) / `128` tokens (Full-RAM) with `n_predict = 1`, eliminating `~30–45 s` of
+  cold NVMe streaming during startup, and added a `WARMING GPU...` status label on the launch button.
+
 ## v7.0.2 — direct HuggingFace Q3 downloads for E6 optimization & accurate Q3 sizes
 
 *2026-12-14*
