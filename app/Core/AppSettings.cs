@@ -4,7 +4,7 @@ namespace Mnemonic.App.Core;
 
 public sealed class AppSettings
 {
-    public const string AppVersion = "v7.0.3";
+    public const string AppVersion = "v7.1.0";
     public const string GitHubRepo = "TheRofli/mnemonic";
     public const int DefaultApiPort = 11435;
     public const int DefaultContextSize = 4096;
@@ -77,10 +77,22 @@ public sealed class AppSettings
     }
 
     public static string ValidateQuant(string? q) =>
-        string.Equals(q, "q3", StringComparison.OrdinalIgnoreCase) ? "q3" : "q4";
+        string.Equals(q, "q3", StringComparison.OrdinalIgnoreCase) ? "q3"
+        : string.Equals(q, "gpu", StringComparison.OrdinalIgnoreCase) ? "gpu"
+        : string.Equals(q, "cpu", StringComparison.OrdinalIgnoreCase) ? "cpu"
+        : "q4";
 
-    public string GetModelQuant(string modelId) =>
-        ModelQuants != null && ModelQuants.TryGetValue(modelId, out var q) ? ValidateQuant(q) : "q4";
+    public string GetModelQuant(string modelId)
+    {
+        bool isDenseGpu = string.Equals(modelId, "nanbeige43", StringComparison.OrdinalIgnoreCase);
+        if (ModelQuants != null && ModelQuants.TryGetValue(modelId, out var q))
+        {
+            string v = ValidateQuant(q);
+            if (isDenseGpu) return v is "gpu" or "cpu" ? v : "gpu";
+            return v is "q3" or "q4" ? v : "q4";
+        }
+        return isDenseGpu ? "gpu" : "q4";
+    }
 
     public void Normalize()
     {

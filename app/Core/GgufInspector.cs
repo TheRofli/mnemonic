@@ -28,7 +28,8 @@ public sealed record GgufModelInfo(
     int MaxContext = 131072,
     int MoeLayers = 0,      // layers that hold routed experts (0 = unknown: treat every layer as MoE)
     long OutputBytes = 0,   // LM head (output.weight), part of DenseBytes; 0 when it is tied to the token embeddings
-    int MtpLayers = 0       // multi-token-prediction blocks in the file ({arch}.nextn_predict_layers): a built-in MTP draft
+    int MtpLayers = 0,      // multi-token-prediction blocks in the file ({arch}.nextn_predict_layers): a built-in MTP draft
+    int NLoops = 1          // looped transformer passes ({arch}.num_loops, e.g. Nanbeige4.3-3B = 2 -> 22 physical x 2 = 44 logical)
 )
 {
     public double RoutedPct => 100.0 * RoutedBytes / Math.Max(1L, RoutedBytes + DenseBytes);
@@ -201,11 +202,13 @@ public static class GgufInspector
         string arch = GetString(kv, "general.architecture", "unknown");
         string name = GetString(kv, "general.name", System.IO.Path.GetFileNameWithoutExtension(fullPath));
         int nLayer = GetInt(kv, $"{arch}.block_count", 0);
+        int nLoops = Math.Max(1, GetInt(kv, $"{arch}.num_loops", 1));
         int nEmbd = GetInt(kv, $"{arch}.embedding_length", 0);
         int nExperts = GetInt(kv, $"{arch}.expert_count", 0);
         int kTrain = GetInt(kv, $"{arch}.expert_used_count", 0);
         int ffnExpDim = GetInt(kv, $"{arch}.expert_feed_forward_length", 0);
         var (nKvHeads, nAttnLayers) = GetKvHeadsAndAttnLayers(kv, $"{arch}.attention.head_count_kv", nLayer, 4);
+        nAttnLayers *= nLoops;
         int nHead = GetInt(kv, $"{arch}.attention.head_count", 16);
         int headDim = GetInt(kv, $"{arch}.attention.key_length", nHead > 0 && nEmbd > 0 ? Math.Max(64, nEmbd / nHead) : 128);
         int maxCtx = GetInt(kv, $"{arch}.context_length", 131072);
@@ -251,7 +254,8 @@ public static class GgufInspector
             }
         }
 
-        long activeDenseB = Math.Max(0L, denseB - tokEmbdB);
+        long layerDenseB = Math.Max(0L, denseB - tokEmbdB - outputB);
+        long activeDenseB = layerDenseB * nLoops + outputB;
         long activeRoutedB = (nExperts > 0 && kTrain > 0) ? (long)(routedB * ((double)kTrain / nExperts)) : 0L;
         long activeB = activeDenseB + activeRoutedB;
 
@@ -283,7 +287,8 @@ public static class GgufInspector
             MaxContext: maxCtx,
             MoeLayers: moeLayerIds.Count,
             OutputBytes: outputB,
-        MtpLayers: GetInt(kv, $"{arch}.nextn_predict_layers", 0)
+            MtpLayers: GetInt(kv, $"{arch}.nextn_predict_layers", 0),
+            NLoops: nLoops
         );
     }
 

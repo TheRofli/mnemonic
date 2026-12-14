@@ -163,6 +163,33 @@ public static class ModelCatalog
             },
             Q3FinalDiskGib: 16.0
         ),
+        new CatalogModelSpec(
+            Id: "nanbeige43",
+            DisplayName: "Nanbeige4.3-3B (4B Looped)",
+            Badge: "DENSE 3B + DFLASH2 · UP TO 141 TOK/S",
+            Subtitle: "22×2 looped agentic 3B + DFlash2 drafter · 141 tok/s GPU (4K) · 21 tok/s @ 128K mnemo-kv · 12 tok/s CPU",
+            Arch: "nanbeige",
+            DownloadGib: 3.08,
+            FinalDiskGib: 3.08,
+            PeakDiskGib: 3.2,
+            SupportsE5: false,
+            E5Description: "Official QAD+RL-QAT Q4_K_M (2.60 GiB) + DFlash2 block-diffusion drafter (490 MiB)",
+            Files: new[]
+            {
+                new CatalogModelFile(
+                    Role: "main",
+                    FileName: "Nanbeige4.3-3B-Q4_K_M.gguf",
+                    Url: "https://huggingface.co/Nanbeige/Nanbeige4.3-3B-GGUF/resolve/main/Nanbeige4.3-3B-Q4_K_M.gguf",
+                    ExpectedBytes: 2_793_675_360L
+                ),
+                new CatalogModelFile(
+                    Role: "draft",
+                    FileName: "Nanbeige4.3-3B-Dflash2-Q4_K_M.gguf",
+                    Url: "https://huggingface.co/aj9o9/Nanbeige4.3-3B-Dflash2-GGUF/resolve/main/Nanbeige4.3-3B-Dflash2-Q4_K_M.gguf",
+                    ExpectedBytes: 513_918_272L
+                ),
+            }
+        ),
     };
 
     public static CatalogModelSpec? FindSpec(string id) =>
@@ -297,6 +324,34 @@ public static class ModelCatalog
                     MtpLayers: 1),
                 null   // drafts with its own MTP block
             ),
+            "nanbeige43" => (
+                new GgufModelInfo(
+                    Path: "",
+                    SplitFiles: Array.Empty<string>(),
+                    Arch: "nanbeige",
+                    Name: spec.DisplayName,
+                    NLayer: 22,
+                    NEmbd: 3072,
+                    NExperts: 0,
+                    KTrain: 0,
+                    FfnExpDim: 0,
+                    NKvHeads: 8,
+                    HeadDim: 128,
+                    TotalBytes: 2_793_675_360L,
+                    RoutedBytes: 0L,
+                    DenseBytes: 2_793_675_360L,
+                    LazyBytes: 0L,
+                    BlkNextnBytes: 0L,
+                    ActiveBytesPerTok: 4_550_000_000L,
+                    HasRouterBias: false,
+                    HasAttnNorm: true,
+                    KvQ84kBytes: 380_000_000L,
+                    NAttnLayers: 44,
+                    MaxContext: 524288,
+                    OutputBytes: 420_000_000L,
+                    NLoops: 2),
+                "Nanbeige4.3-3B-Dflash2-Q4_K_M.gguf"
+            ),
             _ => (
                 new GgufModelInfo(
                     Path: "",
@@ -345,8 +400,17 @@ public static class ModelCatalog
         var results = new List<CatalogModelStatus>();
         foreach (var spec in CuratedModels)
         {
-            string quant = (modelQuants != null && modelQuants.TryGetValue(spec.Id, out var q) &&
-                            string.Equals(q, "q3", StringComparison.OrdinalIgnoreCase)) ? "q3" : "q4";
+            string quant;
+            if (spec.Arch == "nanbeige")
+            {
+                quant = (modelQuants != null && modelQuants.TryGetValue(spec.Id, out var qn) &&
+                         string.Equals(qn, "cpu", StringComparison.OrdinalIgnoreCase)) ? "cpu" : "gpu";
+            }
+            else
+            {
+                quant = (modelQuants != null && modelQuants.TryGetValue(spec.Id, out var q) &&
+                         string.Equals(q, "q3", StringComparison.OrdinalIgnoreCase)) ? "q3" : "q4";
+            }
             results.Add(ProbeSpec(spec, roots, quant));
         }
         return results;
@@ -411,6 +475,15 @@ public static class ModelCatalog
                     if (e6 != null) { q3Main = e6; q3IsE6 = true; }
                 }
                 q4Main ??= FirstExisting(Path.Combine(sub, "Flint-v1.1-Q4_K_M.gguf"));
+            }
+            else if (spec.Id == "nanbeige43")
+            {
+                q4Main ??= FirstExisting(
+                    Path.Combine(sub, "Nanbeige4.3-3B-Q4_K_M.gguf"),
+                    Path.Combine(sub, "Nanbeige4.3-3B-Q6_K.gguf"));
+                installedDraft ??= FirstExisting(
+                    Path.Combine(sub, "Nanbeige4.3-3B-Dflash2-Q4_K_M.gguf"),
+                    Path.Combine(sub, "Nanbeige4.3-3B-DFlash2-Q8_0.gguf"));
             }
             else if (spec.Id == "qwen4")
             {

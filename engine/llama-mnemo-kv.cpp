@@ -179,11 +179,11 @@ static void llama_mnemo_kv_custom_op(struct ggml_tensor * dst, int ith, int nth,
         return;
     }
 
-    // Track pure decode attend/IO ms cleanly across multi-turn prompts (MTP verify <= 4 counts as decode!)
+    // Track pure decode attend/IO ms cleanly across multi-turn prompts (MTP/DFlash2 verify <= 8 counts as decode!)
     if (ud->dense_layer == st->num_layers - 1) {
         mnemo_kv_stats_t s{};
         mnemo_kv_get_stats(st->handle, &s);
-        if (n_tokens > 4) {
+        if (n_tokens > 8) {
             st->last_total_attend_ms = s.total_attend_ms;
             st->last_total_io_ms     = s.total_io_wait_ms;
         } else {

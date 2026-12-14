@@ -1,4 +1,4 @@
-// mnemonic v7.0.3 — WebView2 Frontend Controller (zero external deps, safe DOM rendering)
+// mnemonic v7.1.0 — WebView2 Frontend Controller (zero external deps, safe DOM rendering)
 
 const post = (payload) => {
   if (window.chrome?.webview) {
@@ -596,7 +596,11 @@ function renderGpuBudget(p) {
   const lagVal = $("ui-lag-val");
   if (on) {
     const cur = presets.find((x) => x.index === g.preset);
-    pill.textContent = `GPU ${GPU_PRESET_TITLES[g.preset] || ""} \u00b7 ${formatVram(g.estVramMib)}`;
+    if (plan.arch === "nanbeige") {
+      pill.textContent = `${plan.hasDraft ? "GPU DFLASH2" : "GPU 22L"} \u00b7 ${formatVram(g.estVramMib)}`;
+    } else {
+      pill.textContent = `GPU ${GPU_PRESET_TITLES[g.preset] || ""} \u00b7 ${formatVram(g.estVramMib)}`;
+    }
     lagKey.textContent = "PROMPT (GPU)";
     lagVal.textContent = `~${Math.round(cur ? cur.promptTps : g.estPrefillTps)} tok/s`;
     lagVal.classList.remove("accent-green");
@@ -692,8 +696,8 @@ function renderModels() {
   const lblEl = $("models-section-label");
   if (lblEl) {
     lblEl.textContent = customCount > 0
-      ? `CURATED MoE MODELS (${state.catalog.length}) + ${customCount} LOCAL`
-      : `CURATED MoE MODELS (${state.catalog.length})`;
+      ? `CURATED MODELS (${state.catalog.length}) + ${customCount} LOCAL`
+      : `CURATED MODELS (${state.catalog.length})`;
   }
 
   for (const m of state.catalog) {
@@ -715,17 +719,40 @@ function renderModels() {
       tag.className = "e5-tag";
       tag.textContent = m.quant === "q3" ? "E6" : "E5";
       name.appendChild(tag);
+    } else if (m.isDenseGpu && m.hasDraft) {
+      const tag = document.createElement("span");
+      tag.className = "e5-tag";
+      tag.textContent = "DFLASH2";
+      name.appendChild(tag);
     }
 
     const qSel = document.createElement("select");
-    qSel.className = "quant-select mono" + (m.quant === "q3" ? " q3-active" : "");
-    qSel.title = "Select quantization: Q4 (standard) or Q3 (fast Q3_K experts)";
-    for (const [val, lbl] of [["q4", "Q4"], ["q3", "Q3"]]) {
-      const opt = document.createElement("option");
-      opt.value = val;
-      opt.textContent = lbl;
-      opt.selected = (m.quant === "q3" ? val === "q3" : val === "q4");
-      qSel.appendChild(opt);
+    if (m.isDenseGpu) {
+      const gpuOn = m.quant === "gpu" && m.gpuReadyForDense;
+      qSel.className = "quant-select mono" + (gpuOn ? " gpu-active" : "");
+      qSel.title = m.gpuReadyForDense
+        ? "Select target device: GPU (all 22 layers + DFlash2 in VRAM, KV in RAM) or CPU (0 VRAM + DFlash2)"
+        : "No >=4 GB discrete Vulkan GPU detected — running in pure CPU mode (0 VRAM + DFlash2)";
+      const optGpu = document.createElement("option");
+      optGpu.value = "gpu";
+      optGpu.textContent = m.gpuReadyForDense ? "GPU" : "GPU (NEED 4G+)";
+      optGpu.disabled = !m.gpuReadyForDense;
+      optGpu.selected = gpuOn;
+      const optCpu = document.createElement("option");
+      optCpu.value = "cpu";
+      optCpu.textContent = "CPU";
+      optCpu.selected = !gpuOn;
+      qSel.append(optGpu, optCpu);
+    } else {
+      qSel.className = "quant-select mono" + (m.quant === "q3" ? " q3-active" : "");
+      qSel.title = "Select quantization: Q4 (standard) or Q3 (fast Q3_K experts)";
+      for (const [val, lbl] of [["q4", "Q4"], ["q3", "Q3"]]) {
+        const opt = document.createElement("option");
+        opt.value = val;
+        opt.textContent = lbl;
+        opt.selected = (m.quant === "q3" ? val === "q3" : val === "q4");
+        qSel.appendChild(opt);
+      }
     }
     qSel.addEventListener("click", (e) => e.stopPropagation());
     qSel.addEventListener("change", (e) => {
@@ -975,10 +1002,23 @@ function renderPlan() {
   slider.value = p.ramTargetGib.toFixed(2);
   syncSliderCss(slider);
 
+  const ramLocked = !!p.ramLocked;
+  const sliderWrap = slider.closest(".slider-wrap");
+  if (sliderWrap) sliderWrap.classList.toggle("ram-locked", ramLocked);
+  slider.disabled = ramLocked;
+
   $("plan-preview-pill").classList.toggle("hidden", p.isInstalled !== false);
   $("ram-readout").textContent = `${p.ramTargetGib.toFixed(2)} / ${hw.totalRamGib.toFixed(1)} GB`;
-  $("ram-min-lbl").textContent = `${p.ramMinGib.toFixed(1)}G min`;
-  $("ram-plateau-lbl").textContent = `${p.ramMaxGib.toFixed(1)}G all-in-RAM`;
+  if (ramLocked) {
+    const inGpu = p.gpu && p.gpu.enabled && p.gpu.mode === "dense";
+    $("ram-min-lbl").textContent = inGpu ? "LOCKED \u00b7 ALL 22 LAYERS IN GPU" : "LOCKED \u00b7 DENSE 3B IN RAM";
+    $("ram-plateau-lbl").textContent = inGpu
+      ? (p.gpu.kvOnGpu ? "KV IN VRAM \u00b7 NO SSD" : "KV IN RAM \u00b7 NO SSD")
+      : "NO SSD STREAMING";
+  } else {
+    $("ram-min-lbl").textContent = `${p.ramMinGib.toFixed(1)}G min`;
+    $("ram-plateau-lbl").textContent = `${p.ramMaxGib.toFixed(1)}G all-in-RAM`;
+  }
   $("cpu-lock-pill").textContent = `ZERO-LAG -t ${p.threads}`;
   $("cpu-lock-pill").title = `Zero-lag: EcoQoS, ${p.threads} decode threads`;
 
@@ -991,7 +1031,7 @@ function renderPlan() {
 
   const total = Math.max(hw.totalRamGib, p.ramTargetGib);
   const denseG = Math.min(p.fixedBytesGib, p.ramTargetGib);
-  const cacheG = Math.max(0, p.ramTargetGib - denseG);
+  const cacheG = ramLocked ? 0 : Math.max(0, p.ramTargetGib - denseG);
   const freeG = Math.max(0, total - p.ramTargetGib);
 
   $("seg-dense").style.width = `${((denseG / total) * 100).toFixed(1)}%`;
@@ -999,7 +1039,9 @@ function renderPlan() {
   $("seg-free").style.width = `${((freeG / total) * 100).toFixed(1)}%`;
 
   $("leg-dense").textContent = `${denseG.toFixed(1)}G`;
-  $("leg-cache").textContent = p.poolMb <= 0 ? `${cacheG.toFixed(1)}G (100%)` : `${cacheG.toFixed(1)}G (${p.cachePct.toFixed(0)}%)`;
+  $("leg-cache").textContent = ramLocked
+    ? "0.0G (dense)"
+    : (p.poolMb <= 0 ? `${cacheG.toFixed(1)}G (100%)` : `${cacheG.toFixed(1)}G (${p.cachePct.toFixed(0)}%)`);
   $("leg-free").textContent = `${freeG.toFixed(1)}G`;
 
   updateModeButtons(p.mode, p);
