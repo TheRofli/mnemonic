@@ -3,6 +3,18 @@
 What changed in each version of `mnemonic`, newest first. Installers and checksums for every version are on the
 [Releases](https://github.com/TheRofli/mnemonic/releases) page; the app updates itself from there (CFG → *Updates*).
 
+## v7.1.1 — fix Nanbeige4.3-3B launch button, GPU VRAM pill, and speed order
+
+*2026-12-14*
+
+- **Fixed `LAUNCH ENGINE` button stuck on `DOWNLOAD` & empty `GPU` pill on `Nanbeige4.3-3B`:** fixed a `ReferenceError`
+  in `renderGpuBudget(p)` (`plan.arch` → `p.arch`) that aborted `renderAll()` before updating the `GPU DFLASH2 · ~4.3 GB`
+  VRAM pill, `PROMPT (GPU)` readout, and the `LAUNCH ENGINE` button; also checked `g.enabled` directly so `Nanbeige4.3-3B`
+  GPU mode displays its VRAM pill even when global MoE `GPU Assist` is off.
+- **Fixed inverted `SPEED (0 → 128K)` display on `Nanbeige4.3-3B`:** restored `(BaseHostTps, NetHostTps)` tuple order in
+  `RunPlanCalculator`, so `128K` correctly shows `77.9 → 21.0 tok/s` instead of `21.0 → 77.9`, shows `GPU (0 CTX)` in GPU
+  mode, and labels the locked RAM counter clearly as `FIXED 4.61 / 79.9 GB`.
+
 ## v7.1.0 — Nanbeige4.3-3B (4B Looped) + DFlash2 speculative decoding + 10× faster DFlash2 long-context `mnemo-kv`
 
 *2026-12-14*

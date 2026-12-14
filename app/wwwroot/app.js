@@ -1,4 +1,4 @@
-// mnemonic v7.1.0 — WebView2 Frontend Controller (zero external deps, safe DOM rendering)
+// mnemonic v7.1.1 — WebView2 Frontend Controller (zero external deps, safe DOM rendering)
 
 const post = (payload) => {
   if (window.chrome?.webview) {
@@ -518,7 +518,7 @@ function renderGpuToggle(s, p) {
 function renderGpuBudget(p) {
   const g = p && p.gpu;
   const s = state.settings || {};
-  const on = !!(g && g.available && s.gpuEnabled);
+  const on = !!(g && g.available && g.enabled);
   const presets = (g && Array.isArray(g.presets)) ? g.presets : [];
   const sel = g && g.available ? (on ? g.preset : (s.gpuPreset ?? 1)) : -1;
 
@@ -596,8 +596,8 @@ function renderGpuBudget(p) {
   const lagVal = $("ui-lag-val");
   if (on) {
     const cur = presets.find((x) => x.index === g.preset);
-    if (plan.arch === "nanbeige") {
-      pill.textContent = `${plan.hasDraft ? "GPU DFLASH2" : "GPU 22L"} \u00b7 ${formatVram(g.estVramMib)}`;
+    if (p.arch === "nanbeige") {
+      pill.textContent = `${p.hasDraft ? "GPU DFLASH2" : "GPU 22L"} \u00b7 ${formatVram(g.estVramMib)}`;
     } else {
       pill.textContent = `GPU ${GPU_PRESET_TITLES[g.preset] || ""} \u00b7 ${formatVram(g.estVramMib)}`;
     }
@@ -1008,7 +1008,9 @@ function renderPlan() {
   slider.disabled = ramLocked;
 
   $("plan-preview-pill").classList.toggle("hidden", p.isInstalled !== false);
-  $("ram-readout").textContent = `${p.ramTargetGib.toFixed(2)} / ${hw.totalRamGib.toFixed(1)} GB`;
+  $("ram-readout").textContent = ramLocked
+    ? `FIXED ${p.ramTargetGib.toFixed(2)} / ${hw.totalRamGib.toFixed(1)} GB`
+    : `${p.ramTargetGib.toFixed(2)} / ${hw.totalRamGib.toFixed(1)} GB`;
   if (ramLocked) {
     const inGpu = p.gpu && p.gpu.enabled && p.gpu.mode === "dense";
     $("ram-min-lbl").textContent = inGpu ? "LOCKED \u00b7 ALL 22 LAYERS IN GPU" : "LOCKED \u00b7 DENSE 3B IN RAM";
@@ -1049,6 +1051,15 @@ function renderPlan() {
   const kvPen = Math.max(0, p.estimatedKvPenaltyTokPerSec || 0);
   const ctxK = Math.round((p.contextSize || 4096) / 1024);
   const kvTag = !p.mnemoKvActive && ctxK >= 16 ? `${ctxK}K STK` : `${ctxK}K`;
+  const baseKeyEl = $("host-ddr-key");
+  if (baseKeyEl) {
+    if (p.arch === "nanbeige" && p.gpu && p.gpu.enabled) {
+      baseKeyEl.textContent = "GPU (0 CTX)";
+    } else {
+      const ddrLabel = hw ? `${hw.ddrGeneration || "DDR4"}-${hw.ddrSpeedMhz || 3200}` : "DDR4-3200";
+      baseKeyEl.textContent = `${ddrLabel} (0 CTX)`;
+    }
+  }
   $("base-tps").textContent = `~${baseTps.toFixed(1)}`;
   $("kv-cost-key").textContent = `KV (0 \u2192 ${kvTag})`;
   const kvEl = $("kv-cost-tps");

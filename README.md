@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/TheRofli/mnemonic/releases/latest"><img src="https://img.shields.io/badge/DOWNLOAD-v7.1.0-2EE6C5?style=for-the-badge&labelColor=111015" alt="Download v7.1.0" /></a>
+  <a href="https://github.com/TheRofli/mnemonic/releases/latest"><img src="https://img.shields.io/badge/DOWNLOAD-v7.1.1-2EE6C5?style=for-the-badge&labelColor=111015" alt="Download v7.1.1" /></a>
   <img src="https://img.shields.io/badge/GPU%20REQUIRED-NONE%20(PURE%20CPU)-FFB800?style=for-the-badge&labelColor=111015" alt="No GPU Required" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/LICENSE-MIT-18D860?style=for-the-badge&labelColor=111015" alt="MIT License" /></a>
 </p>
@@ -153,12 +153,12 @@ NVMe; the rest of the card stays free for the desktop, 3D work or a game.
 
 ## Install
 
-**[Download mnemonic v7.1.0 for Windows →](https://github.com/TheRofli/mnemonic/releases/latest)**
+**[Download mnemonic v7.1.1 for Windows →](https://github.com/TheRofli/mnemonic/releases/latest)**
 
 1-click installer: no GPU required, no Python, no Visual Studio. Five curated models (`Qwen4`, `mneme-1`, `MiniCPM5`,
 `Flint v1.1`, `Nanbeige4.3-3B + DFlash2`), 4K–256K context, built-in chat and an OpenAI-compatible API.
 
-<sub>Files: `mnemonic-setup-v7.1.0.exe` · `mnemonic-win64-v7.1.0.zip` · `SHA256SUMS.txt`</sub>
+<sub>Files: `mnemonic-setup-v7.1.1.exe` · `mnemonic-win64-v7.1.1.zip` · `SHA256SUMS.txt`</sub>
 
 <details>
 <summary><b>CLI</b></summary>
