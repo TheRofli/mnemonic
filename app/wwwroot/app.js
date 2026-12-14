@@ -1,4 +1,4 @@
-// mnemonic v7.0.1 — WebView2 Frontend Controller (zero external deps, safe DOM rendering)
+// mnemonic v7.0.2 — WebView2 Frontend Controller (zero external deps, safe DOM rendering)
 
 const post = (payload) => {
   if (window.chrome?.webview) {
@@ -738,9 +738,10 @@ function renderModels() {
     actions.className = "model-actions";
     const dl = state.downloads[m.id];
     const autoE5On = state.settings?.autoE5 !== false;
-    const targetDlGib = (m.quant === "q3" && !autoE5On && m.hasDirectQ3 && m.q3DownloadGib > 0)
+    const targetDlGib = (m.quant === "q3" && m.hasDirectQ3 && m.q3DownloadGib > 0)
       ? m.q3DownloadGib
       : m.downloadGib;
+    const q3FinalGib = m.q3FinalDiskGib > 0 ? m.q3FinalDiskGib : targetDlGib;
 
     const makeConfirmBtn = (key, label, armedLabel, title, armedTitle, onConfirm) => {
       const btn = document.createElement("button");
@@ -816,10 +817,14 @@ function renderModels() {
         btnDl.textContent = `RESUME (${(m.partialBytes / 1073741824).toFixed(1)}/${targetDlGib.toFixed(1)}G)`;
         btnDl.title = "Resume paused download";
       } else if (m.quant === "q3") {
-        btnDl.textContent = `DOWNLOAD Q3 (${targetDlGib.toFixed(1)}G)`;
-        btnDl.title = autoE5On
-          ? "Downloads Q4 base, builds fast E6 Q3_K, then removes temp Q4 automatically"
-          : (m.hasDirectQ3 ? "Downloads raw HuggingFace Q3 directly (unoptimized)" : "Downloads Q4 base and builds Q3_K, then removes temp Q4");
+        btnDl.textContent = m.hasDirectQ3
+          ? `DOWNLOAD Q3 (${targetDlGib.toFixed(1)}G)`
+          : `DOWNLOAD Q3 (\u2192${q3FinalGib.toFixed(1)}G)`;
+        btnDl.title = m.hasDirectQ3
+          ? (autoE5On
+              ? `Downloads ${targetDlGib.toFixed(1)} GB HF Q3, optimizes to ~${q3FinalGib.toFixed(1)} GB E6 Q3_K, then removes raw Q3`
+              : `Downloads ${targetDlGib.toFixed(1)} GB raw HuggingFace Q3 directly (unoptimized)`)
+          : `Downloads ${targetDlGib.toFixed(1)} GB Q4 base (no HF Q3 exists), builds ~${q3FinalGib.toFixed(1)} GB E6 Q3_K, then removes temp Q4`;
       } else {
         btnDl.textContent = `DOWNLOAD ${targetDlGib.toFixed(1)} GB`;
       }
@@ -1042,17 +1047,19 @@ function renderEngineStatus() {
       ? "OPTIMIZING E5..."
       : `DOWNLOADING ${pct.toFixed(0)}%...`;
   } else if (needsDownload) {
-    const autoE5On = state.settings?.autoE5 !== false;
-    const dlGib = (cat.quant === "q3" && !autoE5On && cat.hasDirectQ3 && cat.q3DownloadGib > 0)
+    const dlGib = (cat.quant === "q3" && cat.hasDirectQ3 && cat.q3DownloadGib > 0)
       ? cat.q3DownloadGib
       : cat.downloadGib;
+    const q3Final = cat.q3FinalDiskGib > 0 ? cat.q3FinalDiskGib : dlGib;
     $("launch-icon").textContent = "\u2193";
     if (cat.quant === "q3" && cat.hasQ4Base) {
       $("launch-label").textContent = `BUILD ${cat.displayName} Q3 (FROM LOCAL Q4)`;
     } else if (cat.partialBytes > 0) {
       $("launch-label").textContent = `RESUME ${cat.displayName} (${(cat.partialBytes / 1073741824).toFixed(1)}/${dlGib.toFixed(1)} GB)`;
     } else if (cat.quant === "q3") {
-      $("launch-label").textContent = `DOWNLOAD ${cat.displayName} Q3 (${dlGib.toFixed(1)} GB)`;
+      $("launch-label").textContent = cat.hasDirectQ3
+        ? `DOWNLOAD ${cat.displayName} Q3 (${dlGib.toFixed(1)} GB)`
+        : `DOWNLOAD ${cat.displayName} Q3 (\u2192${q3Final.toFixed(1)} GB)`;
     } else {
       $("launch-label").textContent = `DOWNLOAD ${cat.displayName} (${dlGib.toFixed(1)} GB)`;
     }

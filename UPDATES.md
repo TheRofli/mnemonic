@@ -3,6 +3,22 @@
 What changed in each version of `mnemonic`, newest first. Installers and checksums for every version are on the
 [Releases](https://github.com/TheRofli/mnemonic/releases) page; the app updates itself from there (CFG → *Updates*).
 
+## v7.0.2 — direct HuggingFace Q3 downloads for E6 optimization & accurate Q3 sizes
+
+*2026-12-14*
+
+- **Direct HuggingFace `Q3` download before `E6` optimization:** when downloading `Q3` with `Auto optimize (E5 / E6)`
+  enabled (and no local `Q4` already installed), models that ship a native HF `Q3` now download their smaller `Q3` file
+  directly instead of downloading `Q4_K_M`:
+  - **`Qwen4-35B-A3B`:** downloads `UD-Q3_K_XL` (**`28.8 GB`** vs `32.8 GB` for `Q4`) and runs a single-pass `V2a + E6`
+    optimization to `~26.1 GB` (`Q3_K` experts, `Q6_K`/`Q4_K`/`Q8_0` dense), removing the temporary raw files.
+  - **`mneme-1 Preview`:** downloads `Q3_K_M` (**`6.8 GB`** vs `8.6 GB` for `Q4`, keeping BF16-quantized `gate`/`up`
+    experts) and optimizes `ffn_down_exps` to `Q3_K` (`~6.3 GB`), removing the temporary raw file.
+  - **`MiniCPM5` / `Flint v1.1`** (no native `Q3` on HF): buttons now show the resulting disk size (`→6.3G` / `→16.0G`)
+    with tooltip noting that the temporary `Q4` base is removed automatically after building `E6 Q3_K`.
+- **Per-quant partial download tracking:** paused `.part` progress is now scoped to the selected quantization (`Q4` vs
+  `Q3`), so switching between `Q4` and `Q3` shows accurate sizes and resume state for each.
+
 ## v7.0.1 — clean Q4/Q3 management, stop & delete partial downloads, and updated model order
 
 *2026-12-14*
