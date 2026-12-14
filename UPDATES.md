@@ -3,6 +3,35 @@
 What changed in each version of `mnemonic`, newest first. Installers and checksums for every version are on the
 [Releases](https://github.com/TheRofli/mnemonic/releases) page; the app updates itself from there (CFG → *Updates*).
 
+## v7.1.0 — Nanbeige4.3-3B (4B Looped) + DFlash2 speculative decoding + 10× faster DFlash2 long-context `mnemo-kv`
+
+*2026-12-14*
+
+- **New curated model — `Nanbeige4.3-3B (4B Looped)` + official `DFlash2` drafter (`3.1 GB`, Apache 2.0):**
+  - 22-layer looped dense 3B agentic model (`num_loops = 2`, 44 logical attention layers, 512K native context) paired
+    with its 5-layer block-diffusion `DFlash2` drafter (`490 MiB`, 100% lossless).
+  - **Per-model `GPU / CPU` selector** right on the model card (locks `GPU` when no discrete `>=4 GB` Vulkan GPU is
+    present, falling back cleanly to pure CPU):
+    - **`GPU` mode (`>=6 GB` VRAM):** all 22 physical layers + `DFlash2` stay in VRAM — **`141.3 tok/s`** at `4K`
+      (`3.6 GiB` VRAM, `Q8_0` KV) and **`36.3 / 20.4 / 21.6 tok/s`** at `12K / 32K / 128K` with `mnemo-kv` in RAM/NVMe
+      inside **`3.6–4.3 GiB` VRAM** (where stock `Q8_0` KV needs `15.4 GiB` VRAM and OOMs even on 12 GB cards). On
+      `4 GB` GPUs, runs all 22 layers in **`~2.4 GiB` VRAM** (`token_embd=CPU`, `52.9 / 31.3 tok/s`).
+    - **`CPU` mode (`0 VRAM`):** pure CPU (`-t 5`) + `DFlash2 (n_max=5)` + `mnemo-kv` — **`12.4 tok/s`** (`+70%` over
+      `7.3 tok/s` baseline, `4.8 GiB` RAM, zero SSD weight streaming).
+  - **Locked `RAM ALLOCATION` slider UI:** for dense models with no SSD expert pool, the `RAM ALLOCATION` slider now
+    displays the same striped locked indicator as locked `TURBO`, showing exact fixed RAM placement (`ALL 22 LAYERS IN
+    GPU · KV IN RAM` or `DENSE 3B IN RAM · NO SSD`).
+- **Engine + `mnemo-kv` v5.1.1 upgrade (5.6×–10.3× faster `DFlash2` at 12K–128K):**
+  - **GPU KV placement for block-diffusion drafts (`common/speculative.cpp`):** when target runs with `-nkvo`
+    (`mnemo-kv` in RAM/NVMe) and `DFlash2` runs on GPU (`-ngld 99`), the tiny 5-layer draft keeps its compact
+    quantized KV cache on the GPU (`-ctkd q8_0 -ctvd q4_0`, `~260 MiB` at 32K) instead of inheriting `-nkvo` onto CPU.
+  - **8-token speculative verify fast path in `mnemo-kv` (`kv_engine.cpp`):** expanded the multi-threaded decode pool,
+    Quest step-reuse, and cross-step prefetch from `n_tokens <= 4` (MTP) to `n_tokens <= 8` (`DFlash2` `block_size=8`),
+    selecting Quest pages from verified anchor token `q[0]`. Measured on `Nanbeige4.3-3B + DFlash2`: **`12K` `6.5 →
+    36.3 tok/s` (`5.58×`)**, **`32K` `1.98 → 20.4 tok/s` (`10.3×`)**.
+- **Looped GGUF inspection (`GgufInspector`):** now reads `{arch}.num_loops` to compute exact unrolled attention layers
+  (`22 × 2 = 44`) and per-token active memory traffic.
+
 ## v7.0.3 — proper Markdown chat rendering, curated model names, honest GPU/128K RAM accounting & 3–5× faster GPU startup
 
 *2026-12-14*

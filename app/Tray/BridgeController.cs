@@ -159,6 +159,19 @@ public sealed class BridgeController : IDisposable
                     {
                         string qid = qidEl.GetString()!;
                         string qv = root.TryGetProperty("quant", out var qvEl) ? AppSettings.ValidateQuant(qvEl.GetString()) : "q4";
+                        if (string.Equals(qid, "nanbeige43", StringComparison.OrdinalIgnoreCase))
+                        {
+                            bool hasGpu4g = _gpu != null && !_gpu.IsIntegrated && _gpu.TotalMib >= 3800;
+                            if (qv == "gpu" && !hasGpu4g)
+                            {
+                                qv = "cpu";
+                                PushToast("warn", "Nanbeige4.3-3B GPU mode requires a discrete GPU with >=4 GB VRAM — using CPU mode.");
+                            }
+                            else if (qv is not ("gpu" or "cpu"))
+                            {
+                                qv = hasGpu4g ? "gpu" : "cpu";
+                            }
+                        }
                         _settings.ModelQuants[qid] = qv;
                         _settings.SelectedModelId = qid;
                         _settings.RamTargetGib = 0;
@@ -415,10 +428,17 @@ public sealed class BridgeController : IDisposable
         {
             info ??= GgufInspector.Inspect(mainPath!);
             if (cat != null) info = info with { Name = cat.Spec.DisplayName };
+            bool effectiveGpuEnabled = _settings.GpuEnabled;
+            if (info.Arch == "nanbeige")
+            {
+                bool hasGpu4g = _gpu != null && !_gpu.IsIntegrated && _gpu.TotalMib >= 3800;
+                string nbMode = cat?.SelectedQuant ?? _settings.GetModelQuant("nanbeige43");
+                effectiveGpuEnabled = string.Equals(nbMode, "gpu", StringComparison.OrdinalIgnoreCase) && hasGpu4g;
+            }
             return RunPlanCalculator.Compute(
                 info, _hardware, ramTargetGib, mode, ctxSize, draftPath, _engineDir, _settings.ThreadsOverride,
                 _settings.MnemoKvEnabled, _settings.MnemoKvRamFraction, _settings.ModelsDir, isInstalled,
-                _gpu, _settings.GpuEnabled, _settings.GpuPreset, _settings.ActiveGpuVramCapMib(DateTime.UtcNow));
+                _gpu, effectiveGpuEnabled, _settings.GpuPreset, _settings.ActiveGpuVramCapMib(DateTime.UtcNow));
         }
         catch
         {
@@ -886,6 +906,7 @@ public sealed class BridgeController : IDisposable
             .Select(p => new { id = p, displayName = Path.GetFileNameWithoutExtension(p), path = p })
             .ToList();
 
+        bool hasGpu4gDense = _gpu != null && !_gpu.IsIntegrated && _gpu.TotalMib >= 3800;
         var catDto = _catalog.Select(c => new
         {
             id = c.Spec.Id,
@@ -900,16 +921,21 @@ public sealed class BridgeController : IDisposable
             peakDiskGib = c.Spec.PeakDiskGib,
             supportsE5 = c.Spec.SupportsE5,
             e5Description = c.Spec.E5Description,
+            isDenseGpu = c.Spec.Arch == "nanbeige",
+            gpuReadyForDense = hasGpu4gDense,
+            hasDraft = c.DraftPath != null,
             isInstalled = c.IsInstalled,
             isOptimizedE5 = c.IsOptimizedE5,
-            quant = c.SelectedQuant,
+            quant = c.Spec.Arch == "nanbeige" ? (hasGpu4gDense && c.SelectedQuant == "gpu" ? "gpu" : "cpu") : c.SelectedQuant,
             hasQ4Base = c.HasQ4Base,
             hasQ3 = c.HasQ3,
             installedPath = c.InstalledPath,
             draftPath = c.DraftPath,
             partialBytes = c.PartialBytes,
             isDownloading = _activeDownloads.ContainsKey(c.Spec.Id),
-            sizeGib = c.InspectedInfo != null ? Math.Round(c.InspectedInfo.TotalBytes / (1024.0 * 1024.0 * 1024.0), 2) : c.Spec.FinalDiskGib,
+            sizeGib = c.InspectedInfo != null
+                ? Math.Round((c.InspectedInfo.TotalBytes + (c.DraftPath != null && File.Exists(c.DraftPath) ? new FileInfo(c.DraftPath).Length : 0L)) / (1024.0 * 1024.0 * 1024.0), 2)
+                : c.Spec.FinalDiskGib,
             routedPct = c.InspectedInfo != null ? Math.Round(c.InspectedInfo.RoutedPct, 1) : 90.0,
         }).ToList();
 
@@ -955,6 +981,8 @@ public sealed class BridgeController : IDisposable
         {
             modelName = p.Info.Name,
             arch = p.Info.Arch,
+            isMoe = p.Info.IsMoe,
+            ramLocked = !p.Info.IsMoe,
             nLayer = p.Info.NLayer,
             nExperts = p.Info.NExperts,
             kTrain = p.Info.KTrain,

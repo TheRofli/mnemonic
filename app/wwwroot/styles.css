@@ -1811,3 +1811,33 @@ button:focus-visible {
 .cfg-divider { height: 1px; background: var(--border-hair); }
 .cfg-panel .cfg-update-status { padding: 5px 8px; font-size: 10.5px; max-height: 92px; }
 .telemetry-card .pill { white-space: nowrap; flex: 0 0 auto; }
+
+/* Nanbeige4.3-3B GPU selector & locked RAM Allocation slider (same industrial hazard striping as locked TURBO) */
+.quant-select.gpu-active {
+  border-color: var(--arc-cyan);
+  color: var(--arc-cyan);
+}
+.slider-wrap.ram-locked {
+  position: relative;
+  padding: 6px 8px;
+  border: 1px solid rgba(255, 136, 0, 0.50);
+  background:
+    repeating-linear-gradient(
+      -45deg,
+      rgba(255, 136, 0, 0.18) 0px,
+      rgba(255, 136, 0, 0.18) 8px,
+      rgba(17, 16, 21, 0.88) 8px,
+      rgba(17, 16, 21, 0.88) 16px
+    );
+  cursor: not-allowed;
+}
+.slider-wrap.ram-locked input[type="range"] {
+  opacity: 0.35;
+  pointer-events: none;
+}
+.slider-wrap.ram-locked .slider-bounds span {
+  color: #FFB800;
+  background: rgba(17, 16, 21, 0.88);
+  padding: 1px 5px;
+  border: 1px solid rgba(255, 136, 0, 0.45);
+}

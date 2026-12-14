@@ -38,7 +38,7 @@ public sealed class V701Tests
     public void CuratedModelOrder_IsQwen4_Mneme1_MiniCpm5_Flint11()
     {
         Assert.Equal(
-            new[] { "qwen4", "mneme1", "minicpm5", "flint11" },
+            new[] { "qwen4", "mneme1", "minicpm5", "flint11", "nanbeige43" },
             ModelCatalog.CuratedModels.Select(m => m.Id).ToArray());
     }
 

@@ -86,7 +86,8 @@ public static class GpuPlanner
         index == 3 && info.Arch == "qwen4exp" ? Qwen4MaxCapMib : PresetCapMib[Math.Clamp(index, 0, PresetCapMib.Length - 1)];
 
     /// <summary>The most GPU Assist takes for this model, on any card.</summary>
-    public static int HardCap(GgufModelInfo info) => info.Arch == "qwen4exp" ? Qwen4MaxCapMib : HardCapMib;
+    public static int HardCap(GgufModelInfo info) =>
+        info.Arch == "nanbeige" ? 4608 : (info.Arch == "qwen4exp" ? Qwen4MaxCapMib : HardCapMib);
     public const double SafetyFraction = 0.92;     // plan within 92% of the budget (sampled peaks can miss short spikes)
     // dense mode: two CPU<->GPU splits per layer (measured, Windows/Vulkan). 0.74 before v6.8.3, when the CPU split read its
     // three inputs from the GPU one synchronous round trip at a time; with one batched read a dense-mode token is 10.7 ms
@@ -424,6 +425,10 @@ public static class GpuPlanner
         if (!vulkanEngineFound) return GpuPlan.Locked("ENGINE WITHOUT VULKAN");
         if (gpu == null) return GpuPlan.Locked("NO VULKAN GPU");
         if (gpu.IsIntegrated) return GpuPlan.Locked("INTEGRATED GPU", gpu);
+        if (info.Arch == "nanbeige")
+        {
+            return PlanNanbeige(info, gpu, enabled, ctxSize, prefillThreads, capMib);
+        }
         if (!info.IsMoe) return GpuPlan.Locked("MoE MODELS ONLY", gpu);
 
         int minMib = (int)Math.Ceiling(StreamVramMib(info, 128) / SafetyFraction / 32.0) * 32;
@@ -577,6 +582,51 @@ public static class GpuPlanner
             DenseLayers = p.DenseLayers, HeadOnGpu = p.HeadOnGpu, KvOnGpu = p.KvOnGpu, KvGpuLayers = p.KvGpuLayers, MtpOff = p.MtpOff,
             KvGpuSparse = p.KvGpuSparse,
         };
+    }
+
+    /// <summary>
+    /// Nanbeige4.3-3B (22x2 looped dense 3B + 5-layer DFlash2): all 22 physical layers fit in VRAM, while >=16K KV stays
+    /// in RAM/NVMe via mnemo-kv (-nkvo) so 128K fits in ~4.3 GiB VRAM instead of 15.4 GiB OOM.
+    /// Measured on RTX 4070 SUPER (Q4_K_M + DFlash2-Q4_K_M): 4K GPU KV 141.3 tok/s (3719 MiB), 12K mnemo-kv 36.3 (3637 MiB),
+    /// 32K mnemo-kv 20.4 (3838 MiB), 128K mnemo-kv 20/80 21.6 (4382 MiB); 4 GB card without DFlash2 (token_embd=CPU): 2366 MiB (52.9 / 31.3 tok/s).
+    /// </summary>
+    private static GpuPlan PlanNanbeige(GgufModelInfo info, GpuInfo gpu, bool enabled, int ctxSize, int prefillThreads, int capMib)
+    {
+        int availMib = capMib > 0 ? Math.Min(gpu.TotalMib, capMib) : gpu.TotalMib;
+        if (availMib < 3800) return GpuPlan.Locked("NEEDS >= 4 GB VRAM", gpu);
+
+        double tflops = EstimateTflops(gpu.Name, gpu.TotalMib);
+        double cpuTps = EstimateCpuPrefillTps(info, prefillThreads);
+        bool fitsDflash2 = availMib >= 5500; // 6+ GB cards hold all 22 layers + 5-layer DFlash2 + KV comfortably
+        bool kvInVram = fitsDflash2 && ctxSize <= 8192;
+
+        int estVramMib = !fitsDflash2
+            ? 2400
+            : kvInVram
+                ? (ctxSize <= 4096 ? 3720 : 4280)
+                : (ctxSize <= 16384 ? 3640 : ctxSize <= 32768 ? 3840 : 4380);
+        string kvType = !fitsDflash2 ? "k8v4" : (kvInVram ? "q8_0" : "q8_0/q4_0");
+        double ppTps = kvInVram
+            ? Math.Round(1648.0 * Math.Clamp(tflops / 35.5, 0.35, 1.8), 0)
+            : Math.Round((ctxSize <= 4096 ? 302.0 : ctxSize <= 16384 ? 141.0 : 104.0) * Math.Clamp(tflops / 35.5, 0.65, 1.3), 0);
+
+        var pMax = new GpuPresetInfo(3, "max", "dense", 512, estVramMib, 0, true, "",
+            PromptTps: ppTps, DecodeTps: 0, KvType: kvType, DenseLayers: 0, HeadOnGpu: true,
+            KvOnGpu: kvInVram, KvGpuLayers: 0, MtpOff: !fitsDflash2, KvGpuSparse: false);
+        var presets = new List<GpuPresetInfo>
+        {
+            new(0, "lite", "dense", 512, estVramMib, 0, false, "FULL GPU MODE"),
+            new(1, "prompt", "dense", 512, estVramMib, 0, false, "FULL GPU MODE"),
+            new(2, "gen", "dense", 512, estVramMib, 0, false, "FULL GPU MODE"),
+            pMax,
+        };
+        return new GpuPlan(
+            Available: true, LockReason: "", DeviceName: gpu.Name, DeviceIndex: gpu.Index, TotalMib: gpu.TotalMib,
+            Enabled: enabled, Mode: enabled ? "dense" : "off", BudgetMib: estVramMib, MinMib: 2400, MaxMib: 4608,
+            DenseNeedMib: 2400, Ubatch: 512, EstVramMib: estVramMib, EstPrefillTps: ppTps, EstCpuPrefillTps: Math.Round(cpuTps, 0),
+            DecodeTpsGpu: 0.0, Preset: 3, GpuExpertLayers: 0, MoeLayers: 0, Presets: presets, CapMib: capMib,
+            HostWeightsMib: 0, KvType: kvType, DenseLayers: 0, HeadOnGpu: true, KvOnGpu: kvInVram, KvGpuLayers: 0,
+            MtpOff: !fitsDflash2, KvGpuSparse: false);
     }
 
     /// <summary>Dense-mode decode: routed experts stay on the CPU, every layer hands off to the GPU twice.</summary>

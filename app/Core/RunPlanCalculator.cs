@@ -203,12 +203,21 @@ public sealed record EngineRunPlan(
         };
         if (GpuMode == "dense")
         {
-            // every non-expert tensor (attention, router, shared expert, LM head) and the KV cache on the GPU, routed experts
-            // stay in RAM / on the NVMe pool and keep their CPU kernels. Partial: -ngl places the last blocks (+ their KV),
-            // the head goes by name (anchored: an unanchored "output\.weight" also matches every blk.N.attn_output.weight)
-            args.Add("-ot");
-            args.Add(Gpu!.PartialDense ? "exps=CPU," + HeadOnGpuPattern : "exps=CPU");
-            if (Gpu.KvOnGpu)
+            if (Info.IsMoe)
+            {
+                // every non-expert tensor (attention, router, shared expert, LM head) and the KV cache on the GPU, routed experts
+                // stay in RAM / on the NVMe pool and keep their CPU kernels. Partial: -ngl places the last blocks (+ their KV),
+                // the head goes by name (anchored: an unanchored "output\.weight" also matches every blk.N.attn_output.weight)
+                args.Add("-ot");
+                args.Add(Gpu!.PartialDense ? "exps=CPU," + HeadOnGpuPattern : "exps=CPU");
+            }
+            else if (Info.Arch == "nanbeige" && Gpu is { MtpOff: true })
+            {
+                // 4 GB card budget (~2.37 GiB VRAM): keep token_embd on CPU (0 speed loss) and skip DFlash2 in VRAM
+                args.Add("-ot");
+                args.Add(@"^token_embd\.weight=CPU");
+            }
+            if (Gpu!.KvOnGpu)
             {
                 AddKvCacheType(args);
             }
@@ -279,16 +288,33 @@ public sealed record EngineRunPlan(
         {
             args.Add("-md");
             args.Add(DraftPath);
-            // the draft model stays in RAM and on the CPU (counted in the RAM plan), outside GPU Assist's budget: llama.cpp's
-            // default for it is -ngld auto, which on the Vulkan engine put Qwen4's 1.1 GB MTP draft in VRAM (LITE 1748 MiB
-            // instead of <= 384), and with -ngld 0 alone its context still kept a ~330 MiB Vulkan buffer to stream its
-            // prompt batches (668 MiB); no device at all for the draft keeps GPU Assist within its ceiling
-            args.Add("-devd");
-            args.Add("none");
-            args.Add("-ngld");
-            args.Add("0");
-            args.Add("-td");
-            args.Add(Threads.ToString());
+            bool gpuDflash2 = DraftSpecType == "draft-dflash2" && GpuMode == "dense" && Gpu is { Enabled: true, MtpOff: false };
+            if (gpuDflash2)
+            {
+                // Nanbeige4.3-3B GPU mode: keep the tiny 5-layer DFlash2 drafter + its compact quantized KV on GPU
+                // (40 MiB @ 4K, 260 MiB @ 32K, ~1.0 GiB @ 128K) while target's 44-layer KV runs in mnemo-kv RAM/NVMe.
+                args.Add("-ngld");
+                args.Add("99");
+                args.Add("-ctkd");
+                args.Add("q8_0");
+                args.Add("-ctvd");
+                args.Add(ContextSize >= 16384 ? "q4_0" : "q8_0");
+                args.Add("-fit");
+                args.Add("off");
+            }
+            else
+            {
+                // the draft model stays in RAM and on the CPU (counted in the RAM plan), outside GPU Assist's budget: llama.cpp's
+                // default for it is -ngld auto, which on the Vulkan engine put Qwen4's 1.1 GB MTP draft in VRAM (LITE 1748 MiB
+                // instead of <= 384), and with -ngld 0 alone its context still kept a ~330 MiB Vulkan buffer to stream its
+                // prompt batches (668 MiB); no device at all for the draft keeps GPU Assist within its ceiling
+                args.Add("-devd");
+                args.Add("none");
+                args.Add("-ngld");
+                args.Add("0");
+                args.Add("-td");
+                args.Add(Threads.ToString());
+            }
             args.Add("--spec-type");
             args.Add(DraftSpecType);
             args.Add("--spec-draft-n-max");
@@ -398,6 +424,11 @@ public static class RunPlanCalculator
         {
             resolvedDraft = null;
         }
+        // Nanbeige4.3-3B on 4 GB GPUs (gpuPlan.MtpOff = true): drop DFlash2 so all 22 physical layers fit in ~2.4 GiB VRAM.
+        if (resolvedDraft != null && info.Arch == "nanbeige" && gpuPlan.Enabled && gpuPlan.MtpOff)
+        {
+            resolvedDraft = null;
+        }
         // v6.8.8: Qwen4 carries its own MTP block (nextn_predict_layers): draft-mtp against the target model needs no
         // separate 1.1 GB draft (its own copy of the embeddings and LM head) and runs where the model's layers run
         bool selfMtp = SelfMtpSupported(info) && !mtpOffByGpu;
@@ -414,16 +445,22 @@ public static class RunPlanCalculator
 
         if (resolvedDraft != null)
         {
-            draftType = info.Arch == "qwen4exp" ? "draft-mtp"
-                : (info.Arch == "lfm2moe" ? "draft-dspark" : "draft-simple");
-            (draftN, draftP) = draftType == "draft-mtp" ? (1, 0.0) : (4, 0.5);
+            bool isDflash2 = info.Arch == "nanbeige" ||
+                             resolvedDraft.Contains("dflash", StringComparison.OrdinalIgnoreCase);
+            draftType = isDflash2 ? "draft-dflash2"
+                : (info.Arch == "qwen4exp" ? "draft-mtp"
+                : (info.Arch == "lfm2moe" ? "draft-dspark" : "draft-simple"));
+            (draftN, draftP) = draftType == "draft-dflash2"
+                ? (gpuPlan.Enabled && gpuPlan.ResidentLayers ? (7, 0.0) : (5, 0.0)) // Measured: n=7 GPU (141 t/s), n=5 CPU (12.4 vs 10.4 t/s)
+                : (draftType == "draft-mtp" ? (1, 0.0) : (4, 0.5));
             if (File.Exists(resolvedDraft))
             {
                 draftBytes = new FileInfo(resolvedDraft).Length;
             }
             else
             {
-                draftBytes = draftType == "draft-mtp" ? 860L * 1024 * 1024 : 200L * 1024 * 1024;
+                draftBytes = draftType == "draft-dflash2" ? 514L * 1024 * 1024
+                    : (draftType == "draft-mtp" ? 860L * 1024 * 1024 : 200L * 1024 * 1024);
             }
         }
 
@@ -432,10 +469,17 @@ public static class RunPlanCalculator
         int cpuDenseBlocks = gpuPlan.PartialDense ? Math.Max(0, info.NLayer - gpuPlan.DenseLayers) : 0;
         if (gpuPlan.ResidentLayers)
         {
-            // those weights live in VRAM now
-            residentDense -= gpuPlan.PartialDense
-                ? (long)((GpuPlanner.HeadMib(info) + gpuPlan.DenseLayers * GpuPlanner.LayerDenseMib(info)) * 1024 * 1024)
-                : (long)(GpuPlanner.DenseGpuMib(info) * 1024 * 1024);
+            // those weights live in VRAM now (for Nanbeige GPU mode, llama-server still keeps ~2.0 GiB host/Vulkan staging WS)
+            if (info.Arch == "nanbeige")
+            {
+                residentDense = (long)(info.DenseBytes * 0.72);
+            }
+            else
+            {
+                residentDense -= gpuPlan.PartialDense
+                    ? (long)((GpuPlanner.HeadMib(info) + gpuPlan.DenseLayers * GpuPlanner.LayerDenseMib(info)) * 1024 * 1024)
+                    : (long)(GpuPlanner.DenseGpuMib(info) * 1024 * 1024);
+            }
         }
         int kvMaxRamPages = effectiveKvRamFrac < 0.999 ? 256 : 0;
         long stockKvBytes = info.ComputeKvBytes(ctxSize, useMnemoKv: false, effectiveKvRamFrac, maxRamPages: 0);
@@ -567,7 +611,9 @@ public static class RunPlanCalculator
         bool narrowThreadCap = preferNoomp && info.Arch != "flint";
         int threads = threadsOverride is > 0
             ? Math.Clamp(threadsOverride.Value, 1, Math.Max(1, host.LogicalCores - 1))
-            : HardwareProbe.ComputeRecommendedThreads(host.PhysicalCores, narrowThreadCap);
+            : (info.Arch == "nanbeige" && gpuPlan.Mode == "off"
+                ? Math.Clamp(host.PhysicalCores >= 6 ? 5 : host.PhysicalCores, 2, 6) // Measured: -t 5 + DFlash2 n=5 = 12.4 t/s (+36% vs -t 4)
+                : HardwareProbe.ComputeRecommendedThreads(host.PhysicalCores, narrowThreadCap));
 
         string suffix = preferNoomp ? "noomp" : "clang";
         string srvBin = gpuPlan.Mode != "off" ? vulkanSrv : ResolveBinary(engineDir, $"llama-server-{suffix}.exe", preferNoomp);
@@ -761,8 +807,8 @@ public static class RunPlanCalculator
             // + Cache-Aware LRU Headroom (Step 24: -34%..-52% deep KLD, +16..+29pp multi-sample RULER, McNemar p=0.0005..0.0034)
             env["LLAMA_MNEMO_KV"] = "1";
             // KV ablation vs F32 gold (16K depth): K8V8 dense KLD 0.033 ~= F16 floor 0.028 at the same speed as K8V4 (13.5 tok/s),
-            // while V4 doubles the error (K8V4 0.055, +Hadamard 0.050). Lossless -> K8V8; Balanced/Turbo keep K8V4 (+31% less KV RAM).
-            env["LLAMA_MNEMO_KV_QUANT"] = mode == "lossless" ? "q8_0" : "k8v4";
+            // while V4 doubles the error (K8V4 0.055, +Hadamard 0.050). Lossless -> K8V8; Balanced/Turbo (and QAT-KV Nanbeige) -> K8V4.
+            env["LLAMA_MNEMO_KV_QUANT"] = (mode == "lossless" && info.Arch != "nanbeige") ? "q8_0" : "k8v4";
             env["LLAMA_MNEMO_KV_ALPHA"] = "0.25";
             env["LLAMA_MNEMO_KV_RAM_FRAC"] = kvRamFracRun.ToString("F2", CultureInfo.InvariantCulture);
             // v6.9.1 (mnemo-kv 5.1): a decode step's page scoring and attention run on mnemo-kv's own pool, one thread per
@@ -778,8 +824,22 @@ public static class RunPlanCalculator
                 env["LLAMA_MNEMO_KV_HADAMARD"] = "1";
             }
 
-            bool pureRamLosslessDense = mode == "lossless" && effectiveKvRamFrac >= 0.999 && ctxSize <= 32768 && info.Arch != "qwen4exp";
-            if (pureRamLosslessDense)
+            bool pureRamLosslessDense = mode == "lossless" && effectiveKvRamFrac >= 0.999 && ctxSize <= 32768 && info.Arch != "qwen4exp" && info.Arch != "nanbeige";
+            if (info.Arch == "nanbeige")
+            {
+                // Nanbeige4.3-3B (44 logical layers, 48Q/8KV, QAT-trained quantized KV): sparse K8V4 with 8-token DFlash2 verify
+                env["LLAMA_MNEMO_KV_BUDGET"] = "0.125";
+                env["LLAMA_MNEMO_KV_DENSE_THRESH"] = "2048";
+                env["LLAMA_MNEMO_KV_STEP_REUSE"] = "4";
+                env["LLAMA_MNEMO_KV_REUSE_COS"] = "0.85";
+                env["LLAMA_MNEMO_KV_REUSE_MIN_COS"] = "0.65";
+                env["LLAMA_MNEMO_KV_MAX_PAGES"] = "128";
+                env["LLAMA_MNEMO_KV_MIN_PAGES"] = "32";
+                env["LLAMA_MNEMO_KV_ADAPTIVE_TOPP"] = "0.0";
+                env["LLAMA_MNEMO_KV_COV_TARGET"] = "0.0";
+                env["LLAMA_MNEMO_KV_EXPAND_MAX"] = "0";
+            }
+            else if (pureRamLosslessDense)
             {
                 // Zero-sparsity Pure-RAM K8V4 at <=32K: 8.40 tok/s @ 16K / 5.84 tok/s @ 32K (2.52x Stock FP16), KLD=0.047-0.055!
                 env["LLAMA_MNEMO_KV_BUDGET"] = "1.00";
@@ -890,7 +950,49 @@ public static class RunPlanCalculator
             ? PredictSpeed(info, poolMb, cachePct, kTurboEff, hostBwGbs, turboBwGbs, archEff * turboExtraEff, coldWaitScale: 0.50, kvOverheadMs: kvMsTurbo)
             : predLossless;
 
-        if (gpuPlan.ResidentLayers)
+        if (info.Arch == "nanbeige")
+        {
+            // Calibrated to live RTX 4070 SUPER / Ryzen 7 5800XT DDR4-3200 measurements (Step 36):
+            // GPU + DFlash2: 141.3 (4K VRAM KV), 77.9 (4K mnemo), 36.3 (12K), 20.4 (32K), 21.6 (128K 20/80);
+            // 4 GB GPU (no DFlash2): 52.9 (4K) / 31.3 (12K); Pure CPU -t 5 + DFlash2 n=5: 12.4 (4K).
+            if (gpuPlan.ResidentLayers)
+            {
+                double tf = GpuPlanner.EstimateTflops(gpuPlan.DeviceName, gpuPlan.TotalMib);
+                double gpuScale = Math.Clamp(tf / 35.5, 0.35, 1.8);
+                bool hasDf2 = resolvedDraft != null && !gpuPlan.MtpOff;
+                double baseTps, netTps;
+                if (!hasDf2)
+                {
+                    baseTps = Math.Round(52.9 * Math.Clamp(gpuScale, 0.45, 1.3), 1);
+                    netTps = ctxSize <= 8192 ? baseTps : Math.Round(31.3 * Math.Clamp(gpuScale, 0.55, 1.25), 1);
+                }
+                else if (gpuPlan.KvOnGpu)
+                {
+                    baseTps = Math.Round(141.3 * gpuScale, 1);
+                    netTps = ctxSize <= 4096 ? baseTps : Math.Round(118.0 * gpuScale, 1);
+                }
+                else
+                {
+                    baseTps = Math.Round(77.9 * Math.Clamp(gpuScale, 0.65, 1.25), 1);
+                    double depthTps = ctxSize <= 16384 ? 36.3 : 21.0;
+                    netTps = Math.Round(depthTps * Math.Clamp(gpuScale, 0.70, 1.20), 1);
+                }
+                double kvPen = Math.Max(0.0, Math.Round(baseTps - netTps, 1));
+                predLossless = predBalanced = predTurbo = (netTps, baseTps, kvPen, netTps);
+                gpuPlan = gpuPlan with { DecodeTpsGpu = netTps };
+            }
+            else
+            {
+                double cpuScale = hostBwGbs / 38.0;
+                double baseCpu = Math.Round((resolvedDraft != null ? 12.4 : 7.3) * cpuScale, 1);
+                double depthFactor = ctxSize <= 4096 ? 1.0 : (ctxSize <= 8192 ? 0.90 : (ctxSize <= 32768 ? 0.72 : 0.62));
+                double netCpu = Math.Round(baseCpu * depthFactor, 1);
+                double turboCpu = Math.Round(netCpu * (turboBwGbs / Math.Max(1.0, hostBwGbs)), 1);
+                double kvPen = Math.Max(0.0, Math.Round(baseCpu - netCpu, 1));
+                predLossless = predBalanced = predTurbo = (netCpu, baseCpu, kvPen, turboCpu);
+            }
+        }
+        else if (gpuPlan.ResidentLayers)
         {
             // GPU Assist dense mode: attention + KV on the GPU, so decode no longer slows down with context (RTX 4070 SUPER: MiniCPM5
             // 23.1 tok/s at 0, 28.3 at 8K, 26.1 at 16K, 26.2 at 32K)

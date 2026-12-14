@@ -149,8 +149,8 @@ public sealed class ModelDownloader
         if (!Directory.Exists(modelDir)) return (false, false);
 
         bool delQ3 = string.Equals(quant, "q3", StringComparison.OrdinalIgnoreCase);
-        var targets = GetQuantFileNames(spec, delQ3 ? "q3" : "q4");
-        var otherTargets = GetQuantFileNames(spec, delQ3 ? "q4" : "q3");
+        var targets = GetQuantFileNames(spec, spec.Arch == "nanbeige" ? "q4" : (delQ3 ? "q3" : "q4"));
+        var otherTargets = spec.Arch == "nanbeige" ? Array.Empty<string>() : GetQuantFileNames(spec, delQ3 ? "q4" : "q3");
 
         bool deletedAny = false;
         foreach (string rel in targets)
@@ -236,6 +236,13 @@ public sealed class ModelDownloader
             ("mneme1", true) => new[] { "mneme-1-15B-A2.5B-preview-Q3_K_exps.gguf", "mneme-1-15B-A2.5B-preview-Q3_K_M.gguf", Path.Combine("E5_work", "mneme-1-15B-A2.5B-preview-Q3_K_exps.gguf") },
             ("flint11", false) => new[] { "Flint-v1.1-Q4_K_M.gguf" },
             ("flint11", true) => new[] { "Flint-v1.1-Q3_K_exps.gguf" },
+            ("nanbeige43", _) => new[]
+            {
+                "Nanbeige4.3-3B-Q4_K_M.gguf",
+                "Nanbeige4.3-3B-Q6_K.gguf",
+                "Nanbeige4.3-3B-Dflash2-Q4_K_M.gguf",
+                "Nanbeige4.3-3B-DFlash2-Q8_0.gguf",
+            },
             ("qwen4", false) => new[]
             {
                 "qwen4_e5_v2a-00001-of-00002.gguf", "qwen4_e5_v2a-00002-of-00002.gguf",

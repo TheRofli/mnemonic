@@ -1009,7 +1009,7 @@ void MnemoKVEngine::run_attend_worker(
     int32_t      itoks[32];
     float        sinks_local[32];
 
-    if (n_tokens <= 4) {
+    if (n_tokens <= 8) {
         const int32_t base_jobs = n_tokens * n_kv;
         int32_t q_sub = 1;
         if (eff_nth > 1 && gqa >= 2) {
@@ -1103,7 +1103,7 @@ bool MnemoKVEngine::run_attend_splitk(
     const int32_t hgs   = cfg_.head_group_size;
     const int32_t gqa   = cfg_.gqa_group_size();
     const int32_t qmode = cfg_.kv_quant_mode;
-    if (!enabled || !pool_ || n_threads < 2 || n_tokens < 1 || n_tokens > 4 || gqa < 1 || gqa > 32 || d > 512) return false;
+    if (!enabled || !pool_ || n_threads < 2 || n_tokens < 1 || n_tokens > 8 || gqa < 1 || gqa > 32 || d > 512) return false;
 
     const int32_t base = n_tokens * n_kv;
     int32_t max_spans = 0;
@@ -1111,6 +1111,7 @@ bool MnemoKVEngine::run_attend_splitk(
     // enough jobs for every pool thread, but no part shorter than 8 pages
     int32_t n_chunks = std::max<int32_t>(1, (n_threads + base - 1) / base);
     n_chunks = std::min<int32_t>(n_chunks, std::max<int32_t>(1, max_spans / 8));
+    if (n_chunks <= 1) return false; // base jobs already saturate pool threads directly without split-K merge copy
     const int32_t n_jobs = base * n_chunks;
     const size_t part = static_cast<size_t>(gqa) * d;
     if (sk_o_.size() < static_cast<size_t>(n_jobs) * part) sk_o_.resize(static_cast<size_t>(n_jobs) * part);
@@ -1274,10 +1275,12 @@ int MnemoKVEngine::step_batch_mt_impl(
                     update_auto_policy(layer, mt_prior_complete_);
                     mt_budget_p_ = compute_budget_pages(mt_prior_complete_);
                     if (mt_prior_complete_ > mt_budget_p_) {
-                        const float* q_last = q_eff_p0 + static_cast<size_t>(n_tokens - 1) * q_tok_stride;
+                        // For speculative verify (2..8 tokens, e.g. MTP / DFlash2 block_size=8), anchor token 0 is always
+                        // verified ground truth whereas later draft positions may be rejected; use q[0] for Quest selection.
+                        const float* q_last = (n_tokens <= 8) ? q_eff_p0 : (q_eff_p0 + static_cast<size_t>(n_tokens - 1) * q_tok_stride);
                         bool can_reuse =
                             cfg_.step_reuse_interval > 1 &&
-                            n_tokens <= 4 &&
+                            n_tokens <= 8 &&
                             reuse_countdown_[layer] > 0 &&
                             last_quest_prior_complete_[layer] == mt_prior_complete_ &&
                             !last_selected_pages_[layer].empty() &&
@@ -1298,10 +1301,10 @@ int MnemoKVEngine::step_batch_mt_impl(
                         } else {
                             // v5.1: flat scoring of a decode step runs on the engine's pool when it is wider than the graph
                             const int32_t pool_sz = pool_ ? pool_->size() : 1;
-                            mt_score_nth_ = (n_tokens <= 4 && pool_sz > nth && !quest_.is_hierarchical_active()) ? pool_sz : nth;
+                            mt_score_nth_ = (n_tokens <= 8 && pool_sz > nth && !quest_.is_hierarchical_active()) ? pool_sz : nth;
                             quest_.prepare_mt(layer, mt_prior_complete_, q_last, mt_score_nth_);
                             mt_need_quest_ = true;
-                            if (n_tokens <= 4) {
+                            if (n_tokens <= 8) {
                                 reuse_countdown_[layer] = cfg_.step_reuse_interval - 1;
                                 last_quest_prior_complete_[layer] = mt_prior_complete_;
                                 std::memcpy(last_quest_q_[layer].data(), q_last, q_tok_stride * sizeof(float));
@@ -1439,7 +1442,7 @@ int MnemoKVEngine::step_batch_mt_impl(
                     mt_sel_pages_ = last_selected_pages_[layer];
                 } else if (mt_need_quest_) {
                     const int32_t ram_cap = hybrid_nvme_ ? pools_[layer][0].ram_slots : 0;
-                    SpinThreadPool* sel_pool = (n_tokens <= 4 && mt_score_nth_ != nth) ? pool_.get() : nullptr;
+                    SpinThreadPool* sel_pool = (n_tokens <= 8 && mt_score_nth_ != nth) ? pool_.get() : nullptr;
                     quest_.finalize_select_mt(mt_prior_complete_, mt_budget_p_, mt_sel_pages_, ram_cap, sel_pool);
                     if (quest_.last_did_expand())  stats_.coverage_expansions += 1;
                     if (quest_.last_cov_warning()) stats_.coverage_warnings   += 1;
@@ -1479,7 +1482,7 @@ int MnemoKVEngine::step_batch_mt_impl(
                     }
                 }
 
-                if (n_tokens <= 4 && !mt_use_dense_) {
+                if (n_tokens <= 8 && !mt_use_dense_) {
                     last_selected_pages_[layer] = mt_sel_pages_;
                 }
 
@@ -1568,7 +1571,7 @@ int MnemoKVEngine::step_batch_mt_impl(
     // ---- Phase 3 (ALL nth threads): Parallel GQA sparse attention ----
     const float* q_eff_mt = cfg_.enable_hadamard ? had_q_.data() : q_rot_fp32;
     const int32_t pool_n = pool_ ? pool_->size() : 1;
-    if (n_tokens <= 4 && pool_n > nth) {
+    if (n_tokens <= 8 && pool_n > nth) {
         // v5.1: decode attention is compute bound and the graph may have few threads (-t 3): thread 0 runs it on the
         // engine's own pool (num_threads), the other graph threads wait at the barrier
         if (ith == 0 && !run_attend_splitk(n_tokens, q_eff_mt, out_fp32, kq_scale, mt_group_spans_, attn_sinks_fp32, pool_n)) {
@@ -1619,7 +1622,7 @@ int MnemoKVEngine::step_batch_mt_impl(
             }
         }
 
-        if (mt_rc_ == 0 && n_tokens <= 4 && !mt_use_dense_ && !mt_reuse_step_ && cfg_.enable_cross_step_prefetch && hybrid_nvme_ && layer + 1 < cfg_.num_layers) {
+        if (mt_rc_ == 0 && n_tokens <= 8 && !mt_use_dense_ && !mt_reuse_step_ && cfg_.enable_cross_step_prefetch && hybrid_nvme_ && layer + 1 < cfg_.num_layers) {
             prefetch_next_cross_step(layer);
         }
     }
@@ -1772,10 +1775,10 @@ int MnemoKVEngine::step_batch_impl(
             } else {
                 update_auto_policy(layer, prior_complete);
                 int32_t bp = compute_budget_pages(prior_complete);
-                const float* q_last = q_eff + static_cast<size_t>(n_tokens - 1) * q_tok_stride;
+                const float* q_last = (n_tokens <= 8) ? q_eff : (q_eff + static_cast<size_t>(n_tokens - 1) * q_tok_stride);
                 bool can_reuse =
                     cfg_.step_reuse_interval > 1 &&
-                    n_tokens <= 4 &&
+                    n_tokens <= 8 &&
                     prior_complete > bp &&
                     reuse_countdown_[layer] > 0 &&
                     last_quest_prior_complete_[layer] == prior_complete &&
@@ -1808,7 +1811,7 @@ int MnemoKVEngine::step_batch_impl(
                             stats_.avg_selected_pages = static_cast<double>(sparse_select_pages_sum_) / static_cast<double>(sparse_select_steps_);
                         }
                     }
-                    if (n_tokens <= 4 && prior_complete > bp) {
+                    if (n_tokens <= 8 && prior_complete > bp) {
                         reuse_countdown_[layer] = cfg_.step_reuse_interval - 1;
                         last_quest_prior_complete_[layer] = prior_complete;
                         std::memcpy(last_quest_q_[layer].data(), q_last, q_tok_stride * sizeof(float));
@@ -1843,7 +1846,7 @@ int MnemoKVEngine::step_batch_impl(
                 }
             }
 
-            if (n_tokens <= 4 && !use_dense) {
+            if (n_tokens <= 8 && !use_dense) {
                 last_selected_pages_[layer] = sel_pages;
             }
 
@@ -1926,7 +1929,7 @@ int MnemoKVEngine::step_batch_impl(
 
     const int32_t n_thr = pool_->size();
     if (n_thr > 1) {
-        if (!(n_tokens <= 4 && run_attend_splitk(n_tokens, q_eff, out_fp32, kq_scale, group_spans, attn_sinks_fp32, n_thr))) {
+        if (!(n_tokens <= 8 && run_attend_splitk(n_tokens, q_eff, out_fp32, kq_scale, group_spans, attn_sinks_fp32, n_thr))) {
             pool_->parallel_for(n_thr, [&](int32_t t0, int32_t t1) {
                 for (int32_t t = t0; t < t1; ++t) {
                     run_attend_worker(n_tokens, q_eff, out_fp32, kq_scale, group_spans, attn_sinks_fp32, t, n_thr);
@@ -1956,8 +1959,8 @@ int MnemoKVEngine::step_batch_impl(
     }
 
     // 6. Auto exact-fallback cross-step async NVMe prefetch for layer+1 BEFORE returning to Layer L's FFN/MoE!
-    // Supports both single-token decode AND speculative MTP verify steps (1 <= n_tokens <= 4).
-    if (n_tokens <= 4 && !use_dense && cfg_.enable_cross_step_prefetch && hybrid_nvme_ && layer + 1 < cfg_.num_layers) {
+    // Supports single-token decode AND speculative verify steps (MTP 1..4, DFlash2 block_size=8).
+    if (n_tokens <= 8 && !use_dense && cfg_.enable_cross_step_prefetch && hybrid_nvme_ && layer + 1 < cfg_.num_layers) {
         prefetch_next_cross_step(layer);
     }
 

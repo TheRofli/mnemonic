@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/TheRofli/mnemonic/releases/latest"><img src="https://img.shields.io/badge/DOWNLOAD-v7.0.3-2EE6C5?style=for-the-badge&labelColor=111015" alt="Download v7.0.3" /></a>
+  <a href="https://github.com/TheRofli/mnemonic/releases/latest"><img src="https://img.shields.io/badge/DOWNLOAD-v7.1.0-2EE6C5?style=for-the-badge&labelColor=111015" alt="Download v7.1.0" /></a>
   <img src="https://img.shields.io/badge/GPU%20REQUIRED-NONE%20(PURE%20CPU)-FFB800?style=for-the-badge&labelColor=111015" alt="No GPU Required" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/LICENSE-MIT-18D860?style=for-the-badge&labelColor=111015" alt="MIT License" /></a>
 </p>
@@ -97,6 +97,20 @@ In the app's list, 256K native context. Not measured for this release.
 
 </details>
 
+<details open>
+<summary><b>Nanbeige4.3-3B (4B Looped)</b> &nbsp;·&nbsp; <code>Q4_K_M</code> + <code>DFlash2</code> 3.1 GB</summary>
+
+<br>
+
+| Mode (`Lossless`, 22×2 looped + `DFlash2`) | Memory | Short (4K) | 32K (25K filled) | 128K (`mnemo-kv 20/80`) |
+| --- | --- | ---: | ---: | ---: |
+| Pure CPU (`-t 5`, `DFlash2 n=5`) | 4.8 GB RAM · 0 VRAM | 12.4 | — | — |
+| GPU + `DFlash2` + `mnemo-kv` | 3.6–6.8 GB RAM + 3.2–4.3 GB VRAM | **141.3** *(VRAM KV)* / 77.9 | **20.4** *(vs 6.2 GB VRAM stock)* | **21.6** *(stock OOMs 15.4 GB)* |
+
+<sub>Official QAD+RL-QAT [Nanbeige/Nanbeige4.3-3B-GGUF](https://huggingface.co/Nanbeige/Nanbeige4.3-3B-GGUF) + [DFlash2](https://huggingface.co/aj9o9/Nanbeige4.3-3B-Dflash2-GGUF) · Apache 2.0. Fits on 4 GB GPUs (~2.4 GB VRAM without DFlash2) or runs pure CPU.</sub>
+
+</details>
+
 **Reading the prompt** (prefill), tok/s:
 
 | | MiniCPM5, 2K | MiniCPM5, 32K | Qwen4, 2K | Qwen4, 32K |
@@ -139,12 +153,12 @@ NVMe; the rest of the card stays free for the desktop, 3D work or a game.
 
 ## Install
 
-**[Download mnemonic v7.0.3 for Windows →](https://github.com/TheRofli/mnemonic/releases/latest)**
+**[Download mnemonic v7.1.0 for Windows →](https://github.com/TheRofli/mnemonic/releases/latest)**
 
-1-click installer: no GPU, no Python, no Visual Studio. Four curated MoE models, 4K–256K context, the three modes,
-built-in chat and an OpenAI-compatible API.
+1-click installer: no GPU required, no Python, no Visual Studio. Five curated models (`Qwen4`, `mneme-1`, `MiniCPM5`,
+`Flint v1.1`, `Nanbeige4.3-3B + DFlash2`), 4K–256K context, built-in chat and an OpenAI-compatible API.
 
-<sub>Files: `mnemonic-setup-v7.0.3.exe` · `mnemonic-win64-v7.0.3.zip` · `SHA256SUMS.txt`</sub>
+<sub>Files: `mnemonic-setup-v7.1.0.exe` · `mnemonic-win64-v7.1.0.zip` · `SHA256SUMS.txt`</sub>
 
 <details>
 <summary><b>CLI</b></summary>
