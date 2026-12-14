@@ -1,4 +1,4 @@
-// mnemonic v7.0.0 — WebView2 Frontend Controller (zero external deps, safe DOM rendering)
+// mnemonic v7.0.1 — WebView2 Frontend Controller (zero external deps, safe DOM rendering)
 
 const post = (payload) => {
   if (window.chrome?.webview) {
@@ -190,7 +190,16 @@ $("btn-wiz-init").addEventListener("click", () => {
 });
 
 $("chk-e5").addEventListener("change", () => {
-  post({ cmd: "save_settings", autoE5: $("chk-e5").checked });
+  const on = $("chk-e5").checked;
+  if (state.settings) state.settings.autoE5 = on;
+  const warn = $("cfg-e5-warn");
+  if (warn) warn.classList.toggle("hidden", on);
+  post({ cmd: "save_settings", autoE5: on });
+  if (!on) {
+    showToast("warn", "Not recommended: without E5/E6 optimization, speed drops 10–25% and RAM usage grows for virtually identical quality.");
+  }
+  renderModels();
+  renderEngineStatus();
 });
 
 $("chk-idle-boost").addEventListener("change", () => {
@@ -324,7 +333,7 @@ $("btn-launch").addEventListener("click", () => {
   const selId = state.settings?.selectedModelId;
   const cat = (state.catalog || []).find((m) => m.id === selId);
   if (cat && !cat.isInstalled) {
-    post({ cmd: "download_model", id: cat.id, optimizeE5: $("chk-e5").checked });
+    post({ cmd: "download_model", id: cat.id, optimizeE5: $("chk-e5").checked, quant: cat.quant || "q4" });
     return;
   }
   post({
@@ -611,7 +620,10 @@ function renderSettingsTab() {
   if (hw) {
     $("cfg-drive-free").textContent = `${hw.modelsDriveRoot} · ${hw.modelsDriveFreeGib.toFixed(1)} GiB free`;
   }
-  $("chk-e5").checked = s.autoE5 !== false;
+  const autoE5On = s.autoE5 !== false;
+  $("chk-e5").checked = autoE5On;
+  const e5Warn = $("cfg-e5-warn");
+  if (e5Warn) e5Warn.classList.toggle("hidden", autoE5On);
   $("chk-idle-boost").checked = s.idleBoost !== false;
   renderGpuToggle(s, p);
 
@@ -725,31 +737,25 @@ function renderModels() {
     const actions = document.createElement("div");
     actions.className = "model-actions";
     const dl = state.downloads[m.id];
+    const autoE5On = state.settings?.autoE5 !== false;
+    const targetDlGib = (m.quant === "q3" && !autoE5On && m.hasDirectQ3 && m.q3DownloadGib > 0)
+      ? m.q3DownloadGib
+      : m.downloadGib;
 
-    if (dl && (dl.stage === "downloading" || dl.stage === "optimizing_e5")) {
-      const btnCancel = document.createElement("button");
-      btnCancel.className = "btn-del";
-      btnCancel.textContent = "PAUSE";
-      btnCancel.addEventListener("click", () => post({ cmd: "cancel_download", id: m.id }));
-      actions.appendChild(btnCancel);
-    } else if (m.isInstalled) {
-      const ready = document.createElement("span");
-      ready.className = "badge-ready";
-      ready.textContent = `READY · ${m.sizeGib.toFixed(2)} GB`;
-      actions.appendChild(ready);
-
-      const btnDel = document.createElement("button");
-      btnDel.className = "btn-del";
-      const armed = state.confirmDeleteId === m.id;
-      btnDel.title = armed ? "Click again to confirm deletion" : "Delete model files from models folder";
-      btnDel.textContent = armed ? "SURE?" : "DEL";
-      btnDel.addEventListener("click", () => {
-        if (state.confirmDeleteId === m.id) {
+    const makeConfirmBtn = (key, label, armedLabel, title, armedTitle, onConfirm) => {
+      const btn = document.createElement("button");
+      btn.className = "btn-del";
+      const armed = state.confirmDeleteId === key;
+      btn.title = armed ? armedTitle : title;
+      btn.textContent = armed ? armedLabel : label;
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (state.confirmDeleteId === key) {
           clearTimeout(state.confirmDeleteTimer);
           state.confirmDeleteId = null;
-          post({ cmd: "delete_model", id: m.id });
+          onConfirm();
         } else {
-          state.confirmDeleteId = m.id;
+          state.confirmDeleteId = key;
           clearTimeout(state.confirmDeleteTimer);
           state.confirmDeleteTimer = setTimeout(() => {
             state.confirmDeleteId = null;
@@ -758,6 +764,46 @@ function renderModels() {
           renderModels();
         }
       });
+      return btn;
+    };
+
+    if (dl && (dl.stage === "downloading" || dl.stage === "optimizing_e5")) {
+      const btnPause = document.createElement("button");
+      btnPause.className = "btn-del";
+      btnPause.title = "Pause download (keeps partial files for resume)";
+      btnPause.textContent = "PAUSE";
+      btnPause.addEventListener("click", (e) => {
+        e.stopPropagation();
+        post({ cmd: "cancel_download", id: m.id, deletePartial: false });
+      });
+      actions.appendChild(btnPause);
+
+      const btnStopDel = makeConfirmBtn(
+        `cancel:${m.id}`,
+        "DEL",
+        "SURE?",
+        "Stop download and delete partial files",
+        "Click again to stop and delete partial files",
+        () => post({ cmd: "cancel_download", id: m.id, deletePartial: true })
+      );
+      actions.appendChild(btnStopDel);
+    } else if (m.isInstalled) {
+      const ready = document.createElement("span");
+      ready.className = "badge-ready";
+      ready.textContent = `READY · ${m.sizeGib.toFixed(2)} GB`;
+      actions.appendChild(ready);
+
+      const qLbl = (m.quant || "q4").toUpperCase();
+      const otherExists = m.quant === "q3" ? !!m.hasQ4Base : !!m.hasQ3;
+      const otherLbl = m.quant === "q3" ? "Q4" : "Q3";
+      const btnDel = makeConfirmBtn(
+        `del:${m.id}:${m.quant || "q4"}`,
+        "DEL",
+        "SURE?",
+        otherExists ? `Delete ${qLbl} only (${otherLbl} stays intact)` : `Delete ${qLbl} model files`,
+        `Click again to delete ${qLbl}`,
+        () => post({ cmd: "delete_model", id: m.id, quant: m.quant || "q4" })
+      );
       actions.appendChild(btnDel);
     } else {
       const btnDl = document.createElement("button");
@@ -765,19 +811,35 @@ function renderModels() {
       const hasPart = m.partialBytes > 0;
       if (m.quant === "q3" && m.hasQ4Base) {
         btnDl.textContent = "BUILD Q3";
-        btnDl.title = "Convert local Q4 experts to fast Q3_K (0 download, keeps Q4 intact)";
+        btnDl.title = "Convert local Q4 experts to fast E6 Q3_K (0 download, keeps Q4 intact)";
+      } else if (hasPart) {
+        btnDl.textContent = `RESUME (${(m.partialBytes / 1073741824).toFixed(1)}/${targetDlGib.toFixed(1)}G)`;
+        btnDl.title = "Resume paused download";
       } else if (m.quant === "q3") {
-        btnDl.textContent = `DOWNLOAD Q3`;
+        btnDl.textContent = `DOWNLOAD Q3 (${targetDlGib.toFixed(1)}G)`;
+        btnDl.title = autoE5On
+          ? "Downloads Q4 base, builds fast E6 Q3_K, then removes temp Q4 automatically"
+          : (m.hasDirectQ3 ? "Downloads raw HuggingFace Q3 directly (unoptimized)" : "Downloads Q4 base and builds Q3_K, then removes temp Q4");
       } else {
-        btnDl.textContent = hasPart
-          ? `RESUME (${(m.partialBytes / 1073741824).toFixed(1)}/${m.downloadGib.toFixed(1)}G)`
-          : `DOWNLOAD ${m.downloadGib.toFixed(1)} GB`;
+        btnDl.textContent = `DOWNLOAD ${targetDlGib.toFixed(1)} GB`;
       }
       btnDl.addEventListener("click", (e) => {
         e.stopPropagation();
         post({ cmd: "download_model", id: m.id, optimizeE5: $("chk-e5").checked, quant: m.quant || "q4" });
       });
       actions.appendChild(btnDl);
+
+      if (hasPart) {
+        const btnDiscard = makeConfirmBtn(
+          `part:${m.id}`,
+          "DEL",
+          "SURE?",
+          `Delete partial download (${(m.partialBytes / 1073741824).toFixed(1)} GB)`,
+          "Click again to delete partial download files",
+          () => post({ cmd: "discard_download", id: m.id })
+        );
+        actions.appendChild(btnDiscard);
+      }
     }
 
     top.append(name, actions);
@@ -980,8 +1042,20 @@ function renderEngineStatus() {
       ? "OPTIMIZING E5..."
       : `DOWNLOADING ${pct.toFixed(0)}%...`;
   } else if (needsDownload) {
+    const autoE5On = state.settings?.autoE5 !== false;
+    const dlGib = (cat.quant === "q3" && !autoE5On && cat.hasDirectQ3 && cat.q3DownloadGib > 0)
+      ? cat.q3DownloadGib
+      : cat.downloadGib;
     $("launch-icon").textContent = "\u2193";
-    $("launch-label").textContent = `DOWNLOAD ${cat.displayName} (${cat.downloadGib.toFixed(1)} GB)`;
+    if (cat.quant === "q3" && cat.hasQ4Base) {
+      $("launch-label").textContent = `BUILD ${cat.displayName} Q3 (FROM LOCAL Q4)`;
+    } else if (cat.partialBytes > 0) {
+      $("launch-label").textContent = `RESUME ${cat.displayName} (${(cat.partialBytes / 1073741824).toFixed(1)}/${dlGib.toFixed(1)} GB)`;
+    } else if (cat.quant === "q3") {
+      $("launch-label").textContent = `DOWNLOAD ${cat.displayName} Q3 (${dlGib.toFixed(1)} GB)`;
+    } else {
+      $("launch-label").textContent = `DOWNLOAD ${cat.displayName} (${dlGib.toFixed(1)} GB)`;
+    }
   } else {
     $("launch-icon").textContent = "\u25B6";
     $("launch-label").textContent = "LAUNCH ENGINE";

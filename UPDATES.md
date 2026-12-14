@@ -3,6 +3,26 @@
 What changed in each version of `mnemonic`, newest first. Installers and checksums for every version are on the
 [Releases](https://github.com/TheRofli/mnemonic/releases) page; the app updates itself from there (CFG → *Updates*).
 
+## v7.0.1 — clean Q4/Q3 management, stop & delete partial downloads, and updated model order
+
+*2026-12-14*
+
+- **Stop & delete incomplete downloads:** both active downloads (`PAUSE` + `DEL`) and paused downloads (`RESUME` + `DEL`)
+  now have a 2-click `DEL` button that stops the transfer cleanly and deletes `.part` / temporary / orphaned split files
+  right away, freeing disk space without leaving stuck partial downloads behind.
+- **Per-quantization `DEL` (`Q4` vs `Q3`):** clicking `DEL` on an installed model now removes **only the currently
+  selected quantization** (`Q4` or `Q3`), leaving the other quantization untouched (including hardlinked `split-2` on
+  Qwen4). The model directory is deleted only when no installed or partial files remain.
+- **Clean `Q3` downloads & `Auto optimize (E5 / E6)` warning:**
+  - With `Auto optimize (E5 / E6)` enabled (default): downloading `Q4` builds `E5` and removes raw `Q4_K_M`; downloading
+    `Q3` when `Q4` was not previously installed builds `E6 Q3_K` in a single pass and **automatically deletes the
+    temporary `Q4` base** (so only `Q3` stays on disk). If `Q4` was already installed, `BUILD Q3` converts locally and
+    keeps `Q4` intact.
+  - With `Auto optimize` turned off in `CFG`: shows a warning banner that raw HuggingFace files are 10–25% slower and
+    use more RAM for virtually identical quality; `mneme-1` (`Q3_K_M`, 6.8 GB) and `Qwen4` (`UD-Q3_K_XL`, 28.8 GB)
+    download their raw HF `Q3` files directly.
+- **Updated curated model order** in both the app and README: **Qwen4-35B-A3B → mneme-1 Preview → MiniCPM5-15B-A2.5B → Flint v1.1**.
+
 ## v7.0.0 — 2–6× faster filled 32K/128K decode, Vulkan GPU sparse attention, and mneme-1 Preview
 
 *2026-12-14*

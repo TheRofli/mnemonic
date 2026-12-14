@@ -47,46 +47,25 @@ public sealed class ModelDownloader
         Directory.CreateDirectory(modelDir);
 
         bool wantQ3 = string.Equals(targetQuant, "q3", StringComparison.OrdinalIgnoreCase);
+        bool directHfQ3 = wantQ3 && !optimizeE5 && spec.Q3Files is { Count: > 0 };
         string? existingQ4 = FindLocalQ4Base(spec, modelDir);
+        bool hadQ4Before = existingQ4 != null;
 
-        if (!(wantQ3 && existingQ4 != null))
+        if (directHfQ3)
         {
-            // Pre-flight free disk space check (accounting for bytes already downloaded in modelDir)
-            long alreadyOnDisk = 0;
-            foreach (var f in spec.Files)
-            {
-                string full = Path.Combine(modelDir, f.FileName);
-                string part = full + ".part";
-                if (File.Exists(full)) alreadyOnDisk += new FileInfo(full).Length;
-                else if (File.Exists(part)) alreadyOnDisk += new FileInfo(part).Length;
-            }
-            double requiredGib = optimizeE5 && spec.SupportsE5 ? spec.PeakDiskGib : spec.DownloadGib;
-            long requiredBytes = Math.Max(0L, (long)(requiredGib * 1024.0 * 1024.0 * 1024.0) - alreadyOnDisk);
-            long availBytes = _freeSpaceProvider(modelDir);
-            if (availBytes < requiredBytes)
-            {
-                double availGib = availBytes / (1024.0 * 1024.0 * 1024.0);
-                double needGib = requiredBytes / (1024.0 * 1024.0 * 1024.0);
-                throw new IOException($"Not enough free disk space on {Path.GetPathRoot(Path.GetFullPath(modelDir))}: need {needGib:F1} GiB, only {availGib:F1} GiB available.");
-            }
+            await DownloadFileSetAsync(spec.Id, spec.Q3Files!, modelDir, spec.Q3DownloadGib > 0 ? spec.Q3DownloadGib : spec.DownloadGib, progress, ct).ConfigureAwait(false);
+            progress.Report(new DownloadProgress(spec.Id, spec.Q3Files!.Count, spec.Q3Files.Count, spec.DisplayName, 1, 1, 0, "done", "Ready"));
+            return;
+        }
 
-            // Download every file in spec with HTTP Range resume
-            for (int i = 0; i < spec.Files.Count; i++)
-            {
-                ct.ThrowIfCancellationRequested();
-                var f = spec.Files[i];
-                string destPath = Path.Combine(modelDir, f.FileName);
-                if (File.Exists(destPath) && new FileInfo(destPath).Length > 0)
-                {
-                    long sz = new FileInfo(destPath).Length;
-                    progress.Report(new DownloadProgress(spec.Id, i + 1, spec.Files.Count, f.FileName, sz, sz, 0, "downloading", "Already downloaded"));
-                    continue;
-                }
-                await DownloadSingleFileAsync(spec.Id, i + 1, spec.Files.Count, f, destPath, progress, ct).ConfigureAwait(false);
-            }
+        if (!(wantQ3 && hadQ4Before))
+        {
+            double requiredGib = (wantQ3 || (optimizeE5 && spec.SupportsE5)) ? spec.PeakDiskGib : spec.DownloadGib;
+            await DownloadFileSetAsync(spec.Id, spec.Files, modelDir, requiredGib, progress, ct).ConfigureAwait(false);
 
-            // Safe atomic post-download E5 / draft optimization
-            if (optimizeE5 && spec.SupportsE5)
+            // For Q4 target: run E5 post-optimization now (replaces raw Q4_K_M atomically).
+            // For Q3 target: BuildQ3VariantAsync converts Q4_K_M -> E6 Q3_K in a single pass and deletes the temp Q4 source.
+            if (!wantQ3 && optimizeE5 && spec.SupportsE5)
             {
                 await RunPostOptimizationAsync(spec, modelDir, quantizeExePath, threads, progress, ct).ConfigureAwait(false);
             }
@@ -94,10 +73,178 @@ public sealed class ModelDownloader
 
         if (wantQ3)
         {
-            await BuildQ3VariantAsync(spec, modelDir, quantizeExePath, threads, progress, ct).ConfigureAwait(false);
+            await BuildQ3VariantAsync(spec, modelDir, quantizeExePath, threads, optimizeE5, deleteSourceAfter: !hadQ4Before, progress, ct).ConfigureAwait(false);
         }
 
         progress.Report(new DownloadProgress(spec.Id, spec.Files.Count, spec.Files.Count, spec.DisplayName, 1, 1, 0, "done", "Ready"));
+    }
+
+    private async Task DownloadFileSetAsync(
+        string modelId,
+        IReadOnlyList<CatalogModelFile> files,
+        string modelDir,
+        double requiredGib,
+        IProgress<DownloadProgress> progress,
+        CancellationToken ct)
+    {
+        // Pre-flight free disk space check (accounting for bytes already downloaded in modelDir)
+        long alreadyOnDisk = 0;
+        foreach (var f in files)
+        {
+            string full = Path.Combine(modelDir, f.FileName);
+            string part = full + ".part";
+            if (File.Exists(full)) alreadyOnDisk += new FileInfo(full).Length;
+            else if (File.Exists(part)) alreadyOnDisk += new FileInfo(part).Length;
+        }
+        long requiredBytes = Math.Max(0L, (long)(requiredGib * 1024.0 * 1024.0 * 1024.0) - alreadyOnDisk);
+        long availBytes = _freeSpaceProvider(modelDir);
+        if (availBytes < requiredBytes)
+        {
+            double availGib = availBytes / (1024.0 * 1024.0 * 1024.0);
+            double needGib = requiredBytes / (1024.0 * 1024.0 * 1024.0);
+            throw new IOException($"Not enough free disk space on {Path.GetPathRoot(Path.GetFullPath(modelDir))}: need {needGib:F1} GiB, only {availGib:F1} GiB available.");
+        }
+
+        // Download every file with HTTP Range resume
+        for (int i = 0; i < files.Count; i++)
+        {
+            ct.ThrowIfCancellationRequested();
+            var f = files[i];
+            string destPath = Path.Combine(modelDir, f.FileName);
+            if (File.Exists(destPath) && new FileInfo(destPath).Length > 0)
+            {
+                long sz = new FileInfo(destPath).Length;
+                progress.Report(new DownloadProgress(modelId, i + 1, files.Count, f.FileName, sz, sz, 0, "downloading", "Already downloaded"));
+                continue;
+            }
+            await DownloadSingleFileAsync(modelId, i + 1, files.Count, f, destPath, progress, ct).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// Deletes ONLY the files belonging to the specified quantization ("q4" or "q3").
+    /// Leaves the other quantization completely intact (including NTFS hardlinked split-2 on Qwen4).
+    /// Cleans up prompt cache and removes the model directory only when no installed or partial files remain.
+    /// </summary>
+    public static (bool DeletedAny, bool OtherQuantKept) DeleteQuantFiles(CatalogModelSpec spec, string modelsDir, string quant)
+    {
+        string modelDir = Path.Combine(modelsDir, spec.Id);
+        if (!Directory.Exists(modelDir)) return (false, false);
+
+        bool delQ3 = string.Equals(quant, "q3", StringComparison.OrdinalIgnoreCase);
+        var targets = GetQuantFileNames(spec, delQ3 ? "q3" : "q4");
+        var otherTargets = GetQuantFileNames(spec, delQ3 ? "q4" : "q3");
+
+        bool deletedAny = false;
+        foreach (string rel in targets)
+        {
+            string full = Path.Combine(modelDir, rel);
+            if (File.Exists(full))
+            {
+                TryDelete(full);
+                deletedAny = true;
+            }
+            string prof = Path.ChangeExtension(full, ".prof");
+            if (!string.IsNullOrEmpty(prof) && File.Exists(prof)) TryDelete(prof);
+            string part = full + ".part";
+            if (File.Exists(part))
+            {
+                TryDelete(part);
+                deletedAny = true;
+            }
+        }
+
+        // Check whether the other quant still exists in modelDir
+        bool otherExists = otherTargets.Any(rel => File.Exists(Path.Combine(modelDir, rel)));
+        bool anyPartRemains = Directory.EnumerateFiles(modelDir, "*.part", SearchOption.TopDirectoryOnly).Any();
+
+        if (!otherExists && !anyPartRemains)
+        {
+            try { Directory.Delete(modelDir, recursive: true); } catch { }
+            return (deletedAny, false);
+        }
+
+        return (deletedAny, otherExists);
+    }
+
+    /// <summary>
+    /// Deletes in-progress/paused partial downloads (.part, temp quantize outputs, and incomplete raw split files)
+    /// without touching any already-complete installed quantization. Returns total freed bytes.
+    /// </summary>
+    public static long DiscardPartialDownloads(CatalogModelSpec spec, string modelsDir)
+    {
+        string modelDir = Path.Combine(modelsDir, spec.Id);
+        if (!Directory.Exists(modelDir)) return 0L;
+
+        long freed = 0L;
+        // 1. Delete all *.part and temporary quantize artifacts
+        foreach (string pattern in new[] { "*.part", "*.e5tmp*", "*.e6tmp*", "*_tmp*.gguf" })
+        {
+            foreach (string f in Directory.EnumerateFiles(modelDir, pattern, SearchOption.TopDirectoryOnly))
+            {
+                freed += DeleteAndCount(f);
+            }
+        }
+
+        // 2. For multi-split models (e.g. Qwen4), if one split finished while the other was cancelled (.part deleted above),
+        //    delete the orphaned single split so the user doesn't lose 22 GB to an unusable half-download.
+        foreach (var fileSet in new[] { spec.Files, spec.Q3Files })
+        {
+            if (fileSet == null || fileSet.Count < 2) continue;
+            var paths = fileSet.Select(f => Path.Combine(modelDir, f.FileName)).ToList();
+            bool allPresent = paths.All(File.Exists);
+            if (!allPresent)
+            {
+                foreach (string p in paths) freed += DeleteAndCount(p);
+            }
+        }
+
+        // 3. Remove empty folder if nothing remains
+        bool anyFilesLeft = Directory.EnumerateFileSystemEntries(modelDir).Any();
+        if (!anyFilesLeft)
+        {
+            try { Directory.Delete(modelDir, recursive: false); } catch { }
+        }
+        return freed;
+    }
+
+    private static IReadOnlyList<string> GetQuantFileNames(CatalogModelSpec spec, string quant)
+    {
+        bool isQ3 = string.Equals(quant, "q3", StringComparison.OrdinalIgnoreCase);
+        return (spec.Id.ToLowerInvariant(), isQ3) switch
+        {
+            ("minicpm5", false) => new[] { "MiniCPM5-15B-A2.5B-Q4_K_exps.gguf", "MiniCPM5-15B-A2.5B-Q4_K_M.gguf", Path.Combine("E5_work", "MiniCPM5-15B-A2.5B-Q4_K_exps.gguf") },
+            ("minicpm5", true) => new[] { "MiniCPM5-15B-A2.5B-Q3_K_exps.gguf", "MiniCPM5-15B-A2.5B-Q3_K_M.gguf", Path.Combine("E5_work", "MiniCPM5-15B-A2.5B-Q3_K_exps.gguf") },
+            ("mneme1", false) => new[] { "mneme-1-15B-A2.5B-preview-Q4_K_exps.gguf", "mneme-1-15B-A2.5B-preview-Q4_K_M.gguf", Path.Combine("E5_work", "mneme-1-15B-A2.5B-preview-Q4_K_exps.gguf") },
+            ("mneme1", true) => new[] { "mneme-1-15B-A2.5B-preview-Q3_K_exps.gguf", "mneme-1-15B-A2.5B-preview-Q3_K_M.gguf", Path.Combine("E5_work", "mneme-1-15B-A2.5B-preview-Q3_K_exps.gguf") },
+            ("flint11", false) => new[] { "Flint-v1.1-Q4_K_M.gguf" },
+            ("flint11", true) => new[] { "Flint-v1.1-Q3_K_exps.gguf" },
+            ("qwen4", false) => new[]
+            {
+                "qwen4_e5_v2a-00001-of-00002.gguf", "qwen4_e5_v2a-00002-of-00002.gguf",
+                "qwen4_e5-00001-of-00002.gguf", "qwen4_e5-00002-of-00002.gguf",
+                Path.Combine("E5_work", "qwen4_e5-00001-of-00002.gguf"), Path.Combine("E5_work", "qwen4_e5-00002-of-00002.gguf"),
+                "Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf", "Qwen4-35B-A3B-UD-Q4_K_M-00002-of-00002.gguf",
+                Path.Combine("UD-Q4_K_M", "Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf"), Path.Combine("UD-Q4_K_M", "Qwen4-35B-A3B-UD-Q4_K_M-00002-of-00002.gguf"),
+            },
+            ("qwen4", true) => new[]
+            {
+                "qwen4_e6_q3k-00001-of-00002.gguf", "qwen4_e6_q3k-00002-of-00002.gguf",
+                Path.Combine("E5_work", "qwen4_e6_q3k-00001-of-00002.gguf"), Path.Combine("E5_work", "qwen4_e6_q3k-00002-of-00002.gguf"),
+                "Qwen4-35B-A3B-UD-Q3_K_XL-00001-of-00002.gguf", "Qwen4-35B-A3B-UD-Q3_K_XL-00002-of-00002.gguf",
+                Path.Combine("UD-Q3_K_XL", "Qwen4-35B-A3B-UD-Q3_K_XL-00001-of-00002.gguf"), Path.Combine("UD-Q3_K_XL", "Qwen4-35B-A3B-UD-Q3_K_XL-00002-of-00002.gguf"),
+            },
+            _ => spec.Files.Select(f => f.FileName).ToArray(),
+        };
+    }
+
+    private static long DeleteAndCount(string path)
+    {
+        if (!File.Exists(path)) return 0L;
+        long len = 0L;
+        try { len = new FileInfo(path).Length; } catch { }
+        TryDelete(path);
+        return File.Exists(path) ? 0L : len;
     }
 
     private static string? FindLocalQ4Base(CatalogModelSpec spec, string modelDir)
@@ -126,6 +273,8 @@ public sealed class ModelDownloader
         string modelDir,
         string quantizeExePath,
         int threads,
+        bool optimizeE5,
+        bool deleteSourceAfter,
         IProgress<DownloadProgress> progress,
         CancellationToken ct)
     {
@@ -145,14 +294,27 @@ public sealed class ModelDownloader
             string tmpPrefix = Path.Combine(modelDir, "qwen4_q3k_tmp");
             string s1Tmp = Path.Combine(modelDir, "qwen4_q3k_tmp-00001-of-00002.gguf");
             TryDelete(s1Tmp);
-            progress.Report(new DownloadProgress(spec.Id, 1, 1, "Qwen4 E6 Q3_K", 0, 1, 0, "optimizing_e5", "Building Qwen4 E6 Q3_K (_exps -> Q3_K, keeping Q4 intact)..."));
+            string note = deleteSourceAfter
+                ? "Building Qwen4 E6 Q3_K (_exps -> Q3_K, removing temp Q4 after)..."
+                : "Building Qwen4 E6 Q3_K (_exps -> Q3_K, keeping Q4 intact)...";
+            progress.Report(new DownloadProgress(spec.Id, 1, 1, "Qwen4 E6 Q3_K", 0, 1, 0, "optimizing_e5", note));
             env["LLAMA_QUANT_SKIP_UNCHANGED_SPLITS"] = "1";
-            var qArgs = new[]
+            bool srcIsRawQ4 = Path.GetFileName(src).Contains("UD-Q4_K_M", StringComparison.OrdinalIgnoreCase);
+            var qArgs = new List<string> { "--allow-requantize", "--keep-split" };
+            if (optimizeE5 && srcIsRawQ4)
             {
-                "--allow-requantize", "--keep-split",
-                "--tensor-type", @"ffn_.*_exps\.weight$=q3_k",
-                src, tmpPrefix, "COPY", qThreads.ToString(),
-            };
+                // Single-pass E5 V2a dense + E6 Q3_K experts: saves 20 GB intermediate write and keeps 41 layers under 2.5 GB VRAM
+                qArgs.Add("--output-tensor-type");
+                qArgs.Add("q6_k");
+                qArgs.Add("--tensor-type");
+                qArgs.Add(@"^blk\.([0-9]|[1-3][0-9])\.(attn_qkv_gate|attn_q|ffn_(gate|up|down)_shexp)\.weight$=q4_k");
+            }
+            qArgs.Add("--tensor-type");
+            qArgs.Add(@"ffn_.*_exps\.weight$=q3_k");
+            qArgs.Add(src);
+            qArgs.Add(tmpPrefix);
+            qArgs.Add("COPY");
+            qArgs.Add(qThreads.ToString());
             int rc = await _quantizeRunner(quantizeExePath, qArgs, env, ct).ConfigureAwait(false);
             if (rc != 0 || !File.Exists(s1Tmp)) { TryDelete(s1Tmp); throw new IOException($"Q3_K build failed (rc={rc})."); }
             _ = GgufInspector.Inspect(s1Tmp);
@@ -160,6 +322,12 @@ public sealed class ModelDownloader
             if (!File.Exists(s2Out) && File.Exists(s2Src))
             {
                 if (!CreateHardLinkW(s2Out, s2Src, IntPtr.Zero)) File.Copy(s2Src, s2Out, overwrite: true);
+            }
+            if (deleteSourceAfter)
+            {
+                // Safe: s2Out is an NTFS hardlink (or copy) of s2Src, so deleting s2Src keeps s2Out intact
+                TryDelete(src);
+                if (!string.Equals(s2Src, s2Out, StringComparison.OrdinalIgnoreCase)) TryDelete(s2Src);
             }
             return;
         }
@@ -175,7 +343,10 @@ public sealed class ModelDownloader
         if (File.Exists(dst)) return;
         string tmp = dst + ".e6tmp";
         TryDelete(tmp);
-        progress.Report(new DownloadProgress(spec.Id, 1, 1, $"{spec.DisplayName} Q3_K", 0, 1, 0, "optimizing_e5", $"Building {spec.DisplayName} Q3_K (_exps -> Q3_K, keeping Q4 intact)..."));
+        string msg = deleteSourceAfter
+            ? $"Building {spec.DisplayName} E6 Q3_K (_exps -> Q3_K, removing temp Q4 after)..."
+            : $"Building {spec.DisplayName} E6 Q3_K (_exps -> Q3_K, keeping Q4 intact)...";
+        progress.Report(new DownloadProgress(spec.Id, 1, 1, $"{spec.DisplayName} Q3_K", 0, 1, 0, "optimizing_e5", msg));
         var args = new[]
         {
             "--allow-requantize",
@@ -186,6 +357,10 @@ public sealed class ModelDownloader
         if (code != 0 || !File.Exists(tmp)) { TryDelete(tmp); throw new IOException($"Q3_K build failed (rc={code})."); }
         _ = GgufInspector.Inspect(tmp);
         File.Move(tmp, dst, overwrite: true);
+        if (deleteSourceAfter)
+        {
+            TryDelete(src);
+        }
     }
 
     private async Task DownloadSingleFileAsync(

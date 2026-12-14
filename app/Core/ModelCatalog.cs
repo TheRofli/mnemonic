@@ -18,7 +18,9 @@ public sealed record CatalogModelSpec(
     double PeakDiskGib,
     bool SupportsE5,
     string E5Description,
-    IReadOnlyList<CatalogModelFile> Files
+    IReadOnlyList<CatalogModelFile> Files,
+    IReadOnlyList<CatalogModelFile>? Q3Files = null,
+    double Q3DownloadGib = 0.0
 );
 
 public sealed record CatalogModelStatus(
@@ -30,76 +32,14 @@ public sealed record CatalogModelStatus(
     long PartialBytes,
     GgufModelInfo? InspectedInfo,
     string SelectedQuant = "q4",
-    bool HasQ4Base = false
+    bool HasQ4Base = false,
+    bool HasQ3 = false
 );
 
 public static class ModelCatalog
 {
     public static IReadOnlyList<CatalogModelSpec> CuratedModels { get; } = new[]
     {
-        new CatalogModelSpec(
-            Id: "minicpm5",
-            DisplayName: "MiniCPM5-15B-A2.5B",
-            Badge: "20+ TOK/S ON SSD · 4–6 GB RAM",
-            Subtitle: "Best all-rounder for 16 GB PCs · 160 experts · 4-core zero-lag",
-            Arch: "minicpm5_moe",
-            DownloadGib: 8.49,
-            FinalDiskGib: 7.97,
-            PeakDiskGib: 16.5,
-            SupportsE5: true,
-            E5Description: "E5 C2: 13 ffn_down_exps -> Q4_K (-536 MiB, ΔPPL +0.40%, +12% speed)",
-            Files: new[]
-            {
-                new CatalogModelFile(
-                    Role: "main",
-                    FileName: "MiniCPM5-15B-A2.5B-Q4_K_M.gguf",
-                    Url: "https://huggingface.co/openbmb/MiniCPM5-15B-A2.5B-GGUF/resolve/main/MiniCPM5-15B-A2.5B-Q4_K_M.gguf",
-                    ExpectedBytes: 9_116_000_000L
-                ),
-            }
-        ),
-        new CatalogModelSpec(
-            Id: "mneme1",
-            DisplayName: "mneme-1 Preview (15B-A2.5B)",
-            Badge: "LOCAL AGENT · 4–6 GB RAM · APACHE 2.0",
-            Subtitle: "Local-first coding & tool-calling agent · 160 experts · MiniCPM5 fine-tune",
-            Arch: "minicpm5_moe",
-            DownloadGib: 8.55,
-            FinalDiskGib: 8.02,
-            PeakDiskGib: 16.6,
-            SupportsE5: true,
-            E5Description: "E5 C2: 13 ffn_down_exps -> Q4_K (-536 MiB, output Q6_K preserved)",
-            Files: new[]
-            {
-                new CatalogModelFile(
-                    Role: "main",
-                    FileName: "mneme-1-15B-A2.5B-preview-Q4_K_M.gguf",
-                    Url: "https://huggingface.co/TheRofli/mneme-1-15B-A2.5B-preview-GGUF/resolve/main/mneme-1-15B-A2.5B-preview-Q4_K_M.gguf",
-                    ExpectedBytes: 9_180_638_080L
-                ),
-            }
-        ),
-        new CatalogModelSpec(
-            Id: "flint11",
-            DisplayName: "Flint v1.1 (40B-A2.5B)",
-            Badge: "256K CODING MoE · 6–8 GB RAM",
-            Subtitle: "Recursive 40B/2.5B · 35 SWA + 14 NoPE · 256K native · Apache 2.0",
-            Arch: "flint",
-            DownloadGib: 21.78,
-            FinalDiskGib: 21.78,
-            PeakDiskGib: 21.8,
-            SupportsE5: false,
-            E5Description: "AMAX_SKIP + Naive1L built-in (+19% free lossless speedup, dense Q8_0 preserved)",
-            Files: new[]
-            {
-                new CatalogModelFile(
-                    Role: "main",
-                    FileName: "Flint-v1.1-Q4_K_M.gguf",
-                    Url: "https://huggingface.co/ggml-org/Flint-v1.1-GGUF/resolve/main/Flint-v1.1-Q4_K_M.gguf",
-                    ExpectedBytes: 23_386_000_000L
-                ),
-            }
-        ),
         new CatalogModelSpec(
             Id: "qwen4",
             DisplayName: "Qwen4-35B-A3B (57B)",
@@ -127,6 +67,95 @@ public static class ModelCatalog
                 ),
                 // no separate MTP draft: the model file carries its MTP block (blk.40, nextn_predict_layers = 1),
                 // which drafts against the model itself (v6.8.8); the 2.0 GB mtp-Qwen4 sidecar is never loaded
+            },
+            Q3Files: new[]
+            {
+                new CatalogModelFile(
+                    Role: "main",
+                    FileName: "Qwen4-35B-A3B-UD-Q3_K_XL-00001-of-00002.gguf",
+                    Url: "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/main/UD-Q3_K_XL/Qwen4-35B-A3B-UD-Q3_K_XL-00001-of-00002.gguf",
+                    ExpectedBytes: 19_359_000_000L
+                ),
+                new CatalogModelFile(
+                    Role: "split2",
+                    FileName: "Qwen4-35B-A3B-UD-Q3_K_XL-00002-of-00002.gguf",
+                    Url: "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/main/UD-Q3_K_XL/Qwen4-35B-A3B-UD-Q3_K_XL-00002-of-00002.gguf",
+                    ExpectedBytes: 11_520_000_000L
+                ),
+            },
+            Q3DownloadGib: 28.76
+        ),
+        new CatalogModelSpec(
+            Id: "mneme1",
+            DisplayName: "mneme-1 Preview (15B-A2.5B)",
+            Badge: "LOCAL AGENT · 4–6 GB RAM · APACHE 2.0",
+            Subtitle: "Local-first coding & tool-calling agent · 160 experts · MiniCPM5 fine-tune",
+            Arch: "minicpm5_moe",
+            DownloadGib: 8.55,
+            FinalDiskGib: 8.02,
+            PeakDiskGib: 16.6,
+            SupportsE5: true,
+            E5Description: "E5 C2: 13 ffn_down_exps -> Q4_K (-536 MiB, output Q6_K preserved)",
+            Files: new[]
+            {
+                new CatalogModelFile(
+                    Role: "main",
+                    FileName: "mneme-1-15B-A2.5B-preview-Q4_K_M.gguf",
+                    Url: "https://huggingface.co/TheRofli/mneme-1-15B-A2.5B-preview-GGUF/resolve/main/mneme-1-15B-A2.5B-preview-Q4_K_M.gguf",
+                    ExpectedBytes: 9_180_638_080L
+                ),
+            },
+            Q3Files: new[]
+            {
+                new CatalogModelFile(
+                    Role: "main",
+                    FileName: "mneme-1-15B-A2.5B-preview-Q3_K_M.gguf",
+                    Url: "https://huggingface.co/TheRofli/mneme-1-15B-A2.5B-preview-GGUF/resolve/main/mneme-1-15B-A2.5B-preview-Q3_K_M.gguf",
+                    ExpectedBytes: 7_290_000_000L
+                ),
+            },
+            Q3DownloadGib: 6.79
+        ),
+        new CatalogModelSpec(
+            Id: "minicpm5",
+            DisplayName: "MiniCPM5-15B-A2.5B",
+            Badge: "20+ TOK/S ON SSD · 4–6 GB RAM",
+            Subtitle: "Best all-rounder for 16 GB PCs · 160 experts · 4-core zero-lag",
+            Arch: "minicpm5_moe",
+            DownloadGib: 8.49,
+            FinalDiskGib: 7.97,
+            PeakDiskGib: 16.5,
+            SupportsE5: true,
+            E5Description: "E5 C2: 13 ffn_down_exps -> Q4_K (-536 MiB, ΔPPL +0.40%, +12% speed)",
+            Files: new[]
+            {
+                new CatalogModelFile(
+                    Role: "main",
+                    FileName: "MiniCPM5-15B-A2.5B-Q4_K_M.gguf",
+                    Url: "https://huggingface.co/openbmb/MiniCPM5-15B-A2.5B-GGUF/resolve/main/MiniCPM5-15B-A2.5B-Q4_K_M.gguf",
+                    ExpectedBytes: 9_116_000_000L
+                ),
+            }
+        ),
+        new CatalogModelSpec(
+            Id: "flint11",
+            DisplayName: "Flint v1.1 (40B-A2.5B)",
+            Badge: "256K CODING MoE · 6–8 GB RAM",
+            Subtitle: "Recursive 40B/2.5B · 35 SWA + 14 NoPE · 256K native · Apache 2.0",
+            Arch: "flint",
+            DownloadGib: 21.78,
+            FinalDiskGib: 21.78,
+            PeakDiskGib: 21.8,
+            SupportsE5: false,
+            E5Description: "AMAX_SKIP + Naive1L built-in (+19% free lossless speedup, dense Q8_0 preserved)",
+            Files: new[]
+            {
+                new CatalogModelFile(
+                    Role: "main",
+                    FileName: "Flint-v1.1-Q4_K_M.gguf",
+                    Url: "https://huggingface.co/ggml-org/Flint-v1.1-GGUF/resolve/main/Flint-v1.1-Q4_K_M.gguf",
+                    ExpectedBytes: 23_386_000_000L
+                ),
             }
         ),
     };
@@ -324,6 +353,7 @@ public static class ModelCatalog
         string? q3Main = null;
         string? installedDraft = null;
         bool q4IsE5 = false;
+        bool q3IsE6 = false;
         long partialBytes = 0;
 
         foreach (var root in roots)
@@ -333,9 +363,13 @@ public static class ModelCatalog
 
             if (spec.Id == "minicpm5")
             {
-                q3Main ??= FirstExisting(
-                    Path.Combine(sub, "MiniCPM5-15B-A2.5B-Q3_K_exps.gguf"),
-                    Path.Combine(sub, "E5_work", "MiniCPM5-15B-A2.5B-Q3_K_exps.gguf"));
+                if (q3Main == null)
+                {
+                    var e6 = FirstExisting(
+                        Path.Combine(sub, "MiniCPM5-15B-A2.5B-Q3_K_exps.gguf"),
+                        Path.Combine(sub, "E5_work", "MiniCPM5-15B-A2.5B-Q3_K_exps.gguf"));
+                    if (e6 != null) { q3Main = e6; q3IsE6 = true; }
+                }
                 if (q4Main == null)
                 {
                     var c2 = FirstExisting(
@@ -347,10 +381,14 @@ public static class ModelCatalog
             }
             else if (spec.Id == "mneme1")
             {
-                q3Main ??= FirstExisting(
-                    Path.Combine(sub, "mneme-1-15B-A2.5B-preview-Q3_K_exps.gguf"),
-                    Path.Combine(sub, "E5_work", "mneme-1-15B-A2.5B-preview-Q3_K_exps.gguf"),
-                    Path.Combine(sub, "mneme-1-15B-A2.5B-preview-Q3_K_M.gguf"));
+                if (q3Main == null)
+                {
+                    var e6 = FirstExisting(
+                        Path.Combine(sub, "mneme-1-15B-A2.5B-preview-Q3_K_exps.gguf"),
+                        Path.Combine(sub, "E5_work", "mneme-1-15B-A2.5B-preview-Q3_K_exps.gguf"));
+                    if (e6 != null) { q3Main = e6; q3IsE6 = true; }
+                    else q3Main = FirstExisting(Path.Combine(sub, "mneme-1-15B-A2.5B-preview-Q3_K_M.gguf"));
+                }
                 if (q4Main == null)
                 {
                     var c2 = FirstExisting(
@@ -362,7 +400,11 @@ public static class ModelCatalog
             }
             else if (spec.Id == "flint11")
             {
-                q3Main ??= FirstExisting(Path.Combine(sub, "Flint-v1.1-Q3_K_exps.gguf"));
+                if (q3Main == null)
+                {
+                    var e6 = FirstExisting(Path.Combine(sub, "Flint-v1.1-Q3_K_exps.gguf"));
+                    if (e6 != null) { q3Main = e6; q3IsE6 = true; }
+                }
                 q4Main ??= FirstExisting(Path.Combine(sub, "Flint-v1.1-Q4_K_M.gguf"));
             }
             else if (spec.Id == "qwen4")
@@ -375,7 +417,21 @@ public static class ModelCatalog
                     var q3s2 = q3s1 != null
                         ? Path.Combine(Path.GetDirectoryName(q3s1)!, Path.GetFileName(q3s1).Replace("-00001-of-00002", "-00002-of-00002"))
                         : null;
-                    if (q3s1 != null && q3s2 != null && File.Exists(q3s2)) q3Main = q3s1;
+                    if (q3s1 != null && q3s2 != null && File.Exists(q3s2))
+                    {
+                        q3Main = q3s1;
+                        q3IsE6 = true;
+                    }
+                    else
+                    {
+                        var xl1 = FirstExisting(
+                            Path.Combine(sub, "Qwen4-35B-A3B-UD-Q3_K_XL-00001-of-00002.gguf"),
+                            Path.Combine(sub, "UD-Q3_K_XL", "Qwen4-35B-A3B-UD-Q3_K_XL-00001-of-00002.gguf"));
+                        var xl2 = xl1 != null
+                            ? Path.Combine(Path.GetDirectoryName(xl1)!, "Qwen4-35B-A3B-UD-Q3_K_XL-00002-of-00002.gguf")
+                            : null;
+                        if (xl1 != null && xl2 != null && File.Exists(xl2)) q3Main = xl1;
+                    }
                 }
                 if (q4Main == null)
                 {
@@ -413,20 +469,33 @@ public static class ModelCatalog
         }
 
         string? installedMain = quant == "q3" ? q3Main : q4Main;
-        bool isE5 = quant == "q3" ? (q3Main != null) : q4IsE5;
+        bool isE5 = quant == "q3" ? q3IsE6 : q4IsE5;
 
-        // Check partial download progress in primary modelsDir
-        if (installedMain == null && q4Main == null && roots.Count > 0)
+        // Check partial download progress in primary modelsDir (both Q4 and Q3 files)
+        if (installedMain == null && roots.Count > 0)
         {
             string primarySub = Path.Combine(roots[0], spec.Id);
             if (Directory.Exists(primarySub))
             {
-                foreach (var f in spec.Files)
+                if (q4Main == null)
                 {
-                    string part = Path.Combine(primarySub, f.FileName + ".part");
-                    string full = Path.Combine(primarySub, f.FileName);
-                    if (File.Exists(full)) partialBytes += new FileInfo(full).Length;
-                    else if (File.Exists(part)) partialBytes += new FileInfo(part).Length;
+                    foreach (var f in spec.Files)
+                    {
+                        string part = Path.Combine(primarySub, f.FileName + ".part");
+                        string full = Path.Combine(primarySub, f.FileName);
+                        if (File.Exists(full)) partialBytes += new FileInfo(full).Length;
+                        else if (File.Exists(part)) partialBytes += new FileInfo(part).Length;
+                    }
+                }
+                if (q3Main == null && spec.Q3Files != null)
+                {
+                    foreach (var f in spec.Q3Files)
+                    {
+                        string part = Path.Combine(primarySub, f.FileName + ".part");
+                        string full = Path.Combine(primarySub, f.FileName);
+                        if (File.Exists(full)) partialBytes += new FileInfo(full).Length;
+                        else if (File.Exists(part)) partialBytes += new FileInfo(part).Length;
+                    }
                 }
             }
         }
@@ -446,7 +515,8 @@ public static class ModelCatalog
             PartialBytes: partialBytes,
             InspectedInfo: info,
             SelectedQuant: quant,
-            HasQ4Base: q4Main != null
+            HasQ4Base: q4Main != null,
+            HasQ3: q3Main != null
         );
     }
 
