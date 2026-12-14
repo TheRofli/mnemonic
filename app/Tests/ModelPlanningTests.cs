@@ -126,11 +126,12 @@ public sealed class ModelPlanningTests
     }
 
     [Fact]
-    public void ModelCatalog_CuratedModels_Contains3VerifiedModels()
+    public void ModelCatalog_CuratedModels_Contains4VerifiedModels()
     {
         var list = ModelCatalog.CuratedModels;
-        Assert.Equal(3, list.Count);
+        Assert.Equal(4, list.Count);
         Assert.Contains(list, m => m.Id == "minicpm5" && m.Files[0].Url.Contains("openbmb/MiniCPM5-15B-A2.5B-GGUF"));
+        Assert.Contains(list, m => m.Id == "mneme1" && m.SupportsE5 && m.Files[0].Url.Contains("TheRofli/mneme-1-15B-A2.5B-preview-GGUF"));
         Assert.DoesNotContain(list, m => m.Id == "lfm25");   // left the curated list in v6.9
         Assert.Contains(list, m => m.Id == "flint11" && !m.SupportsE5 && m.Files[0].Url.Contains("ggml-org/Flint-v1.1-GGUF"));
         // Qwen4: the two model splits only; its MTP block is inside the model file (no separate draft download)

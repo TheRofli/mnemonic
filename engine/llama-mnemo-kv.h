@@ -28,6 +28,8 @@ public:
 
     bool is_valid() const;
 
+    void set_cur_pos(int32_t pos0, int32_t n_tokens) const;
+
     void reset();
     void truncate(int32_t new_seq_len);
 

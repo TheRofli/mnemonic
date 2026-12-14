@@ -105,6 +105,7 @@ public sealed class ModelDownloader
         string[] cands = spec.Id switch
         {
             "minicpm5" => new[] { "MiniCPM5-15B-A2.5B-Q4_K_exps.gguf", "MiniCPM5-15B-A2.5B-Q4_K_M.gguf" },
+            "mneme1" => new[] { "mneme-1-15B-A2.5B-preview-Q4_K_exps.gguf", "mneme-1-15B-A2.5B-preview-Q4_K_M.gguf" },
             "flint11" => new[] { "Flint-v1.1-Q4_K_M.gguf" },
             "qwen4" => new[] { "qwen4_e5_v2a-00001-of-00002.gguf", "qwen4_e5-00001-of-00002.gguf", "Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf" },
             _ => Array.Empty<string>(),
@@ -166,6 +167,7 @@ public sealed class ModelDownloader
         string dstName = spec.Id switch
         {
             "minicpm5" => "MiniCPM5-15B-A2.5B-Q3_K_exps.gguf",
+            "mneme1" => "mneme-1-15B-A2.5B-preview-Q3_K_exps.gguf",
             "flint11" => "Flint-v1.1-Q3_K_exps.gguf",
             _ => Path.GetFileNameWithoutExtension(src) + "-Q3_K_exps.gguf",
         };
@@ -276,14 +278,15 @@ public sealed class ModelDownloader
         };
         int qThreads = Math.Clamp(threads, 2, 12);
 
-        if (spec.Id == "minicpm5")
+        if (spec.Id == "minicpm5" || spec.Id == "mneme1")
         {
-            string src = Path.Combine(modelDir, "MiniCPM5-15B-A2.5B-Q4_K_M.gguf");
-            string tmp = Path.Combine(modelDir, "MiniCPM5-15B-A2.5B-Q4_K_exps.e5tmp.gguf");
-            string dst = Path.Combine(modelDir, "MiniCPM5-15B-A2.5B-Q4_K_exps.gguf");
+            string stem = spec.Id == "mneme1" ? "mneme-1-15B-A2.5B-preview" : "MiniCPM5-15B-A2.5B";
+            string src = Path.Combine(modelDir, $"{stem}-Q4_K_M.gguf");
+            string tmp = Path.Combine(modelDir, $"{stem}-Q4_K_exps.e5tmp.gguf");
+            string dst = Path.Combine(modelDir, $"{stem}-Q4_K_exps.gguf");
             if (!File.Exists(src) || File.Exists(dst)) return;
 
-            progress.Report(new DownloadProgress(spec.Id, 1, 1, "E5 C2", 0, 1, 0, "optimizing_e5", "Optimizing MiniCPM5 (E5 C2: -536 MiB)..."));
+            progress.Report(new DownloadProgress(spec.Id, 1, 1, "E5 C2", 0, 1, 0, "optimizing_e5", $"Optimizing {spec.DisplayName} (E5 C2: -536 MiB)..."));
             var args = new[]
             {
                 "--allow-requantize",

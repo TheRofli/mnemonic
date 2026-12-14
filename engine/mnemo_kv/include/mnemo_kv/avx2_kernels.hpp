@@ -21,12 +21,13 @@ public:
     SpinThreadPool& operator=(const SpinThreadPool&) = delete;
 
     int32_t size() const { return n_threads_; }
-    void parallel_for(int32_t total_items, const std::function<void(int32_t start, int32_t end)>& fn);
+    void parallel_for(int32_t total_items, const std::function<void(int32_t start, int32_t end)>& fn, bool keep_warm = false);
 
 private:
     int32_t n_threads_ = 1;
     std::vector<std::thread> workers_;
     std::atomic<bool> stop_{false};
+    std::atomic<bool> keep_warm_{false};
     std::atomic<uint64_t> gen_{0};
     std::atomic<int32_t> done_cnt_{0};
     std::mutex wake_mtx_;
@@ -69,6 +70,10 @@ void matvec_specq(
     int32_t out_dim,
     int32_t in_dim
 );
+
+// Vectorized FP32 accumulation helpers for Quest selection
+void vec_add_fp32_avx2(float* dst, const float* src, int32_t n);
+void vec_fmadd_fp32_avx2(float* dst, const float* src, float w, int32_t n);
 
 // Classic Quest bounding-box dot product (alpha = 1.0): sum_d max(q[d] * k_min[d], q[d] * k_max[d])
 float quest_box_upper_dot_avx2(
@@ -122,8 +127,19 @@ void quest_score_q8_pages_avx2(
     const BlockQ8KV* k_mid_q8,   // [num_pages * nb]
     const BlockQ8KV* k_rad_q8,   // [num_pages * nb], all qs >= 0
     int32_t num_pages,
-    float* logits_out,           // [n_q * num_pages]
-    float* max_out               // [n_q]
+    float* logits_out,           // [n_q * logits_stride]
+    float* max_out,              // [n_q]
+    int32_t logits_stride = 0    // row stride in floats (0 -> num_pages)
+);
+
+// v5.1 AVX2 threshold pre-filter: collects indices p in [start, end) with (!picked || !picked[p]) && scores[p] >= thresh
+int32_t collect_ge_f32_avx2(
+    const float*   scores,
+    const uint8_t* picked,
+    int32_t        start,
+    int32_t        end,
+    float          thresh,
+    int32_t*       out_idx
 );
 
 // v4.0 Stage-2 Fine Scorer: scores `n_q` pre-quantized Q-heads against ONLY the `num_cands`
@@ -258,8 +274,10 @@ void sparse_gqa_attend_group_avx2(
     int32_t             num_kv_heads,
     int32_t             kv_head_idx,
     const float*        sinks_q = nullptr, // v4.0 optional per-query learnable softmax sink logit [n_q]
-    bool                prefill_tiles = false // v4.3: many queries share each KV block (prompt processing): blocked
-                                              // intra-batch attention + register-accumulated P*V (same math, ~3x faster)
+    bool                prefill_tiles = false, // v4.3: many queries share each KV block (prompt processing): blocked
+                                               // intra-batch attention + register-accumulated P*V (same math, ~3x faster)
+    float*              part_m = nullptr,      // v5.1 split-K: when set, o stays unnormalized and the running max / sum of
+    float*              part_l = nullptr       // each query go here [n_q] (the caller merges the parts of a query)
 );
 
 // v4.2 Normalized Fast Walsh-Hadamard Transform (orthogonal, self-inverse H*H = I) across `n_rows` of power-of-2 length `d` (32..512).

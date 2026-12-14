@@ -6,7 +6,7 @@ Source files and patch implementing Win32 Direct I/O IOCP MoE expert streaming, 
 
 - `ggml-moe-ssd.h` / `ggml-moe-ssd.cpp` — 4-thread Win32 IOCP `FILE_FLAG_NO_BUFFERING | FILE_FLAG_OVERLAPPED` Direct I/O streaming engine, fixed pre-touched per-layer LFU pool, `QD=6` ring prefill, Prefill-LFU warmup, and hot-mask query for Cache-Aware Turbo.
 - `minicpm5-moe.cpp` — `MiniCPM5-15B-A2.5B` architecture implementation (`ARGSORT -> ffn_shexp` overlap).
-- `llama-mnemo-kv.h` / `llama-mnemo-kv.cpp` & `mnemo_kv/` — Integrated [`mnemo-kv v2.1`](https://github.com/TheRofli/mnemo-kv) sparse KV engine (`K8V4`, `Q8_0`, Native QSA, speculative MTP `n<=4`).
+- `llama-mnemo-kv.h` / `llama-mnemo-kv.cpp`, `llama-mnemo-kv-vk.h` / `llama-mnemo-kv-vk.cpp`, `mnemo_kv/`, & `mnemo_kv_vk/` — Integrated [`mnemo-kv v5.1`](https://github.com/TheRofli/mnemo-kv) sparse KV engine (`K8V4`, `Q8_0`, Native QSA, speculative MTP `n<=4`, parallel decode pool + split-K AVX2 + Vulkan GPU sparse attention `LLAMA_MNEMO_KV_GPU=1`).
 - `kq256_avx2.patch` — bit-exact fused multi-token `Q4_K` / `Q3_K` AVX2 dot products (`kq256`) and their dispatch in `ggml-cpu`.
 - `prefill_only_tail_skip.patch` — `LLAMA_MOE_TAIL_PREFILL_ONLY=1`: expert tail-skip on prefill batches only (opt-in, off by default).
 - `prompt_cache_disk.patch` — `--cache-disk` NVMe tier of the llama-server prompt cache (persistent, LCP lookup across restarts).
@@ -17,7 +17,8 @@ Source files and patch implementing Win32 Direct I/O IOCP MoE expert streaming, 
 - `kv_in_ram.patch` - GPU Assist with the KV cache in RAM (`-nkvo`): `LLAMA_RS_OFFLOAD=1` keeps the recurrent / linear-attention states of GPU layers in VRAM, next to their layer (stock llama.cpp sends them to RAM with the KV cache, so every linear-attention layer on the GPU handed off to the CPU and back for its state update), and Qwen4's QSA indexer cache ops run on the CPU next to their cache (before, the scheduler copied the whole indexer cache view, 63 MiB per layer at 128K, to the GPU twice per layer and token). Qwen4 at 128K with the head and the last 30 blocks on the GPU (1.95 GB): 7.0 -> 17.2 tok/s (11.4 on the CPU alone), prompts 79 -> 455 tok/s.
 - `kv_split_mtp.patch` - GPU Assist v6.8.8: three-tier KV (`LLAMA_KV_GPU_LAYERS=N` with `-nkvo` keeps the KV cache of the last N layers in VRAM, `LLAMA_MNEMO_KV_SPLIT=1` lets `mnemo-kv` serve the other layers while some KV caches are on the GPU; its state save / load covers both); with the KV cache in RAM the flash-attention path runs attention next to it (it copied the whole cache view to the GPU), and Qwen4's index pooling stays next to its cache too (`LITE` at 128K: 413 -> 335 MiB, `GENERATE`: 1412 -> 1310 MiB); `LLAMA_MTP_OP_OFFLOAD=0` keeps an MTP context against the target model from reserving its own expert staging buffers, and Qwen4's MTP graph drops the rows without output before its MoE (same drafts). Qwen4's built-in MTP: 286 -> 9.5 MiB of compute buffer at 128K; `MAX` 19.4 -> 24.4 tok/s at 8K.
 
-Apply order: `moe_ssd_llama_b12499.patch`, `kq256_avx2.patch`, `mnemo_kv_state.patch`, `prompt_cache_disk.patch`, `slot_pin_cache_fix.patch`, `prefill_only_tail_skip.patch`, `gpu_mode.patch`, `decode_sync.patch`, `kv_in_ram.patch`, `kv_split_mtp.patch`.
+- `longctx_decode.patch` - long-context decode (v7.0.0): `GGML_SCHED_PROF=N` split profiler; O(n) CPU `top_k` with AVX2 threshold pre-filter; row-indexed zero-copy `ggml_lightning_indexer_rows` with 64-key F16C tiles and 2-token fusion; O(1) bitmap fast path in `set_input_kpool`; Qwen4 MTP QSA row-indexed attention (`LLAMA_QSA_ROWS`) and single-handoff GPU→CPU layer order; Vulkan `GGML_OP_CUSTOM` hook (`ggml_backend_vk_set_custom_op_handler`) for native single-split GPU sparse attention (`LLAMA_MNEMO_KV_GPU=1`); `llama_kv_cache::state_clear` guard for `mnemo-kv` dummy tensors on incompatible snapshot recovery.
+Apply order: `moe_ssd_llama_b12499.patch`, `kq256_avx2.patch`, `mnemo_kv_state.patch`, `prompt_cache_disk.patch`, `slot_pin_cache_fix.patch`, `prefill_only_tail_skip.patch`, `gpu_mode.patch`, `decode_sync.patch`, `kv_in_ram.patch`, `kv_split_mtp.patch`, `longctx_decode.patch`.
 - `moe_ssd_llama_b12499.patch` — Unified patch against upstream `llama.cpp` commit `b12499` (Dynamic Tail-Skip, Cache-Aware Cold Tail-Skip, `k2 = k_train` renormalization, `FR-Spec 65k d2t`, split-GGUF `mmap` isolation, `op_offload` guard).
 
 ## Build from Source (Windows x64, LLVM `clang-cl` + Ninja)
@@ -30,7 +31,7 @@ Apply order: `moe_ssd_llama_b12499.patch`, `kq256_avx2.patch`, `mnemo_kv_state.p
    - `engine/ggml-moe-ssd.h` → `ggml/include/` and `ggml/src/ggml-cpu/`
    - `engine/ggml-moe-ssd.cpp` → `ggml/src/ggml-cpu/`
    - `engine/minicpm5-moe.cpp` → `src/models/`
-   - `engine/llama-mnemo-kv.{h,cpp}` & `engine/mnemo_kv/` → `src/`
+   - `engine/llama-mnemo-kv.{h,cpp}`, `engine/llama-mnemo-kv-vk.{h,cpp}`, `engine/mnemo_kv/`, & `engine/mnemo_kv_vk/` → `src/`
 4. Compile both optimal profiles:
    - **`build-mnemo-noomp`** (`-DGGML_OPENMP=OFF`) — fastest on narrow-expert models (`MiniCPM5-15B-A2.5B`, use `-nr --prio -1 --poll 50 -t 4`).
    - **`build-mnemo-clang`** (`-DGGML_OPENMP=ON`, run with `KMP_BLOCKTIME=1 -t 5`) — fastest on speculative / wide-dense models (`Qwen4-35B-A3B`).

@@ -48,7 +48,7 @@ public sealed class TrayAndBridgeTests
             Assert.Single(sent);
             using var doc = JsonDocument.Parse(sent[0]);
             Assert.Equal("state", doc.RootElement.GetProperty("event").GetString());
-            Assert.Equal(3, doc.RootElement.GetProperty("catalog").GetArrayLength());
+            Assert.Equal(4, doc.RootElement.GetProperty("catalog").GetArrayLength());
             Assert.Equal(11435, doc.RootElement.GetProperty("settings").GetProperty("apiPort").GetInt32());
             // Critical #1 fix: get_state without SetPendingTab must emit null initialTab (never kick user off CHAT!)
             Assert.Equal(JsonValueKind.Null, doc.RootElement.GetProperty("initialTab").ValueKind);

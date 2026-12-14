@@ -138,6 +138,7 @@ public:
     );
 
     mnemo_kv_stats_t get_stats() const { return stats_; }
+    mnemo_kv_profile_t get_profile() const { return prof_; }
     void reset_stats();
     // serialize / restore the full KV state (all layers, sequence 0) for prefix snapshots.
     // Pages come from the RAM pool or the NVMe slab; restore replays the append-time pin/unpin order so the
@@ -148,6 +149,14 @@ public:
     int32_t seq_len(int32_t layer) const {
         return (layer >= 0 && layer < cfg_.num_layers) ? seq_len_[layer] : -1;
     }
+
+    // v5.2 GPU zero-copy bridge (pure-RAM direct-mapped page slabs + Quest Q8 index sync)
+    size_t chunk_disk_bytes() const { return chunk_disk_bytes_; }
+    int bind_external_slab(void* base_ptr, size_t layer_stride_bytes, void* tail_base_ptr, size_t tail_stride_bytes);
+    int export_quest_q8(int32_t layer, int32_t page_start, int32_t page_count, void* out_mid_q8, void* out_rad_q8) const;
+    int export_minmax_page(int32_t layer, int32_t page_id, uint16_t* out_min_fp16, uint16_t* out_max_fp16) const;
+    int sync_from_gpu(int32_t layer, int32_t new_seq_len, int32_t page_start, int32_t page_count,
+                      const uint16_t* in_min_fp16, const uint16_t* in_max_fp16);
 
 private:
     struct GroupPool {
@@ -218,6 +227,21 @@ private:
         int32_t nth
     ) const;
 
+    // v5.1 decode attention split across pages ("split-K"): every job scans a share of a KV head's pages for all of its
+    // query heads, then the parts of each query are merged. Runs on the engine pool; returns false when it does not apply.
+    bool run_attend_splitk(
+        int32_t n_tokens,
+        const float* q_rot_fp32,
+        float* out_fp32,
+        float kq_scale,
+        const std::vector<std::vector<PageSpan>>& group_spans,
+        const float* attn_sinks_fp32,
+        int32_t n_threads
+    );
+    std::vector<float> sk_o_;   // [job][gqa][head_dim]
+    std::vector<float> sk_m_;   // [job][gqa]
+    std::vector<float> sk_l_;   // [job][gqa]
+
     int32_t compute_budget_pages(int32_t num_complete_pages) const;
     void update_auto_policy(int32_t layer, int32_t num_complete_pages);
     void flush_page_if_needed(int32_t layer, int32_t group, int32_t page_id, int32_t slot_id);
@@ -226,6 +250,8 @@ private:
     EngineConfig cfg_;
     bool valid_ = false;
     bool hybrid_nvme_ = false;
+    bool direct_ram_ = false;
+    bool external_ram_ = false;
     size_t chunk_disk_bytes_ = 0;
     size_t chunk_payload_bytes_ = 0;
 
@@ -265,6 +291,7 @@ private:
     TeamBarrier mt_barrier_;
     int32_t mt_rc_ = 0;
     bool    mt_need_quest_ = false;
+    int32_t mt_score_nth_  = 0;      // threads of this step's flat scoring (the graph's, or the engine pool's)
     bool    mt_reuse_step_ = false;
     bool    mt_use_dense_ = false;
     bool    mt_use_qsa_ = false;
@@ -276,9 +303,14 @@ private:
     std::vector<std::vector<int32_t>> mt_sel_slots_;
     std::vector<uint8_t*>             mt_dense_temp_bufs_;
     std::vector<std::vector<PageSpan>> mt_group_spans_;
+    std::vector<int32_t>              mt_qsa_hits_;
+    std::vector<std::pair<int32_t, int32_t>> mt_qsa_scored_;
+    std::vector<int32_t>              mt_qsa_pages_;
     std::chrono::steady_clock::time_point mt_ta0_;
 
     mnemo_kv_stats_t stats_{};
+    mnemo_kv_profile_t prof_{};
+    std::chrono::steady_clock::time_point mt_tp_[4];
     uint64_t sparse_select_steps_ = 0;
     uint64_t sparse_select_pages_sum_ = 0;
 };

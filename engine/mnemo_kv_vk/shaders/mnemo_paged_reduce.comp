@@ -1,0 +1,70 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : enable
+#extension GL_KHR_shader_subgroup_shuffle : enable
+// C4 v2 Shader 6: Merge split-softmax partials + zero-barrier warp-shuffle inverse FWHT -> Out!
+// 1 warp (32 lanes) per Q-head, 4 floats/lane = 128 dims, ZERO workgroup barriers!
+
+#define D 128u
+#define GQA 16u
+layout(local_size_x = 32) in;
+
+struct LayerState {
+    uint do_quest;
+    uint n_selected;
+    uint n_promote;
+    uint reuse_countdown;
+    int  last_prior_complete;
+    uint vram_next;
+    uint last_q_valid;
+    uint pad0;
+};
+
+layout(std430, binding = 0) readonly  buffer Part     { float part[]; };
+layout(std430, binding = 1) writeonly buffer Out      { float outv[]; };
+layout(std430, binding = 2) readonly  buffer StateBuf { LayerState st[]; };
+
+layout(push_constant) uniform PC {
+    uint layer;
+    uint out_off;
+    uint max_chunks;
+    uint use_hadamard;
+} pc;
+
+void main() {
+    const uint qh   = gl_WorkGroupID.x;
+    const uint lane = gl_LocalInvocationID.x;
+    const uint kvh  = qh / GQA, h = qh % GQA;
+    const uint n_pages  = st[pc.layer].n_selected + 1u;
+    const uint n_chunks = (n_pages + 3u) >> 2u;
+    const uint base = kvh * pc.max_chunks;
+
+    float M = -1.0e30;
+    for (uint c = 0u; c < n_chunks; ++c) M = max(M, part[((base + c) * GQA + h) * (2u + D)]);
+    float L = 0.0;
+    vec4 acc = vec4(0.0);
+    const uint d4 = lane * 4u;
+    for (uint c = 0u; c < n_chunks; ++c) {
+        const uint o = ((base + c) * GQA + h) * (2u + D);
+        const float w = exp(part[o] - M);
+        L += part[o + 1u] * w;
+        acc += vec4(part[o + 2u + d4], part[o + 3u + d4], part[o + 4u + d4], part[o + 5u + d4]) * w;
+    }
+    vec4 v = (L > 0.0) ? (acc * (1.0 / L)) : vec4(0.0);
+
+    if (pc.use_hadamard != 0u) {
+        float a0 = v.x + v.y, a1 = v.x - v.y;
+        float a2 = v.z + v.w, a3 = v.z - v.w;
+        v = vec4(a0 + a2, a1 + a3, a0 - a2, a1 - a3);
+        [[unroll]] for (uint bit = 1u; bit < 32u; bit <<= 1u) {
+            vec4 p = subgroupShuffleXor(v, bit);
+            v = ((lane & bit) != 0u) ? (p - v) : (v + p);
+        }
+        v *= 0.08838834764831845;
+    }
+
+    const uint dst = pc.out_off + qh * D + d4;
+    outv[dst]      = v.x;
+    outv[dst + 1u] = v.y;
+    outv[dst + 2u] = v.z;
+    outv[dst + 3u] = v.w;
+}

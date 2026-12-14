@@ -1,0 +1,76 @@
+#version 450
+#extension GL_KHR_shader_subgroup_arithmetic : enable
+// C4 v4 Shader 3b: 64-WG parallel Twilight Step D starved-head scorer across ALL 56 SMs!
+// Early-exits in <0.5 us if do_quest != 1 or sc.need_exp == 0. (~0.04 ms when active across 28L!)
+
+#define NQ 32u
+#define N_WARPS 8u
+#define PAGES_PER_WG 64u
+
+layout(local_size_x = 256) in;
+
+struct LayerState {
+    uint do_quest;
+    uint n_selected;
+    uint n_promote;
+    uint reuse_countdown;
+    int  last_prior_complete;
+    uint vram_next;
+    uint last_q_valid;
+    uint pad0;
+};
+
+struct SelectScratch {
+    uint  need_exp;
+    uint  n_sel;
+    uint  added;
+    uint  sink_end;
+    uint  recent_start;
+    uint  max_dyn_k;
+    uint  pad0;
+    uint  pad1;
+    uint  picked[128];
+    float head_cov[32];
+    uint  focused[32];
+    float starved_w[32];
+    uint  sel[256];
+};
+
+layout(std430, binding = 0) readonly  buffer QuestLogits { float qlogits[]; };
+layout(std430, binding = 1) writeonly buffer GsBuf       { float gs_buf[]; };
+layout(std430, binding = 2) readonly  buffer ScratchBuf  { SelectScratch sc; };
+layout(std430, binding = 3) readonly  buffer StateBuf    { LayerState st[]; };
+
+layout(push_constant) uniform PC {
+    uint layer;
+} pc;
+
+shared float s_sw[NQ];
+
+void main() {
+    if (st[pc.layer].do_quest != 1u || sc.need_exp == 0u) return;
+
+    const uint tid  = gl_LocalInvocationID.x;
+    const uint wid  = tid >> 5u;
+    const uint lane = tid & 31u;
+    const uint wg   = gl_WorkGroupID.x;
+
+    if (tid < NQ) s_sw[tid] = sc.starved_w[tid];
+    barrier();
+
+    const float sw = s_sw[lane];
+    const uint sink_end     = sc.sink_end;
+    const uint recent_start = sc.recent_start;
+    const uint p_start = wg * PAGES_PER_WG;
+    const uint p_end   = min(recent_start, p_start + PAGES_PER_WG);
+
+    for (uint p = p_start + wid; p < p_end; p += N_WARPS) {
+        if (p < sink_end) continue;
+        bool pk = ((sc.picked[p >> 5u] >> (p & 31u)) & 1u) != 0u;
+        float acc = 0.0;
+        if (!pk) {
+            acc = subgroupAdd(sw * qlogits[p * NQ + lane]);
+        }
+        if (lane == 0u) gs_buf[p] = acc;
+    }
+}

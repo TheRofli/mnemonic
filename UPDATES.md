@@ -3,6 +3,53 @@
 What changed in each version of `mnemonic`, newest first. Installers and checksums for every version are on the
 [Releases](https://github.com/TheRofli/mnemonic/releases) page; the app updates itself from there (CFG → *Updates*).
 
+## v7.0.0 — 2–6× faster filled 32K/128K decode, Vulkan GPU sparse attention, and mneme-1 Preview
+
+*2026-12-14*
+
+- **Filled long-context decode is 1.4–6.5× faster across CPU, SSD, and GPU Assist.**
+  - **Native Vulkan GPU sparse attention (`mnemo-kv v5.1`, `LLAMA_MNEMO_KV_GPU=1`):** on MiniCPM5-architecture models
+    (`MiniCPM5-15B-A2.5B` and `mneme-1 Preview`), `GENERATE` (32K/128K) and `MAX` (128K) now run Quest page selection
+    and `K8V4` paged attention directly on the Vulkan GPU inside the same split as dense weights, backed by a bounded
+    512-slot page cache + Q8 Quest index in VRAM (`~245 MiB`). MiniCPM5 `MAX` at a filled 128K context jumps from
+    **13.1 → 29.2 tok/s (`2.23×`)** while cutting VRAM from **2,075 → 1,303 MiB** (`GENERATE` at 32K: **15.6 → 29.1 tok/s**,
+    **1,644 → 1,263 MiB**).
+  - **Qwen4 GPU Assist long-context fix (6.5× faster at 128K):** eliminated the per-token 63 MiB CPU↔GPU indexer copy
+    and `ggml_sched` split stalls on Qwen4's 10 QSA attention layers, and updated Qwen4 `MAX` to place all 41 dense
+    layers (`-ngl 99 -nkvo`) inside its 2.5 GB ceiling (`2,512 ≤ 2,560 MiB`). Qwen4 `MAX` jumps from **10.2 → 27.8 tok/s
+    (`2.73×`)** at filled 32K and **4.0 → 26.1 tok/s (`6.47×`)** at filled 128K, while cutting 128K prompt fill time from
+    **22.7 → 14.6 min**.
+  - **Parallel CPU KV decode pool & RAM-first KV tiering (`mnemo-kv v5.1`):** `mnemo-kv` decode now fans out across a
+    dedicated persistent pool (`LLAMA_MNEMO_KV_DECODE_THREADS`, 1 thread per physical core) with split-K parallel
+    attention and keeps the full `K8V4` cache in RAM whenever the RAM budget allows without starving the expert pool
+    (both Full-RAM and healthy 6 GB SSD plans). MiniCPM5 CPU decode jumps **12.8 → 21.0 tok/s** at 32K and
+    **11.8 → 21.7 tok/s** at 128K; SSD (6 GB RAM) jumps **11.9 → 19.0 tok/s** at 32K and **11.1 → 15.3 tok/s** at 128K.
+- **New curated model: [`mneme-1 Preview (15B-A2.5B)`](https://huggingface.co/TheRofli/mneme-1-15B-A2.5B-preview-GGUF).**
+  Added to the curated model catalog (four models total: MiniCPM5, mneme-1 Preview, Qwen4, Flint v1.1) with automatic
+  E5 `Q4_K` optimization (`-536 MiB`), full `mnemo-kv v5.1` support, and native Vulkan GPU sparse attention: **20.5 / 18.3 / 14.7 tok/s**
+  (SSD, 5.9–6.0 GB RAM), **23.6 / 22.3 / 18.5 tok/s** (Full RAM), and **38.3 / 31.7 / 28.7 tok/s** (`MAX`, 1.4–1.7 GB VRAM).
+- **Measured on a filled context (`Balanced`, Ryzen 7 5800XT, DDR4-3200, RTX 4070 SUPER, idle PC):**
+
+| | Short (`v6.9 → v7.0`) | 32K (`v6.9 → v7.0`) | 128K (`v6.9 → v7.0`) |
+| --- | ---: | ---: | ---: |
+| MiniCPM5, SSD (5.9–6.0 GB RAM) | 20.8 → **21.7** | 11.9 → **19.0** | 11.1 → **15.3** |
+| MiniCPM5, Full RAM | 23.4 → **25.4** | 12.8 → **21.0** | 11.8 → **21.7** |
+| MiniCPM5, GPU Assist `MAX` | 40.4 → **39.4** | 31.6 → **30.4** | 13.1 → **29.2** |
+| mneme-1 Preview, SSD / Full RAM / `MAX` | **20.5 / 23.6 / 38.3** | **18.3 / 22.3 / 31.7** | **14.7 / 18.5 / 28.7** |
+| Qwen4, SSD (10.9–15.1 GB RAM) | 12.3 → **12.5** | 12.3 → **14.0** | 10.5 → **12.2** |
+| Qwen4, Full RAM | 13.7 → **14.0** | 13.4 → **14.5** | 10.5 → **14.3** |
+| Qwen4, GPU Assist `MAX` | 29.8 → **32.3** | 10.2 → **27.8** | 4.0 → **26.1** |
+
+- **Fixes:**
+  - **Prompt-cache crash fix (`llama_kv_cache::state_clear`):** restoring an incompatible disk prompt cache snapshot
+    (e.g. switching from three-tier KV split to GPU sparse KV) no longer triggers a `GGML_ASSERT` crash on `mnemo-kv`
+    layers; the server cleanly discards the stale snapshot and recomputes.
+  - **VRAM ceiling enforcement:** fixed Qwen4 `LITE` at 32K (`523 → 335 MiB ≤ 384`), MiniCPM5 `GENERATE` at 32K
+    (`1,644 → 1,263 MiB ≤ 1,536`), MiniCPM5 `MAX` at 128K (`2,075 → 1,303 MiB ≤ 2,048`), and `mneme-1` `MAX` at 32K
+    (`2,064 → 1,684 MiB ≤ 2,048` via `q8_0/q4_0` KV calibration).
+- Every run and the 32K/128K CPU vs GPU KLD quality audit:
+  [Benchmarks, section 12](docs/BENCHMARKS.md#12-v700-long-context-decode-32k--128k-and-mneme-1-preview).
+
 ## v6.9.0 - mneme-kv is now mnemo-kv; LFM2.5 leaves the list; README numbers on a filled context
 
 *2026-12-11*

@@ -1,10 +1,6 @@
 #include "llama-mnemo-kv.h"
+#include "llama-mnemo-kv-vk.h"
 #include "llama-impl.h"
-
-#ifndef MNEMO_KV_STATIC
-#define MNEMO_KV_STATIC
-#endif
-#include "mnemo_kv/mnemo_kv.h"
 
 #include <algorithm>
 #include <atomic>
@@ -91,52 +87,13 @@ void remove_file_utf8(const std::string & path) {
 
 } // namespace
 
-struct llama_mnemo_kv_layer_ud {
-    llama_mnemo_kv_state * state = nullptr;
-    int32_t dense_layer = 0;
-    float   kq_scale = 0.0f;
-};
-
-struct llama_mnemo_kv_state {
-    mnemo_kv_handle_t * handle = nullptr;
-    int32_t num_layers = 0;
-    int32_t num_q_heads = 0;
-    int32_t num_kv_heads = 0;
-    int32_t head_dim = 0;
-    int32_t max_seq_len = 0;
-    int32_t dense_threshold = 2048;
-    float   ram_fraction = 0.20f;
-    float   budget_frac = 0.125f;
-    float   quest_alpha = 0.25f;
-    int32_t cofetch = 1;
-    int32_t cross_step_pf = 1;
-    int32_t kv_quant_mode = MNEMO_KV_QUANT_FP16;
-    float   adaptive_top_p = 0.0f;
-    float   min_budget_frac = 0.04f;
-    int32_t step_reuse = 1;
-    int32_t max_budget_pages = 0;
-    int32_t min_budget_pages = 0;
-    int32_t max_ram_pages = 0;
-    int32_t hier_quest = 1;
-    float   reuse_cos = 0.0f;
-    float   reuse_min_cos = 0.0f;
-    float   coverage_target = 0.0f;
-    int32_t expand_max_pages = 0;
-    int32_t enable_hadamard = 0;
-    std::string slab_path;
-    bool    owns_slab = false;
-    uint64_t decode_steps = 0;
-    double   last_total_attend_ms = 0.0;
-    double   last_total_io_ms = 0.0;
-    double   decode_attend_ms = 0.0;
-    double   decode_io_ms = 0.0;
-    std::vector<llama_mnemo_kv_layer_ud> layer_uds;
-};
-
 static void llama_mnemo_kv_custom_op(struct ggml_tensor * dst, int ith, int nth, void * userdata) {
     auto * ud = static_cast<llama_mnemo_kv_layer_ud *>(userdata);
     if (!ud || !ud->state || !ud->state->handle) return;
     auto * st = ud->state;
+    if (st->vk_gpu) {
+        st->vk_gpu->sync_gpu_to_cpu_layer(ud->dense_layer);
+    }
 
     const ggml_tensor * q_t   = dst->src[0];
     const ggml_tensor * k_t   = dst->src[1];
@@ -212,6 +169,9 @@ static void llama_mnemo_kv_custom_op(struct ggml_tensor * dst, int ith, int nth,
         );
     }
     if (ith != 0) return;
+    if (st->vk_gpu) {
+        st->vk_gpu->on_cpu_step(ud->dense_layer);
+    }
     if (rc != 0) {
         LLAMA_LOG_ERROR("[mnemo-kv] step_batch failed (rc=%d, layer=%d, pos0=%d, n_tokens=%d, cur_len=%d)\n",
             rc, ud->dense_layer, pos0, n_tokens, mnemo_kv_seq_len(st->handle, ud->dense_layer));
@@ -251,6 +211,22 @@ static void llama_mnemo_kv_custom_op(struct ggml_tensor * dst, int ith, int nth,
                     static_cast<unsigned long long>(s.coverage_warnings),
                     s.last_uncovered_mass_mean, s.last_uncovered_mass_worst);
                 std::fflush(stderr);
+                static const bool prof_on = [] { const char * e = std::getenv("LLAMA_MNEMO_KV_PROF"); return e && std::atoi(e) != 0; }();
+                if (prof_on) {
+                    // per decode step (one graph eval, all mnemo-kv layers), mean over the last 32 steps
+                    static mnemo_kv_profile_t prev{};
+                    mnemo_kv_profile_t pr{};
+                    mnemo_kv_get_profile(st->handle, &pr);
+                    const double n = 32.0;
+                    std::fprintf(stderr,
+                        "[mnemo-kv PROF] ms/step: total=%.2f prep=%.2f score=%.2f select+io=%.2f spans=%.2f attend=%.2f post=%.2f | calls/step=%.1f quest=%.1f reuse=%.1f inflight=%.1f\n",
+                        (pr.total_ms - prev.total_ms) / n, (pr.prep_ms - prev.prep_ms) / n, (pr.score_ms - prev.score_ms) / n,
+                        (pr.select_ms - prev.select_ms) / n, (pr.spans_ms - prev.spans_ms) / n, (pr.attend_ms - prev.attend_ms) / n,
+                        (pr.post_ms - prev.post_ms) / n, (pr.calls - prev.calls) / n, (pr.quest_calls - prev.quest_calls) / n,
+                        (pr.reuse_calls - prev.reuse_calls) / n, (pr.inflight_calls - prev.inflight_calls) / n);
+                    std::fflush(stderr);
+                    prev = pr;
+                }
             }
         }
     }
@@ -325,7 +301,8 @@ llama_mnemo_kv_bridge::llama_mnemo_kv_bridge(
     cfg.ram_fraction               = st->ram_fraction;
     cfg.eviction_mode              = MNEMO_KV_EVICT_AUTO;
     // v3.0 runs directly on ggml's own worker threads (n_tasks = GGML_N_TASKS_MAX), so SpinThreadPool spawns 0 extra OS threads!
-    cfg.num_threads                = 1;
+    // v5.1: LLAMA_MNEMO_KV_DECODE_THREADS=N > the graph's threads runs decode attention on the engine's pool of N threads
+    cfg.num_threads                = env_int("LLAMA_MNEMO_KV_DECODE_THREADS", 1, 1, 32);
     cfg.rope_theta                 = (rope_theta > 0.0f) ? rope_theta : 1000000.0f;
     cfg.quest_alpha                = st->quest_alpha;
     cfg.enable_successor_cofetch   = st->cofetch;
@@ -366,6 +343,11 @@ llama_mnemo_kv_bridge::llama_mnemo_kv_bridge(
         st->layer_uds[i] = { st, i, 0.0f };
     }
 
+    if (llama_mnemo_kv_vk::is_state_eligible(*st)) {
+        llama_mnemo_kv_vk::register_global_handler(llama_mnemo_kv_custom_op);
+        st->vk_gpu = std::make_unique<llama_mnemo_kv_vk>(st);
+    }
+
     const size_t full_kv_bytes = static_cast<size_t>(2) * num_layers * num_kv_heads * head_dim * max_seq_len * 2;
     const size_t k_vb          = (st->kv_quant_mode == MNEMO_KV_QUANT_FP16) ? static_cast<size_t>(head_dim * 2) : static_cast<size_t>((head_dim / 32) * 34);
     const size_t v_vb          = (st->kv_quant_mode == MNEMO_KV_QUANT_K8V4) ? static_cast<size_t>((head_dim / 32) * 18) : k_vb;
@@ -397,6 +379,9 @@ llama_mnemo_kv_bridge::llama_mnemo_kv_bridge(
 
 llama_mnemo_kv_bridge::~llama_mnemo_kv_bridge() {
     if (!state_) return;
+    if (state_->vk_gpu) {
+        state_->vk_gpu->sync_gpu_to_cpu();
+    }
     if (state_->handle) {
         mnemo_kv_stats_t s{};
         mnemo_kv_get_stats(state_->handle, &s);
@@ -425,6 +410,7 @@ llama_mnemo_kv_bridge::~llama_mnemo_kv_bridge() {
         mnemo_kv_destroy(state_->handle);
         state_->handle = nullptr;
     }
+    state_->vk_gpu.reset();
     if (state_->owns_slab && !state_->slab_path.empty()) {
         remove_file_utf8(state_->slab_path);
     }
@@ -434,8 +420,18 @@ bool llama_mnemo_kv_bridge::is_valid() const {
     return state_ && state_->handle != nullptr;
 }
 
+void llama_mnemo_kv_bridge::set_cur_pos(int32_t pos0, int32_t n_tokens) const {
+    if (!state_) return;
+    state_->cur_pos0     = pos0;
+    state_->cur_n_tokens = n_tokens;
+    if (state_->vk_gpu && n_tokens > 1 && state_->vk_gpu->is_gpu_active()) {
+        state_->vk_gpu->sync_gpu_to_cpu();
+    }
+}
+
 void llama_mnemo_kv_bridge::reset() {
     if (state_ && state_->handle) {
+        if (state_->vk_gpu) state_->vk_gpu->on_reset();
         mnemo_kv_reset(state_->handle);
         state_->decode_steps = 0;
         state_->last_total_attend_ms = 0.0;
@@ -447,12 +443,14 @@ void llama_mnemo_kv_bridge::reset() {
 
 void llama_mnemo_kv_bridge::truncate(int32_t new_seq_len) {
     if (state_ && state_->handle) {
+        if (state_->vk_gpu) state_->vk_gpu->on_truncate(new_seq_len);
         mnemo_kv_truncate(state_->handle, new_seq_len);
     }
 }
 
 bool llama_mnemo_kv_bridge::state_save(std::vector<uint8_t> & out) const {
     if (!state_ || !state_->handle) return false;
+    if (state_->vk_gpu) state_->vk_gpu->sync_gpu_to_cpu();
     void * buf = nullptr; size_t n = 0;
     const auto t0 = std::chrono::steady_clock::now();
     const int rc = mnemo_kv_save_state(state_->handle, &buf, &n);
@@ -476,6 +474,7 @@ bool llama_mnemo_kv_bridge::state_load(const uint8_t * data, size_t size) {
         LLAMA_LOG_WARN("[mnemo-kv] state_load failed rc=%d (%.1f ms)\n", rc, ms);
         return false;
     }
+    if (state_->vk_gpu) state_->vk_gpu->on_state_load();
     LLAMA_LOG_INFO("[mnemo-kv] state_load: %.1f MiB in %.1f ms\n", size / 1048576.0, ms);
     return true;
 }

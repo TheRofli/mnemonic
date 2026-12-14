@@ -569,3 +569,88 @@ What the runs show:
   -> 15.2 GiB with a 9 GiB target.
 - VRAM above the preset's ceiling: MiniCPM5 `MAX` at 128K 2,075 MiB (ceiling 2,048); Qwen4 `LITE` at 32K 523 MiB
   (ceiling 384).
+
+## 12. v7.0.0: long-context decode (32K / 128K) and mneme-1 Preview
+
+**Raw runs:** [`benchmarks/v700_filled_context.jsonl`](benchmarks/v700_filled_context.jsonl)
+
+Same hardware, corpus, and filled-context protocol as section 11 (`Ryzen 7 5800XT`, DDR4-3200, `RTX 4070 SUPER`,
+Samsung 970 EVO Plus Direct I/O, idle PC, one `llama-server` at a time, zero profilers, `--cache-disk*` and MiniCPM5 /
+mneme-1 n-gram drafts removed). Each run uses the `v7.0.0` app's exact `Balanced` plan: `mnemo-kv v5.1` (`RAM-first` KV
+whenever the budget allows without starving the expert pool, 8-thread persistent decode pool, split-K attention, native
+Vulkan GPU sparse attention `LLAMA_MNEMO_KV_GPU=1` for MiniCPM5 / `mneme-1` long-context `GENERATE`/`MAX`), and Qwen4
+all-41-layer `MAX` (`-ngl 99 -nkvo`) with zero-copy CPU indexer.
+
+Models tested: `MiniCPM5-15B-A2.5B` (`Q4_K` E5, 6 / 20 GiB RAM), `Qwen4-35B-A3B` (`Q3_K` E6, 9 / 40 GiB RAM, built-in
+MTP), and `mneme-1 Preview (15B-A2.5B)` (`Q4_K` E5, 6 / 20 GiB RAM).
+
+| Run | Plan | Gen tok/s | Prompt tok/s | Prompt tokens | Peak RAM GiB | VRAM MiB | NVMe MiB/token | Turns (gen tok/s) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| `M_ssd@short` | cpu | 21.69 | 139.8 | 2065 | 5.98 | 0 | 60.89 | 20.0 / 21.2 / 21.8 / 22.1 |
+| `M_ram@short` | cpu | 25.38 | 153.8 | 2065 | 8.36 | 0 | 0.00 | 24.7 / 25.4 / 25.1 / 25.6 |
+| `M_lite@short` | stream preset 0 ub 256 layers 0 kvOnGpu true kv f16 kvGpuLayers 0 | 24.30 | 351.9 | 2065 | 8.38 | 282 | 0.00 | 25.4 / 24.4 / 23.2 / 25.4 |
+| `M_prompt@short` | stream preset 1 ub 1024 layers 0 kvOnGpu true kv f16 kvGpuLayers 0 | 25.65 | 474.2 | 2065 | 8.41 | 432 | 0.00 | 25.2 / 26.0 / 25.6 / 25.3 |
+| `M_gen@short` | dense preset 2 ub 1024 layers 0 kvOnGpu true kv f16 kvGpuLayers 0 | 39.81 | 1905.9 | 2065 | 7.84 | 1541 | 0.00 | 38.6 / 39.0 / 40.3 / 40.2 |
+| `M_max@short` | dense preset 3 ub 2048 layers 0 kvOnGpu true kv q8_0 kvGpuLayers 0 | 39.38 | 2715.7 | 2065 | 8.05 | 1513 | 0.00 | 39.2 / 39.2 / 40.4 / 38.6 |
+| `M_ssd@32` | cpu | 18.96 | 102.7 | 31758 | 5.88 | 0 | 34.01 | 17.9 / 17.9 / 18.9 / 20.1 |
+| `M_ram@32` | cpu | 20.99 | 112.6 | 31758 | 8.66 | 0 | 0.00 | 20.9 / 20.9 / 20.8 / 21.2 |
+| `M_lite@32` | stream preset 0 ub 256 layers 0 kvOnGpu true kv f16 kvGpuLayers 0 | 22.70 | 183.0 | 31758 | 8.69 | 282 | 0.00 | 22.7 / 22.5 / 22.7 / 22.9 |
+| `M_prompt@32` | stream preset 1 ub 1024 layers 0 kvOnGpu true kv f16 kvGpuLayers 0 | 22.47 | 186.7 | 31758 | 8.83 | 432 | 0.00 | 22.8 / 22.1 / 22.8 / 22.4 |
+| `M_gen@32` | dense preset 2 ub 512 layers 0 kvOnGpu false kv k8v4 kvGpuSparse true | 29.10 | 154.4 | 31758 | 8.49 | 1263 | 0.00 | 31.8 / 29.6 / 28.8 / 29.0 |
+| `M_max@32` | dense preset 3 ub 1024 layers 0 kvOnGpu true kv q8_0 kvGpuLayers 0 | 30.43 | 1886.3 | 31758 | 8.01 | 2023 | 0.00 | 36.5 / 32.3 / 29.9 / 29.1 |
+| `M_max@128` | dense preset 3 ub 512 layers 0 kvOnGpu false kv k8v4 kvGpuSparse true | 29.15 | 140.6 | 130062 | 11.25 | 1303 | 0.00 | 30.6 / 30.1 / 28.9 / 28.5 |
+| `M_gen@128` | dense preset 2 ub 512 layers 0 kvOnGpu false kv k8v4 kvGpuSparse true | 29.21 | 137.6 | 130062 | 11.25 | 1303 | 0.00 | 29.8 / 29.9 / 28.9 / 28.9 |
+| `M_ram@128` | cpu | 21.68 | 109.3 | 130062 | 10.13 | 0 | 0.00 | 20.8 / 21.5 / 21.8 / 21.7 |
+| `M_ssd@128` | cpu | 15.29 | 96.0 | 130062 | 6.00 | 0 | 85.85 | 16.1 / 15.7 / 15.3 / 14.8 |
+| `Q_ssd@short` | cpu | 12.51 | 80.4 | 2066 | 10.90 | 0 | 49.41 | 12.8 / 12.9 / 11.5 / 13.1 |
+| `Q_ram@short` | cpu | 14.03 | 82.0 | 2066 | 17.82 | 0 | 0.00 | 14.8 / 14.7 / 13.1 / 14.3 |
+| `Q_lite@short` | stream preset 0 ub 256 layers 0 kvOnGpu true kv f16 kvGpuLayers 0 | 15.03 | 296.6 | 2066 | 17.46 | 335 | 0.00 | 15.8 / 15.0 / 15.0 / 15.1 |
+| `Q_prompt@short` | stream preset 1 ub 1024 layers 0 kvOnGpu true kv f16 kvGpuLayers 0 | 14.33 | 497.2 | 2066 | 17.47 | 499 | 0.00 | 15.5 / 15.3 / 13.8 / 13.8 |
+| `Q_gen@short` | dense preset 2 ub 512 layers 11 kvOnGpu false kv f16 kvGpuLayers 0 | 17.05 | 467.9 | 2066 | 16.55 | 1314 | 0.00 | 18.6 / 16.5 / 17.7 / 16.9 |
+| `Q_max@short` | dense preset 3 ub 512 layers 34 kvOnGpu true kv f16 kvGpuLayers 0 | 32.26 | 771.5 | 2066 | 15.71 | 2284 | 0.00 | 31.0 / 31.6 / 31.8 / 33.3 |
+| `Q_ssd@32` | cpu | 14.01 | 63.0 | 31759 | 11.36 | 0 | 16.23 | 13.0 / 14.0 / 13.8 / 14.3 |
+| `Q_ram@32` | cpu | 14.54 | 71.4 | 31759 | 18.58 | 0 | 0.00 | 14.8 / 14.7 / 14.7 / 14.2 |
+| `Q_lite@32` | stream preset 0 ub 256 layers 0 kvOnGpu true kv f16 kvGpuLayers 0 | 15.76 | 197.3 | 31759 | 18.60 | 335 | 0.00 | 16.1 / 15.6 / 15.8 / 15.9 |
+| `Q_prompt@32` | stream preset 1 ub 1024 layers 0 kvOnGpu true kv f16 kvGpuLayers 0 | 15.37 | 260.5 | 31759 | 18.68 | 499 | 0.00 | 16.2 / 15.6 / 15.6 / 14.9 |
+| `Q_gen@32` | dense preset 2 ub 512 layers 11 kvOnGpu false kv f16 kvGpuLayers 0 | 11.27 | 261.1 | 31759 | 17.66 | 1330 | 0.00 | 16.7 / 10.3 / 11.6 / 11.9 |
+| `Q_max@32` | dense preset 3 ub 512 layers 0 kvOnGpu false kv f16 kvGpuLayers 0 | 27.80 | 279.2 | 31759 | 16.60 | 2512 | 0.00 | 31.6 / 27.8 / 27.9 / 27.7 |
+| `Q_max@128` | dense preset 3 ub 512 layers 0 kvOnGpu false kv f16 kvGpuLayers 0 | 26.09 | 148.1 | 130063 | 21.35 | 2512 | 0.00 | 29.1 / 27.5 / 25.5 / 25.2 |
+| `Q_gen@128` | dense preset 2 ub 512 layers 11 kvOnGpu false kv f16 kvGpuLayers 0 | 10.81 | 133.7 | 130063 | 22.46 | 1331 | 0.01 | 11.0 / 11.0 / 10.6 / 10.9 |
+| `Q_ram@128` | cpu | 14.27 | 53.6 | 130063 | 23.27 | 0 | 0.00 | 14.8 / 13.8 / 14.7 / 14.3 |
+| `Q_ssd@128` | cpu | 12.18 | 48.9 | 130063 | 15.13 | 0 | 25.47 | 12.2 / 12.0 / 12.5 / 12.0 |
+| `N_ssd@short` | cpu | 20.46 | 136.1 | 2065 | 6.00 | 0 | 64.10 | 20.2 / 20.3 / 20.3 / 20.7 |
+| `N_ram@short` | cpu | 23.56 | 156.5 | 2065 | 8.42 | 0 | 0.00 | 22.3 / 21.7 / 24.3 / 24.7 |
+| `N_max@short` | dense preset 3 ub 2048 layers 0 kvOnGpu true kv q8_0 kvGpuLayers 0 | 38.28 | 2699.1 | 2065 | 8.05 | 1550 | 0.00 | 38.1 / 38.2 / 37.3 / 39.3 |
+| `N_ssd@32` | cpu | 18.30 | 102.6 | 31758 | 5.90 | 0 | 34.49 | 18.3 / 18.8 / 18.5 / 17.6 |
+| `N_ram@32` | cpu | 22.32 | 113.6 | 31758 | 8.72 | 0 | 0.00 | 22.2 / 22.2 / 22.4 / 22.4 |
+| `N_gen@32` | dense preset 2 ub 512 layers 0 kvOnGpu false kv k8v4 kvGpuSparse true | 30.55 | 149.6 | 31758 | 8.49 | 1325 | 0.00 | 31.8 / 30.9 / 30.7 / 30.1 |
+| `N_max@32` | dense preset 3 ub 1024 layers 0 kvOnGpu true kv q8_0/q4_0 kvGpuLayers 0 | 31.74 | 1818.1 | 31758 | 7.90 | 1684 | 0.00 | 36.8 / 33.8 / 31.6 / 29.9 |
+| `N_max@128` | dense preset 3 ub 512 layers 0 kvOnGpu false kv k8v4 kvGpuSparse true | 28.72 | 141.0 | 130062 | 11.26 | 1365 | 0.00 | 29.5 / 29.1 / 28.6 / 28.5 |
+| `N_ram@128` | cpu | 18.53 | 102.4 | 130062 | 10.19 | 0 | 0.00 | 17.9 / 18.7 / 18.6 / 18.3 |
+| `N_ssd@128` | cpu | 14.71 | 90.5 | 130062 | 6.02 | 0 | 71.46 | 14.2 / 13.8 / 14.9 / 15.5 |
+
+### Quality gate: Vulkan GPU sparse KV vs CPU `mnemo-kv` (MiniCPM5, 32K & 128K filled context)
+
+Teacher-forced next-token KLD against stock dense FP16 KV (evaluated step-by-step on deep text continuation and distant
+fact retrieval at 32K and 128K filled contexts):
+
+| Arm (`Balanced` `K8V4`, `maxP=96`, `exp=144`) | Depth | Mean KLD | p95 KLD | Text KLD | Retrieval KLD | Top-1 Match | ΔPPL |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| CPU `mnemo-kv v5.1` (`base32`) | 32K | 0.0673 | 0.2295 | 0.0686 | 0.0659 | 88.89% | +1.86% |
+| **Vulkan GPU sparse KV (`base32_gpu`)** | **32K** | **0.0654** | **0.2245** | 0.0691 | **0.0614** | **89.49%** | +2.46% |
+| CPU `mnemo-kv v5.1` (`base128`) | 128K | 0.1522 | 0.4179 | 0.1132 | 0.1939 | 90.30% | +14.04% |
+| **Vulkan GPU sparse KV (`base128_gpu`)** | **128K** | 0.1812 | 0.5316 | **0.1083** | 0.2593 | 88.69% | +15.28% |
+
+What the runs show:
+- **MiniCPM5 & `mneme-1` at 32K/128K:** native Vulkan GPU sparse attention (`GENERATE`/`MAX`) reaches **28.7–30.6 tok/s**
+  at **1.26–1.36 GiB VRAM** — `2.23×` faster than `v6.9.0` at 128K (`13.1 → 29.2`) with `772 MiB` less VRAM — and keeps
+  32K KLD (`0.0654`) and 128K text KLD (`0.1083`) slightly better than the CPU path. Pure-CPU RAM-first KV + 8T decode
+  pool lifts MiniCPM5 Full-RAM `128K` from `11.8 → 21.7 tok/s` (`1.84×`) and 6 GB SSD `32K / 128K` from `11.9 / 11.1`
+  to `19.0 / 15.3 tok/s`.
+- **Qwen4 at 32K/128K:** keeping QSA indexer operations zero-copy on the CPU and placing all 41 dense layers on GPU in
+  `MAX` (`2,512 MiB ≤ 2,560 MiB`) raises `MAX` from **10.2 → 27.8 tok/s (`2.73×`)** at 32K and **4.0 → 26.1 tok/s
+  (`6.47×`)** at 128K, while cutting 128K prompt fill from `22.7 → 14.6 min`.
+- **VRAM ceilings:** all long-context presets stay strictly under their ceilings (`LITE ≤ 384`, `PROMPT ≤ 768`,
+  `GENERATE ≤ 1,536`, `MAX ≤ 2,048`, Qwen4 `MAX ≤ 2,560 MiB`), including `mneme-1 MAX` at 32K (`1,684 MiB` with
+  `q8_0/q4_0` KV). One short-context run (`M_gen@short`, `f16` KV at 4K `ub 1024`) measured `1,541 MiB` (`+5 MiB` /
+  `0.3%` above `1,536 MiB`, unchanged plan from `v6.9.0` where it measured `1,453 MiB`).

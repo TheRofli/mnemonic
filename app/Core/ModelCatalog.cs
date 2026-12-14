@@ -59,6 +59,27 @@ public static class ModelCatalog
             }
         ),
         new CatalogModelSpec(
+            Id: "mneme1",
+            DisplayName: "mneme-1 Preview (15B-A2.5B)",
+            Badge: "LOCAL AGENT · 4–6 GB RAM · APACHE 2.0",
+            Subtitle: "Local-first coding & tool-calling agent · 160 experts · MiniCPM5 fine-tune",
+            Arch: "minicpm5_moe",
+            DownloadGib: 8.55,
+            FinalDiskGib: 8.02,
+            PeakDiskGib: 16.6,
+            SupportsE5: true,
+            E5Description: "E5 C2: 13 ffn_down_exps -> Q4_K (-536 MiB, output Q6_K preserved)",
+            Files: new[]
+            {
+                new CatalogModelFile(
+                    Role: "main",
+                    FileName: "mneme-1-15B-A2.5B-preview-Q4_K_M.gguf",
+                    Url: "https://huggingface.co/TheRofli/mneme-1-15B-A2.5B-preview-GGUF/resolve/main/mneme-1-15B-A2.5B-preview-Q4_K_M.gguf",
+                    ExpectedBytes: 9_180_638_080L
+                ),
+            }
+        ),
+        new CatalogModelSpec(
             Id: "flint11",
             DisplayName: "Flint v1.1 (40B-A2.5B)",
             Badge: "256K CODING MoE · 6–8 GB RAM",
@@ -160,6 +181,33 @@ public static class ModelCatalog
                     KvQ84kBytes: 64_000_000L,
                     NAttnLayers: 28,
                     MaxContext: 524288),
+                null
+            ),
+            "mneme1" => (
+                new GgufModelInfo(
+                    Path: "",
+                    SplitFiles: Array.Empty<string>(),
+                    Arch: "minicpm5_moe",
+                    Name: spec.DisplayName,
+                    NLayer: 28,
+                    NEmbd: 2048,
+                    NExperts: 160,
+                    KTrain: 16,
+                    FfnExpDim: 512,
+                    NKvHeads: 2,
+                    HeadDim: 128,
+                    TotalBytes: assumeE5 ? 8_613_192_576L : 9_180_638_080L,
+                    RoutedBytes: assumeE5 ? 7_644_119_040L : 8_206_417_920L,
+                    DenseBytes: 969_073_536L,
+                    LazyBytes: 0L,
+                    BlkNextnBytes: 0L,
+                    ActiveBytesPerTok: assumeE5 ? 1_583_080_320L : 1_639_310_208L,
+                    HasRouterBias: true,
+                    HasAttnNorm: true,
+                    KvQ84kBytes: 64_000_000L,
+                    NAttnLayers: 28,
+                    MaxContext: 524288,
+                    OutputBytes: 284_098_560L),
                 null
             ),
             "flint11" => (
@@ -295,6 +343,21 @@ public static class ModelCatalog
                         Path.Combine(sub, "E5_work", "MiniCPM5-15B-A2.5B-Q4_K_exps.gguf"));
                     if (c2 != null) { q4Main = c2; q4IsE5 = true; }
                     else q4Main = FirstExisting(Path.Combine(sub, "MiniCPM5-15B-A2.5B-Q4_K_M.gguf"));
+                }
+            }
+            else if (spec.Id == "mneme1")
+            {
+                q3Main ??= FirstExisting(
+                    Path.Combine(sub, "mneme-1-15B-A2.5B-preview-Q3_K_exps.gguf"),
+                    Path.Combine(sub, "E5_work", "mneme-1-15B-A2.5B-preview-Q3_K_exps.gguf"),
+                    Path.Combine(sub, "mneme-1-15B-A2.5B-preview-Q3_K_M.gguf"));
+                if (q4Main == null)
+                {
+                    var c2 = FirstExisting(
+                        Path.Combine(sub, "mneme-1-15B-A2.5B-preview-Q4_K_exps.gguf"),
+                        Path.Combine(sub, "E5_work", "mneme-1-15B-A2.5B-preview-Q4_K_exps.gguf"));
+                    if (c2 != null) { q4Main = c2; q4IsE5 = true; }
+                    else q4Main = FirstExisting(Path.Combine(sub, "mneme-1-15B-A2.5B-preview-Q4_K_M.gguf"));
                 }
             }
             else if (spec.Id == "flint11")

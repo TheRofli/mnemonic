@@ -193,6 +193,10 @@ MNEMO_KV_API void mnemo_kv_get_stats(const mnemo_kv_handle_t* h, mnemo_kv_stats_
     if (h && out_stats) *out_stats = h->engine.get_stats();
 }
 
+MNEMO_KV_API void mnemo_kv_get_profile(const mnemo_kv_handle_t* h, mnemo_kv_profile_t* out_profile) {
+    if (h && out_profile) *out_profile = h->engine.get_profile();
+}
+
 MNEMO_KV_API void mnemo_kv_reset_stats(mnemo_kv_handle_t* h) {
     if (h) h->engine.reset_stats();
 }
@@ -248,3 +252,29 @@ MNEMO_KV_API int mnemo_kv_load_state(mnemo_kv_handle_t* h, const void* buf, size
     return h->engine.load_state(static_cast<const uint8_t*>(buf), size);
 }
 MNEMO_KV_API void mnemo_kv_free_buffer(void* buf) { std::free(buf); }
+
+// ---- v5.2 GPU zero-copy bridge ----------------------------------------------------------------------------
+MNEMO_KV_API size_t mnemo_kv_chunk_disk_bytes(const mnemo_kv_handle_t* h) {
+    return h ? h->engine.chunk_disk_bytes() : 0;
+}
+MNEMO_KV_API int mnemo_kv_bind_external_slab(
+    mnemo_kv_handle_t* h, void* base_ptr, size_t layer_stride_bytes, void* tail_base_ptr, size_t tail_stride_bytes
+) {
+    return h ? h->engine.bind_external_slab(base_ptr, layer_stride_bytes, tail_base_ptr, tail_stride_bytes) : -1;
+}
+MNEMO_KV_API int mnemo_kv_export_quest_q8(
+    const mnemo_kv_handle_t* h, int32_t layer, int32_t page_start, int32_t page_count, void* out_mid_q8, void* out_rad_q8
+) {
+    return h ? h->engine.export_quest_q8(layer, page_start, page_count, out_mid_q8, out_rad_q8) : -1;
+}
+MNEMO_KV_API int mnemo_kv_export_minmax_page(
+    const mnemo_kv_handle_t* h, int32_t layer, int32_t page_id, uint16_t* out_min_fp16, uint16_t* out_max_fp16
+) {
+    return h ? h->engine.export_minmax_page(layer, page_id, out_min_fp16, out_max_fp16) : -1;
+}
+MNEMO_KV_API int mnemo_kv_sync_from_gpu(
+    mnemo_kv_handle_t* h, int32_t layer, int32_t new_seq_len, int32_t page_start, int32_t page_count,
+    const uint16_t* in_min_fp16, const uint16_t* in_max_fp16
+) {
+    return h ? h->engine.sync_from_gpu(layer, new_seq_len, page_start, page_count, in_min_fp16, in_max_fp16) : -1;
+}

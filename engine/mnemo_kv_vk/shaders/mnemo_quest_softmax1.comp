@@ -1,0 +1,71 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : enable
+// C4 v3 Shader 2b: 64-WG parallel coalesced Quest Softmax Pass 1 (exp(logit - max) & per-WG sums).
+// Saturates all SMs on the GPU (~0.05 ms across 28 layers!). Early-exits in <0.5 us if do_quest != 1.
+
+#define NQ 32u
+#define N_WARPS 8u
+#define PAGES_PER_WG 64u
+
+layout(local_size_x = 256) in;
+
+struct LayerState {
+    uint do_quest;
+    uint n_selected;
+    uint n_promote;
+    uint reuse_countdown;
+    int  last_prior_complete;
+    uint vram_next;
+    uint last_q_valid;
+    uint pad0;
+};
+
+layout(std430, binding = 0) buffer           QuestLogits { float qlogits[]; };
+layout(std430, binding = 1) readonly  buffer QuestMaxOrd { uint  qmax_ord[]; };
+layout(std430, binding = 2) writeonly buffer WgSum       { float wg_sum[]; };
+layout(std430, binding = 3) readonly  buffer StateBuf    { LayerState st[]; };
+
+layout(push_constant) uniform PC {
+    uint layer;
+    uint num_complete;
+} pc;
+
+shared float s_ml[NQ];
+shared float s_wsum[N_WARPS * NQ];
+
+float ordered_to_float(uint o) {
+    uint u = ((o & 0x80000000u) != 0u) ? (o & 0x7fffffffu) : ~o;
+    return uintBitsToFloat(u);
+}
+
+void main() {
+    if (st[pc.layer].do_quest != 1u) return;
+
+    const uint tid  = gl_LocalInvocationID.x;
+    const uint wid  = tid >> 5u; // 0..7
+    const uint lane = tid & 31u; // 0..31 == qh
+    const uint wg   = gl_WorkGroupID.x;
+
+    if (tid < NQ) s_ml[tid] = ordered_to_float(qmax_ord[tid]);
+    barrier();
+
+    const float ml = s_ml[lane];
+    const uint p_start = wg * PAGES_PER_WG;
+    const uint p_end   = min(pc.num_complete, p_start + PAGES_PER_WG);
+
+    float w_sum = 0.0;
+    for (uint p = p_start + wid; p < p_end; p += N_WARPS) {
+        float d = qlogits[p * NQ + lane] - ml;
+        float e = (d > -20.0) ? exp(d) : 0.0;
+        qlogits[p * NQ + lane] = e;
+        w_sum += e;
+    }
+    s_wsum[wid * NQ + lane] = w_sum;
+    barrier();
+
+    if (wid == 0u) {
+        float tot = 0.0;
+        [[unroll]] for (uint w = 0u; w < N_WARPS; ++w) tot += s_wsum[w * NQ + lane];
+        wg_sum[wg * NQ + lane] = tot;
+    }
+}

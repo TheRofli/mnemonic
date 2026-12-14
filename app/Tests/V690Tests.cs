@@ -50,7 +50,8 @@ public sealed class V690Tests
 
         // the tag the v6.8 app computed: same variables under their old names
         var legacy = plan.EnvVars
-            .Where(e => (e.Key.StartsWith("LLAMA_MNEMO_KV", StringComparison.Ordinal) && e.Key != "LLAMA_MNEMO_KV_DIR")
+            .Where(e => (e.Key.StartsWith("LLAMA_MNEMO_KV", StringComparison.Ordinal) && e.Key != "LLAMA_MNEMO_KV_DIR"
+                         && e.Key != RunPlanCalculator.DecodeThreadsVar)   // v6.9.1, not in the v6.8 key
                      || e.Key.StartsWith("LLAMA_MOE_TAIL", StringComparison.Ordinal)
                      || e.Key.StartsWith("LLAMA_MOE_NORM", StringComparison.Ordinal)
                      || e.Key.StartsWith("LLAMA_MOE_AMAX", StringComparison.Ordinal))
@@ -67,7 +68,7 @@ public sealed class V690Tests
     public void Lfm25LeftTheCuratedList()
     {
         Assert.Null(ModelCatalog.FindSpec("lfm25"));
-        Assert.Equal(new[] { "minicpm5", "flint11", "qwen4" }, ModelCatalog.CuratedModels.Select(m => m.Id));
+        Assert.Equal(new[] { "minicpm5", "mneme1", "flint11", "qwen4" }, ModelCatalog.CuratedModels.Select(m => m.Id));
 
         string dir = Path.Combine(Path.GetTempPath(), "mnemonic_v690_" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(dir);
