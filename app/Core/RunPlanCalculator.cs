@@ -445,7 +445,13 @@ public static class RunPlanCalculator
         long extraCtx = qwenMtp
             ? 520L * 1024 * 1024
             : (resolvedDraft != null ? 200L * 1024 * 1024 : 0L);
-        long computeOverhead = 320L * 1024 * 1024 + extraCtx;
+        // Honest Windows Working Set overhead: Vulkan driver + SPIR-V shader cache + staging (~520 MiB) and
+        // long-context QuestIndex / server context tables (~64 MiB per 32K ctx) live in llama-server RAM.
+        long vulkanHostOverhead = gpuPlan.Mode != "off" ? 520L * 1024 * 1024 : 0L;
+        long longCtxOverhead = (mnemoKvActive && ctxSize >= 32768)
+            ? Math.Min(512L, ctxSize / 32768L * 64L) * 1024L * 1024L
+            : 0L;
+        long computeOverhead = 320L * 1024 * 1024 + extraCtx + vulkanHostOverhead + longCtxOverhead;
         long fixedBytes = residentDense + draftBytes + kvBytes + computeOverhead;
 
         double ramMinGib = 0, ramMaxGib = 0, targetGib = 0, fixedGibRaw = 0, turboMinRamGib = 0, cachePct = 100.0;

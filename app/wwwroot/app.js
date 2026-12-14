@@ -1,4 +1,4 @@
-// mnemonic v7.0.2 — WebView2 Frontend Controller (zero external deps, safe DOM rendering)
+// mnemonic v7.0.3 — WebView2 Frontend Controller (zero external deps, safe DOM rendering)
 
 const post = (payload) => {
   if (window.chrome?.webview) {
@@ -1039,7 +1039,10 @@ function renderEngineStatus() {
 
   if (isRunning) {
     $("launch-icon").textContent = "\u25A0";
-    $("launch-label").textContent = st === "loading" ? "LOADING... (STOP)" : "STOP ENGINE";
+    const warming = st === "loading" && /warming/i.test(e.lastLogLine || "");
+    $("launch-label").textContent = st === "loading"
+      ? (warming ? "WARMING GPU... (STOP)" : "LOADING... (STOP)")
+      : "STOP ENGINE";
   } else if (activeDl) {
     const pct = activeDl.bytesTotal > 0 ? Math.min(100, (100 * activeDl.bytesDone) / activeDl.bytesTotal) : 0;
     $("launch-icon").textContent = "\u2193";
@@ -1211,58 +1214,217 @@ function renderUpdateStatus(u) {
 
 function buildSafeRichContent(container, text) {
   container.replaceChildren();
-  const src = text || "";
-  const fenceRe = /```([a-zA-Z0-9_+-]*)\n?([\s\S]*?)```/g;
-  let last = 0;
-  let match;
-  while ((match = fenceRe.exec(src)) !== null) {
-    if (match.index > last) {
-      appendInlineText(container, src.slice(last, match.index));
+  const src = (text || "").replace(/\r\n/g, "\n");
+  const lines = src.split("\n");
+  let i = 0;
+
+  while (i < lines.length) {
+    const line = lines[i];
+
+    // 1. Fenced code block (also handles unclosed fence while streaming)
+    const fence = line.match(/^```([a-zA-Z0-9_+-]*)\s*$/);
+    if (fence) {
+      const lang = fence[1] || "code";
+      const codeLines = [];
+      i++;
+      while (i < lines.length && !/^```\s*$/.test(lines[i])) {
+        codeLines.push(lines[i]);
+        i++;
+      }
+      if (i < lines.length) i++;
+      const codeText = codeLines.join("\n");
+
+      const block = document.createElement("div");
+      block.className = "code-block";
+      const head = document.createElement("div");
+      head.className = "code-head";
+      const lbl = document.createElement("span");
+      lbl.textContent = lang.toUpperCase();
+      const copyBtn = document.createElement("button");
+      copyBtn.className = "btn-micro";
+      copyBtn.textContent = "COPY";
+      copyBtn.addEventListener("click", () => post({ cmd: "copy_text", text: codeText }));
+      head.append(lbl, copyBtn);
+
+      const pre = document.createElement("pre");
+      pre.className = "code-pre";
+      pre.textContent = codeText;
+      block.append(head, pre);
+      container.appendChild(block);
+      continue;
     }
-    const lang = match[1] || "code";
-    const codeText = match[2];
 
-    const block = document.createElement("div");
-    block.className = "code-block";
-    const head = document.createElement("div");
-    head.className = "code-head";
-    const lbl = document.createElement("span");
-    lbl.textContent = lang.toUpperCase();
-    const copyBtn = document.createElement("button");
-    copyBtn.className = "btn-micro";
-    copyBtn.textContent = "COPY";
-    copyBtn.addEventListener("click", () => post({ cmd: "copy_text", text: codeText }));
-    head.append(lbl, copyBtn);
+    // 2. Blank line
+    if (!line.trim()) {
+      i++;
+      continue;
+    }
 
-    const pre = document.createElement("pre");
-    pre.className = "code-pre";
-    pre.textContent = codeText;
-    block.append(head, pre);
-    container.appendChild(block);
+    // 3. Horizontal rule
+    if (/^\s*([-*_])\1{2,}\s*$/.test(line)) {
+      const hr = document.createElement("hr");
+      hr.className = "md-hr";
+      container.appendChild(hr);
+      i++;
+      continue;
+    }
 
-    last = match.index + match[0].length;
-  }
-  if (last < src.length) {
-    appendInlineText(container, src.slice(last));
+    // 4. Headings (# .. ######)
+    const hMatch = line.match(/^\s*(#{1,6})\s+(.*)$/);
+    if (hMatch) {
+      const lvl = Math.min(4, hMatch[1].length);
+      const h = document.createElement("div");
+      h.className = `md-h md-h${lvl}`;
+      appendInlineText(h, hMatch[2].replace(/\s+#+\s*$/, ""));
+      container.appendChild(h);
+      i++;
+      continue;
+    }
+
+    // 5. Blockquote
+    if (/^\s*>\s?/.test(line)) {
+      const bq = document.createElement("blockquote");
+      bq.className = "md-quote";
+      const qLines = [];
+      while (i < lines.length && /^\s*>\s?/.test(lines[i])) {
+        qLines.push(lines[i].replace(/^\s*>\s?/, ""));
+        i++;
+      }
+      appendInlineText(bq, qLines.join("\n"));
+      container.appendChild(bq);
+      continue;
+    }
+
+    // 6. Markdown table (header | separator | rows)
+    if (line.includes("|") && i + 1 < lines.length && /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)+\|?\s*$/.test(lines[i + 1])) {
+      const splitRow = (r) => r.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => c.trim());
+      const tbl = document.createElement("table");
+      tbl.className = "md-table";
+      const thead = document.createElement("thead");
+      const htr = document.createElement("tr");
+      for (const cell of splitRow(line)) {
+        const th = document.createElement("th");
+        appendInlineText(th, cell);
+        htr.appendChild(th);
+      }
+      thead.appendChild(htr);
+      tbl.appendChild(thead);
+      i += 2;
+      const tbody = document.createElement("tbody");
+      while (i < lines.length && lines[i].includes("|") && lines[i].trim()) {
+        const tr = document.createElement("tr");
+        for (const cell of splitRow(lines[i])) {
+          const td = document.createElement("td");
+          appendInlineText(td, cell);
+          tr.appendChild(td);
+        }
+        tbody.appendChild(tr);
+        i++;
+      }
+      tbl.appendChild(tbody);
+      const wrap = document.createElement("div");
+      wrap.className = "md-table-wrap";
+      wrap.appendChild(tbl);
+      container.appendChild(wrap);
+      continue;
+    }
+
+    // 7. Unordered list (- / * / +)
+    if (/^\s*[-*+]\s+/.test(line)) {
+      const ul = document.createElement("ul");
+      ul.className = "md-list";
+      while (i < lines.length && /^\s*[-*+]\s+/.test(lines[i])) {
+        const li = document.createElement("li");
+        appendInlineText(li, lines[i].replace(/^\s*[-*+]\s+/, ""));
+        ul.appendChild(li);
+        i++;
+      }
+      container.appendChild(ul);
+      continue;
+    }
+
+    // 8. Ordered list (1. / 2) )
+    if (/^\s*\d+[.)]\s+/.test(line)) {
+      const ol = document.createElement("ol");
+      ol.className = "md-list";
+      while (i < lines.length && /^\s*\d+[.)]\s+/.test(lines[i])) {
+        const li = document.createElement("li");
+        appendInlineText(li, lines[i].replace(/^\s*\d+[.)]\s+/, ""));
+        ol.appendChild(li);
+        i++;
+      }
+      container.appendChild(ol);
+      continue;
+    }
+
+    // 9. Paragraph (collect consecutive plain lines)
+    const pLines = [];
+    while (
+      i < lines.length &&
+      lines[i].trim() &&
+      !/^```/.test(lines[i]) &&
+      !/^\s*#{1,6}\s+/.test(lines[i]) &&
+      !/^\s*>\s?/.test(lines[i]) &&
+      !/^\s*[-*+]\s+/.test(lines[i]) &&
+      !/^\s*\d+[.)]\s+/.test(lines[i]) &&
+      !/^\s*([-*_])\1{2,}\s*$/.test(lines[i]) &&
+      !(lines[i].includes("|") && i + 1 < lines.length && /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)+\|?\s*$/.test(lines[i + 1]))
+    ) {
+      pLines.push(lines[i]);
+      i++;
+    }
+    const p = document.createElement("p");
+    p.className = "md-p";
+    appendInlineText(p, pLines.join("\n"));
+    container.appendChild(p);
   }
 }
 
 function appendInlineText(container, chunk) {
-  const parts = chunk.split(/(`[^`\n]+`|\*\*[^*\n]+\*\*)/g);
-  for (const part of parts) {
-    if (!part) continue;
-    if (part.startsWith("`") && part.endsWith("`") && part.length > 2) {
+  const tokenRe = /(`[^`\n]+`|\*\*[^*\n]+\*\*|__[^_\n]+__|~~[^~\n]+~~|\*(?!\s)[^*\n]+?(?<!\s)\*|\[[^\]]+\]\(https?:\/\/[^)\s]+\))/g;
+  let last = 0;
+  let m;
+  while ((m = tokenRe.exec(chunk)) !== null) {
+    if (m.index > last) {
+      container.appendChild(document.createTextNode(chunk.slice(last, m.index)));
+    }
+    const tok = m[0];
+    if (tok.startsWith("`") && tok.endsWith("`")) {
       const code = document.createElement("code");
       code.className = "inline-code";
-      code.textContent = part.slice(1, -1);
+      code.textContent = tok.slice(1, -1);
       container.appendChild(code);
-    } else if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
+    } else if ((tok.startsWith("**") && tok.endsWith("**")) || (tok.startsWith("__") && tok.endsWith("__"))) {
       const strong = document.createElement("strong");
-      strong.textContent = part.slice(2, -2);
+      strong.textContent = tok.slice(2, -2);
       container.appendChild(strong);
-    } else {
-      container.appendChild(document.createTextNode(part));
+    } else if (tok.startsWith("~~") && tok.endsWith("~~")) {
+      const del = document.createElement("del");
+      del.textContent = tok.slice(2, -2);
+      container.appendChild(del);
+    } else if (tok.startsWith("*") && tok.endsWith("*")) {
+      const em = document.createElement("em");
+      em.textContent = tok.slice(1, -1);
+      container.appendChild(em);
+    } else if (tok.startsWith("[")) {
+      const mid = tok.indexOf("](");
+      const label = tok.slice(1, mid);
+      const url = tok.slice(mid + 2, -1);
+      const a = document.createElement("a");
+      a.className = "md-link";
+      a.href = "#";
+      a.textContent = label;
+      a.title = url;
+      a.addEventListener("click", (e) => {
+        e.preventDefault();
+        post({ cmd: "open_url", url });
+      });
+      container.appendChild(a);
     }
+    last = m.index + tok.length;
+  }
+  if (last < chunk.length) {
+    container.appendChild(document.createTextNode(chunk.slice(last)));
   }
 }
 

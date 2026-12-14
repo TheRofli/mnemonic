@@ -241,9 +241,11 @@ public sealed class EngineManager : IDisposable
     {
         try
         {
-            int ub = plan.Gpu?.Ubatch ?? 512;
-            string prompt = string.Join(" ", Enumerable.Repeat("warm up the gpu kernels now", Math.Max(16, (ub + 64) / 6)));
-            string body = JsonSerializer.Serialize(new { prompt, n_predict = 2, temperature = 0, cache_prompt = false });
+            // Keep startup warm-up short so SSD-streaming launches do not spend 30-50 s streaming a cold 576-2112 token
+            // dummy prompt from NVMe just to compile Vulkan pipelines (48 tokens on SSD / 128 in RAM compiles kernels in ~1-3 s).
+            int warmTokens = plan.PoolMb > 0 ? 48 : Math.Min(128, plan.Gpu?.Ubatch ?? 128);
+            string prompt = string.Join(" ", Enumerable.Repeat("warm up gpu kernels now", Math.Max(6, warmTokens / 5)));
+            string body = JsonSerializer.Serialize(new { prompt, n_predict = 1, temperature = 0, cache_prompt = false });
             using var content = new StringContent(body, Encoding.UTF8, "application/json");
             using var resp = await _gateHttp.PostAsync($"http://127.0.0.1:{port}/completion", content, ct).ConfigureAwait(false);
         }

@@ -387,7 +387,8 @@ public sealed class BridgeController : IDisposable
             {
                 mainPath = cat.InstalledPath;
                 draftPath = cat.DraftPath;
-                info = cat.InspectedInfo;
+                // Prefer the curated display name (fine-tunes like mneme-1 can carry the base model's GGUF general.name)
+                info = cat.InspectedInfo != null ? cat.InspectedInfo with { Name = cat.Spec.DisplayName } : null;
             }
             else if (allowPreview)
             {
@@ -413,6 +414,7 @@ public sealed class BridgeController : IDisposable
         try
         {
             info ??= GgufInspector.Inspect(mainPath!);
+            if (cat != null) info = info with { Name = cat.Spec.DisplayName };
             return RunPlanCalculator.Compute(
                 info, _hardware, ramTargetGib, mode, ctxSize, draftPath, _engineDir, _settings.ThreadsOverride,
                 _settings.MnemoKvEnabled, _settings.MnemoKvRamFraction, _settings.ModelsDir, isInstalled,
