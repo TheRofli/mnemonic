@@ -48,7 +48,7 @@ public sealed class ModelProfile
 
 public sealed class AppSettings
 {
-    public const string AppVersion = "v8.0.1";
+    public const string AppVersion = "v8.0.2";
     public const string GitHubRepo = "TheRofli/mnemonic";
     public const int DefaultApiPort = 11435;
     public const int DefaultContextSize = 4096;
@@ -80,6 +80,14 @@ public sealed class AppSettings
     public string SecondaryModelsDir { get; set; } = ""; // Phase 0 Dual-NVMe LLAMA_SPLIT_PATH_MAP secondary drive root
     public Dictionary<string, ModelProfile> ModelProfiles { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 
+    // v8.0.2: Chat sampling & anti-repetition controls (persisted across sessions)
+    public double ChatTemperature { get; set; } = 0.60;
+    public double ChatTopP { get; set; } = 0.95;
+    public double ChatMinP { get; set; } = 0.05;
+    public double ChatRepeatPenalty { get; set; } = 1.05;
+    public bool ChatAntiLoop { get; set; } = true;
+    public string ChatSystemPrompt { get; set; } = "You are a concise, technically accurate assistant.";
+
     private static readonly JsonSerializerOptions JsonOpts = new()
     {
         WriteIndented = true,
@@ -107,6 +115,18 @@ public sealed class AppSettings
 
     public static double ValidateMnemoKvRamFraction(double frac) =>
         (double.IsNaN(frac) || double.IsInfinity(frac)) ? 0.20 : Math.Round(Math.Clamp(frac, 0.10, 1.0), 2);
+
+    public static double ValidateChatTemperature(double t) =>
+        (double.IsNaN(t) || double.IsInfinity(t)) ? 0.60 : Math.Round(Math.Clamp(t, 0.0, 2.0), 2);
+
+    public static double ValidateChatTopP(double p) =>
+        (double.IsNaN(p) || double.IsInfinity(p)) ? 0.95 : Math.Round(Math.Clamp(p, 0.05, 1.0), 2);
+
+    public static double ValidateChatMinP(double p) =>
+        (double.IsNaN(p) || double.IsInfinity(p)) ? 0.05 : Math.Round(Math.Clamp(p, 0.0, 0.50), 2);
+
+    public static double ValidateChatRepeatPenalty(double r) =>
+        (double.IsNaN(r) || double.IsInfinity(r)) ? 1.05 : Math.Round(Math.Clamp(r, 1.0, 1.50), 2);
 
     public static string SuggestedDefaultModelsDir()
     {
@@ -180,6 +200,11 @@ public sealed class AppSettings
             RamTargetGib = 0.0;
         }
         Theme = ValidateTheme(Theme);
+        ChatTemperature = ValidateChatTemperature(ChatTemperature);
+        ChatTopP = ValidateChatTopP(ChatTopP);
+        ChatMinP = ValidateChatMinP(ChatMinP);
+        ChatRepeatPenalty = ValidateChatRepeatPenalty(ChatRepeatPenalty);
+        ChatSystemPrompt ??= "You are a concise, technically accurate assistant.";
         SecondaryModelsDir = string.IsNullOrWhiteSpace(SecondaryModelsDir) ? "" : SecondaryModelsDir.Trim();
         SelectedModelId = string.IsNullOrWhiteSpace(SelectedModelId) ? "minicpm5" : SelectedModelId.Trim();
         // v6.9 removed LFM2.5 and v8.0 removed Flint v1.1 from the curated list: migrate cleanly to minicpm5

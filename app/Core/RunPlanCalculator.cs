@@ -356,8 +356,11 @@ public sealed record EngineRunPlan(
             // n-gram speculation benchmark (MiniCPM5, greedy, bit-identical output): agent-style file rewrite with draft-free n-gram
             // speculation: Full-RAM 16.6 -> 37.9 tok/s (2.28x), SSD mode (4.6 GB expert pool) 13.9 -> 28.9 tok/s (2.08x);
             // free-form answers unchanged (Full-RAM 23.7 vs 23.5, SSD 18.6 vs 18.5) because no draft is ever proposed.
+            // Cap n-max at 16 so repetitive reasoning cannot chain 64-token speculative bursts across CPU fallback.
             args.Add("--spec-type");
             args.Add("ngram-mod");
+            args.Add("--spec-ngram-mod-n-max");
+            args.Add("16");
         }
         // v6.1 uses per-token Dynamic Tail-Skip (BALANCED) and Cache-Aware Cold Tail-Skip (TURBO) via env vars
         // on the exact same Q4 model (preserving full k_train when tokens need high expert diversity).
@@ -861,11 +864,25 @@ public static class RunPlanCalculator
                 }
                 else if (info.KTrain >= 12)
                 {
-                    // Safety invariant: keep cold_min_k >= 8 on MiniCPM5 (k_train=16) to preserve clean KLD
-                    env["LLAMA_MOE_TAIL_TOPP"] = "0.85";
-                    env["LLAMA_MOE_TAIL_MIN_K"] = "8";
-                    env["LLAMA_MOE_TAIL_COLD_TOPP"] = "0.78";
-                    env["LLAMA_MOE_TAIL_COLD_MIN_K"] = "8";
+                    bool isQ3Ssd = poolMb > 0 && !string.IsNullOrWhiteSpace(info.Path)
+                        && Path.GetFileName(info.Path).Contains("q3", StringComparison.OrdinalIgnoreCase);
+                    if (isQ3Ssd)
+                    {
+                        // Q3_K + tight SSD streaming guard: keep >=10/16 experts and gentler cold threshold (0.82)
+                        // so Q3 quantization noise and cold expert pruning never stack into logit collapse.
+                        env["LLAMA_MOE_TAIL_TOPP"] = "0.88";
+                        env["LLAMA_MOE_TAIL_MIN_K"] = "10";
+                        env["LLAMA_MOE_TAIL_COLD_TOPP"] = "0.82";
+                        env["LLAMA_MOE_TAIL_COLD_MIN_K"] = "10";
+                    }
+                    else
+                    {
+                        // Safety invariant: keep cold_min_k >= 8 on MiniCPM5 (k_train=16) to preserve clean KLD
+                        env["LLAMA_MOE_TAIL_TOPP"] = "0.85";
+                        env["LLAMA_MOE_TAIL_MIN_K"] = "8";
+                        env["LLAMA_MOE_TAIL_COLD_TOPP"] = "0.78";
+                        env["LLAMA_MOE_TAIL_COLD_MIN_K"] = "8";
+                    }
                 }
                 else
                 {
