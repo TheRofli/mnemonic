@@ -6,18 +6,22 @@ namespace Mnemonic.App.Tray;
 
 public sealed class OverlayWindow : Form
 {
-    private const int DefaultWidth = 900;
-    private const int DefaultHeight = 590;
+    public const int DefaultWidth = 980;
+    public const int DefaultHeight = 630;
 
     private readonly string _wwwrootDir;
     private readonly string _userDataDir;
     private readonly System.Windows.Forms.Timer _disposeTimer;
-    private readonly Icon _windowIcon;
+    private Icon _windowSmallIcon;
+    private Icon _windowBigIcon;
+    private bool _iconOverload;
     private WebView2? _webView;
     private bool _webViewReady;
     private Func<string, Task>? _messageHandler;
     private bool _isCompact = true;
     private bool _positionedOnce;
+    private int _minCssWidth = DefaultWidth;
+    private int _minCssHeight = DefaultHeight;
     private uint _wakeMessageId;
     private bool _isDraggingWindow;
     private readonly List<string> _dragDeferredMessages = new();
@@ -31,10 +35,12 @@ public sealed class OverlayWindow : Form
             "mnemonic", "webview2");
 
         Text = "mnemonic";
+        AutoScaleMode = AutoScaleMode.None;
         FormBorderStyle = FormBorderStyle.None;
         ShowInTaskbar = true;
-        _windowIcon = TrayIconFactory.CreateArcIcon();
-        Icon = _windowIcon;
+        _windowSmallIcon = TrayIconFactory.CreateArcIcon(32, overload: false);
+        _windowBigIcon = TrayIconFactory.CreateArcIcon(64, overload: false);
+        Icon = _windowSmallIcon;
         StartPosition = FormStartPosition.Manual;
         BackColor = Color.FromArgb(0x07, 0x07, 0x0B);
         Size = new Size(DefaultWidth, DefaultHeight);
@@ -55,6 +61,27 @@ public sealed class OverlayWindow : Form
 
     public void AttachBridge(Func<string, Task> onMessage) => _messageHandler = onMessage;
 
+    public void SetOverloadIcon(bool overload)
+    {
+        if (InvokeRequired)
+        {
+            try { BeginInvoke(() => SetOverloadIcon(overload)); } catch { }
+            return;
+        }
+        if (_iconOverload == overload) return;
+        _iconOverload = overload;
+        var nextSmall = TrayIconFactory.CreateArcIcon(32, overload);
+        var nextBig = TrayIconFactory.CreateArcIcon(64, overload);
+        var oldSmall = _windowSmallIcon;
+        var oldBig = _windowBigIcon;
+        _windowSmallIcon = nextSmall;
+        _windowBigIcon = nextBig;
+        Icon = _windowSmallIcon;
+        ApplyWindowTaskbarIcons();
+        oldSmall.Dispose();
+        oldBig.Dispose();
+    }
+
     public async void ShowPanel(string? tab = null)
     {
         _disposeTimer.Stop();
@@ -67,7 +94,7 @@ public sealed class OverlayWindow : Form
         }
 
         bool wantChat = string.Equals(tab, "chat", StringComparison.OrdinalIgnoreCase);
-        ApplySizeMode(!wantChat);
+        ApplySizeMode(!wantChat, force: true);
 
         if (!_positionedOnce)
         {
@@ -79,6 +106,7 @@ public sealed class OverlayWindow : Form
             ClampToScreen();
         }
 
+        ApplyWindowTaskbarIcons();
         BringToFront();
         Activate();
 
@@ -101,27 +129,65 @@ public sealed class OverlayWindow : Form
         _disposeTimer.Start(); // 5s grace window -> completely disposes WebView2 (~15-25 MB idle RAM!)
     }
 
-    public static Size ComputeScaledSize(bool compact, int dpi, Rectangle workingArea)
+    public int GetEffectiveDpi()
     {
-        _ = compact; // v8.0: unified 900x590 flagship desktop size across all 4 tabs (zero width jumping!)
+        try
+        {
+            if (IsHandleCreated)
+            {
+                uint wdpi = GetDpiForWindow(Handle);
+                if (wdpi >= 96 && wdpi <= 480) return (int)wdpi;
+            }
+            var pt = Location.IsEmpty ? Cursor.Position : Location;
+            IntPtr hmon = MonitorFromPoint(new POINT { X = pt.X, Y = pt.Y }, MONITOR_DEFAULTTONEAREST);
+            if (hmon != IntPtr.Zero && GetDpiForMonitor(hmon, MDT_EFFECTIVE_DPI, out uint dx, out _) == 0 && dx >= 96 && dx <= 480)
+            {
+                return (int)dx;
+            }
+        }
+        catch { }
+        return Math.Max(96, DeviceDpi);
+    }
+
+    public static Size ComputeScaledSize(bool compact, int dpi, Rectangle workingArea, int cssWidth = DefaultWidth, int cssHeight = DefaultHeight)
+    {
+        _ = compact; // v8.0.1: unified DPI-accurate size across all 5 tabs (zero tab-switch jump!)
         double scale = Math.Max(1.0, dpi / 96.0);
-        int targetW = (int)Math.Round(DefaultWidth * scale);
-        int targetH = (int)Math.Round(DefaultHeight * scale);
+        int baseW = Math.Clamp(cssWidth, DefaultWidth, 1360);
+        int baseH = Math.Clamp(cssHeight, DefaultHeight, 860);
+        int targetW = (int)Math.Round(baseW * scale);
+        int targetH = (int)Math.Round(baseH * scale);
         return new Size(
             Math.Min(targetW, Math.Max(360, workingArea.Width - 24)),
             Math.Min(targetH, Math.Max(420, workingArea.Height - 24)));
     }
 
-    public void ApplySizeMode(bool compact)
+    public void EnsureMinimumCssSize(int requiredCssW, int requiredCssH)
+    {
+        if (InvokeRequired)
+        {
+            try { BeginInvoke(() => EnsureMinimumCssSize(requiredCssW, requiredCssH)); } catch { }
+            return;
+        }
+        int nextW = Math.Clamp(Math.Max(_minCssWidth, requiredCssW), DefaultWidth, 1280);
+        int nextH = Math.Clamp(Math.Max(_minCssHeight, requiredCssH), DefaultHeight, 820);
+        if (nextW == _minCssWidth && nextH == _minCssHeight) return;
+        _minCssWidth = nextW;
+        _minCssHeight = nextH;
+        ApplySizeMode(_isCompact, force: true);
+    }
+
+    public void ApplySizeMode(bool compact, bool force = false)
     {
         var wa = Screen.FromPoint(Location.IsEmpty ? Cursor.Position : Location).WorkingArea;
-        var scaled = ComputeScaledSize(compact, DeviceDpi, wa);
-        if (_isCompact == compact && Size == scaled) return;
+        int dpi = GetEffectiveDpi();
+        var scaled = ComputeScaledSize(compact, dpi, wa, _minCssWidth, _minCssHeight);
+        if (!force && _isCompact == compact && Size == scaled) return;
         _isCompact = compact;
         int rightEdge = _positionedOnce ? Right : wa.Right - 14;
         int bottomEdge = _positionedOnce ? Bottom : wa.Bottom - 14;
-        int newX = Math.Clamp(rightEdge - scaled.Width, wa.Left + 8, wa.Right - scaled.Width - 8);
-        int newY = Math.Clamp(bottomEdge - scaled.Height, wa.Top + 8, wa.Bottom - scaled.Height - 8);
+        int newX = Math.Clamp(rightEdge - scaled.Width, wa.Left + 8, Math.Max(wa.Left + 8, wa.Right - scaled.Width - 8));
+        int newY = Math.Clamp(bottomEdge - scaled.Height, wa.Top + 8, Math.Max(wa.Top + 8, wa.Bottom - scaled.Height - 8));
         // Single atomic SetWindowPos prevents double-move right-then-left jump!
         Bounds = new Rectangle(newX, newY, scaled.Width, scaled.Height);
     }
@@ -225,7 +291,7 @@ public sealed class OverlayWindow : Form
 
             _webViewReady = true;
             // Cache-busting query string guarantees WebView2 never serves stale HTML/CSS/JS after an in-place upgrade
-            wv.CoreWebView2.Navigate($"https://mnemonic.local/index.html?v={Uri.EscapeDataString(Core.AppSettings.AppVersion)}-r3");
+            wv.CoreWebView2.Navigate($"https://mnemonic.local/index.html?v={Uri.EscapeDataString(Core.AppSettings.AppVersion)}");
         }
         catch (Exception ex)
         {
@@ -249,6 +315,17 @@ public sealed class OverlayWindow : Form
         catch { }
         _webView = null;
         GC.Collect(GC.MaxGeneration, GCCollectionMode.Optimized, blocking: false);
+    }
+
+    private void ApplyWindowTaskbarIcons()
+    {
+        if (!IsHandleCreated) return;
+        try
+        {
+            SendMessage(Handle, WM_SETICON, (IntPtr)ICON_BIG, _windowBigIcon.Handle);
+            SendMessage(Handle, WM_SETICON, (IntPtr)ICON_SMALL, _windowSmallIcon.Handle);
+        }
+        catch { }
     }
 
     private void PositionNearTray()
@@ -281,12 +358,27 @@ public sealed class OverlayWindow : Form
     protected override void OnHandleCreated(EventArgs e)
     {
         base.OnHandleCreated(e);
+        ApplyWindowTaskbarIcons();
         try
         {
             int pref = DWMWCP_ROUND;
             _ = DwmSetWindowAttribute(Handle, DWMWA_WINDOW_CORNER_PREFERENCE, ref pref, sizeof(int));
         }
         catch { }
+    }
+
+    protected override void OnDpiChanged(DpiChangedEventArgs e)
+    {
+        base.OnDpiChanged(e);
+        if (!Visible || WindowState == FormWindowState.Minimized) return;
+        // Rescale cleanly when dragged across mixed-DPI monitors (e.g. 125% 1440p <-> 100% 1080p)
+        BeginInvoke(() =>
+        {
+            if (!IsDisposed && Visible && WindowState != FormWindowState.Minimized)
+            {
+                ApplySizeMode(_isCompact, force: true);
+            }
+        });
     }
 
     protected override void OnPaint(PaintEventArgs e)
@@ -324,23 +416,41 @@ public sealed class OverlayWindow : Form
             _disposeTimer.Stop();
             _disposeTimer.Dispose();
             DisposeWebView();
-            _windowIcon.Dispose();
+            _windowSmallIcon.Dispose();
+            _windowBigIcon.Dispose();
         }
         base.Dispose(disposing);
     }
 
+    private const int WM_SETICON = 0x0080;
+    private const int ICON_SMALL = 0;
+    private const int ICON_BIG = 1;
     private const int WM_NCLBUTTONDOWN = 0xA1;
     private const int HTCAPTION = 0x2;
     private const int WS_MINIMIZEBOX = 0x00020000;
     private const int WS_SYSMENU = 0x00080000;
     private const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
     private const int DWMWCP_ROUND = 2;
+    private const uint MONITOR_DEFAULTTONEAREST = 2;
+    private const int MDT_EFFECTIVE_DPI = 0;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct POINT { public int X; public int Y; }
 
     [DllImport("user32.dll")]
     private static extern bool ReleaseCapture();
 
     [DllImport("user32.dll")]
     private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    private static extern uint GetDpiForWindow(IntPtr hwnd);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr MonitorFromPoint(POINT pt, uint dwFlags);
+
+    [DllImport("shcore.dll")]
+    private static extern int GetDpiForMonitor(IntPtr hmonitor, int dpiType, out uint dpiX, out uint dpiY);
 
     [DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);

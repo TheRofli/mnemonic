@@ -32,6 +32,7 @@ public sealed class TrayHost : ApplicationContext
         _overlay = new OverlayWindow(wwwrootDir, wakeMessageId);
         // Create native HWND immediately so single-instance wake messages reach OverlayWindow even while hidden!
         _ = _overlay.Handle;
+        if (_settings.OverloadMode) _overlay.SetOverloadIcon(true);
 
         _bridge = new BridgeController(
             settings: _settings,
@@ -148,8 +149,24 @@ public sealed class TrayHost : ApplicationContext
                     _notifyIcon.ShowBalloonTip(
                         2500,
                         $"mnemonic {AppSettings.AppVersion}",
-                        "Minimized to system tray — click the 'm' tray icon anytime to reopen.",
+                        "Minimized to system tray — click the mnemonic tray icon anytime to reopen.",
                         ToolTipIcon.None);
+                }
+                break;
+            case "ensure_fit":
+                if (!string.IsNullOrWhiteSpace(payload))
+                {
+                    var parts = payload.Split(',');
+                    if (parts.Length == 2 && int.TryParse(parts[0], out int fitW) && int.TryParse(parts[1], out int fitH))
+                    {
+                        _overlay.EnsureMinimumCssSize(fitW, fitH);
+                    }
+                }
+                break;
+            case "set_icon_overload":
+                {
+                    bool ovIcon = payload == "1";
+                    _overlay.SetOverloadIcon(ovIcon);
                 }
                 break;
             case "resize_chat":

@@ -185,6 +185,7 @@ public sealed class BridgeController : IDisposable
                             ApplyProfileFor(_settings.SelectedModelId);
                             _settings.Save(_settingsPath);
                             RefreshCatalog();
+                            _requestWindowAction("set_icon_overload", nextOv ? "1" : "0");
                         }
                         PushFullState();
                     }

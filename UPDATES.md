@@ -3,6 +3,14 @@
 What changed in each version of `mnemonic`, newest first. Installers and checksums for every version are on the
 [Releases](https://github.com/TheRofli/mnemonic/releases) page; the app updates itself from there (CFG → *Updates*).
 
+## v8.0.1 — True High-DPI Window Scaling (125%/150%), Content Auto-Fit & Instant Taskbar Icon Refresh
+
+*2026-12-15*
+
+- **Fixed High-DPI (`125%` / `150%`) Window Sizing & Eliminated Scrollbars:** replaced stale pre-show WinForms `Form.DeviceDpi` (which returned `96` on `120 DPI` 1440p displays and compressed the WebView to `720×472` CSS px) with native `GetDpiForWindow` + `GetDpiForMonitor` + `OnDpiChanged` scaling across mixed-DPI multi-monitor setups.
+- **Generous `980×630` Logical Canvas + Content Auto-Fit:** expanded default logical size to `980×630` CSS px, converted the Control transport dock to responsive flexbox (`overflow-x: hidden`), and added automatic `ensure_fit` content measurement so Control, Rig, and Config never clip or require horizontal/vertical scrolling.
+- **Instant Taskbar & Desktop Icon Refresh:** sends explicit high-DPI `64×64` `ICON_BIG` + `32×32` `ICON_SMALL` via `WM_SETICON` (switching cleanly between Safe teal and OVERLOAD crimson crystal), and flushes Windows Explorer's Shell Icon Cache once per upgrade (`SHChangeNotify` + `ie4uinit.exe -show`) so Desktop and Taskbar icons update immediately without rebooting.
+
 ## v8.0.0 — Seamless Liquid Glass UI, Multi-SSD Rig Advisor & Mnemonic OVERLOAD
 
 *2026-12-15*

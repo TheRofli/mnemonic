@@ -1,4 +1,4 @@
-// mnemonic v8.0.0 — Seamless Liquid Glass × Summer Vibe × Google Material 3 Expressive
+// mnemonic v8.0.1 — Seamless Liquid Glass × Summer Vibe × Google Material 3 Expressive
 // Zero external dependencies, safe DOM APIs only, full C# WebView2 bridge integration.
 
 const post = (payload) => {
@@ -136,11 +136,11 @@ function makeGlassGlowFilter(id, stdDev = 2.3) {
 }
 
 const GLASS_PNG_ICONS = {
-  mneme1: "icons/mneme1.png?v=8.0.0-r3",
-  minicpm5: "icons/minicpm5.png?v=8.0.0-r3",
-  nanbeige43: "icons/nanbeige43.png?v=8.0.0-r3",
-  "mnemonic-safe": "icons/mnemonic-safe.png?v=8.0.0-r3",
-  "mnemonic-overload": "icons/mnemonic-overload.png?v=8.0.0-r3",
+  mneme1: "icons/mneme1.png?v=8.0.1",
+  minicpm5: "icons/minicpm5.png?v=8.0.1",
+  nanbeige43: "icons/nanbeige43.png?v=8.0.1",
+  "mnemonic-safe": "icons/mnemonic-safe.png?v=8.0.1",
+  "mnemonic-overload": "icons/mnemonic-overload.png?v=8.0.1",
 };
 
 // Preload all sculpted glass PNGs so OVERLOAD toggle and disc scrolling never flash a blank frame.
@@ -297,9 +297,37 @@ function syncThumb(containerSelector, activeSelector, thumbId) {
   th.style.transform = `translateX(${active.offsetLeft}px)`;
 }
 
+let autoFitTimer = null;
+function requestWindowAutoFit() {
+  clearTimeout(autoFitTimer);
+  autoFitTimer = setTimeout(() => {
+    if (!["ctrl", "rig", "cfg"].includes(state.activeTab)) return;
+    const panel = document.querySelector(".tab-panel.active");
+    if (!panel) return;
+    const target = state.activeTab === "ctrl" ? document.querySelector(".hero-column") : panel;
+    if (!target) return;
+    const extraW = Math.max(0, Math.ceil(target.scrollWidth - target.clientWidth));
+    const extraH = Math.max(0, Math.ceil(target.scrollHeight - target.clientHeight));
+    if (extraW > 2 || extraH > 2) {
+      const needW = Math.ceil(window.innerWidth + extraW + 14);
+      const needH = Math.ceil(window.innerHeight + extraH + 14);
+      post({ cmd: "window_action", action: "ensure_fit", tab: `${needW},${needH}` });
+    }
+  }, 90);
+}
+
 function updateNavIndicator() {
   syncThumb("#top-nav", ".nav-tab.active", "nav-indicator");
 }
+
+window.addEventListener("resize", () => {
+  updateNavIndicator();
+  if (state.activeTab === "ctrl") {
+    syncThumb("#quant-seg", ".quant-seg-btn.active", "quant-thumb");
+    syncThumb("#ctx-track", ".ctx-btn.active", "ctx-thumb");
+    updateSplitSliderVisual();
+  }
+});
 
 function switchTab(tab) {
   if (!["ctrl", "chat", "bench", "rig", "cfg"].includes(tab)) tab = "ctrl";
@@ -313,6 +341,7 @@ function switchTab(tab) {
     panel.classList.toggle("active", panel.id === `panel-${tab}`);
   });
   updateNavIndicator();
+  requestWindowAutoFit();
   if (tab === "ctrl") {
     requestAnimationFrame(() => {
       syncThumb("#quant-seg", ".quant-seg-btn.active", "quant-thumb");
@@ -333,6 +362,7 @@ document.querySelectorAll(".nav-tab").forEach((btn) => {
 
 window.addEventListener("resize", () => {
   updateNavIndicator();
+  requestWindowAutoFit();
   syncThumb("#quant-seg", ".quant-seg-btn.active", "quant-thumb");
   syncThumb("#ctx-track", ".ctx-btn.active", "ctx-thumb");
   updateSplitSliderVisual();
@@ -2333,6 +2363,7 @@ if (window.chrome?.webview) {
             $("bench-log").textContent = msg.benchLog.join("\n") + "\n";
           }
           renderAll();
+          requestWindowAutoFit();
           if (msg.initialTab && msg.initialTab !== state.activeTab) {
             switchTab(msg.initialTab);
           }

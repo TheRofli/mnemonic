@@ -21,6 +21,7 @@ internal static class Program
         }
 
         ApplicationConfiguration.Initialize();
+        TrayIconFactory.RefreshWindowsShellIconCacheIfVersionChanged(AppSettings.AppVersion);
 
         string appDir = AppContext.BaseDirectory;
         string wwwrootDir = Path.Combine(appDir, "wwwroot");
