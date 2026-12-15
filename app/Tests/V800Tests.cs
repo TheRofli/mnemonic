@@ -21,7 +21,7 @@ public sealed class V800Tests
         Directory.CreateDirectory(dir);
         try
         {
-            Assert.Equal("v8.0.5", AppSettings.AppVersion);
+            Assert.Equal("v8.0.6", AppSettings.AppVersion);
 
             string path = Path.Combine(dir, "settings.json");
             File.WriteAllText(path, """
@@ -421,8 +421,8 @@ public sealed class V800Tests
         string js = File.ReadAllText(Path.Combine(appDir, "wwwroot", "app.js"));
 
         // 1. Version & zero-innerHTML security invariant
-        Assert.Contains("v8.0.5", html);
-        Assert.Contains("v8.0.5", js);
+        Assert.Contains("v8.0.6", html);
+        Assert.Contains("v8.0.6", js);
         Assert.Contains("id=\"btn-reset-gpu-cap\"", html);
         Assert.Contains("clear_gpu_cap", js);
         Assert.Contains("GPU_PILL_SHORT", js);
@@ -634,8 +634,8 @@ public sealed class V800Tests
 
         // Seamless layout & cache-busting invariants: scrollable hero column + versioned assets + DPI/auto-fit hooks
         Assert.Contains("hero-column scroller", html);
-        Assert.Contains("styles.css?v=8.0.5", html);
-        Assert.Contains("app.js?v=8.0.5", html);
+        Assert.Contains("styles.css?v=8.0.6", html);
+        Assert.Contains("app.js?v=8.0.6", html);
         Assert.Contains("index.html?v=", winCs);
         Assert.Contains("GetDpiForWindow", winCs);
         Assert.Contains("MonitorFromWindow", winCs);
@@ -954,6 +954,80 @@ public sealed class V800Tests
             Assert.Contains("p.overload", js);
             Assert.Contains("Exact on GPU", js);
             Assert.DoesNotContain("innerHTML", js);
+        }
+        finally
+        {
+            if (Directory.Exists(eng)) Directory.Delete(eng, true);
+        }
+    }
+
+    [Fact]
+    public void V806_LiveFreeVramBudget_AndHonestSpillRecovery()
+    {
+        string eng = FakeV8EngineDir();
+        try
+        {
+            // 1. Live free VRAM constrains OVERLOAD so a 12 GB RTX 4070 SUPER with ~9.1 GiB (9287 MiB) free
+            //    does NOT plan a 9.7 GiB 100%-VRAM allocation that overflows and triggers a WDDM 4 GiB slab eviction!
+            Assert.Equal(10976, GpuPlanner.OverloadMaxVramMib(11997));
+            int liveCeil = GpuPlanner.OverloadMaxVramMib(11997, 9287);
+            Assert.InRange(liveCeil, 8500, 8800); // 9287 - 580 = ~8704 MiB
+
+            var mnemeSpec = ModelCatalog.FindSpec("mneme1")!;
+            var (mnemeQ3, _) = ModelCatalog.BuildPreviewGgufInfo(mnemeSpec, assumeE5: true, quant: "q3");
+            var rtxBusyDesktop = new GpuInfo(0, "NVIDIA GeForce RTX 4070 SUPER", 11997, 9287, false);
+            var p128k = RunPlanCalculator.Compute(mnemeQ3, Host80G, 1.0, "turbo", 131072, null, eng,
+                mnemoKvEnabled: true, mnemoKvRamFrac: 0.20, isInstalled: true, gpu: rtxBusyDesktop, gpuEnabled: true, gpuPreset: 3, overload: true);
+            Assert.Equal("hybrid", p128k.GpuMode);
+            Assert.True(p128k.Gpu!.EstVramMib <= 8200,
+                $"Expected mneme-1 Q3 128K OVERLOAD with 9287 MiB free to stay <= 8200 MiB (leaving WDDM headroom), got {p128k.Gpu.EstVramMib} MiB");
+            Assert.True(p128k.Gpu.GpuExpertLayers >= 18 && p128k.Gpu.GpuExpertLayers < p128k.Gpu.MoeLayers,
+                $"Expected ~20-23/27 expert layers in VRAM (not overflowing 27/27), got {p128k.Gpu.GpuExpertLayers}/{p128k.Gpu.MoeLayers}");
+
+            // With an empty desktop (11229 MiB free), 32K still fits 100% resident in VRAM cleanly.
+            var p32kIdle = RunPlanCalculator.Compute(mnemeQ3, Host80G, 1.0, "turbo", 32768, null, eng,
+                mnemoKvEnabled: true, mnemoKvRamFrac: 0.20, isInstalled: true, gpu: Rtx4070S, gpuEnabled: true, gpuPreset: 3, overload: true);
+            Assert.Equal("hybrid", p32kIdle.GpuMode);
+            Assert.Equal(p32kIdle.Gpu!.MoeLayers, p32kIdle.Gpu.GpuExpertLayers);
+            Assert.Equal(0, p32kIdle.Gpu.HostWeightsMib);
+
+            // 2. ComputeSpillRecovery Case A: Vulkan 4 GiB slab eviction (user's exact bug: 9.3 GB / 9287 MiB free,
+            //    no fullscreen game, 9700 MiB plan spilled to 4840 MiB dedicated!).
+            //    Must NOT falsely blame "Another app/game (~4.6 GB free)", must NOT persist a bogus 4.6 GB cap,
+            //    and must step down near ~8.0 GiB instead of crashing to 4.6 GiB!
+            var slab = GpuPlanner.ComputeSpillRecovery(
+                dedicatedMib: 4840, sharedMib: 5000, estVramMib: 9700, hostWeightsMib: 150,
+                totalGpuMib: 11997, liveFreeMib: 9287, fullscreenApp: false);
+            Assert.False(slab.OtherAppHoldingVram);
+            Assert.True(slab.LikelySlabEviction);
+            Assert.False(slab.PersistCap);
+            Assert.InRange(slab.RetryCapMib, 8000, 8600);
+            Assert.DoesNotContain("Another app/game", slab.ToastMessage);
+            Assert.Contains("9.1 GB free", slab.ToastMessage);
+
+            // 3. ComputeSpillRecovery Case B: Genuine game holding VRAM (only 3.4 GB free OR fullscreen game running).
+            var game = GpuPlanner.ComputeSpillRecovery(
+                dedicatedMib: 3400, sharedMib: 3000, estVramMib: 6000, hostWeightsMib: 200,
+                totalGpuMib: 11997, liveFreeMib: 3500, fullscreenApp: false);
+            Assert.True(game.OtherAppHoldingVram);
+            Assert.False(game.PersistCap);
+            Assert.Contains("Another app/game", game.ToastMessage);
+            Assert.Contains("3.4 GB free", game.ToastMessage);
+
+            // 4. ComputeSpillRecovery Case C: Genuine WDDM per-process budget cap (9.1 GB free, 8.0 GB plan got 6.0 GB).
+            var wddm = GpuPlanner.ComputeSpillRecovery(
+                dedicatedMib: 6000, sharedMib: 2500, estVramMib: 8000, hostWeightsMib: 200,
+                totalGpuMib: 11997, liveFreeMib: 9287, fullscreenApp: false);
+            Assert.False(wddm.OtherAppHoldingVram);
+            Assert.False(wddm.LikelySlabEviction);
+            Assert.True(wddm.PersistCap);
+            Assert.Equal(5872, wddm.RetryCapMib);
+            Assert.Contains("Windows WDDM", wddm.ToastMessage);
+            Assert.Contains("9.1 GB free", wddm.ToastMessage);
+
+            // 5. Effective free VRAM helper prefers PDH live free over Vulkan static budget.
+            Assert.Equal(9287, GpuMemoryProbe.ComputeEffectiveFreeMib(11997, 9287, 11229));
+            Assert.Equal(11229, GpuMemoryProbe.ComputeEffectiveFreeMib(11997, null, 11229));
         }
         finally
         {

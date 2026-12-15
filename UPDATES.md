@@ -3,6 +3,20 @@
 What changed in each version of `mnemonic`, newest first. Installers and checksums for every version are on the
 [Releases](https://github.com/TheRofli/mnemonic/releases) page; the app updates itself from there (CFG → *Updates*).
 
+## v8.0.6 — Real Live Free VRAM Detection, Zero Bogus "Game Holding VRAM" Relaunches & Honest Spill Recovery
+
+*2026-12-15*
+
+- **Live System-Wide Free VRAM Probe (PDH + DXGI LUID):**
+  - Vulkan's `VK_EXT_memory_budget` often reports nearly the entire card free (~11.2 GB on a 12 GB GPU) even while browsers, Electron apps, and overlays hold ~2.7 GB of dedicated VRAM (leaving ~9.1–9.3 GB actually free).
+  - `GpuMemoryProbe` now queries Windows PDH `\GPU Adapter Memory(*)\Dedicated Usage` matched to the discrete GPU's DXGI LUID (within ~11 MiB of `nvidia-smi`, zero vendor SDK, NVIDIA/AMD/Intel) and subtracts our own running engine PID so `mnemonic` always sees true live free VRAM.
+- **Prevented WDDM 4 GiB Vulkan Slab Evictions in `OVERLOAD`:**
+  - `GpuPlanner.OverloadMaxVramMib` and `TryOverloadHybridMax` now respect real live free VRAM (with ~6% WDDM headroom) and account for `token_embd` when 100% of MoE layers move to VRAM, so launches like `mneme-1 Q3 · imx` at `128K` on a 12 GB GPU with ~9.3 GB free fit cleanly on the first try instead of overflowing by ~0.6 GB and causing Windows WDDM to evict a whole 4 GiB Vulkan slab to Shared RAM.
+  - `RunPlanCalculator` also auto-expands stale `1.0 GB` fixed-VRAM OVERLOAD profiles when live free VRAM keeps a few MoE layers in RAM, keeping fast `hybrid` mode instead of collapsing to `dense` (0 GPU expert layers).
+- **Fixed Misleading `"Another app/game is holding VRAM (~4.6 GB free)"` Toast & Recovery Cap:**
+  - Only reports another app/game when a fullscreen 3D app is active or real live free VRAM is genuinely low (`<55%`), always displaying actual free VRAM instead of post-eviction residual `DedicatedMib`.
+  - When a Vulkan slab eviction does happen with plenty of free VRAM, recovery steps down smoothly near live free VRAM instead of dropping all the way to `~4.6 GB`, and tracks session-only caps so the UI reflects the actual relaunched plan.
+
 ## v8.0.5 — Updated `mneme-1` Q3 (`Q3_K_M-imatrix-prot`) & Config Update Progress Bar Spacing
 
 *2026-12-15*

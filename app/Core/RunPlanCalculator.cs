@@ -535,7 +535,12 @@ public static class RunPlanCalculator
             ramMaxGib = Math.Round((fixedBytes + routedRamBytes) / (1024.0 * 1024 * 1024), 2);
             if (ramMaxGib < ramMinGib) ramMaxGib = ramMinGib;
 
-            targetGib = ramTargetGib <= 0.0
+            // When an OVERLOAD profile saved RamTargetGib from a 100%-in-VRAM session (e.g. 1.0 GiB fixed) and live free VRAM
+            // now leaves a few expert layers on CPU, auto-fit those remaining layers in RAM instead of clamping to the stale
+            // 1.0 GiB floor and needlessly collapsing hybrid down to dense (0 GPU expert layers).
+            bool staleFixedVramTarget = overload && gpuPlan.Mode == "hybrid" && routedRamBytes > 0
+                && ramTargetGib > 0.0 && ramTargetGib <= 1.5 && ramTargetGib < ramMinGib;
+            targetGib = (ramTargetGib <= 0.0 || staleFixedVramTarget)
                 ? (overload
                     ? Math.Round(Math.Clamp(Math.Max(ramMinGib, host.AvailRamGib - 1.5), ramMinGib, ramMaxGib), 2)
                     : HardwareProbe.ComputeRecommendedRamGib(host.TotalRamGib, host.AvailRamGib, ramMinGib, ramMaxGib))
@@ -656,12 +661,13 @@ public static class RunPlanCalculator
         {
             long gpuRouted = gpuPlan.Mode == "hybrid"
                 ? Math.Min(info.RoutedBytes, (long)(gpuPlan.GpuExpertLayers * GpuPlanner.ExpertLayerMib(info) * 1024 * 1024)) : 0L;
+            bool allInVram = gpuPlan.Mode == "hybrid" && gpuPlan.GpuExpertLayers >= gpuPlan.MoeLayers;
             // Include host KV store (e.g. mnemo-kv C4 HostStore) in HostWeightsMib so Windows Shared GPU memory counters
             // never mistake legitimate host-mapped KV pages for a VRAM spill!
             long hostKvMib = !gpuPlan.KvOnGpu && mnemoKvActive ? kvBytes / (1024L * 1024L) : 0L;
             gpuPlan = gpuPlan with
             {
-                HostWeightsMib = (int)((info.RoutedBytes - gpuRouted + info.DenseBytes * 0.15) / (1024.0 * 1024)
+                HostWeightsMib = (int)((info.RoutedBytes - gpuRouted + (allInVram ? 0.0 : info.DenseBytes * 0.15)) / (1024.0 * 1024)
                     + cpuDenseBlocks * GpuPlanner.LayerDenseMib(info) + hostKvMib),
             };
         }
