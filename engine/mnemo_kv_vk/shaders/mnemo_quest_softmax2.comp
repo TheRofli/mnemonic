@@ -1,11 +1,12 @@
 #version 450
 #extension GL_EXT_control_flow_attributes : enable
 #extension GL_KHR_shader_subgroup_arithmetic : enable
-// C4 v3 Shader 2c: 64-WG parallel coalesced Quest Softmax Pass 2:
-// normalize qlogits[p, qh], compute gs[p] = sum_q prob & gmax[p] = max_q prob via subgroup ops,
-// and write per-WG top-1 (val, idx) per Q-head! (~0.05 ms across 28 layers!)
+// C4 v5 Shader 2c: 64-WG parallel coalesced Quest Softmax Pass 2 across NQ <= 64.
 
+#ifndef NQ
 #define NQ 32u
+#endif
+#define N_PASS ((NQ + 31u) >> 5u)
 #define N_WARPS 8u
 #define PAGES_PER_WG 64u
 
@@ -48,44 +49,71 @@ void main() {
     const uint lane = tid & 31u;
     const uint wg   = gl_WorkGroupID.x;
 
-    // Sum all n_wgs (<= 64) partial sums per Q-head in warp 0 (tiny L2-resident read!)
     if (wid == 0u) {
-        float tot = 0.0;
-        for (uint w = 0u; w < pc.n_wgs; ++w) tot += wg_sum[w * NQ + lane];
-        s_inv[lane] = (tot > 0.0) ? (1.0 / tot) : 0.0;
+        [[unroll]] for (uint pass = 0u; pass < N_PASS; ++pass) {
+            const uint qh = pass * 32u + lane;
+            if (qh < NQ) {
+                float tot = 0.0;
+                for (uint w = 0u; w < pc.n_wgs; ++w) tot += wg_sum[w * NQ + qh];
+                s_inv[qh] = (tot > 0.0) ? (1.0 / tot) : 0.0;
+            }
+        }
     }
     barrier();
 
-    const float inv_s = s_inv[lane];
     const uint p_start = wg * PAGES_PER_WG;
     const uint p_end   = min(pc.num_complete, p_start + PAGES_PER_WG);
 
-    float t1v = -1.0;
-    uint  t1i = 0xffffffffu;
+    float t1v[N_PASS];
+    uint  t1i[N_PASS];
+    [[unroll]] for (uint pass = 0u; pass < N_PASS; ++pass) {
+        t1v[pass] = -1.0;
+        t1i[pass] = 0xffffffffu;
+    }
+
     for (uint p = p_start + wid; p < p_end; p += N_WARPS) {
-        float pr = qlogits[p * NQ + lane] * inv_s;
-        qlogits[p * NQ + lane] = pr;
-        if (pr > t1v) { t1v = pr; t1i = p; }
-        float gs = subgroupAdd(pr);
-        float gm = subgroupMax(pr);
+        float gs = 0.0;
+        float gm = 0.0;
+        [[unroll]] for (uint pass = 0u; pass < N_PASS; ++pass) {
+            const uint qh = pass * 32u + lane;
+            float pr = 0.0;
+            if (qh < NQ) {
+                pr = qlogits[p * NQ + qh] * s_inv[qh];
+                qlogits[p * NQ + qh] = pr;
+                if (pr > t1v[pass]) { t1v[pass] = pr; t1i[pass] = p; }
+            }
+            gs += subgroupAdd(pr);
+            gm = max(gm, subgroupMax(pr));
+        }
         if (lane == 0u) {
             gs_buf[p]   = gs;
             gmax_buf[p] = gm;
         }
     }
-    s_t1v[wid * NQ + lane] = t1v;
-    s_t1i[wid * NQ + lane] = t1i;
+
+    [[unroll]] for (uint pass = 0u; pass < N_PASS; ++pass) {
+        const uint qh = pass * 32u + lane;
+        if (qh < NQ) {
+            s_t1v[wid * NQ + qh] = t1v[pass];
+            s_t1i[wid * NQ + qh] = t1i[pass];
+        }
+    }
     barrier();
 
     if (wid == 0u) {
-        float bv = -1.0;
-        uint  bi = 0xffffffffu;
-        [[unroll]] for (uint w = 0u; w < N_WARPS; ++w) {
-            float v = s_t1v[w * NQ + lane];
-            uint  i = s_t1i[w * NQ + lane];
-            if (i != 0xffffffffu && (v > bv || (v == bv && i < bi))) { bv = v; bi = i; }
+        [[unroll]] for (uint pass = 0u; pass < N_PASS; ++pass) {
+            const uint qh = pass * 32u + lane;
+            if (qh < NQ) {
+                float bv = -1.0;
+                uint  bi = 0xffffffffu;
+                [[unroll]] for (uint w = 0u; w < N_WARPS; ++w) {
+                    float v = s_t1v[w * NQ + qh];
+                    uint  i = s_t1i[w * NQ + qh];
+                    if (i != 0xffffffffu && (v > bv || (v == bv && i < bi))) { bv = v; bi = i; }
+                }
+                wg_t1v[wg * NQ + qh] = bv;
+                wg_t1i[wg * NQ + qh] = bi;
+            }
         }
-        wg_t1v[wg * NQ + lane] = bv;
-        wg_t1i[wg * NQ + lane] = bi;
     }
 }

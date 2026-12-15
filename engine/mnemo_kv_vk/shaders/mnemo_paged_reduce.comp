@@ -1,11 +1,21 @@
 #version 450
 #extension GL_EXT_control_flow_attributes : enable
 #extension GL_KHR_shader_subgroup_shuffle : enable
-// C4 v2 Shader 6: Merge split-softmax partials + zero-barrier warp-shuffle inverse FWHT -> Out!
-// 1 warp (32 lanes) per Q-head, 4 floats/lane = 128 dims, ZERO workgroup barriers!
+// C4 v5 Shader 6: Generalized multi-token (n_tokens = 1..8) Split-Softmax Reduce +
+// zero-barrier warp-shuffle inverse FWHT -> Out[t][qh][D].
 
+#ifndef D
 #define D 128u
-#define GQA 16u
+#endif
+#ifndef NQ
+#define NQ 32u
+#endif
+#ifndef NKV
+#define NKV 2u
+#endif
+#ifndef GQA
+#define GQA (NQ / NKV)
+#endif
 layout(local_size_x = 32) in;
 
 struct LayerState {
@@ -28,26 +38,35 @@ layout(push_constant) uniform PC {
     uint out_off;
     uint max_chunks;
     uint use_hadamard;
+    uint n_tail_pages;
 } pc;
 
 void main() {
-    const uint qh   = gl_WorkGroupID.x;
-    const uint lane = gl_LocalInvocationID.x;
-    const uint kvh  = qh / GQA, h = qh % GQA;
-    const uint n_pages  = st[pc.layer].n_selected + 1u;
+    const uint qh    = gl_WorkGroupID.x;
+    const uint t_abs = gl_WorkGroupID.y;
+    const uint lane  = gl_LocalInvocationID.x;
+    const uint kvh   = qh / GQA;
+    const uint h     = qh % GQA;
+    const uint n_pages  = st[pc.layer].n_selected + pc.n_tail_pages;
     const uint n_chunks = (n_pages + 3u) >> 2u;
-    const uint base = kvh * pc.max_chunks;
+    const uint base = (t_abs * NKV + kvh) * pc.max_chunks;
 
     float M = -1.0e30;
-    for (uint c = 0u; c < n_chunks; ++c) M = max(M, part[((base + c) * GQA + h) * (2u + D)]);
+    for (uint c = 0u; c < n_chunks; ++c) {
+        const uint o = ((base + c) * GQA + h) * (2u + D);
+        if (part[o + 1u] > 0.0) M = max(M, part[o]);
+    }
     float L = 0.0;
     vec4 acc = vec4(0.0);
     const uint d4 = lane * 4u;
     for (uint c = 0u; c < n_chunks; ++c) {
         const uint o = ((base + c) * GQA + h) * (2u + D);
-        const float w = exp(part[o] - M);
-        L += part[o + 1u] * w;
-        acc += vec4(part[o + 2u + d4], part[o + 3u + d4], part[o + 4u + d4], part[o + 5u + d4]) * w;
+        const float cL = part[o + 1u];
+        if (cL > 0.0) {
+            const float w = exp(part[o] - M);
+            L += cL * w;
+            acc += vec4(part[o + 2u + d4], part[o + 3u + d4], part[o + 4u + d4], part[o + 5u + d4]) * w;
+        }
     }
     vec4 v = (L > 0.0) ? (acc * (1.0 / L)) : vec4(0.0);
 
@@ -62,7 +81,7 @@ void main() {
         v *= 0.08838834764831845;
     }
 
-    const uint dst = pc.out_off + qh * D + d4;
+    const uint dst = pc.out_off + (t_abs * NQ + qh) * D + d4;
     outv[dst]      = v.x;
     outv[dst + 1u] = v.y;
     outv[dst + 2u] = v.z;

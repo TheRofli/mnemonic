@@ -239,16 +239,28 @@ public static class GpuPlanner
     }
 
     /// <summary>
-    /// Native Vulkan GPU sparse attention (mnemo-kv C4, LLAMA_MNEMO_KV_GPU=1): keeps a fixed 512-slot K8V4 page cache +
-    /// Q8 Quest index in VRAM (~245 MiB at 128K) and runs Quest + paged attention on the GPU in the same split as dense
-    /// weights (MiniCPM5 128K MAX: 13.1 -> 27-30 tok/s at ~1.33 GiB VRAM, well under 1.5/2.0 GiB ceilings).
+    /// Native Vulkan GPU sparse attention (mnemo-kv C4 v5.2, LLAMA_MNEMO_KV_GPU=1): keeps a fixed K8V4 page cache +
+    /// Q8 Quest index in VRAM and runs Quest + paged attention on the GPU in the same split as dense weights.
+    /// Supports both MoE (MiniCPM5 / mneme-1: 28L 2KV, ~245 MiB @ 128K -> 27-31 tok/s) and looped/dense GQA models
+    /// (Nanbeige4.3-3B: 44L 8KV, ~686/978 MiB -> 66-98 tok/s @ 32K-128K, 51 tok/s on 4 GB GPUs!).
     /// </summary>
     public static bool KvGpuSparseAllowed(GgufModelInfo info, bool mnemoKv, int ctx, bool engineKvGpu, bool kvGpuModeOk) =>
-        engineKvGpu && kvGpuModeOk && mnemoKv && info.Arch == "minicpm5_moe" && info.HeadDim == 128 && info.NKvHeads == 2 && ctx <= 131072;
+        engineKvGpu && kvGpuModeOk && mnemoKv && info.HeadDim == 128 && ctx <= 131072 &&
+        ((info.Arch == "minicpm5_moe" && info.NKvHeads == 2) ||
+         (info.Arch == "nanbeige" && info.NKvHeads == 8));
 
-    /// <summary>VRAM added by C4 GPU sparse attention: 512-slot VramStore (182 MiB) + Q8 Quest index (~60 MiB at 128K) + scratch.</summary>
-    public static int KvGpuSparseVramMib(GgufModelInfo info, int ctx) =>
-        192 + (int)Math.Ceiling(60.0 * Math.Max(512, ctx) / 131072.0);
+    /// <summary>VRAM added by C4 GPU sparse attention: VramStore + Q8 Quest index + scratch.</summary>
+    public static int KvGpuSparseVramMib(GgufModelInfo info, int ctx, int slots = 0)
+    {
+        if (info.Arch == "nanbeige" && info.NKvHeads == 8)
+        {
+            int effSlots = slots > 0 ? slots : 256;
+            double vramStoreMib = info.EffectiveAttnLayers * effSlots * 52.0 / 1024.0;
+            double questMib = 390.0 * Math.Max(512, ctx) / 131072.0;
+            return (int)Math.Ceiling(vramStoreMib + questMib + 16.0);
+        }
+        return 192 + (int)Math.Ceiling(60.0 * Math.Max(512, ctx) / 131072.0);
+    }
 
     /// <summary>KV cache type of the blocks whose KV goes to VRAM in the three-tier layout (KLD 0.003 vs f16 on MiniCPM5).</summary>
     public const string KvSplitType = "q8_0";
@@ -427,7 +439,7 @@ public static class GpuPlanner
         if (gpu.IsIntegrated) return GpuPlan.Locked("INTEGRATED GPU", gpu);
         if (info.Arch == "nanbeige")
         {
-            return PlanNanbeige(info, gpu, enabled, ctxSize, prefillThreads, capMib);
+            return PlanNanbeige(info, gpu, enabled, ctxSize, prefillThreads, capMib, mnemoKv, engineKvGpu, kvGpuModeOk);
         }
         if (!info.IsMoe) return GpuPlan.Locked("MoE MODELS ONLY", gpu);
 
@@ -585,12 +597,17 @@ public static class GpuPlanner
     }
 
     /// <summary>
-    /// Nanbeige4.3-3B (22x2 looped dense 3B + 5-layer DFlash2): all 22 physical layers fit in VRAM, while >=16K KV stays
-    /// in RAM/NVMe via mnemo-kv (-nkvo) so 128K fits in ~4.3 GiB VRAM instead of 15.4 GiB OOM.
-    /// Measured on RTX 4070 SUPER (Q4_K_M + DFlash2-Q4_K_M): 4K GPU KV 141.3 tok/s (3719 MiB), 12K mnemo-kv 36.3 (3637 MiB),
-    /// 32K mnemo-kv 20.4 (3838 MiB), 128K mnemo-kv 20/80 21.6 (4382 MiB); 4 GB card without DFlash2 (token_embd=CPU): 2366 MiB (52.9 / 31.3 tok/s).
+    /// Nanbeige4.3-3B (22x2 looped dense 3B + 5-layer DFlash2): all 22 physical layers fit in VRAM (token_embd kept on CPU,
+    /// saving 399 MiB VRAM at 0% speed loss). At >=16K context, target's 44-layer KV uses mnemo-kv (-nkvo) with generalized
+    /// C4 v5.2 Vulkan GPU Sparse Attention (per-layer HostStore slices up to 128K-256K) + DFlash2 CMR (LLAMA_DFLASH_MAX_KV=4096):
+    /// Measured on RTX 4070 SUPER (Q4_K_M + DFlash2-Q4_K_M):
+    ///   - 4K VRAM KV: 140.8 Lossless / 147.2 Balanced / 156.5 Turbo / 202.9 code-edit (+3,670 MiB VRAM)
+    ///   - 32K C4 v5.2: 71.3 Lossless / 84.3 Balanced / 88.8-98.0 Turbo (+3,840-4,070 MiB VRAM)
+    ///   - 128K C4 v5.2: 65.9 Lossless / 73.8 Balanced / 85.0 Turbo (+4,140 MiB VRAM; Compact-96: 81.6 tok/s in 3,803 MiB!)
+    ///   - 4 GB GPU (no DFlash2, C4 v5.2 slots=128): 52.9 (4K) / 51.2 tok/s @ 32K (+2,647 MiB VRAM)
     /// </summary>
-    private static GpuPlan PlanNanbeige(GgufModelInfo info, GpuInfo gpu, bool enabled, int ctxSize, int prefillThreads, int capMib)
+    private static GpuPlan PlanNanbeige(GgufModelInfo info, GpuInfo gpu, bool enabled, int ctxSize, int prefillThreads, int capMib,
+        bool mnemoKv = false, bool engineKvGpu = false, bool kvGpuModeOk = true)
     {
         int availMib = capMib > 0 ? Math.Min(gpu.TotalMib, capMib) : gpu.TotalMib;
         if (availMib < 3800) return GpuPlan.Locked("NEEDS >= 4 GB VRAM", gpu);
@@ -599,20 +616,39 @@ public static class GpuPlanner
         double cpuTps = EstimateCpuPrefillTps(info, prefillThreads);
         bool fitsDflash2 = availMib >= 5500; // 6+ GB cards hold all 22 layers + 5-layer DFlash2 + KV comfortably
         bool kvInVram = fitsDflash2 && ctxSize <= 8192;
+        bool kvGpuSparse = !kvInVram && KvGpuSparseAllowed(info, mnemoKv, ctxSize, engineKvGpu, kvGpuModeOk);
+        bool compactSlots = fitsDflash2 && availMib < 7000 && ctxSize >= 65536;
 
-        int estVramMib = !fitsDflash2
-            ? 2400
-            : kvInVram
-                ? (ctxSize <= 4096 ? 3720 : 4280)
-                : (ctxSize <= 16384 ? 3640 : ctxSize <= 32768 ? 3840 : 4380);
-        string kvType = !fitsDflash2 ? "k8v4" : (kvInVram ? "q8_0" : "q8_0/q4_0");
+        int estVramMib;
+        if (!fitsDflash2)
+        {
+            // 4 GB card (all 22 layers, token_embd=CPU, no DFlash2): 2,366 MiB CPU-KV or 2,650 MiB C4 v5.2 (slots=128) @ 32K
+            estVramMib = kvGpuSparse ? (ctxSize <= 32768 ? 2650 : 2940) : 2400;
+        }
+        else if (kvInVram)
+        {
+            // 6+ GB card, 4K-8K VRAM KV + DFlash2 + token_embd=CPU (measured +3,670 MiB @ 4K)
+            estVramMib = ctxSize <= 4096 ? 3670 : 4160;
+        }
+        else if (kvGpuSparse)
+        {
+            // 6+ GB card, C4 v5.2 + DFlash2 CMR 4096 + token_embd=CPU (measured 3,840-4,070 @ 32K, 4,140 @ 128K, 3,803 Compact-96)
+            estVramMib = ctxSize <= 16384 ? 3780 : (ctxSize <= 32768 ? 3960 : (compactSlots ? 3810 : 4150));
+        }
+        else
+        {
+            // Tight-RAM NVMe mnemo-kv fallback with DFlash2 CMR 4096 + token_embd=CPU
+            estVramMib = ctxSize <= 16384 ? 3350 : (ctxSize <= 32768 ? 3450 : 3620);
+        }
+
+        string kvType = kvInVram ? "q8_0" : "k8v4";
         double ppTps = kvInVram
             ? Math.Round(1648.0 * Math.Clamp(tflops / 35.5, 0.35, 1.8), 0)
-            : Math.Round((ctxSize <= 4096 ? 302.0 : ctxSize <= 16384 ? 141.0 : 104.0) * Math.Clamp(tflops / 35.5, 0.65, 1.3), 0);
+            : Math.Round((ctxSize <= 4096 ? 320.0 : ctxSize <= 32768 ? 195.0 : 140.0) * Math.Clamp(tflops / 35.5, 0.65, 1.35), 0);
 
         var pMax = new GpuPresetInfo(3, "max", "dense", 512, estVramMib, 0, true, "",
             PromptTps: ppTps, DecodeTps: 0, KvType: kvType, DenseLayers: 0, HeadOnGpu: true,
-            KvOnGpu: kvInVram, KvGpuLayers: 0, MtpOff: !fitsDflash2, KvGpuSparse: false);
+            KvOnGpu: kvInVram, KvGpuLayers: 0, MtpOff: !fitsDflash2, KvGpuSparse: kvGpuSparse);
         var presets = new List<GpuPresetInfo>
         {
             new(0, "lite", "dense", 512, estVramMib, 0, false, "FULL GPU MODE"),
@@ -626,7 +662,7 @@ public static class GpuPlanner
             DenseNeedMib: 2400, Ubatch: 512, EstVramMib: estVramMib, EstPrefillTps: ppTps, EstCpuPrefillTps: Math.Round(cpuTps, 0),
             DecodeTpsGpu: 0.0, Preset: 3, GpuExpertLayers: 0, MoeLayers: 0, Presets: presets, CapMib: capMib,
             HostWeightsMib: 0, KvType: kvType, DenseLayers: 0, HeadOnGpu: true, KvOnGpu: kvInVram, KvGpuLayers: 0,
-            MtpOff: !fitsDflash2, KvGpuSparse: false);
+            MtpOff: !fitsDflash2, KvGpuSparse: kvGpuSparse);
     }
 
     /// <summary>Dense-mode decode: routed experts stay on the CPU, every layer hands off to the GPU twice.</summary>

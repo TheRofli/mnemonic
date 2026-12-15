@@ -166,8 +166,8 @@ public static class ModelCatalog
         new CatalogModelSpec(
             Id: "nanbeige43",
             DisplayName: "Nanbeige4.3-3B (4B Looped)",
-            Badge: "DENSE 3B + DFLASH2 · UP TO 141 TOK/S",
-            Subtitle: "22×2 looped agentic 3B + DFlash2 drafter · 141 tok/s GPU (4K) · 21 tok/s @ 128K mnemo-kv · 12 tok/s CPU",
+            Badge: "DENSE 3B + DFLASH2 · UP TO 203 TOK/S",
+            Subtitle: "22×2 looped agentic 3B + DFlash2 · 141–203 tok/s GPU (4K) · 66–98 tok/s @ 32K–128K C4 GPU KV · 21–23 tok/s CPU",
             Arch: "nanbeige",
             DownloadGib: 3.08,
             FinalDiskGib: 3.08,

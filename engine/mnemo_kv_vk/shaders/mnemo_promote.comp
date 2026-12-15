@@ -1,8 +1,11 @@
 #version 450
-// C4 Shader 4: Promote missed K8V4 pages from HostStore (pinned RAM) -> VramStore (DEVICE_LOCAL).
-// Early-exits in <0.5 us when n_promote == 0 (all reuse steps & warm cache hits!).
+// C4 v5 Shader 4: Promote missed K8V4 pages from HostStore (pinned RAM) -> VramStore (DEVICE_LOCAL).
+// Parameterized over NKV in {2, 4, 8}.
 
-#define CHUNK_WORDS 3328u
+#ifndef NKV
+#define NKV 2u
+#endif
+#define CHUNK_WORDS (NKV * 32u * 52u)
 
 layout(local_size_x = 256) in;
 
@@ -35,7 +38,7 @@ void main() {
     const uint tid = gl_LocalInvocationID.x;
     for (uint k = gl_WorkGroupID.x; k < n_prom; k += gl_NumWorkGroups.x) {
         const uvec2 item = prom[k];
-        const uint src_base = (pc.layer * pc.max_pages + item.x) * pc.host_stride_words;
+        const uint src_base = item.x * pc.host_stride_words;
         const uint dst_base = (pc.layer * pc.n_vram_slots + item.y) * CHUNK_WORDS;
         for (uint w = tid; w < CHUNK_WORDS; w += 256u) {
             vram_store[dst_base + w] = host_store[src_base + w];

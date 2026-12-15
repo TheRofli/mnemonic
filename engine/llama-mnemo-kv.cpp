@@ -281,8 +281,11 @@ llama_mnemo_kv_bridge::llama_mnemo_kv_bridge(
     }
 
     // v3.0 runs directly on ggml's own worker threads (n_tasks = GGML_N_TASKS_MAX), so SpinThreadPool spawns 0 extra OS threads!
+    // Keep a single head group (hgs = num_kv_heads) for K8V4 so external zero-copy slabs (Vulkan C4 v5) bind cleanly
+    // and 8KV x 32 x 208B = 52 KiB stays an exact 4K multiple without splitting into two 28 KiB padded groups.
     int32_t hgs = num_kv_heads;
-    if (num_kv_heads > 4 && (num_kv_heads % 4) == 0 && (2ULL * 4 * 32 * head_dim * 2) >= 65536ULL) {
+    if (st->kv_quant_mode != MNEMO_KV_QUANT_K8V4 &&
+        num_kv_heads > 4 && (num_kv_heads % 4) == 0 && (2ULL * 4 * 32 * head_dim * 2) >= 65536ULL) {
         hgs = 4;
     }
 
@@ -424,7 +427,7 @@ void llama_mnemo_kv_bridge::set_cur_pos(int32_t pos0, int32_t n_tokens) const {
     if (!state_) return;
     state_->cur_pos0     = pos0;
     state_->cur_n_tokens = n_tokens;
-    if (state_->vk_gpu && n_tokens > 1 && state_->vk_gpu->is_gpu_active()) {
+    if (state_->vk_gpu && n_tokens > 8 && state_->vk_gpu->is_gpu_active()) {
         state_->vk_gpu->sync_gpu_to_cpu();
     }
 }

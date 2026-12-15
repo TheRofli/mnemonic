@@ -67,23 +67,26 @@ public sealed class V710Tests
             Assert.DoesNotContain("-devd", args4k);
             Assert.DoesNotContain("exps=CPU", args4k);
 
-            // 128K on 12 GB GPU: all 22 layers + DFlash2 (q8/q4 KV) in VRAM, 44-layer target KV in mnemo-kv (-nkvo)
+            // 128K on 12 GB GPU + 22 GB free RAM: v7.2.0 auto-promotes to Pure-RAM + C4 v5.2 GPU sparse KV + DFlash2 CMR 4096 (q8_0)!
             var p128k = RunPlanCalculator.Compute(info, Host8Core, 0.0, "lossless", 131072, draft, eng,
                 mnemoKvEnabled: true, mnemoKvRamFrac: 0.20, isInstalled: true, gpu: Rtx4070S, gpuEnabled: true, gpuPreset: 3);
             Assert.Equal("dense", p128k.GpuMode);
             Assert.False(p128k.Gpu!.KvOnGpu);
+            Assert.True(p128k.Gpu.KvGpuSparse);
             Assert.True(p128k.MnemoKvActive);
             Assert.Equal("k8v4", p128k.EnvVars["LLAMA_MNEMO_KV_QUANT"]);
+            Assert.Equal("1", p128k.EnvVars["LLAMA_MNEMO_KV_GPU"]);
+            Assert.Equal("4096", p128k.EnvVars["LLAMA_DFLASH_MAX_KV"]);
             var args128k = p128k.BuildServerArgs("127.0.0.1", 11435);
             Assert.Contains("-nkvo", args128k);
             Assert.Contains("-ctvd", args128k);
-            Assert.Contains("q4_0", args128k);
+            Assert.Contains("q8_0", args128k);
             Assert.InRange(p128k.Gpu.EstVramMib, 3500, 4608);
             // Regression (v7.1.1): BaseTokPerSec (0 ctx) must be >= NetTokPerSec (128K), never swapped!
             Assert.True(p128k.EstimatedBaseTokPerSec > p128k.EstimatedTokPerSec,
                 $"Expected 0-ctx speed ({p128k.EstimatedBaseTokPerSec}) > 128K speed ({p128k.EstimatedTokPerSec})");
-            Assert.InRange(p128k.EstimatedTokPerSec, 15.0, 30.0);
-            Assert.InRange(p128k.EstimatedBaseTokPerSec, 65.0, 95.0);
+            Assert.InRange(p128k.EstimatedTokPerSec, 55.0, 95.0);
+            Assert.InRange(p128k.EstimatedBaseTokPerSec, 120.0, 165.0);
         }
         finally
         {
@@ -103,8 +106,10 @@ public sealed class V710Tests
             var p4g = RunPlanCalculator.Compute(info, Host8Core, 0.0, "lossless", 32768, draft, eng,
                 mnemoKvEnabled: true, mnemoKvRamFrac: 0.20, isInstalled: true, gpu: Gtx1650_4G, gpuEnabled: true, gpuPreset: 3);
             Assert.Equal("dense", p4g.GpuMode);
-            Assert.Null(p4g.DraftPath); // DFlash2 skipped on 4 GB card to stay under ~2.4 GiB VRAM
-            Assert.True(p4g.Gpu!.EstVramMib <= 2600);
+            Assert.Null(p4g.DraftPath); // DFlash2 skipped on 4 GB card to stay under ~2.65 GiB VRAM with C4 v5.2
+            Assert.True(p4g.Gpu!.EstVramMib <= 2700);
+            Assert.True(p4g.Gpu.KvGpuSparse);
+            Assert.Equal("128", p4g.EnvVars["LLAMA_MNEMO_KV_GPU_SLOTS"]);
             var args4g = p4g.BuildServerArgs("127.0.0.1", 11435);
             Assert.Contains(@"^token_embd\.weight=CPU", args4g);
             Assert.Contains("-nkvo", args4g);

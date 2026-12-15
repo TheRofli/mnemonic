@@ -1,6 +1,6 @@
-# Models Guide (`mnemonic v7.0`)
+# Models Guide (`mnemonic v7.2`)
 
-`mnemonic` works with any MoE GGUF model via `+ LOCAL GGUF` or `mnemo.cmd`, and ships with **4 curated, end-to-end verified MoE models** tuned for `4–9 GiB` RAM budgets on regular Windows PCs (plus optional Vulkan GPU Assist under `2–2.5 GiB` VRAM).
+`mnemonic` works with any MoE or dense GGUF model via `+ LOCAL GGUF` or `mnemo.cmd`, and ships with **5 curated, end-to-end verified models** tuned for `4–9 GiB` RAM budgets on regular Windows PCs (plus optional Vulkan GPU Assist).
 
 > **Runtime Mode vs. Model Quantization:**  
 > `Lossless`, `Balanced`, and `Turbo` are **runtime modes on the exact same `Q4` file** — no re-downloading or re-quantizing required. Optional `Q3_K` builds (`E6` / `C3`) are listed separately below as smaller-footprint file choices.
@@ -15,6 +15,7 @@
 | **`5.9–6.0 GiB`** *(Standard 16 GB PC)* | **mneme-1 Preview (15B-A2.5B)** (`E5 Q4_K`, `8.0 GB`) | SSD (`mnemo-kv v5.1`) | **`20.5 / 18.3 / 14.7 tok/s`** | `38.3 / 31.7 / 28.7 tok/s` *(Full RAM)* |
 | **`5.9–6.0 GiB`** *(Standard 16 GB PC)* | **MiniCPM5-15B-A2.5B** (`E5 Q4_K`, `8.0 GB`) | SSD (`mnemo-kv v5.1`) | **`21.7 / 19.0 / 15.3 tok/s`** | `39.4 / 30.4 / 29.2 tok/s` *(Full RAM)* |
 | **`6.5–9.3 GiB`** *(256K Coding MoE)* | **Flint v1.1 (40B-A2.5B)** (`Q4_K`, `23 GB`) | SSD (`AMAX_SKIP + Naive1L`) | **`8.6–9.4 tok/s`** (`8.8` @ 32K) | — |
+| **`3.4–12.8 GiB`** *(Fast Agentic 3B)* | **Nanbeige4.3-3B (4B Looped)** (`Q4_K_M + DFlash2`, `3.1 GB`) | Pure CPU / GPU `C4 v5.2` | **`20.6–22.6 tok/s`** *(Pure CPU 4K)* | **`141–203 / 71–98 / 66–85 tok/s`** *(3.6–4.0 GB VRAM)* |
 
 ---
 
@@ -52,6 +53,17 @@
 - **Why dense `Q8_0` stays untouched (`SupportsE5 = false`):** Flint's NoPE + `attn_sinks` massive activations make dense `Q8_0` requantization sensitive; keeping the official `Flint-v1.1-Q4_K_M.gguf` unmodified preserves full accuracy.
 - **Measured DDR4-3200:** `12.8–13.4 tok/s` (Full-RAM), `8.6–9.4 tok/s` (`8.5 GiB` SSD), `7.4–8.6 tok/s` (`6.5 GiB` SSD), **`8.79 tok/s` @ `32K`** (`1.32 ms/t` KV, `100%` S-NIAH/MK-NIAH/VT-4hop), **`9.63 tok/s` @ `256K` allocation (`9.32 GiB` WS, `0.32 GiB` KV vs `7.17 GiB` FP16!)**.
 - **Source:** [ggml-org/Flint-v1.1-GGUF](https://huggingface.co/ggml-org/Flint-v1.1-GGUF)
+
+### 5. `Nanbeige4.3-3B (4B Looped)` + `DFlash2` (Nanbeige, Apache 2.0)
+- **Architecture:** `22` physical dense layers executed in **`2` recurrent loops (`num_loops = 2`, 44 logical attention layers)**, `48Q / 8KV`, `head_dim = 128`, `512K` native context, paired with a 5-layer block-diffusion **`DFlash2`** drafter (`490 MiB`).
+- **Optimal Profile (`v7.2.0`):** Single official `Q4_K_M` (`2.60 GiB`, beats `Q3_K` on both CPU and GPU thanks to `kq256 Q6_K`), `^token_embd\.weight=CPU` (`-399 MiB` VRAM, 0% speed loss), `ngram-mod,draft-dflash2` chaining, `LLAMA_DFLASH_MAX_KV=4096` (`-632 MiB` VRAM at 128K), and **`C4 v5.2` Vulkan GPU Sparse Attention** (`p48_8`) at `>=16K`.
+- **Measured (`v7.2.0`, RTX 4070 SUPER / Ryzen 7 5800XT DDR4-3200):**
+  - **GPU `4K` (`3.6 GiB` VRAM):** **`140.8 / 147.2 / 156.5 tok/s`** (`Lossless / Balanced / Turbo`), **`202.9 tok/s`** on code edits (`8/8` Python unit tests PASS in `Lossless`).
+  - **GPU `32K` (`24K` filled, `C4 v5.2`, `3.75–3.97 GiB` VRAM):** **`71.3 / 84.3 / 88.8–98.0 tok/s`** (`14/16 = 87.5%` 32K RULER in Lossless).
+  - **GPU `128K` (`96K` filled, `C4 v5.2`, `4.04 GiB` VRAM):** **`65.9 / 73.8 / 85.0 tok/s`** (`Compact-96` for 6 GB GPUs: **`81.6 tok/s`** in `3.71 GiB` VRAM; `6/7 = 85.7%` 82K RULER incl. `VT-4hop`).
+  - **4 GB GPU (`2.58 GiB` VRAM, no `DFlash2`, `C4 v5.2 slots=128`):** **`52.9` (`4K`) / `51.2 tok/s` (`24K`)**.
+  - **Pure CPU (`0 VRAM`, `-t 5 -lm dio`, `kq256 Q6_K` + `DFlash2 n=5`):** **`20.6 / 21.1 / 22.6 tok/s`** (`4K`, `3.37 GiB` WS, `0 / 4,995` UI drops), **`20.6 tok/s`** @ `12K` Turbo.
+- **Source:** [Nanbeige/Nanbeige4.3-3B-GGUF](https://huggingface.co/Nanbeige/Nanbeige4.3-3B-GGUF) · [aj9o9/Nanbeige4.3-3B-Dflash2-GGUF](https://huggingface.co/aj9o9/Nanbeige4.3-3B-Dflash2-GGUF)
 
 ---
 

@@ -1,0 +1,117 @@
+# mnemonic v7.2: Speculative Cascades (ICLR 2025) controlled-lossy deferral for Balanced/Turbo modes.
+# Off by default (LLAMA_SPEC_CASCADE_GAP=0.0) -> 100% bit-exact lossless speculative decoding.
+diff --git a/common/sampling.cpp b/common/sampling.cpp
+index 078bfd9..89917af 100644
+--- a/common/sampling.cpp
++++ b/common/sampling.cpp
+@@ -695,6 +695,69 @@ llama_token common_sampler_sample(struct common_sampler * gsmpl, struct llama_co
+     return id;
+ }
+ 
++// mnemonic v7.2: Speculative Cascades (ICLR 2025) — controlled-lossy deferral threshold for Balanced/Turbo modes.
++// Disabled (0.0) by default -> 100% bit-exact lossless speculative decoding with zero overhead.
++static float mnemonic_spec_cascade_gap() {
++    static const float val = []() {
++        const char * v = std::getenv("LLAMA_SPEC_CASCADE_GAP");
++        if (!v || !v[0]) return 0.0f;
++        float x = (float) std::atof(v);
++        return (x > 0.0f && x < 10.0f) ? x : 0.0f;
++    }();
++    return val;
++}
++
++static float mnemonic_spec_cascade_pmin() {
++    static const float val = []() {
++        const char * v = std::getenv("LLAMA_SPEC_CASCADE_PMIN");
++        if (!v || !v[0]) return 0.12f;
++        float x = (float) std::atof(v);
++        return (x > 0.0f && x < 1.0f) ? x : 0.12f;
++    }();
++    return val;
++}
++
++static bool mnemonic_spec_cascade_should_accept(
++    struct common_sampler * gsmpl,
++    struct llama_context * ctx,
++    int idx,
++    llama_token id_tgt,
++    llama_token id_dft,
++    const llama_vocab * vocab,
++    float max_gap,
++    float p_min
++) {
++    if (max_gap <= 0.0f || id_dft == id_tgt) return false;
++    if (llama_vocab_is_eog(vocab, id_tgt) || llama_vocab_is_eog(vocab, id_dft)) return false;
++    if (grammar_should_apply(gsmpl)) return false; // never bypass structured grammar constraints
++    const int n_vocab = llama_vocab_n_tokens(vocab);
++    if (id_dft < 0 || id_dft >= n_vocab || id_tgt < 0 || id_tgt >= n_vocab) return false;
++    const float * logits = llama_get_logits_ith(ctx, idx);
++    if (!logits) return false;
++
++    // Fast-path O(1) reject against the target's chosen token logit before scanning vocab
++    const float l_dft = logits[id_dft];
++    const float l_tgt = logits[id_tgt];
++    if (l_tgt - l_dft > max_gap) return false;
++
++    float l_max = l_tgt;
++    for (int k = 0; k < n_vocab; ++k) {
++        if (logits[k] > l_max) l_max = logits[k];
++    }
++    if (l_max - l_dft > max_gap) return false;
++
++    // Verify absolute target probability p(id_dft) >= p_min so high-entropy garbage is never deferred
++    float sum_exp = 0.0f;
++    const float cutoff = l_max - 15.0f;
++    for (int k = 0; k < n_vocab; ++k) {
++        if (logits[k] > cutoff) {
++            sum_exp += std::exp(logits[k] - l_max);
++        }
++    }
++    const float p_dft = (sum_exp > 0.0f) ? (std::exp(l_dft - l_max) / sum_exp) : 0.0f;
++    return p_dft >= p_min;
++}
++
+ std::vector<llama_token> common_sampler_sample_and_accept_n(struct common_sampler * gsmpl, struct llama_context * ctx, const std::vector<int> & idxs, const llama_tokens & draft, bool grammar_first) {
+     GGML_ASSERT(idxs.size() == draft.size() + 1 && "idxs.size() must be draft.size() + 1");
+ 
+@@ -702,10 +765,17 @@ std::vector<llama_token> common_sampler_sample_and_accept_n(struct common_sample
+     result.reserve(idxs.size());
+ 
+     const llama_vocab * vocab = llama_model_get_vocab(llama_get_model(ctx));
++    const float cascade_gap  = mnemonic_spec_cascade_gap();
++    const float cascade_pmin = mnemonic_spec_cascade_pmin();
+ 
+     size_t i = 0;
+     for (; i < draft.size(); i++) {
+-        const llama_token id = common_sampler_sample(gsmpl, ctx, idxs[i], grammar_first);
++        llama_token id = common_sampler_sample(gsmpl, ctx, idxs[i], grammar_first);
++
++        if (cascade_gap > 0.0f && draft[i] != id &&
++            mnemonic_spec_cascade_should_accept(gsmpl, ctx, idxs[i], id, draft[i], vocab, cascade_gap, cascade_pmin)) {
++            id = draft[i];
++        }
+ 
+         common_sampler_accept(gsmpl, id, true);
+ 
+@@ -800,7 +870,20 @@ std::vector<llama_token> common_sampler_sample_and_accept_n_rejection(struct com
+             }
+         }
+ 
+-        if (q_x > 0.0f && (p_x >= q_x || uni(gsmpl->rng) < p_x / q_x)) {
++        const float cascade_gap  = mnemonic_spec_cascade_gap();
++        const float cascade_pmin = mnemonic_spec_cascade_pmin();
++        const llama_vocab * vocab_r = llama_model_get_vocab(llama_get_model(ctx));
++        bool cascade_ok = false;
++        if (cascade_gap > 0.0f && !masked && p_x >= cascade_pmin &&
++            !llama_vocab_is_eog(vocab_r, draft[i]) && !llama_vocab_is_eog(vocab_r, id_tgt) &&
++            cur_p->size > 0) {
++            const float p_top = p_of(0);
++            if (p_x >= p_top * std::exp(-cascade_gap)) {
++                cascade_ok = true;
++            }
++        }
++
++        if ((q_x > 0.0f && (p_x >= q_x || uni(gsmpl->rng) < p_x / q_x)) || cascade_ok) {
+             common_sampler_accept(gsmpl, draft[i], true);
+             result.push_back(draft[i]);
+             continue;

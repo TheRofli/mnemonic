@@ -10,12 +10,12 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/TheRofli/mnemonic/releases/latest"><img src="https://img.shields.io/badge/DOWNLOAD-v7.1.1-2EE6C5?style=for-the-badge&labelColor=111015" alt="Download v7.1.1" /></a>
+  <a href="https://github.com/TheRofli/mnemonic/releases/latest"><img src="https://img.shields.io/badge/DOWNLOAD-v7.2.0-2EE6C5?style=for-the-badge&labelColor=111015" alt="Download v7.2.0" /></a>
   <img src="https://img.shields.io/badge/GPU%20REQUIRED-NONE%20(PURE%20CPU)-FFB800?style=for-the-badge&labelColor=111015" alt="No GPU Required" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/LICENSE-MIT-18D860?style=for-the-badge&labelColor=111015" alt="MIT License" /></a>
 </p>
 
-**Free, open source, 100% local, and no GPU required** (optional GPU Assist uses a small slice of any Vulkan GPU). Streams cold MoE experts straight from NVMe SSD via Windows Direct I/O (bypassing OS `mmap` freezes), pre-pins hot experts from `.prof` profiles on Turn 1, fuses multi-token `Q4_K`/`Q3_K` AVX2 dot products (`kq256`, bit-exact), keeps Windows smooth with `EcoQoS`, and scales to `4K–256K` context via [`mnemo-kv`](https://github.com/TheRofli/mnemo-kv).
+**Free, open source, 100% local, and no GPU required** (optional GPU Assist uses a small slice of any Vulkan GPU). Streams cold MoE experts straight from NVMe SSD via Windows Direct I/O (bypassing OS `mmap` freezes), pre-pins hot experts from `.prof` profiles on Turn 1, fuses multi-token `Q4_K`/`Q3_K`/`Q6_K` AVX2 dot products (`kq256`, bit-exact), keeps Windows smooth with `EcoQoS`, and scales to `4K–256K` context via [`mnemo-kv`](https://github.com/TheRofli/mnemo-kv) (CPU + generalized Vulkan GPU sparse attention).
 
 ## How it works
 
@@ -102,12 +102,13 @@ In the app's list, 256K native context. Not measured for this release.
 
 <br>
 
-| Mode (`Lossless`, 22×2 looped + `DFlash2`) | Memory | Short (4K) | 32K (25K filled) | 128K (`mnemo-kv 20/80`) |
+| Mode (22×2 looped + `DFlash2`, `Lossless / Balanced / Turbo`) | Memory | Short (4K) | 32K (24K filled) | 128K (96K filled) |
 | --- | --- | ---: | ---: | ---: |
-| Pure CPU (`-t 5`, `DFlash2 n=5`) | 4.8 GB RAM · 0 VRAM | 12.4 | — | — |
-| GPU + `DFlash2` + `mnemo-kv` | 3.6–6.8 GB RAM + 3.2–4.3 GB VRAM | **141.3** *(VRAM KV)* / 77.9 | **20.4** *(vs 6.2 GB VRAM stock)* | **21.6** *(stock OOMs 15.4 GB)* |
+| Pure CPU (`-t 5`, `kq256 Q6_K` + `DFlash2 n=5`) | 3.4–4.6 GB RAM · 0 VRAM | **20.6 / 21.1 / 22.6** | 20.6 *(12K Turbo)* | — |
+| 4 GB GPU (22 layers, no `DFlash2`, `C4 v5.2`) | 6.7 GB RAM + **2.6 GB VRAM** | 52.9 | **51.2** | — |
+| GPU + `DFlash2` + `C4 v5.2` GPU Sparse KV + `CMR 4096` | 3.2–12.8 GB RAM + **3.6–4.0 GB VRAM** | **140.8 / 147.2 / 156.5** *(202.9 code-edit)* | **71.3 / 84.3 / 88.8–98.0** | **65.9 / 73.8 / 85.0** *(81.6 in 3.7 GB)* |
 
-<sub>Official QAD+RL-QAT [Nanbeige/Nanbeige4.3-3B-GGUF](https://huggingface.co/Nanbeige/Nanbeige4.3-3B-GGUF) + [DFlash2](https://huggingface.co/aj9o9/Nanbeige4.3-3B-Dflash2-GGUF) · Apache 2.0. Fits on 4 GB GPUs (~2.4 GB VRAM without DFlash2) or runs pure CPU.</sub>
+<sub>Official QAD+RL-QAT [Nanbeige/Nanbeige4.3-3B-GGUF](https://huggingface.co/Nanbeige/Nanbeige4.3-3B-GGUF) + [DFlash2](https://huggingface.co/aj9o9/Nanbeige4.3-3B-Dflash2-GGUF) · Apache 2.0. Stock 128K `Q8_0` KV needs 15.4 GB VRAM (OOM); tight-RAM 16 GB PCs automatically fall back to 20/80 NVMe `mnemo-kv` (~21 tok/s, zero OOM).</sub>
 
 </details>
 
@@ -153,12 +154,12 @@ NVMe; the rest of the card stays free for the desktop, 3D work or a game.
 
 ## Install
 
-**[Download mnemonic v7.1.1 for Windows →](https://github.com/TheRofli/mnemonic/releases/latest)**
+**[Download mnemonic v7.2.0 for Windows →](https://github.com/TheRofli/mnemonic/releases/latest)**
 
 1-click installer: no GPU required, no Python, no Visual Studio. Five curated models (`Qwen4`, `mneme-1`, `MiniCPM5`,
 `Flint v1.1`, `Nanbeige4.3-3B + DFlash2`), 4K–256K context, built-in chat and an OpenAI-compatible API.
 
-<sub>Files: `mnemonic-setup-v7.1.1.exe` · `mnemonic-win64-v7.1.1.zip` · `SHA256SUMS.txt`</sub>
+<sub>Files: `mnemonic-setup-v7.2.0.exe` · `mnemonic-win64-v7.2.0.zip` · `SHA256SUMS.txt`</sub>
 
 <details>
 <summary><b>CLI</b></summary>

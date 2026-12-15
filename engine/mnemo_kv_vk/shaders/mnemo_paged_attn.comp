@@ -1,21 +1,35 @@
 #version 450
 #extension GL_EXT_control_flow_attributes : enable
-// C4 Shader 5: Paged decode attention over K8V4 pages in VramStore + VramTail (from step30 paged_attn3.comp,
-// verified <= 7e-7 vs FP64, 0.44-0.68 ms across all 28 layers on RTX 4070 SUPER!).
+// C4 v5 Shader 5: Generalized multi-token (n_tokens = 1..8) Paged Attention over K8V4 pages
+// in VramStore + 2-slot VramTail (tail_a + optional tail_b) with exact per-token causal masking.
+// Shared memory <= 27.6 KiB across all profiles (fits 32 KiB Vulkan guaranteed minimum!).
 
 #define PAGES_PER_WG 4u
 #define PAGE_TOKENS 32u
 #define KEYS (PAGES_PER_WG * PAGE_TOKENS)
+#ifndef D
 #define D 128u
+#endif
 #define NB 4u
-#define GQA 16u
+#ifndef NQ
+#define NQ 32u
+#endif
+#ifndef NKV
 #define NKV 2u
+#endif
+#ifndef GQA
+#define GQA (NQ / NKV)
+#endif
+#ifndef TB
+#define TB 1u
+#endif
+#define QWG (GQA * TB)
 #define WG 256u
-#define HPT (GQA * KEYS / WG)
+#define HPT (QWG / 2u)
 #define K_ROW 136u
 #define V_WORDS 18u
 #define V_PAGE_WORDS (PAGE_TOKENS * V_WORDS)
-#define CHUNK_WORDS 3328u
+#define CHUNK_WORDS (NKV * PAGE_TOKENS * 52u)
 
 layout(local_size_x = WG) in;
 
@@ -39,73 +53,105 @@ layout(std430, binding = 5) readonly  buffer StateBuf      { LayerState st[]; };
 
 layout(push_constant) uniform PC {
     uint  layer;
-    uint  tail_tokens;
+    uint  prior_tail;
+    uint  n_tokens;
+    uint  tail_slot_a;
     uint  n_vram_slots;
     uint  max_sel;
     uint  max_chunks;
     float kq_scale;
 } pc;
 
-shared vec4  sq4[GQA * (D / 4)];
-shared float ss[GQA * KEYS];
+shared vec4  sq4[QWG * (D / 4)];
+shared float ss[QWG * KEYS];
 shared uint  sv[PAGES_PER_WG * V_PAGE_WORDS];
-shared float red[GQA * 16];
-shared float smax[GQA];
-shared float ssum[GQA];
+shared float red[QWG * 16];
+shared float smax[QWG];
+shared float ssum[QWG];
 shared uint  sslot[PAGES_PER_WG];
 
 float sbyte(uint w, uint byte_in_word) { return float(int(bitfieldExtract(w, int(byte_in_word * 8u), 8) << 24) >> 24); }
 
 void main() {
-    const uint n_sel = st[pc.layer].n_selected;
-    const uint n_pages = n_sel + 1u;
-    const uint n_chunks = (n_pages + PAGES_PER_WG - 1u) / PAGES_PER_WG;
-    const uint chunk = gl_WorkGroupID.x;
+    const uint n_sel        = st[pc.layer].n_selected;
+    const uint n_tail_pages = ((pc.prior_tail + pc.n_tokens) > PAGE_TOKENS) ? 2u : 1u;
+    const uint n_pages      = n_sel + n_tail_pages;
+    const uint n_chunks     = (n_pages + PAGES_PER_WG - 1u) / PAGES_PER_WG;
+    const uint chunk        = gl_WorkGroupID.x;
     if (chunk >= n_chunks) return;
 
-    const uint tid = gl_LocalInvocationID.x;
-    const uint kvh = gl_WorkGroupID.y;
-    for (uint i = tid; i < GQA * (D / 4u); i += WG) sq4[i] = q4[(kvh * GQA) * (D / 4u) + i] * pc.kq_scale;
+    const uint tid    = gl_LocalInvocationID.x;
+    const uint kvh    = gl_WorkGroupID.y;
+    const uint t_base = gl_WorkGroupID.z * TB;
+    if (t_base >= pc.n_tokens) return;
+
+    for (uint i = tid; i < QWG * (D / 4u); i += WG) {
+        const uint qidx  = i / (D / 4u);
+        const uint d4    = i % (D / 4u);
+        const uint tl    = qidx / GQA;
+        const uint h     = qidx % GQA;
+        const uint t_abs = t_base + tl;
+        if (t_abs < pc.n_tokens) {
+            sq4[i] = q4[((t_abs * NQ + kvh * GQA + h) * (D / 4u)) + d4] * pc.kq_scale;
+        } else {
+            sq4[i] = vec4(0.0);
+        }
+    }
     if (tid < PAGES_PER_WG) {
         const uint p = chunk * PAGES_PER_WG + tid;
         if (p < n_sel) {
             sslot[tid] = sel_slots[pc.layer * pc.max_sel + p];
         } else if (p == n_sel) {
-            sslot[tid] = 0x80000000u; // tail page
+            sslot[tid] = 0x80000000u; // tail_a (page0)
+        } else if (p == n_sel + 1u && n_tail_pages == 2u) {
+            sslot[tid] = 0x80000001u; // tail_b (page0 + 1)
         } else {
             sslot[tid] = 0xffffffffu;
         }
     }
     barrier();
 
-    const uint vplane_words = (NKV * PAGE_TOKENS * K_ROW) >> 2u;
+    const uint vplane_words   = (NKV * PAGE_TOKENS * K_ROW) >> 2u;
     const uint layer_vram_off = pc.layer * pc.n_vram_slots;
-    const uint tail_base = pc.layer * CHUNK_WORDS;
+    const uint tail_a_base    = (pc.layer * 2u + pc.tail_slot_a) * CHUNK_WORDS;
+    const uint tail_b_base    = (pc.layer * 2u + (pc.tail_slot_a ^ 1u)) * CHUNK_WORDS;
+
     for (uint i = tid; i < PAGES_PER_WG * V_PAGE_WORDS; i += WG) {
         const uint pl = i / V_PAGE_WORDS, w = i % V_PAGE_WORDS;
         const uint sl = sslot[pl];
         if (sl == 0xffffffffu) {
             sv[i] = 0u;
         } else if (sl == 0x80000000u) {
-            sv[i] = tail[tail_base + vplane_words + kvh * V_PAGE_WORDS + w];
+            sv[i] = tail[tail_a_base + vplane_words + kvh * V_PAGE_WORDS + w];
+        } else if (sl == 0x80000001u) {
+            sv[i] = tail[tail_b_base + vplane_words + kvh * V_PAGE_WORDS + w];
         } else {
             sv[i] = store[(layer_vram_off + sl) * CHUNK_WORDS + vplane_words + kvh * V_PAGE_WORDS + w];
         }
     }
 
-    // ---- scores (K rows straight from VramStore or VramTail, one row per thread)
+    // ---- scores (K rows straight from VramStore or VramTail[slot_a/slot_b], shared across TB tokens!)
     {
         const uint key = tid % KEYS, hset = tid / KEYS;
         const uint pl = key / PAGE_TOKENS, tok = key % PAGE_TOKENS, p = chunk * PAGES_PER_WG + pl;
-        const bool valid = p < n_pages && (p < n_sel || tok < pc.tail_tokens);
+        const uint max_t_in_wg  = min(pc.n_tokens - 1u, t_base + TB - 1u);
+        const uint max_tail_pos = pc.prior_tail + max_t_in_wg;
+        const bool load_valid = (p < n_pages) && (
+            (p < n_sel) ||
+            (p == n_sel && tok <= max_tail_pos) ||
+            (p == n_sel + 1u && (PAGE_TOKENS + tok) <= max_tail_pos)
+        );
         float acc[HPT];
         [[unroll]] for (uint j = 0u; j < HPT; ++j) acc[j] = 0.0;
-        if (valid) {
+        if (load_valid) {
             const uint sl = sslot[pl];
             const uint tok_w = ((kvh * PAGE_TOKENS + tok) * K_ROW) >> 2u;
             uint w[34];
             if (sl == 0x80000000u) {
-                const uint wbase = tail_base + tok_w;
+                const uint wbase = tail_a_base + tok_w;
+                [[unroll]] for (uint i = 0u; i < 34u; ++i) w[i] = tail[wbase + i];
+            } else if (sl == 0x80000001u) {
+                const uint wbase = tail_b_base + tok_w;
                 [[unroll]] for (uint i = 0u; i < 34u; ++i) w[i] = tail[wbase + i];
             } else {
                 const uint wbase = (layer_vram_off + sl) * CHUNK_WORDS + tok_w;
@@ -122,28 +168,55 @@ void main() {
                 }
             }
         }
-        [[unroll]] for (uint j = 0u; j < HPT; ++j) ss[(hset * HPT + j) * KEYS + key] = valid ? acc[j] : -1.0e30;
+        [[unroll]] for (uint j = 0u; j < HPT; ++j) {
+            const uint qidx  = hset * HPT + j;
+            const uint tl    = qidx / GQA;
+            const uint t_abs = t_base + tl;
+            const bool tok_valid = load_valid && (t_abs < pc.n_tokens) && (
+                (p < n_sel) ||
+                (p == n_sel && tok <= pc.prior_tail + t_abs) ||
+                (p == n_sel + 1u && (PAGE_TOKENS + tok) <= pc.prior_tail + t_abs)
+            );
+            ss[qidx * KEYS + key] = tok_valid ? acc[j] : -1.0e30;
+        }
     }
     barrier();
 
-    // ---- softmax per head over this chunk
-    const uint sh = tid / 16u, sj = tid % 16u;
-    float m = -1.0e30;
-    for (uint k = sj; k < KEYS; k += 16u) m = max(m, ss[sh * KEYS + k]);
-    red[sh * 16u + sj] = m;
-    barrier();
-    if (sj == 0u) { float mm = red[sh * 16u]; for (uint i = 1u; i < 16u; ++i) mm = max(mm, red[sh * 16u + i]); smax[sh] = mm; }
-    barrier();
-    float s = 0.0;
-    const float mh = smax[sh];
-    for (uint k = sj; k < KEYS; k += 16u) {
-        const float x = ss[sh * KEYS + k];
-        const float e = (x > -1.0e29) ? exp(x - mh) : 0.0;
-        ss[sh * KEYS + k] = e; s += e;
+    // ---- softmax per (token, head) over this chunk (uniform barriers, supports QWG <= 32 including TB=4 QWG=24)
+    const uint sh0 = tid / 16u, sj = tid % 16u;
+    for (uint sh = sh0; sh < QWG; sh += 16u) {
+        float m = -1.0e30;
+        for (uint k = sj; k < KEYS; k += 16u) m = max(m, ss[sh * KEYS + k]);
+        red[sh * 16u + sj] = m;
     }
-    red[sh * 16u + sj] = s;
     barrier();
-    if (sj == 0u) { float t = 0.0; for (uint i = 0u; i < 16u; ++i) t += red[sh * 16u + i]; ssum[sh] = t; }
+    if (sj == 0u) {
+        for (uint sh = sh0; sh < QWG; sh += 16u) {
+            float mm = red[sh * 16u];
+            for (uint i = 1u; i < 16u; ++i) mm = max(mm, red[sh * 16u + i]);
+            smax[sh] = mm;
+        }
+    }
+    barrier();
+    for (uint sh = sh0; sh < QWG; sh += 16u) {
+        float s = 0.0;
+        const float mh = smax[sh];
+        for (uint k = sj; k < KEYS; k += 16u) {
+            const float x = ss[sh * KEYS + k];
+            const float e = (x > -1.0e29) ? exp(x - mh) : 0.0;
+            ss[sh * KEYS + k] = e;
+            s += e;
+        }
+        red[sh * 16u + sj] = s;
+    }
+    barrier();
+    if (sj == 0u) {
+        for (uint sh = sh0; sh < QWG; sh += 16u) {
+            float t = 0.0;
+            for (uint i = 0u; i < 16u; ++i) t += red[sh * 16u + i];
+            ssum[sh] = t;
+        }
+    }
     barrier();
 
     // ---- P.V from shared memory
@@ -152,20 +225,26 @@ void main() {
         const uint sc_word = (b * 18u) >> 2u, sc_shift = ((b * 18u) & 2u) * 8u;
         const uint qa = b * 18u + 2u + (i & 15u), q_word = qa >> 2u, q_shift = (qa & 3u) * 8u;
         const uint nib_shift = i < 16u ? 0u : 4u;
-        float acc[8];
-        [[unroll]] for (uint j = 0u; j < 8u; ++j) acc[j] = 0.0;
+        float acc[HPT];
+        [[unroll]] for (uint j = 0u; j < HPT; ++j) acc[j] = 0.0;
         for (uint key = 0u; key < KEYS; ++key) {
             const uint rb = key * V_WORDS;
             const float sc = unpackHalf2x16(sv[rb + sc_word] >> sc_shift).x;
             const uint qb = (sv[rb + q_word] >> q_shift) & 255u;
             const float v = float(int((qb >> nib_shift) & 15u) - 8) * sc;
-            [[unroll]] for (uint j = 0u; j < 8u; ++j) acc[j] += ss[(hh * 8u + j) * KEYS + key] * v;
+            [[unroll]] for (uint j = 0u; j < HPT; ++j) acc[j] += ss[(hh * HPT + j) * KEYS + key] * v;
         }
-        const uint ob = (kvh * pc.max_chunks + chunk) * GQA;
-        [[unroll]] for (uint j = 0u; j < 8u; ++j) {
-            const uint h = hh * 8u + j, o = (ob + h) * (2u + D);
-            part[o + 2u + d] = acc[j];
-            if (d == 0u) { part[o] = smax[h]; part[o + 1u] = ssum[h]; }
+        [[unroll]] for (uint j = 0u; j < HPT; ++j) {
+            const uint qidx  = hh * HPT + j;
+            const uint tl    = qidx / GQA;
+            const uint h     = qidx % GQA;
+            const uint t_abs = t_base + tl;
+            if (t_abs < pc.n_tokens) {
+                const uint ob = ((t_abs * NKV + kvh) * pc.max_chunks + chunk) * GQA;
+                const uint o  = (ob + h) * (2u + D);
+                part[o + 2u + d] = acc[j];
+                if (d == 0u) { part[o] = smax[qidx]; part[o + 1u] = ssum[qidx]; }
+            }
         }
     }
 }
