@@ -225,7 +225,7 @@ public sealed class OverlayWindow : Form
 
             _webViewReady = true;
             // Cache-busting query string guarantees WebView2 never serves stale HTML/CSS/JS after an in-place upgrade
-            wv.CoreWebView2.Navigate($"https://mnemonic.local/index.html?v={Uri.EscapeDataString(Core.AppSettings.AppVersion)}-r2");
+            wv.CoreWebView2.Navigate($"https://mnemonic.local/index.html?v={Uri.EscapeDataString(Core.AppSettings.AppVersion)}-r3");
         }
         catch (Exception ex)
         {

@@ -4,6 +4,16 @@ using Microsoft.Win32;
 
 namespace Mnemonic.App.Core;
 
+public sealed record StorageDriveInfo(
+    string Root,
+    string Label,
+    string MediaType,
+    double TotalGib,
+    double FreeGib,
+    bool IsPrimaryModels,
+    bool IsSecondaryModels
+);
+
 public sealed record HardwareInfo(
     string CpuName,
     int PhysicalCores,
@@ -15,7 +25,8 @@ public sealed record HardwareInfo(
     int DdrSpeedMhz,
     string ModelsDriveRoot,
     double ModelsDriveFreeGib,
-    bool IsSystemDriveLowSpace
+    bool IsSystemDriveLowSpace,
+    IReadOnlyList<StorageDriveInfo>? Drives = null
 );
 
 public static class HardwareProbe
@@ -66,7 +77,7 @@ public static class HardwareProbe
         return affinity == 0 ? 0 : unchecked((nint)affinity);
     }
 
-    public static HardwareInfo Probe(string? modelsDrivePath = null)
+    public static HardwareInfo Probe(string? modelsDrivePath = null, string? secondaryDrivePath = null)
     {
         int logicalCores = Math.Max(2, Environment.ProcessorCount);
         int physicalCores = Math.Max(2, logicalCores / 2);
@@ -155,6 +166,7 @@ public static class HardwareProbe
 
         bool isC = driveRoot.StartsWith("C:", StringComparison.OrdinalIgnoreCase);
         bool isLowC = isC && driveFreeGib < 35.0;
+        var drives = ProbeDrives(modelsDrivePath, secondaryDrivePath);
 
         return new HardwareInfo(
             CpuName: cpuName,
@@ -167,8 +179,69 @@ public static class HardwareProbe
             DdrSpeedMhz: ddrMhz,
             ModelsDriveRoot: driveRoot,
             ModelsDriveFreeGib: driveFreeGib,
-            IsSystemDriveLowSpace: isLowC
+            IsSystemDriveLowSpace: isLowC,
+            Drives: drives
         );
+    }
+
+    public static IReadOnlyList<StorageDriveInfo> ProbeDrives(string? primaryDir = null, string? secondaryDir = null)
+    {
+        var mediaByLetter = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            var diskMedia = new Dictionary<int, string>();
+            using (var ds = new ManagementObjectSearcher(@"root\Microsoft\Windows\Storage", "SELECT DeviceId, BusType, MediaType FROM MSFT_PhysicalDisk"))
+            {
+                foreach (ManagementBaseObject d in ds.Get())
+                {
+                    if (d["DeviceId"] == null || !int.TryParse(d["DeviceId"].ToString(), out int num)) continue;
+                    int bus = d["BusType"] != null ? Convert.ToInt32(d["BusType"]) : 0;
+                    int med = d["MediaType"] != null ? Convert.ToInt32(d["MediaType"]) : 0;
+                    string kind = bus == 17 ? "NVMe" : (med == 4 ? "SSD" : (med == 3 ? "HDD" : "SSD"));
+                    diskMedia[num] = kind;
+                }
+            }
+            using (var ps = new ManagementObjectSearcher(@"root\Microsoft\Windows\Storage", "SELECT DiskNumber, DriveLetter FROM MSFT_Partition"))
+            {
+                foreach (ManagementBaseObject p in ps.Get())
+                {
+                    if (p["DiskNumber"] == null || p["DriveLetter"] == null) continue;
+                    char letter = Convert.ToChar(p["DriveLetter"]);
+                    if (letter < 'A' || letter > 'Z') continue;
+                    int num = Convert.ToInt32(p["DiskNumber"]);
+                    if (diskMedia.TryGetValue(num, out string? kind))
+                    {
+                        mediaByLetter[$"{letter}:\\"] = kind;
+                    }
+                }
+            }
+        }
+        catch { }
+
+        string? priRoot = null;
+        string? secRoot = null;
+        try { if (!string.IsNullOrWhiteSpace(primaryDir)) priRoot = Path.GetPathRoot(Path.GetFullPath(primaryDir)); } catch { }
+        try { if (!string.IsNullOrWhiteSpace(secondaryDir)) secRoot = Path.GetPathRoot(Path.GetFullPath(secondaryDir)); } catch { }
+
+        var list = new List<StorageDriveInfo>();
+        try
+        {
+            foreach (var di in DriveInfo.GetDrives())
+            {
+                if (di.DriveType != DriveType.Fixed || !di.IsReady) continue;
+                string root = di.Name;
+                string lbl = "";
+                try { lbl = di.VolumeLabel ?? ""; } catch { }
+                double totalG = Math.Round(di.TotalSize / (1024.0 * 1024.0 * 1024.0), 1);
+                double freeG = Math.Round(di.AvailableFreeSpace / (1024.0 * 1024.0 * 1024.0), 1);
+                string media = mediaByLetter.TryGetValue(root, out var m) ? m : "SSD";
+                bool isPri = !string.IsNullOrWhiteSpace(priRoot) && root.Equals(priRoot, StringComparison.OrdinalIgnoreCase);
+                bool isSec = !string.IsNullOrWhiteSpace(secRoot) && root.Equals(secRoot, StringComparison.OrdinalIgnoreCase);
+                list.Add(new StorageDriveInfo(root, lbl, media, totalG, freeG, isPri, isSec));
+            }
+        }
+        catch { }
+        return list;
     }
 
     [StructLayout(LayoutKind.Sequential)]

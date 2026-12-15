@@ -1,4 +1,4 @@
-// mnemonic v8.0.0 — Seamless Liquid Glass × Yandex Vibe × Google Material 3 Expressive
+// mnemonic v8.0.0 — Seamless Liquid Glass × Summer Vibe × Google Material 3 Expressive
 // Zero external dependencies, safe DOM APIs only, full C# WebView2 bridge integration.
 
 const post = (payload) => {
@@ -11,6 +11,7 @@ const $ = (id) => document.getElementById(id);
 
 const state = {
   hardware: null,
+  rig: null,
   settings: null,
   defaultModelsDir: "D:\\mnemonic-models",
   catalog: [],
@@ -134,11 +135,41 @@ function makeGlassGlowFilter(id, stdDev = 2.3) {
   return f;
 }
 
+const GLASS_PNG_ICONS = {
+  mneme1: "icons/mneme1.png?v=8.0.0-r3",
+  minicpm5: "icons/minicpm5.png?v=8.0.0-r3",
+  nanbeige43: "icons/nanbeige43.png?v=8.0.0-r3",
+  "mnemonic-safe": "icons/mnemonic-safe.png?v=8.0.0-r3",
+  "mnemonic-overload": "icons/mnemonic-overload.png?v=8.0.0-r3",
+};
+
+// Preload all sculpted glass PNGs so OVERLOAD toggle and disc scrolling never flash a blank frame.
+const _preloadedGlassImages = Object.values(GLASS_PNG_ICONS).map((src) => {
+  const pre = new Image();
+  pre.src = src;
+  return pre;
+});
+
 function createLiquidGlassEmblem(rawId, size = 56, floating = true, isOverload = false) {
   const id = (rawId || "").toLowerCase();
-  const uid = `lg_${id || "custom"}_${++svgUidSeq}`;
   const wrap = document.createElement("div");
   wrap.className = floating ? "glass-float-anim" : "";
+
+  // Thick 3D sculpted Nano Banana liquid-glass PNG emblems (mneme-1, MiniCPM5, Nanbeige, mnemonic Safe & OVERLOAD)
+  const pngKey = id === "mnemonic" ? (isOverload ? "mnemonic-overload" : "mnemonic-safe") : id;
+  if (GLASS_PNG_ICONS[pngKey]) {
+    const img = document.createElement("img");
+    img.className = "glass-img-icon";
+    img.src = GLASS_PNG_ICONS[pngKey];
+    img.width = size;
+    img.height = size;
+    img.alt = "";
+    img.decoding = "sync";
+    wrap.append(img);
+    return wrap;
+  }
+
+  const uid = `lg_${id || "custom"}_${++svgUidSeq}`;
   const svg = svgEl("svg", { viewBox: "0 0 64 64", width: size, height: size, style: "overflow:visible", "aria-hidden": "true" });
   const defs = svgEl("defs");
 
@@ -153,52 +184,8 @@ function createLiquidGlassEmblem(rawId, size = 56, floating = true, isOverload =
   );
   defs.append(sheen, makeGlassGlowFilter(`${uid}_glow`, 2.2));
 
-  if (id === "mnemonic") {
-    // Zero-letter Johnny Mnemonic / Mnemosyne Neural Triquetra Prism:
-    // Cool blue-green glass in 16GB Safe -> Aggressive blazing crimson-red glass in OVERLOAD!
-    const stops = isOverload
-      ? [["0%", "#ffb3ba", 0.98], ["35%", "#ff2a4d", 0.94], ["72%", "#e11d48", 0.94], ["100%", "#ff6b1a", 0.96]]
-      : [["0%", "#7effea", 0.96], ["42%", "#17d9c4", 0.88], ["76%", "#0ea5e9", 0.90], ["100%", "#2563eb", 0.92]];
-    const g1 = makeShimmerGrad(`${uid}_g1`, stops, isOverload ? "3.2s" : "4.8s");
-    const gCore = svgEl("radialGradient", { id: `${uid}_core`, cx: "40%", cy: "35%", r: "65%" });
-    if (isOverload) {
-      gCore.append(
-        svgEl("stop", { offset: "0%", "stop-color": "#fff7e0", "stop-opacity": "1" }),
-        svgEl("stop", { offset: "48%", "stop-color": "#ff5252", "stop-opacity": "0.95" }),
-        svgEl("stop", { offset: "100%", "stop-color": "#b91c1c", "stop-opacity": "0.85" })
-      );
-    } else {
-      gCore.append(
-        svgEl("stop", { offset: "0%", "stop-color": "#ffffff", "stop-opacity": "0.98" }),
-        svgEl("stop", { offset: "55%", "stop-color": "#5ef7df", "stop-opacity": "0.90" }),
-        svgEl("stop", { offset: "100%", "stop-color": "#0284c7", "stop-opacity": "0.75" })
-      );
-    }
-    defs.append(g1, gCore);
-    svg.append(defs);
-
-    const g = svgEl("g", { filter: `url(#${uid}_glow)` });
-    const lobePath = "M 32 7 C 45 7, 51 20, 42 31 C 37 37, 27 37, 22 31 C 13 20, 19 7, 32 7 Z";
-    for (const deg of [0, 120, 240]) {
-      const lg = svgEl("g", { transform: `rotate(${deg} 32 32)` });
-      lg.append(
-        svgEl("path", { d: lobePath, fill: `url(#${uid}_g1)`, "fill-opacity": isOverload ? "0.48" : "0.38", stroke: `url(#${uid}_g1)`, "stroke-width": "3.4", "stroke-linejoin": "round" }),
-        svgEl("path", { d: lobePath, fill: `url(#${uid}_sh)`, "fill-opacity": "0.55" }),
-        svgEl("path", { d: lobePath, fill: "none", stroke: "#ffffff", "stroke-width": "0.95", "stroke-opacity": "0.62" })
-      );
-      g.append(lg);
-    }
-    g.append(
-      svgEl("polygon", { points: "32,21 41,32 32,43 23,32", fill: `url(#${uid}_core)`, stroke: "#ffffff", "stroke-width": "1.1", "stroke-opacity": "0.82" }),
-      svgEl("polygon", { points: "32,21 41,32 32,32", fill: "#ffffff", opacity: "0.48" })
-    );
-    svg.append(g);
-    wrap.append(svg);
-    return wrap;
-  }
-
   if (id === "qwen4") {
-    // Official Qwen 3-blade hexagonal pinwheel — free-floating sapphire-violet liquid glass
+    // Official Qwen 3-blade hexagonal pinwheel — luminous sapphire-violet liquid glass
     const qPath = "M19.713 2.825h-5.907c0-.251-.066-.503-.196-.728L12.819.728A1.46 1.46 0 0 0 11.559 0h-1.58c-.52 0-1 .275-1.26.728l-2.42 4.19a1.45 1.45 0 0 0 0 1.453l.791 1.37c.26.448.74.727 1.26.727h11.36c.52 0 1-.275 1.26-.728l.79-1.37a1.45 1.45 0 0 0 0-1.451l-.79-1.37a1.46 1.46 0 0 0-1.26-.728zM.195 9.905l2.951 5.115a1.46 1.46 0 0 0-.531.531l-.791 1.37a1.45 1.45 0 0 0 0 1.452l.79 1.37c.26.448.74.727 1.26.727h4.84c.52 0 1-.275 1.26-.728l.79-1.37a1.45 1.45 0 0 0 0-1.451L5.086 7.083a1.46 1.46 0 0 0-1.26-.728h-1.58c-.52 0-1 .276-1.26.728l-.79 1.37a1.45 1.45 0 0 0 0 1.452m15.888 13.367 2.951-5.115c.217.125.469.196.728.196h1.582c.52 0 1-.275 1.26-.728l.79-1.37a1.45 1.45 0 0 0 0-1.451l-2.42-4.191a1.46 1.46 0 0 0-1.259-.728h-1.582c-.52 0-1 .276-1.259.728l-5.678 9.838a1.45 1.45 0 0 0 0 1.452l.79 1.37c.26.448.74.727 1.26.727h1.582c.52 0 1-.275 1.26-.728z";
     const g1 = makeShimmerGrad(`${uid}_q`, [
       ["0%", "#c8ccff", 0.94],
@@ -215,133 +202,6 @@ function createLiquidGlassEmblem(rawId, size = 56, floating = true, isOverload =
       svgEl("path", { d: qPath, fill: `url(#${uid}_sh)`, "fill-opacity": "0.75" }),
       svgEl("path", { d: qPath, fill: "none", stroke: "#ffffff", "stroke-width": "0.42", "stroke-opacity": "0.72" })
     );
-    svg.append(g);
-    wrap.append(svg);
-    return wrap;
-  }
-
-  if (id === "mneme1") {
-    // Official mneme-1 Jupiter + Orbiting Purple Moon Mneme — PURE SMOOTH LIQUID GLASS (no dashed ring!)
-    const clipJ = svgEl("clipPath", { id: `${uid}_cj` });
-    clipJ.append(svgEl("circle", { cx: 34, cy: 30, r: 23.5 }));
-
-    const jBase = makeShimmerGrad(`${uid}_jb`, [
-      ["0%", "#ffebaa", 0.95],
-      ["40%", "#ffa338", 0.90],
-      ["74%", "#e86e1c", 0.88],
-      ["100%", "#6e2cc2", 0.94],
-    ], "5.8s");
-
-    const jBand = svgEl("linearGradient", { id: `${uid}_b1`, x1: "0%", y1: "0%", x2: "100%", y2: "100%" });
-    jBand.append(
-      svgEl("stop", { offset: "0%", "stop-color": "#7c3aed", "stop-opacity": "0.66" }),
-      svgEl("stop", { offset: "100%", "stop-color": "#3b0d7a", "stop-opacity": "0.86" })
-    );
-
-    const jGlassDome = svgEl("radialGradient", { id: `${uid}_jr`, cx: "34%", cy: "24%", r: "72%" });
-    jGlassDome.append(
-      svgEl("stop", { offset: "0%", "stop-color": "#ffffff", "stop-opacity": "0.56" }),
-      svgEl("stop", { offset: "54%", "stop-color": "#ffffff", "stop-opacity": "0.02" }),
-      svgEl("stop", { offset: "100%", "stop-color": "#260852", "stop-opacity": "0.42" })
-    );
-
-    const moonGrad = svgEl("radialGradient", { id: `${uid}_mn`, cx: "76%", cy: "52%", r: "68%" });
-    moonGrad.append(
-      svgEl("stop", { offset: "0%", "stop-color": "#ffd27a", "stop-opacity": "0.96" }),
-      svgEl("stop", { offset: "26%", "stop-color": "#6b28b8", "stop-opacity": "0.92" }),
-      svgEl("stop", { offset: "72%", "stop-color": "#371269", "stop-opacity": "0.95" }),
-      svgEl("stop", { offset: "100%", "stop-color": "#1e083d", "stop-opacity": "0.98" })
-    );
-
-    defs.append(clipJ, jBase, jBand, jGlassDome, moonGrad);
-    svg.append(defs);
-
-    const rootG = svgEl("g", { filter: `url(#${uid}_glow)` });
-    const jGroup = svgEl("g", { "clip-path": `url(#${uid}_cj)` });
-    jGroup.append(
-      svgEl("circle", { cx: 34, cy: 30, r: 23.5, fill: `url(#${uid}_jb)` }),
-      svgEl("path", { d: "M 6 13 Q 34 22 62 18 L 62 24.5 Q 34 28.5 6 19.5 Z", fill: `url(#${uid}_b1)`, opacity: "0.48" }),
-      svgEl("path", { d: "M 6 28.5 Q 34 38 62 33.5 L 62 42 Q 34 46 6 36 Z", fill: `url(#${uid}_b1)`, opacity: "0.82" }),
-      svgEl("path", { d: "M 8 43 Q 34 52 60 46 L 60 56 Q 34 60 8 52 Z", fill: `url(#${uid}_b1)`, opacity: "0.90" }),
-      svgEl("path", { d: "M 6 20 Q 34 30 62 25 L 62 30.5 Q 34 35 6 26 Z", fill: "#fff4c9", opacity: "0.52" }),
-      svgEl("circle", { cx: 34, cy: 30, r: 23.5, fill: `url(#${uid}_jr)` }),
-      svgEl("circle", { cx: 34, cy: 30, r: 23.5, fill: `url(#${uid}_sh)`, opacity: "0.66" }),
-      svgEl("ellipse", { cx: 25, cy: 16, rx: 10.5, ry: 4.5, fill: "#ffffff", opacity: "0.40", transform: "rotate(-22 25 16)" })
-    );
-    rootG.append(
-      jGroup,
-      svgEl("circle", { cx: 34, cy: 30, r: 23.2, fill: "none", stroke: "#ffffff", "stroke-width": "1.0", "stroke-opacity": "0.60" })
-    );
-
-    const moonG = svgEl("g");
-    moonG.append(
-      svgEl("circle", { cx: 16.5, cy: 46, r: 10, fill: `url(#${uid}_mn)` }),
-      svgEl("circle", { cx: 16.5, cy: 46, r: 10, fill: `url(#${uid}_sh)`, opacity: "0.48" }),
-      svgEl("path", { d: "M 18 36.4 A 9.8 9.8 0 0 1 20 55.2", fill: "none", stroke: "#ffd479", "stroke-width": "1.5", "stroke-linecap": "round", opacity: "0.92" }),
-      svgEl("circle", { cx: 16.5, cy: 46, r: 9.7, fill: "none", stroke: "#ffffff", "stroke-width": "0.8", "stroke-opacity": "0.52" }),
-      svgEl("ellipse", { cx: 13.5, cy: 41.5, rx: 3.4, ry: 1.6, fill: "#ffffff", opacity: "0.38", transform: "rotate(-28 13.5 41.5)" })
-    );
-    rootG.append(moonG);
-    svg.append(rootG);
-    wrap.append(svg);
-    return wrap;
-  }
-
-  if (id === "minicpm5") {
-    // Official OpenBMB 5-row staggered 10-brick matrix — free-floating cobalt + cyan glass prisms
-    const gL = makeShimmerGrad(`${uid}_ml`, [["0%", "#60a5fa", 0.95], ["55%", "#2563eb", 0.90], ["100%", "#4f46e5", 0.92]], "5.0s");
-    const gR = makeShimmerGrad(`${uid}_mr`, [["0%", "#a5f3fc", 0.96], ["50%", "#06d6f5", 0.90], ["100%", "#0284c7", 0.92]], "5.0s");
-    defs.append(gL, gR);
-    svg.append(defs);
-
-    const g = svgEl("g", { filter: `url(#${uid}_glow)` });
-    const rows = [
-      { y: 6, x1: 6, x2: 28 },
-      { y: 16.8, x1: 18, x2: 40 },
-      { y: 27.6, x1: 6, x2: 28 },
-      { y: 38.4, x1: 18, x2: 40 },
-      { y: 49.2, x1: 6, x2: 28 },
-    ];
-    for (const r of rows) {
-      g.append(
-        svgEl("rect", { x: r.x1, y: r.y, width: 18.5, height: 8.4, rx: 2.8, fill: `url(#${uid}_ml)`, stroke: "#ffffff", "stroke-width": "0.65", "stroke-opacity": "0.52" }),
-        svgEl("rect", { x: r.x2, y: r.y, width: 18.5, height: 8.4, rx: 2.8, fill: `url(#${uid}_mr)`, stroke: "#ffffff", "stroke-width": "0.65", "stroke-opacity": "0.58" }),
-        svgEl("rect", { x: r.x1, y: r.y, width: 18.5, height: 8.4, rx: 2.8, fill: `url(#${uid}_sh)`, opacity: "0.55" }),
-        svgEl("rect", { x: r.x2, y: r.y, width: 18.5, height: 8.4, rx: 2.8, fill: `url(#${uid}_sh)`, opacity: "0.60" })
-      );
-    }
-    svg.append(g);
-    wrap.append(svg);
-    return wrap;
-  }
-
-  if (id === "nanbeige43") {
-    // Official Nanbeige Pavilion — free-floating emerald-mint-jade liquid glass sculpture
-    const gN = makeShimmerGrad(`${uid}_nb`, [
-      ["0%", "#d1fae5", 0.96],
-      ["45%", "#34d399", 0.90],
-      ["80%", "#0d9488", 0.90],
-      ["100%", "#22d3ee", 0.92],
-    ], "5.3s");
-    defs.append(gN);
-    svg.append(defs);
-
-    const g = svgEl("g", { filter: `url(#${uid}_glow)` });
-    const shapes = [
-      svgEl("path", { d: "M 16 10 Q 32 14 48 10 L 49 18.5 Q 32 22 15 18.5 Z" }),
-      svgEl("path", { d: "M 5 24 Q 32 28.5 59 24 L 59 33 Q 32 37 5 33 Z" }),
-      ...[10, 20, 30, 40, 50].map((px) => svgEl("rect", { x: px, y: 38.5, width: 6.2, height: 17, rx: 2.2 })),
-    ];
-    for (const sh of shapes) {
-      const sh2 = sh.cloneNode();
-      sh.setAttribute("fill", `url(#${uid}_nb)`);
-      sh.setAttribute("stroke", "#ffffff");
-      sh.setAttribute("stroke-width", "0.75");
-      sh.setAttribute("stroke-opacity", "0.58");
-      sh2.setAttribute("fill", `url(#${uid}_sh)`);
-      sh2.setAttribute("opacity", "0.62");
-      g.append(sh, sh2);
-    }
     svg.append(g);
     wrap.append(svg);
     return wrap;
@@ -442,7 +302,7 @@ function updateNavIndicator() {
 }
 
 function switchTab(tab) {
-  if (!["ctrl", "chat", "bench", "cfg"].includes(tab)) tab = "ctrl";
+  if (!["ctrl", "chat", "bench", "rig", "cfg"].includes(tab)) tab = "ctrl";
   state.activeTab = tab;
   document.querySelectorAll(".nav-tab").forEach((btn) => {
     const active = btn.dataset.tab === tab;
@@ -459,6 +319,8 @@ function switchTab(tab) {
       syncThumb("#ctx-track", ".ctx-btn.active", "ctx-thumb");
       updateSplitSliderVisual();
     });
+  } else if (tab === "rig") {
+    renderRigTab();
   } else if (tab === "chat") {
     scrollChatToBottom();
     $("chat-input").focus();
@@ -908,6 +770,7 @@ $("btn-pick-dir").addEventListener("click", () => post({ cmd: "pick_models_dir" 
 $("btn-default-dir").addEventListener("click", () => post({ cmd: "reset_default_models_dir" }));
 $("btn-open-dir").addEventListener("click", () => post({ cmd: "open_models_folder" }));
 $("btn-pick-sec-dir").addEventListener("click", () => post({ cmd: "pick_secondary_models_dir" }));
+$("btn-rig-pick-sec").addEventListener("click", () => post({ cmd: "pick_secondary_models_dir" }));
 $("btn-clear-sec-dir").addEventListener("click", () => post({ cmd: "clear_secondary_models_dir" }));
 $("btn-add-gguf").addEventListener("click", () => post({ cmd: "add_custom_gguf" }));
 
@@ -1229,12 +1092,146 @@ function renderAll() {
   syncDiscToSelectedModel();
   renderHeroModel();
   renderPlan();
+  renderRigTab();
   renderSettingsTab();
   renderEngineStatus();
   renderChatMessages();
   if (state.lastBench) renderBenchResult(state.lastBench);
   if (state.lastUpdate) renderUpdateStatus(state.lastUpdate);
   requestAnimationFrame(updateNavIndicator);
+}
+
+function renderRigTab() {
+  const r = state.rig;
+  if (!r) return;
+
+  $("rig-tier-badge").textContent = r.rigTier || "SYSTEM";
+  $("rig-cpu-chip").textContent = `${(r.cpuShort || "CPU").replace(/\s+\d+-Core$/i, "")} \u00b7 ${r.physicalCores}C/${r.logicalCores}T`;
+  $("rig-ram-chip").textContent = `${r.availRamGib.toFixed(0)}/${r.totalRamGib.toFixed(0)}G ${r.ddrLabel || "DDR4"}`;
+  const shortGpu = (r.gpuName || "CPU Only").replace(/^NVIDIA\s+GeForce\s+/i, "").replace(/^AMD\s+Radeon\s+/i, "");
+  $("rig-gpu-chip").textContent = r.hasDiscreteGpu ? `${shortGpu} \u00b7 ${r.gpuVramGib.toFixed(0)}G` : "CPU Only";
+
+  const drives = Array.isArray(r.drives) ? r.drives : [];
+  $("rig-storage-sum").textContent = drives.length >= 2
+    ? `${drives.length} SSDs \u00b7 ${r.totalFreeGib.toFixed(0)} GB free`
+    : `${r.totalFreeGib.toFixed(0)} GB free`;
+
+  const drivesRow = $("rig-drives-row");
+  drivesRow.replaceChildren();
+  for (const d of drives) {
+    const chip = document.createElement("div");
+    chip.className = "rig-drive-chip" + (d.isPrimaryModels || d.isSecondaryModels ? " is-models" : "");
+    const top = document.createElement("div");
+    top.className = "rig-drive-top";
+    const nm = document.createElement("span");
+    nm.className = "rig-drive-name mono";
+    const roleTag = d.isPrimaryModels ? " \u00b7 Primary" : (d.isSecondaryModels ? " \u00b7 2nd Split" : "");
+    nm.textContent = `${d.root}${roleTag}`;
+    const med = document.createElement("span");
+    med.className = "rig-drive-media mono";
+    med.textContent = d.mediaType || "SSD";
+    top.append(nm, med);
+
+    const free = document.createElement("div");
+    free.className = "rig-drive-free mono";
+    free.textContent = `${d.freeGib.toFixed(0)} / ${d.totalGib.toFixed(0)} GB free`;
+
+    const bar = document.createElement("div");
+    bar.className = "rig-drive-bar";
+    const fill = document.createElement("div");
+    fill.className = "rig-drive-fill";
+    const usedPct = d.totalGib > 0 ? Math.max(4, Math.min(100, ((d.totalGib - d.freeGib) / d.totalGib) * 100)) : 50;
+    fill.style.width = `${usedPct.toFixed(0)}%`;
+    bar.append(fill);
+
+    chip.append(top, free, bar);
+    drivesRow.append(chip);
+  }
+
+  const grid = $("rig-models-grid");
+  grid.replaceChildren();
+  const models = Array.isArray(r.models) ? r.models : [];
+  const maxTps = Math.max(30, ...models.map((m) => Math.max(m.safeTps || 0, m.overloadTps || 0)));
+
+  for (const m of models) {
+    const card = document.createElement("button");
+    card.type = "button";
+    card.className = "rig-model-card";
+    card.title = `Select ${m.name} on Control`;
+    card.addEventListener("click", () => {
+      post({ cmd: "select_model", modelId: m.id });
+      switchTab("ctrl");
+    });
+
+    const head = document.createElement("div");
+    head.className = "rig-mc-head";
+    const ico = document.createElement("div");
+    ico.className = "rig-mc-icon";
+    ico.append(createLiquidGlassEmblem(m.id, 38, false));
+
+    const meta = document.createElement("div");
+    meta.className = "rig-mc-meta";
+    const trow = document.createElement("div");
+    trow.className = "rig-mc-title-row";
+    const nm = document.createElement("span");
+    nm.className = "rig-mc-name";
+    nm.textContent = m.name;
+    const badge = document.createElement("span");
+    const vCls = m.verdict === "IDEAL" ? "pill-green" : (m.verdict === "GREAT" ? "pill-cyan" : "pill-amber");
+    badge.className = `pill ${vCls} mono`;
+    badge.textContent = m.verdict;
+    trow.append(nm, badge);
+
+    const sub = document.createElement("div");
+    sub.className = "rig-mc-sub";
+    sub.textContent = m.note;
+    meta.append(trow, sub);
+    head.append(ico, meta);
+
+    const bars = document.createElement("div");
+    bars.className = "rig-bars mono";
+    const mkBar = (lbl, val, cls) => {
+      const row = document.createElement("div");
+      row.className = "rig-bar-row";
+      const l = document.createElement("span");
+      l.className = "rig-bar-lbl";
+      l.textContent = lbl;
+      const tr = document.createElement("div");
+      tr.className = "rig-bar-track";
+      const fl = document.createElement("div");
+      fl.className = `rig-bar-fill ${cls}`;
+      fl.style.width = `${Math.max(8, Math.min(100, (val / maxTps) * 100)).toFixed(0)}%`;
+      tr.append(fl);
+      const v = document.createElement("span");
+      v.className = "rig-bar-val";
+      v.textContent = `~${val.toFixed(1)} t/s`;
+      row.append(l, tr, v);
+      return row;
+    };
+    bars.append(mkBar("16GB Safe", m.safeTps, "rig-bar-safe"), mkBar("OVERLOAD", m.overloadTps, "rig-bar-ov"));
+
+    const foot = document.createElement("div");
+    foot.className = "rig-mc-foot mono";
+    const fLeft = document.createElement("span");
+    fLeft.textContent = `${m.recQuant} \u00b7 ${m.diskGib.toFixed(1)} GB disk${m.isInstalled ? " \u00b7 Ready" : ""}`;
+    const fRight = document.createElement("span");
+    fRight.textContent = m.overloadVramGib > 0 ? `VRAM ${m.overloadVramGib.toFixed(1)}G` : `RAM ${m.safeRamGib.toFixed(1)}G`;
+    foot.append(fLeft, fRight);
+
+    card.append(head, bars, foot);
+    grid.append(card);
+  }
+
+  const g = r.giantOverload;
+  if (g) {
+    $("rig-giant-title").textContent = g.title;
+    const gv = $("rig-giant-verdict");
+    gv.textContent = g.verdict;
+    gv.className = `pill ${g.dualNvmeConfigured ? "pill-green" : (g.multiSsd ? "pill-cyan" : "pill-amber")} mono`;
+    $("rig-giant-tps").textContent = `Est. ${g.estTps}`;
+    $("rig-giant-note").textContent = g.note;
+    $("btn-rig-pick-sec").textContent = g.dualNvmeConfigured ? "Change 2nd SSD" : "Set 2nd SSD";
+  }
 }
 
 function renderSetupWizard() {
@@ -1444,9 +1441,10 @@ function renderGpuToggle(s, p) {
   chk.disabled = locked;
   chk.checked = effectiveGpuOn;
   row.classList.toggle("cfg-hazard", locked);
-  const name = (g && g.deviceName) || (dev && dev.name) || "";
+  const rawName = (g && g.deviceName) || (dev && dev.name) || "";
+  const shortName = rawName.replace(/^NVIDIA\s+GeForce\s+/i, "").replace(/^AMD\s+Radeon\s+/i, "");
   const total = (g && g.totalMib) || (dev && dev.totalMib) || 0;
-  $("gpu-name").textContent = locked ? `LOCKED \u00b7 ${lock}` : (name ? `${name} \u00b7 ${(total / 1024).toFixed(0)} GB` : "");
+  $("gpu-name").textContent = locked ? `LOCKED \u00b7 ${lock}` : (shortName ? `${shortName} \u00b7 ${(total / 1024).toFixed(0)}G` : "");
   const idle = $("chk-gpu-idle");
   idle.checked = s.gpuIdleBoost !== false;
   idle.disabled = locked || !effectiveGpuOn;
@@ -2311,6 +2309,7 @@ if (window.chrome?.webview) {
       switch (msg.event) {
         case "state":
           state.hardware = msg.hardware;
+          state.rig = msg.rig || null;
           state.settings = msg.settings;
           if (msg.defaultModelsDir) state.defaultModelsDir = msg.defaultModelsDir;
           state.catalog = msg.catalog || [];
@@ -2345,7 +2344,9 @@ if (window.chrome?.webview) {
           state.gpuProbed = !!msg.gpuProbed;
           state.gpuDevice = msg.gpuDevice || null;
           if (msg.plan) state.plan = msg.plan;
+          if (msg.rig) state.rig = msg.rig;
           renderPlan();
+          renderRigTab();
           renderSettingsTab();
           break;
         case "plan":

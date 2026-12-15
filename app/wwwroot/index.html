@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>mnemonic v8.0.0</title>
-  <link rel="stylesheet" href="styles.css?v=8.0.0-r2" />
+  <link rel="stylesheet" href="styles.css?v=8.0.0-r3" />
 </head>
 <body>
   <div class="app-shell" id="app-shell">
@@ -66,6 +66,10 @@
         <button type="button" class="nav-tab" role="tab" aria-selected="false" data-tab="bench" id="tab-bench">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20V10M18 20V4M6 20v-4"/></svg>
           Bench
+        </button>
+        <button type="button" class="nav-tab" role="tab" aria-selected="false" data-tab="rig" id="tab-rig">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="4" width="16" height="16" rx="3"/><rect x="9" y="9" width="6" height="6" rx="1"/><path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3"/></svg>
+          Rig
         </button>
         <button type="button" class="nav-tab" role="tab" aria-selected="false" data-tab="cfg" id="tab-cfg">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
@@ -439,12 +443,45 @@
       </section>
     </section>
 
-    <!-- ==================== TAB 4: CONFIG (ALL CONTROLS + PORT + LOCAL GGUF, ZERO DROPDOWNS!) ==================== -->
-    <section class="tab-panel scroller cfg-panel" id="panel-cfg" role="tabpanel" aria-labelledby="tab-cfg">
+    <!-- ==================== TAB 4: RIG & MULTI-SSD COMPATIBILITY ADVISOR ==================== -->
+    <section class="tab-panel rig-panel" id="panel-rig" role="tabpanel" aria-labelledby="tab-rig">
+      <!-- Top Row: Hardware & Detected Multi-SSD Drives -->
+      <section class="m3-card rig-hw-card">
+        <div class="rig-hw-head">
+          <div class="rig-hw-specs">
+            <span class="pill pill-cyan mono" id="rig-tier-badge">POWER RIG</span>
+            <span class="rig-spec-chip mono" id="rig-cpu-chip">CPU</span>
+            <span class="rig-spec-chip mono" id="rig-ram-chip">RAM</span>
+            <span class="rig-spec-chip mono" id="rig-gpu-chip">GPU</span>
+          </div>
+          <span class="rig-storage-sum mono" id="rig-storage-sum">Detecting drives...</span>
+        </div>
+        <div class="rig-drives-row" id="rig-drives-row"></div>
+      </section>
+
+      <!-- Middle Grid: Curated Models Fit & Safe vs OVERLOAD Speed Matrix -->
+      <div class="rig-models-grid" id="rig-models-grid"></div>
+
+      <!-- Bottom Banner: Giant 120B–240B Multi-NVMe OVERLOAD Readiness -->
+      <section class="m3-card rig-giant-card" id="rig-giant-card">
+        <div class="rig-giant-left">
+          <div class="rig-giant-top">
+            <span class="rig-giant-title" id="rig-giant-title">120B–240B Giant MoE (DeepSeek-V4.1 / Qwen 120B)</span>
+            <span class="pill pill-amber mono" id="rig-giant-verdict">MULTI-NVMe</span>
+            <span class="rig-giant-tps mono" id="rig-giant-tps">5–12 t/s</span>
+          </div>
+          <div class="rig-giant-note" id="rig-giant-note">Split giant GGUF shards across 2+ NVMe SSDs in OVERLOAD mode.</div>
+        </div>
+        <button type="button" class="m3-btn m3-tonal-pill primary-tint btn-sm" id="btn-rig-pick-sec">Set 2nd SSD</button>
+      </section>
+    </section>
+
+    <!-- ==================== TAB 5: CONFIG (ZERO SCROLLING, ZERO CLUTTER, ZERO DROPDOWNS!) ==================== -->
+    <section class="tab-panel cfg-panel" id="panel-cfg" role="tabpanel" aria-labelledby="tab-cfg">
       <div class="cfg-grid">
         <!-- Left Column: Appearance, OVERLOAD, Storage, Local GGUF, Engine Toggles -->
         <div class="cfg-col">
-          <section class="m3-card">
+          <section class="m3-card cfg-compact">
             <div class="m3-card-title">Appearance &amp; Rig Mode</div>
             <div class="theme-cards" role="group" aria-label="Color theme">
               <button type="button" class="theme-card active" data-theme-pick="classic" id="btn-theme-classic">
@@ -453,26 +490,26 @@
               </button>
               <button type="button" class="theme-card" data-theme-pick="vibe" id="btn-theme-vibe">
                 <div class="theme-preview-bar tp-vibe"></div>
-                <span class="theme-card-name">Yandex Vibe</span>
+                <span class="theme-card-name">Summer Vibe</span>
               </button>
             </div>
-            <label class="m3-switch-item" title="Lifts the 16 GB PC VRAM (~92% VRAM) and RAM ceilings while keeping Direct I/O, mnemo-kv, C4, Tail-Skip, and Zero-Lag + IdleBoost active">
+            <label class="m3-switch-item" title="Lifts 2 GB VRAM & 16 GB RAM ceilings while keeping Direct I/O, mnemo-kv, C4, Tail-Skip, and Zero-Lag + IdleBoost active">
               <div class="m3-switch-text">
                 <span class="m3-switch-title">Mnemonic OVERLOAD</span>
-                <span class="m3-switch-sub">Lifts 2 GB VRAM &amp; 16 GB RAM caps &middot; optimizations stay ON</span>
+                <span class="m3-switch-sub">Uncaps VRAM &amp; RAM &middot; optimizations stay ON</span>
               </div>
               <input type="checkbox" class="m3-switch-input" id="chk-overload" />
             </label>
           </section>
 
-          <section class="m3-card">
+          <section class="m3-card cfg-compact">
             <div class="card-head">
-              <span class="m3-card-title" style="margin:0">Models &amp; Dual-NVMe Storage</span>
+              <span class="m3-card-title" style="margin:0">Storage &amp; Models</span>
               <span class="mono cfg-free" id="cfg-drive-free">D:\ free</span>
             </div>
             <div class="cfg-path-row">
               <div class="cfg-path-meta">
-                <span class="cfg-path-lbl">Primary Models Folder (NVMe #1)</span>
+                <span class="cfg-path-lbl">Primary NVMe</span>
                 <span class="cfg-path-val mono" id="cfg-models-dir">D:\mnemonic-models</span>
               </div>
               <div class="cfg-row-btns">
@@ -483,8 +520,8 @@
             </div>
             <div class="cfg-path-row">
               <div class="cfg-path-meta">
-                <span class="cfg-path-lbl">Secondary Split Drive (NVMe #2 &middot; Optional)</span>
-                <span class="cfg-path-val mono" id="cfg-secondary-dir">Not set (single NVMe)</span>
+                <span class="cfg-path-lbl">2nd NVMe (Multi-SSD Split)</span>
+                <span class="cfg-path-val mono" id="cfg-secondary-dir">Not set</span>
               </div>
               <div class="cfg-row-btns">
                 <button type="button" class="m3-btn m3-tonal-pill btn-xs" id="btn-pick-sec-dir">Pick</button>
@@ -492,8 +529,8 @@
               </div>
             </div>
             <div class="cfg-inline-row">
-              <span class="m3-switch-sub">Load any custom local GGUF or multi-drive split shard</span>
-              <button type="button" class="m3-btn m3-tonal-pill primary-tint btn-sm" id="btn-add-gguf">+ Local GGUF</button>
+              <span class="m3-switch-sub">Custom local GGUF / split shard</span>
+              <button type="button" class="m3-btn m3-tonal-pill primary-tint btn-xs" id="btn-add-gguf">+ Local GGUF</button>
             </div>
 
             <div class="cfg-divider"></div>
@@ -501,45 +538,44 @@
             <label class="m3-switch-item" title="Optimizes Q4 -> E5 and Q3 -> E6 after download (-0.5 to -2.3 GB RAM, +12-25% speed)">
               <div class="m3-switch-text">
                 <span class="m3-switch-title">Auto Optimize (E5 / E6)</span>
-                <span class="m3-switch-sub">-0.5..2.3 GB RAM, +12–25% speed after download</span>
+                <span class="m3-switch-sub">-0.5..2.3 GB RAM &middot; +12–25% speed</span>
               </div>
               <input type="checkbox" class="m3-switch-input" id="chk-e5" checked />
             </label>
             <div class="cfg-e5-warn mono hidden" id="cfg-e5-warn">
-              &#9888; Not recommended: raw HuggingFace files run 10–25% slower and use more RAM.
+              &#9888; Not recommended: raw HF files run 10–25% slower and use more RAM.
             </div>
-            <label class="m3-switch-item" title="After 4 s without mouse/keyboard uses all cores at full clocks; instant Zero-Lag on input">
+            <label class="m3-switch-item" style="padding-bottom:0" title="After 4 s without input uses all cores at full clocks; instant Zero-Lag on input">
               <div class="m3-switch-text">
                 <span class="m3-switch-title">IdleBoost</span>
-                <span class="m3-switch-sub">Full CPU clocks after 4 s idle &middot; +24% prompt, +5–11% gen</span>
+                <span class="m3-switch-sub">Full CPU clocks after 4 s idle</span>
               </div>
               <input type="checkbox" class="m3-switch-input" id="chk-idle-boost" checked />
             </label>
           </section>
         </div>
 
-        <!-- Right Column: GPU Assist, mnemo-kv v5.2, API Port & Updates -->
+        <!-- Right Column: GPU Assist, mnemo-kv v5.2, API Port & Updates (ZERO overflow!) -->
         <div class="cfg-col">
-          <section class="m3-card" id="cfg-gpu-card">
-            <label class="m3-switch-item" id="row-gpu" style="padding-top:0" title="Vulkan GPU Assist global default (override per model on Control)">
+          <section class="m3-card cfg-compact" id="cfg-gpu-card">
+            <label class="m3-switch-item" id="row-gpu" style="padding-top:0" title="Vulkan GPU Assist (can also be toggled per model on Control)">
               <div class="m3-switch-text">
-                <span class="m3-switch-title">GPU Assist (Vulkan) <span class="mono cfg-gpu-name" id="gpu-name"></span></span>
-                <span class="m3-switch-sub" id="gpu-sub">Global default (override per model on Control)</span>
+                <span class="m3-switch-title">GPU Assist <span class="mono cfg-gpu-name" id="gpu-name"></span></span>
               </div>
               <input type="checkbox" class="m3-switch-input" id="chk-gpu" />
             </label>
             <div class="gpu-presets" id="gpu-presets" role="radiogroup" aria-label="GPU Assist preset"></div>
             <div class="gpu-forecast mono" id="gpu-forecast">&nbsp;</div>
-            <label class="m3-switch-item" id="row-gpu-idle" style="padding-bottom:0" title="Releases GPU scratch while you play or work in another app">
+            <label class="m3-switch-item" id="row-gpu-idle" style="padding-bottom:0" title="Releases GPU scratch while you play games or work in another app">
               <div class="m3-switch-text">
                 <span class="m3-switch-title">GPU IdleBoost</span>
-                <span class="m3-switch-sub">Yield GPU while gaming or working in other apps</span>
+                <span class="m3-switch-sub">Yield GPU while gaming</span>
               </div>
               <input type="checkbox" class="m3-switch-input" id="chk-gpu-idle" checked />
             </label>
           </section>
 
-          <section class="m3-card" id="cfg-kv-card">
+          <section class="m3-card cfg-compact" id="cfg-kv-card">
             <div class="card-head" id="cfg-kv-tier-row">
               <span class="m3-card-title" style="margin:0">mnemo-kv v5.2 Tier</span>
               <span class="pill pill-cyan mono" id="cfg-kv-badge">AUTO &ge;16K</span>
@@ -550,40 +586,40 @@
               <button type="button" class="m3-btn cfg-seg-btn" data-kv="1.00">Pure-RAM</button>
               <button type="button" class="m3-btn cfg-seg-btn" data-kv="0.00">Stock Off</button>
             </div>
-            <div class="cfg-kv-savings mono" id="cfg-kv-savings">4K uses compact RAM KV &middot; mnemo-kv v5.2 K8V4 (20/80, O(1) 256K) auto-activates at &ge;16K</div>
+            <div class="cfg-kv-savings mono" id="cfg-kv-savings">4K compact RAM KV &middot; K8V4 20/80 at &ge;16K</div>
           </section>
 
-          <section class="m3-card">
-            <div class="card-head">
-              <span class="m3-card-title" style="margin:0">Local OpenAI API &amp; Port</span>
+          <section class="m3-card cfg-compact">
+            <div class="card-head" style="margin-bottom:6px">
+              <span class="m3-card-title" style="margin:0">OpenAI API &amp; Port</span>
               <span class="mono cfg-free" id="cfg-api-url">http://127.0.0.1:11435/v1</span>
             </div>
             <div class="cfg-port-row">
-              <label class="m3-switch-sub" for="cfg-port">Listen Port</label>
+              <label class="m3-switch-sub" for="cfg-port">Port</label>
               <div class="cfg-port-group">
                 <input type="number" id="cfg-port" class="cfg-input mono" min="1024" max="65535" value="11435" aria-label="API port" />
-                <button type="button" class="m3-btn m3-tonal-pill primary-tint btn-sm" id="btn-save-port">Apply</button>
-                <button type="button" class="m3-btn m3-tonal-pill btn-sm" id="btn-copy-api">Copy URL</button>
+                <button type="button" class="m3-btn m3-tonal-pill primary-tint btn-xs" id="btn-save-port">Apply</button>
+                <button type="button" class="m3-btn m3-tonal-pill btn-xs" id="btn-copy-api">Copy</button>
               </div>
             </div>
 
             <div class="cfg-divider"></div>
 
-            <div class="card-head" style="margin-bottom:6px">
+            <div class="card-head" style="margin-bottom:5px">
               <span class="m3-card-title" style="margin:0">Updates</span>
               <span class="mono cfg-free" id="cfg-cur-ver">v8.0.0</span>
             </div>
             <div class="cfg-update-status mono scroller" id="cfg-update-status">
-              Click Check Updates to query github.com/TheRofli/mnemonic/releases.
+              Ready to check github.com/TheRofli/mnemonic/releases
             </div>
             <div class="wavy-track hidden" id="cfg-update-prog">
               <div class="wavy-fill" id="cfg-update-bar" style="width:0%"></div>
             </div>
             <div class="cfg-btn-row">
-              <button type="button" class="m3-btn m3-tonal-pill btn-sm" id="btn-check-updates">Check Updates</button>
-              <button type="button" class="m3-btn m3-tonal-pill primary-tint btn-sm hidden" id="btn-install-update">Install Update</button>
-              <button type="button" class="m3-btn m3-tonal-pill btn-sm hidden" id="btn-open-release">Release Notes</button>
-              <button type="button" class="m3-btn m3-tonal-pill btn-sm btn-danger-soft cfg-quit-btn" id="btn-quit" title="Stop engine and exit mnemonic completely">Quit App</button>
+              <button type="button" class="m3-btn m3-tonal-pill btn-xs" id="btn-check-updates">Check Updates</button>
+              <button type="button" class="m3-btn m3-tonal-pill primary-tint btn-xs hidden" id="btn-install-update">Install Update</button>
+              <button type="button" class="m3-btn m3-tonal-pill btn-xs hidden" id="btn-open-release">Release Notes</button>
+              <button type="button" class="m3-btn m3-tonal-pill btn-xs btn-danger-soft cfg-quit-btn" id="btn-quit" title="Stop engine and exit mnemonic completely">Quit App</button>
             </div>
           </section>
         </div>
@@ -591,6 +627,6 @@
     </section>
   </div>
 
-  <script type="module" src="app.js?v=8.0.0-r2"></script>
+  <script type="module" src="app.js?v=8.0.0-r3"></script>
 </body>
 </html>

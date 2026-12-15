@@ -628,8 +628,85 @@ public sealed class V800Tests
 
         // Seamless layout & cache-busting invariants: scrollable hero column + versioned assets + no top-bar clutter
         Assert.Contains("hero-column scroller", html);
-        Assert.Contains("styles.css?v=8.0.0-r2", html);
-        Assert.Contains("app.js?v=8.0.0-r2", html);
+        Assert.Contains("styles.css?v=8.0.0-r3", html);
+        Assert.Contains("app.js?v=8.0.0-r3", html);
         Assert.Contains("index.html?v=", winCs);
+    }
+
+    [Fact]
+    public async Task V800Polish_RigAdvisor_SummerVibe_GlassGlint_AndSculptedIcons()
+    {
+        string appDir = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", ".."));
+        string html = File.ReadAllText(Path.Combine(appDir, "wwwroot", "index.html"));
+        string css = File.ReadAllText(Path.Combine(appDir, "wwwroot", "styles.css"));
+
+        // 1. Summer Vibe rename + Rig tab + subtle specular glint
+        Assert.Contains("Summer Vibe", html);
+        Assert.DoesNotContain("Yandex Vibe", html);
+        Assert.Contains("id=\"tab-rig\"", html);
+        Assert.Contains("id=\"panel-rig\"", html);
+        Assert.Contains("id=\"btn-rig-pick-sec\"", html);
+        Assert.Contains("glassSheenGlint", css);
+
+        // 2. Sculpted 3D liquid-glass PNG icons + updated app ICO
+        foreach (string icon in new[] { "mneme1.png", "minicpm5.png", "nanbeige43.png", "mnemonic-safe.png", "mnemonic-overload.png" })
+        {
+            string iconPath = Path.Combine(appDir, "wwwroot", "icons", icon);
+            Assert.True(File.Exists(iconPath), $"Missing liquid-glass icon: {iconPath}");
+            Assert.True(new FileInfo(iconPath).Length > 4096, $"Icon unexpectedly small: {icon}");
+        }
+        string icoPath = Path.Combine(appDir, "Assets", "mnemonic.ico");
+        Assert.True(File.Exists(icoPath) && new FileInfo(icoPath).Length > 8192);
+
+        // 3. HardwareProbe.ProbeDrives enumerates fixed drives safely
+        var drives = HardwareProbe.ProbeDrives(Path.GetTempPath(), "");
+        Assert.NotEmpty(drives);
+        Assert.All(drives, d => Assert.True(d.TotalGib > 0));
+
+        // 4. BridgeController emits full rig compatibility matrix on get_state
+        var tmpDir = Path.Combine(Path.GetTempPath(), $"mnemo_v800_rig_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tmpDir);
+        try
+        {
+            var settingsPath = Path.Combine(tmpDir, "settings.json");
+            var settings = AppSettings.Load(settingsPath);
+            settings.ModelsDir = Path.Combine(tmpDir, "models");
+
+            using var engine = new EngineManager();
+            using var chat = new ChatSessionService();
+            var dl = new ModelDownloader();
+            var sent = new List<string>();
+
+            using var bridge = new BridgeController(
+                settings, settingsPath, tmpDir, Array.Empty<string>(),
+                engine, chat, dl,
+                postToUi: json => sent.Add(json),
+                requestWindowAction: (_, _) => { },
+                pickFolderDialog: () => null,
+                pickGgufDialog: () => null,
+                saveJsonDialog: (_, _) => { },
+                copyClipboard: _ => { });
+
+            await bridge.HandleMessageAsync("{\"cmd\":\"get_state\"}");
+            string stateJson = sent.Last(s => s.Contains("\"event\":\"state\"", StringComparison.Ordinal));
+            using var doc = JsonDocument.Parse(stateJson);
+            var rig = doc.RootElement.GetProperty("rig");
+            Assert.False(string.IsNullOrWhiteSpace(rig.GetProperty("rigTier").GetString()));
+            Assert.True(rig.GetProperty("drives").GetArrayLength() >= 1);
+            var models = rig.GetProperty("models");
+            Assert.Equal(4, models.GetArrayLength());
+            foreach (var m in models.EnumerateArray())
+            {
+                Assert.True(m.GetProperty("safeTps").GetDouble() > 0);
+                Assert.True(m.GetProperty("overloadTps").GetDouble() > 0);
+                Assert.False(string.IsNullOrWhiteSpace(m.GetProperty("verdict").GetString()));
+            }
+            var giant = rig.GetProperty("giantOverload");
+            Assert.False(string.IsNullOrWhiteSpace(giant.GetProperty("verdict").GetString()));
+        }
+        finally
+        {
+            if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true);
+        }
     }
 }
