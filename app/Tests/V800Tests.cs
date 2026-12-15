@@ -145,4 +145,155 @@ public sealed class V800Tests
             if (Directory.Exists(root)) Directory.Delete(root, true);
         }
     }
+
+    private static readonly HardwareInfo Host80G =
+        new("AMD Ryzen 7 5800XT 8-Core", 8, 16, 80.0, 62.0, 22, "DDR4", 3200, @"D:\", 400.0, false);
+
+    private static readonly HardwareInfo Host16G =
+        new("AMD Ryzen 5 5600 6-Core", 6, 12, 16.0, 9.5, 40, "DDR4", 3200, @"D:\", 200.0, false);
+
+    private static readonly GpuInfo Rtx4070S = new(0, "NVIDIA GeForce RTX 4070 SUPER", 12288, 11400, false);
+
+    private static string FakeV8EngineDir()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "mnemo_v800_eng_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        foreach (var n in new[] { "llama-server-clang-vulkan.exe", "llama-server-noomp-vulkan.exe", "llama-server-clang.exe", "llama-server-noomp.exe" })
+            File.WriteAllText(Path.Combine(dir, n), "LLAMA_KV_GPU_LAYERS LLAMA_MNEMO_KV_GPU LLAMA_N_OUTPUTS_MAX ngram-mod --cache-disk-min-new");
+        return dir;
+    }
+
+    [Fact]
+    public void Overload_HybridFullVram_EmitsKvCacheTypeWithoutOt_AndSsdModeDegradesToUncappedDense()
+    {
+        string eng = FakeV8EngineDir();
+        try
+        {
+            // 1. MiniCPM5 (8.0 GiB total) on 12 GB RTX 4070 SUPER in OVERLOAD MAX @ 4K:
+            //    All 28 routed MoE layers fit in ~92% VRAM (~11.3 GiB) -> 100% hybrid in VRAM!
+            var miniSpec = ModelCatalog.FindSpec("minicpm5")!;
+            var (miniInfo, _) = ModelCatalog.BuildPreviewGgufInfo(miniSpec, assumeE5: true, quant: "q4");
+            miniInfo = miniInfo with { Path = @"D:\models\minicpm5\MiniCPM5-15B-A2.5B-Q4_K_exps.gguf" };
+
+            var safeMax = RunPlanCalculator.Compute(miniInfo, Host80G, 0.0, "turbo", 4096, null, eng,
+                mnemoKvEnabled: true, mnemoKvRamFrac: 0.20, isInstalled: true, gpu: Rtx4070S, gpuEnabled: true, gpuPreset: 3, overload: false);
+            Assert.Equal("dense", safeMax.GpuMode);
+            Assert.True(safeMax.Gpu!.EstVramMib <= 2048);
+
+            var ovMax = RunPlanCalculator.Compute(miniInfo, Host80G, 0.0, "turbo", 4096, null, eng,
+                mnemoKvEnabled: true, mnemoKvRamFrac: 0.20, isInstalled: true, gpu: Rtx4070S, gpuEnabled: true, gpuPreset: 3, overload: true);
+            Assert.True(ovMax.Overload);
+            Assert.Equal("hybrid", ovMax.GpuMode);
+            Assert.Equal(28, ovMax.Gpu!.GpuExpertLayers);
+            Assert.Equal(28, ovMax.Gpu.MoeLayers);
+            Assert.True(ovMax.Gpu.EstVramMib > 8000 && ovMax.Gpu.EstVramMib <= 11300);
+            Assert.Equal(0, ovMax.PoolMb);
+
+            // BuildBaseArgs MUST still emit -ctk/-ctv (q8_0) when GpuExpertLayers == MoeLayers, and MUST NOT emit -ot!
+            var fullVramArgs = ovMax.BuildServerArgs("127.0.0.1", 11435);
+            Assert.Contains("-ctk", fullVramArgs);
+            Assert.Contains("-ctv", fullVramArgs);
+            Assert.DoesNotContain("-ot", fullVramArgs);
+            // Optimizations + Zero-Lag threads stay active in OVERLOAD
+            Assert.Equal("1", ovMax.EnvVars["LLAMA_MOE_KQ256"]);
+            Assert.Contains("--cache-disk", fullVramArgs);
+            Assert.Equal(safeMax.Threads, ovMax.Threads); // Zero-Lag thread budget stays identical to 16GB SAFE (IdleBoost scales on idle)
+
+            // 2. Qwen4 (32.2 GiB) on 16 GB PC in OVERLOAD MAX (SSD streaming poolMb > 0):
+            //    MUST degrade MAX cleanly to uncapped dense (NOT lock MAX down to GENERATE!)
+            var q4Spec = ModelCatalog.FindSpec("qwen4")!;
+            var (q4Info, _) = ModelCatalog.BuildPreviewGgufInfo(q4Spec, assumeE5: true, quant: "q4");
+            q4Info = q4Info with { Path = @"D:\models\qwen4\qwen4_e5_v2a-00001-of-00002.gguf" };
+
+            var q4Ssd = RunPlanCalculator.Compute(q4Info, Host16G, 7.5, "turbo", 32768, null, eng,
+                mnemoKvEnabled: true, mnemoKvRamFrac: 0.20, isInstalled: true, gpu: Rtx4070S, gpuEnabled: true, gpuPreset: 3, overload: true);
+            Assert.True(q4Ssd.PoolMb > 0);
+            Assert.Equal("dense", q4Ssd.GpuMode);
+            Assert.Equal(3, q4Ssd.Gpu!.Preset); // MAX stays selected, never locked to GENERATE!
+            Assert.True(q4Ssd.Gpu.Presets![3].Available);
+            Assert.True(q4Ssd.Gpu.KvOnGpu); // Uncapped 12 GB VRAM holds full Qwen4 dense + 32K KV!
+            Assert.True(q4Ssd.EnvVars.ContainsKey("LLAMA_MOE_TAIL_COLD_TOPP"));
+
+            // 3. Local Qwen3-Next / long-context 256K on 4 GB GPU in OVERLOAD MAX:
+            //    Dense stays in VRAM while KV falls back to mnemo-kv + LLAMA_RS_OFFLOAD=1!
+            var localQ3Next = q4Info with
+            {
+                Path = @"D:\models\local\qwen3next.gguf",
+                Arch = "qwen3next", NLayer = 48, NAttnLayers = 12, NExperts = 512, KTrain = 10,
+                RoutedBytes = 46_800_000_000L, DenseBytes = 1_598_000_000L, LazyBytes = 0L, BlkNextnBytes = 0L, MtpLayers = 0
+            };
+            var gtx4g = new GpuInfo(0, "NVIDIA GeForce GTX 1650", 4096, 3800, false);
+            var q3Long = RunPlanCalculator.Compute(localQ3Next, Host16G, 6.5, "turbo", 262144, null, eng,
+                mnemoKvEnabled: true, mnemoKvRamFrac: 0.20, isInstalled: true, gpu: gtx4g, gpuEnabled: true, gpuPreset: 3, overload: true);
+            Assert.Equal("dense", q3Long.GpuMode);
+            Assert.False(q3Long.Gpu!.KvOnGpu);
+            Assert.True(q3Long.MnemoKvActive);
+            Assert.Equal("1", q3Long.EnvVars["LLAMA_RS_OFFLOAD"]);
+        }
+        finally
+        {
+            if (Directory.Exists(eng)) Directory.Delete(eng, true);
+        }
+    }
+
+    [Fact]
+    public void Overload_PresetForecasts_ForwardOverloadToMaxPresetTile()
+    {
+        string eng = FakeV8EngineDir();
+        try
+        {
+            var miniSpec = ModelCatalog.FindSpec("minicpm5")!;
+            var (miniInfo, _) = ModelCatalog.BuildPreviewGgufInfo(miniSpec, assumeE5: true, quant: "q4");
+            miniInfo = miniInfo with { Path = @"D:\models\minicpm5\MiniCPM5-15B-A2.5B-Q4_K_exps.gguf" };
+
+            // Even when currently on preset 1 (PROMPT), presetForecasts must forecast MAX using overload=true!
+            var plan = RunPlanCalculator.Compute(miniInfo, Host80G, 0.0, "lossless", 4096, null, eng,
+                mnemoKvEnabled: true, mnemoKvRamFrac: 0.20, isInstalled: true, gpu: Rtx4070S, gpuEnabled: true, gpuPreset: 1,
+                presetForecasts: true, overload: true);
+
+            var maxPreset = plan.Gpu!.Presets![3];
+            Assert.True(maxPreset.Available);
+            Assert.Equal("hybrid", maxPreset.Mode);
+            Assert.True(maxPreset.ExpertLayers > 0);
+            Assert.True(maxPreset.VramMib > 4096);
+            Assert.True(maxPreset.DecodeTps > plan.Gpu.Presets[2].DecodeTps);
+        }
+        finally
+        {
+            if (Directory.Exists(eng)) Directory.Delete(eng, true);
+        }
+    }
+
+    [Fact]
+    public void Overload_DeepSeek41Phase0Hooks_EmitSplitPathMap_PrefetchOff_AndDraftDspark()
+    {
+        string eng = FakeV8EngineDir();
+        try
+        {
+            var dsInfo = new GgufModelInfo(
+                Path: @"D:\models\deepseek41\ds41-00001-of-00004.gguf",
+                SplitFiles: new[] { @"D:\models\deepseek41\ds41-00001-of-00004.gguf" },
+                Arch: "deepseek41", Name: "DeepSeek-V4.1-Flash", NLayer: 40, NEmbd: 4096,
+                NExperts: 384, KTrain: 6, FfnExpDim: 1024, NKvHeads: 4, HeadDim: 128,
+                TotalBytes: 240_000_000_000L, RoutedBytes: 200_000_000_000L, DenseBytes: 8_000_000_000L,
+                LazyBytes: 32_000_000_000L, BlkNextnBytes: 0L, ActiveBytesPerTok: 4_500_000_000L,
+                HasRouterBias: true, HasAttnNorm: true, KvQ84kBytes: 64_000_000L, NAttnLayers: 40, MaxContext: 131072);
+
+            var plan = RunPlanCalculator.Compute(dsInfo, Host80G, 0.0, "balanced", 32768,
+                draftPath: @"D:\models\deepseek41\dspark-deepseek41-Q4_0.gguf", engineDir: eng,
+                mnemoKvEnabled: true, mnemoKvRamFrac: 0.20, mnemoKvDir: @"D:\models",
+                isInstalled: true, gpu: Rtx4070S, gpuEnabled: true, gpuPreset: 3,
+                overload: true, secondaryModelsDir: @"C:\mnemo_nvme2");
+
+            Assert.Equal("off", plan.PrefetchMode);
+            Assert.Equal("draft-dspark", plan.DraftSpecType);
+            Assert.Equal(@"D:\models;C:\mnemo_nvme2", plan.EnvVars["LLAMA_SPLIT_PATH_MAP"]);
+            Assert.True(plan.RamTargetGib >= 58.0);
+            Assert.True(plan.PoolMb > 40000);
+        }
+        finally
+        {
+            if (Directory.Exists(eng)) Directory.Delete(eng, true);
+        }
+    }
 }
