@@ -1,4 +1,4 @@
-// mnemonic v7.2.0 — WebView2 Frontend Controller (zero external deps, safe DOM rendering)
+// mnemonic v8.0.0 — WebView2 Frontend Controller (zero external deps, safe DOM rendering, infinite rotary disc)
 
 const post = (payload) => {
   if (window.chrome?.webview) {
@@ -15,13 +15,15 @@ const state = {
   catalog: [],
   customModels: [],
   plan: null,
+  gpuDevice: null,
+  gpuProbed: false,
   engine: null,
   messages: [],
   isGenerating: false,
   lastBench: null,
   lastUpdate: null,
   downloads: {}, // id -> DownloadProgress
-  confirmDeleteId: null,
+  confirmDeleteKey: null,
   confirmDeleteTimer: null,
   activeTab: "ctrl",
   sliderDebounce: null,
@@ -31,14 +33,158 @@ const state = {
   openThinkingIds: new Set(),
 };
 
-// -------------------- Window Chrome & Tabs --------------------
+// ==================== IDLE ANIMATION PAUSE (0% CPU/GPU WHEN BLURRED/HIDDEN) ====================
+
+function syncWindowBlurClass() {
+  const paused = document.hidden || (typeof document.hasFocus === "function" && !document.hasFocus());
+  document.documentElement.classList.toggle("window-blurred", paused);
+}
+
+window.addEventListener("blur", () => document.documentElement.classList.add("window-blurred"));
+window.addEventListener("focus", () => document.documentElement.classList.remove("window-blurred"));
+document.addEventListener("visibilitychange", syncWindowBlurClass);
+
+// ==================== M3 POINTER RIPPLE DELEGATOR ====================
+
+document.addEventListener("pointerdown", (e) => {
+  if (e.button !== 0) return;
+  const target = e.target.closest(".m3-fab, .m3-seg-btn, .m3-chip");
+  if (!target || target.disabled) return;
+  if (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  const rect = target.getBoundingClientRect();
+  const size = Math.max(rect.width, rect.height);
+  const ripple = document.createElement("span");
+  ripple.className = "m3-ripple";
+  ripple.style.width = `${size}px`;
+  ripple.style.height = `${size}px`;
+  ripple.style.left = `${e.clientX - rect.left - size / 2}px`;
+  ripple.style.top = `${e.clientY - rect.top - size / 2}px`;
+  target.appendChild(ripple);
+  setTimeout(() => ripple.remove(), 540);
+});
+
+// ==================== SAFE INLINE SVG ART EMBLEMS (SAFE DOM APIs ONLY) ====================
+
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+function svgEl(tag, attrs = {}) {
+  const el = document.createElementNS(SVG_NS, tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    el.setAttribute(k, String(v));
+  }
+  return el;
+}
+
+function createModelEmblemSvg(modelId, size = 38) {
+  const svg = svgEl("svg", { viewBox: "0 0 48 48", width: size, height: size, "aria-hidden": "true" });
+  const id = (modelId || "").toLowerCase();
+
+  if (id === "qwen4") {
+    // 57B Flagship: luminous hexagonal crystal core + orbiting nodes
+    svg.append(
+      svgEl("rect", { x: 2, y: 2, width: 44, height: 44, rx: 12, fill: "#181d2c" }),
+      svgEl("polygon", { points: "24,7 38,15 38,33 24,41 10,33 10,15", fill: "none", stroke: "#2ee6c5", "stroke-width": 2.4 }),
+      svgEl("polygon", { points: "24,14 32,19 32,29 24,34 16,29 16,19", fill: "#2ee6c5", opacity: "0.24" }),
+      svgEl("circle", { cx: 24, cy: 24, r: 4.5, fill: "#ffb800" }),
+      svgEl("circle", { cx: 38, cy: 15, r: 2.6, fill: "#2ee6c5" }),
+      svgEl("circle", { cx: 10, cy: 33, r: 2.6, fill: "#18d860" })
+    );
+  } else if (id === "mneme1") {
+    // Local Coding Agent: twin geometric neural brackets + spark node
+    svg.append(
+      svgEl("rect", { x: 2, y: 2, width: 44, height: 44, rx: 12, fill: "#1d1428" }),
+      svgEl("path", { d: "M17 14 L9 24 L17 34", fill: "none", stroke: "#ffdd2d", "stroke-width": 2.8, "stroke-linecap": "round", "stroke-linejoin": "round" }),
+      svgEl("path", { d: "M31 14 L39 24 L31 34", fill: "none", stroke: "#d92bff", "stroke-width": 2.8, "stroke-linecap": "round", "stroke-linejoin": "round" }),
+      svgEl("polygon", { points: "24,14 28,24 24,34 20,24", fill: "#2ee6c5" })
+    );
+  } else if (id === "minicpm5") {
+    // Fast 15B All-Rounder: twin aerodynamic emerald rings + pulse bar
+    svg.append(
+      svgEl("rect", { x: 2, y: 2, width: 44, height: 44, rx: 12, fill: "#10221c" }),
+      svgEl("circle", { cx: 24, cy: 24, r: 14, fill: "none", stroke: "#18d860", "stroke-width": 2.4, "stroke-dasharray": "24 8" }),
+      svgEl("circle", { cx: 24, cy: 24, r: 8, fill: "#2ee6c5", opacity: "0.25" }),
+      svgEl("path", { d: "M16 26 L21 18 L25 28 L31 19", fill: "none", stroke: "#18d860", "stroke-width": 2.6, "stroke-linecap": "round", "stroke-linejoin": "round" })
+    );
+  } else if (id === "nanbeige43") {
+    // 22x2 Looped 3B + DFlash2: infinity double-loop figure + lightning core
+    svg.append(
+      svgEl("rect", { x: 2, y: 2, width: 44, height: 44, rx: 12, fill: "#241910" }),
+      svgEl("path", { d: "M13 24 C13 17,21 17,24 24 C27 31,35 31,35 24 C35 17,27 17,24 24 C21 31,13 31,13 24 Z", fill: "none", stroke: "#ffdd2d", "stroke-width": 2.6 }),
+      svgEl("circle", { cx: 16, cy: 24, r: 2.5, fill: "#ff6b00" }),
+      svgEl("circle", { cx: 32, cy: 24, r: 2.5, fill: "#2ee6c5" })
+    );
+  } else {
+    // Local custom GGUF: clean storage cube prism
+    svg.append(
+      svgEl("rect", { x: 2, y: 2, width: 44, height: 44, rx: 12, fill: "#1b1c24" }),
+      svgEl("polygon", { points: "24,10 37,17 24,24 11,17", fill: "#2ee6c5", opacity: "0.85" }),
+      svgEl("polygon", { points: "11,17 24,24 24,38 11,31", fill: "#2ee6c5", opacity: "0.35" }),
+      svgEl("polygon", { points: "37,17 24,24 24,38 37,31", fill: "#ffb800", opacity: "0.55" })
+    );
+  }
+  return svg;
+}
+
+// ==================== WINDOW CHROME, THEME, OVERLOAD & SLIDING NAV ====================
 
 $("drag-zone").addEventListener("mousedown", (e) => {
-  if (e.button === 0) post({ cmd: "window_action", action: "drag" });
+  if (e.button === 0 && !e.target.closest("button")) {
+    post({ cmd: "window_action", action: "drag" });
+  }
 });
 
 $("btn-min").addEventListener("click", () => post({ cmd: "window_action", action: "minimize" }));
 $("btn-close").addEventListener("click", () => post({ cmd: "window_action", action: "hide" }));
+$("btn-quit").addEventListener("click", () => post({ cmd: "window_action", action: "quit" }));
+
+function applyThemeAndOverload() {
+  const s = state.settings;
+  if (!s) return;
+  const theme = s.theme === "vibe" ? "vibe" : "classic";
+  const ov = !!s.overloadMode;
+  document.documentElement.dataset.theme = theme;
+  document.documentElement.dataset.overload = ov ? "true" : "false";
+
+  const ovPill = $("btn-overload-pill");
+  ovPill.classList.toggle("active", ov);
+  $("overload-pill-lbl").textContent = ov ? "OVERLOAD" : "16GB SAFE";
+  $("chk-overload").checked = ov;
+
+  $("btn-theme-classic").classList.toggle("active", theme === "classic");
+  $("btn-theme-vibe").classList.toggle("active", theme === "vibe");
+}
+
+$("btn-overload-pill").addEventListener("click", () => {
+  const next = !(state.settings?.overloadMode);
+  if (state.settings) state.settings.overloadMode = next;
+  applyThemeAndOverload();
+  post({ cmd: "set_overload", overload: next });
+});
+
+$("chk-overload").addEventListener("change", () => {
+  const next = $("chk-overload").checked;
+  if (state.settings) state.settings.overloadMode = next;
+  applyThemeAndOverload();
+  post({ cmd: "set_overload", overload: next });
+});
+
+document.querySelectorAll("[data-theme-pick]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const t = btn.dataset.themePick === "vibe" ? "vibe" : "classic";
+    if (state.settings) state.settings.theme = t;
+    applyThemeAndOverload();
+    post({ cmd: "set_theme", theme: t });
+  });
+});
+
+function updateNavIndicator() {
+  const nav = $("top-nav");
+  const ind = $("nav-indicator");
+  const active = nav.querySelector(".tab-btn.active");
+  if (!active || !ind) return;
+  ind.style.width = `${active.offsetWidth}px`;
+  ind.style.transform = `translateX(${active.offsetLeft}px)`;
+}
 
 function switchTab(tab) {
   if (!["ctrl", "chat", "bench", "cfg"].includes(tab)) tab = "ctrl";
@@ -51,8 +197,7 @@ function switchTab(tab) {
   document.querySelectorAll(".tab-panel").forEach((panel) => {
     panel.classList.toggle("active", panel.id === `panel-${tab}`);
   });
-  const inSetup = state.settings && !state.settings.setupCompleted;
-  post({ cmd: "window_action", action: (!inSetup && tab === "chat") ? "resize_chat" : "resize_compact" });
+  updateNavIndicator();
   if (tab === "chat") {
     scrollChatToBottom();
     $("chat-input").focus();
@@ -63,7 +208,335 @@ document.querySelectorAll(".tab-btn").forEach((btn) => {
   btn.addEventListener("click", () => switchTab(btn.dataset.tab));
 });
 
-// -------------------- Toast --------------------
+window.addEventListener("resize", updateNavIndicator);
+
+// Persistent Top-Bar Running-Engine Pill
+$("running-pill").addEventListener("click", (e) => {
+  if (e.target.closest("#btn-running-stop")) return;
+  const runId = state.engine?.modelId;
+  if (runId && runId !== state.settings?.selectedModelId) {
+    post({ cmd: "select_model", modelId: runId });
+  }
+  switchTab("ctrl");
+});
+
+$("btn-running-stop").addEventListener("click", (e) => {
+  e.stopPropagation();
+  post({ cmd: "stop_engine" });
+});
+
+// ==================== INFINITE CIRCULAR ROTARY MODEL DISC ====================
+
+const DISC_OFFSETS = [-3, -2, -1, 0, 1, 2, 3];
+const disc = {
+  items: [],
+  pos: 0,
+  vel: 0,
+  target: null,
+  dragging: false,
+  dragMoved: false,
+  lastY: 0,
+  lastTime: 0,
+  rafId: 0,
+  slotNodes: [],
+  commitTimer: null,
+  lastCommittedId: null,
+};
+
+function mod(n, m) {
+  return m <= 0 ? 0 : ((n % m) + m) % m;
+}
+
+function getAllDiscItems() {
+  const out = [];
+  for (const m of state.catalog || []) {
+    out.push({ kind: "catalog", id: m.id, displayName: m.displayName, data: m });
+  }
+  for (const cm of state.customModels || []) {
+    out.push({ kind: "custom", id: cm.id, displayName: cm.displayName, data: cm });
+  }
+  return out;
+}
+
+function initDisc() {
+  const container = $("disc-slots");
+  container.replaceChildren();
+  disc.slotNodes = DISC_OFFSETS.map((offset) => {
+    const slot = document.createElement("div");
+    slot.className = "disc-slot";
+    slot.dataset.offset = String(offset);
+
+    const art = document.createElement("div");
+    art.className = "disc-slot-art";
+
+    const info = document.createElement("div");
+    info.className = "disc-slot-info";
+
+    const title = document.createElement("div");
+    title.className = "disc-slot-title";
+
+    const meta = document.createElement("div");
+    meta.className = "disc-slot-meta mono";
+
+    info.append(title, meta);
+    slot.append(art, info);
+
+    slot.addEventListener("click", () => {
+      if (disc.dragMoved) return;
+      const base = Math.round(disc.pos);
+      const clickPos = base + offset;
+      disc.target = clickPos;
+      disc.vel = 0;
+      startDiscLoop();
+      scheduleDiscCommit(clickPos, true);
+    });
+
+    container.appendChild(slot);
+    return { el: slot, art, title, meta, offset, renderedKey: "" };
+  });
+
+  const vp = $("disc-viewport");
+
+  vp.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0 || disc.items.length === 0) return;
+    disc.dragging = true;
+    disc.dragMoved = false;
+    disc.target = null;
+    disc.vel = 0;
+    disc.lastY = e.clientY;
+    disc.lastTime = performance.now();
+    vp.classList.add("dragging");
+    vp.setPointerCapture(e.pointerId);
+    startDiscLoop();
+  });
+
+  vp.addEventListener("pointermove", (e) => {
+    if (!disc.dragging) return;
+    const now = performance.now();
+    const dy = e.clientY - disc.lastY;
+    if (Math.abs(dy) > 2) disc.dragMoved = true;
+    const dt = Math.max(8, now - disc.lastTime);
+    const deltaItems = -dy / 74;
+    disc.pos += deltaItems;
+    disc.vel = deltaItems * (16 / dt);
+    disc.lastY = e.clientY;
+    disc.lastTime = now;
+    renderDiscFrame();
+  });
+
+  const endDrag = (e) => {
+    if (!disc.dragging) return;
+    disc.dragging = false;
+    vp.classList.remove("dragging");
+    try { vp.releasePointerCapture(e.pointerId); } catch {}
+    startDiscLoop();
+  };
+  vp.addEventListener("pointerup", endDrag);
+  vp.addEventListener("pointercancel", endDrag);
+
+  vp.addEventListener("wheel", (e) => {
+    if (disc.items.length === 0) return;
+    e.preventDefault();
+    const dir = e.deltaY > 0 ? 1 : -1;
+    const cur = disc.target !== null ? disc.target : Math.round(disc.pos);
+    disc.target = cur + dir;
+    disc.vel = 0;
+    startDiscLoop();
+    scheduleDiscCommit(disc.target, false);
+  }, { passive: false });
+
+  vp.addEventListener("keydown", (e) => {
+    if (disc.items.length === 0) return;
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      const dir = e.key === "ArrowDown" ? 1 : -1;
+      const cur = disc.target !== null ? disc.target : Math.round(disc.pos);
+      disc.target = cur + dir;
+      disc.vel = 0;
+      startDiscLoop();
+      scheduleDiscCommit(disc.target, false);
+    }
+  });
+}
+
+function scheduleDiscCommit(targetPos, immediate) {
+  const n = disc.items.length;
+  if (n === 0) return;
+  const idx = mod(Math.round(targetPos), n);
+  const item = disc.items[idx];
+  if (!item) return;
+
+  clearTimeout(disc.commitTimer);
+  const commit = () => {
+    if (item.id !== state.settings?.selectedModelId || item.id !== disc.lastCommittedId) {
+      disc.lastCommittedId = item.id;
+      if (state.settings) state.settings.selectedModelId = item.id;
+      post({ cmd: "select_model", modelId: item.id });
+    }
+  };
+  if (immediate) commit();
+  else disc.commitTimer = setTimeout(commit, 130);
+}
+
+function startDiscLoop() {
+  if (disc.rafId) return;
+  const tick = () => {
+    disc.rafId = 0;
+    if (disc.dragging) {
+      renderDiscFrame();
+      disc.rafId = requestAnimationFrame(tick);
+      return;
+    }
+
+    if (disc.target !== null) {
+      const err = disc.target - disc.pos;
+      disc.pos += err * 0.22;
+      if (Math.abs(err) < 0.002) {
+        disc.pos = disc.target;
+        disc.target = null;
+        renderDiscFrame();
+        scheduleDiscCommit(disc.pos, true);
+        return; // Settled -> stop rAF loop (0% idle CPU!)
+      }
+      renderDiscFrame();
+      disc.rafId = requestAnimationFrame(tick);
+      return;
+    }
+
+    if (Math.abs(disc.vel) > 0.012) {
+      disc.pos += disc.vel;
+      disc.vel *= 0.91;
+      renderDiscFrame();
+      disc.rafId = requestAnimationFrame(tick);
+      return;
+    }
+
+    const snap = Math.round(disc.pos);
+    const err = snap - disc.pos;
+    if (Math.abs(err) >= 0.002) {
+      disc.vel = 0;
+      disc.pos += err * 0.20;
+      renderDiscFrame();
+      disc.rafId = requestAnimationFrame(tick);
+    } else {
+      disc.pos = snap;
+      disc.vel = 0;
+      renderDiscFrame();
+      scheduleDiscCommit(snap, true);
+    }
+  };
+  disc.rafId = requestAnimationFrame(tick);
+}
+
+function renderDiscFrame() {
+  const n = disc.items.length;
+  if (n === 0) return;
+
+  const rim = $("disc-rim-svg");
+  if (rim) {
+    rim.style.transform = `rotate(${(disc.pos * 34).toFixed(2)}deg)`;
+  }
+
+  const base = Math.round(disc.pos);
+  const activeIdx = mod(base, n);
+  $("disc-counter").textContent = `${activeIdx + 1} / ${n} \u00b7 \u221e`;
+
+  for (const s of disc.slotNodes) {
+    const virtualIdx = base + s.offset;
+    const dist = virtualIdx - disc.pos;
+    const absD = Math.abs(dist);
+    const item = disc.items[mod(virtualIdx, n)];
+
+    // Original left-bowing curved arc '(' — active item bows right toward the Hero Stage
+    const y = dist * 74;
+    const x = 16 - Math.min(dist * dist * 8, 36);
+    const scale = Math.max(0.70, 1 - absD * 0.125);
+    const opacity = Math.max(0, 1 - Math.pow(absD / 2.65, 1.55));
+
+    s.el.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0) scale(${scale.toFixed(3)})`;
+    s.el.style.opacity = opacity.toFixed(3);
+    s.el.style.pointerEvents = opacity > 0.18 ? "auto" : "none";
+    s.el.classList.toggle("is-center", absD < 0.45);
+
+    const m = item.data;
+    const dl = item.kind === "catalog" ? state.downloads[m.id] : null;
+    const dlTag = dl && (dl.stage === "downloading" || dl.stage === "optimizing_e5")
+      ? `dl:${dl.stage}:${dl.bytesTotal > 0 ? Math.round((100 * dl.bytesDone) / dl.bytesTotal) : 0}`
+      : "";
+    const key = `${item.id}|${m.quant || ""}|${m.isInstalled ? 1 : 0}|${m.isOptimizedE5 ? 1 : 0}|${m.partialBytes || 0}|${dlTag}`;
+
+    if (s.renderedKey !== key) {
+      s.renderedKey = key;
+      s.art.replaceChildren(createModelEmblemSvg(item.id, 38));
+      s.title.textContent = item.displayName;
+      s.meta.replaceChildren();
+
+      if (item.kind === "custom") {
+        const sp = document.createElement("span");
+        sp.className = "disc-badge-ready";
+        sp.textContent = "LOCAL GGUF";
+        s.meta.appendChild(sp);
+      } else if (dl && (dl.stage === "downloading" || dl.stage === "optimizing_e5")) {
+        const pct = dl.bytesTotal > 0 ? Math.min(100, (100 * dl.bytesDone) / dl.bytesTotal) : 0;
+        const sp = document.createElement("span");
+        sp.className = "disc-badge-dl";
+        sp.textContent = dl.stage === "optimizing_e5" ? "E5/E6 OPT..." : `DL ${pct.toFixed(0)}%`;
+        s.meta.appendChild(sp);
+      } else if (m.isInstalled) {
+        const st = document.createElement("span");
+        st.className = "disc-badge-ready";
+        st.textContent = `READY \u00b7 ${m.sizeGib.toFixed(1)}G`;
+        const q = document.createElement("span");
+        q.textContent = m.isDenseGpu
+          ? (m.quant === "gpu" ? "GPU" : "CPU")
+          : (m.isOptimizedE5 ? (m.quant === "q3" ? "E6 Q3" : "E5 Q4") : (m.quant || "q4").toUpperCase());
+        s.meta.append(st, document.createTextNode("\u00b7"), q);
+      } else {
+        const dlGib = (m.quant === "q3" && m.hasDirectQ3 && m.q3DownloadGib > 0) ? m.q3DownloadGib : m.downloadGib;
+        const st = document.createElement("span");
+        st.className = "disc-badge-dl";
+        st.textContent = m.partialBytes > 0
+          ? `RESUME ${(m.partialBytes / 1073741824).toFixed(1)}G`
+          : `DL ${dlGib.toFixed(1)}G`;
+        s.meta.appendChild(st);
+      }
+    }
+  }
+}
+
+function syncDiscToSelectedModel() {
+  disc.items = getAllDiscItems();
+  const n = disc.items.length;
+  const customCount = (state.customModels || []).length;
+  const lblEl = $("models-section-label");
+  if (lblEl) {
+    lblEl.textContent = customCount > 0
+      ? `MODELS (${state.catalog.length}) + ${customCount}`
+      : `MODELS (${state.catalog.length})`;
+  }
+  if (n === 0) return;
+
+  const selId = state.settings?.selectedModelId || "minicpm5";
+  const wantIdx = disc.items.findIndex((it) => it.id.toLowerCase() === selId.toLowerCase());
+  if (wantIdx >= 0 && !disc.dragging) {
+    const curIdx = mod(Math.round(disc.pos), n);
+    if (curIdx !== wantIdx) {
+      // Shortest circular path to selected model
+      let delta = wantIdx - curIdx;
+      if (delta > n / 2) delta -= n;
+      if (delta < -n / 2) delta += n;
+      disc.pos = Math.round(disc.pos) + delta;
+      disc.target = null;
+      disc.vel = 0;
+    }
+    disc.lastCommittedId = disc.items[wantIdx].id;
+  }
+  // Invalidate slot text keys so fresh install/download/quant status always redraws
+  for (const s of disc.slotNodes) s.renderedKey = "";
+  renderDiscFrame();
+}
+
+// ==================== TOAST & KV HELPERS ====================
 
 function showToast(level, message) {
   const el = $("toast");
@@ -94,17 +567,19 @@ function formatWizKvHint(tierVal) {
     return "Stock llama.cpp Q8_0 KV at all contexts (mnemo-kv disabled)";
   }
   if (tierVal === "1.00") {
-    return "4K uses compact RAM KV · Pure-RAM Sparse auto-activates at >=16K (0 SSD I/O)";
+    return "4K uses compact RAM KV \u00b7 Pure-RAM Sparse auto-activates at >=16K (0 SSD I/O)";
   }
   const shortLbl = formatKvTierShort(tierVal);
-  return `4K uses compact RAM KV · mnemo-kv ${shortLbl} auto-activates at >=16K`;
+  return `4K uses compact RAM KV \u00b7 mnemo-kv ${shortLbl} auto-activates at >=16K`;
 }
 
-// -------------------- Controls Wiring --------------------
+// ==================== CONTROLS WIRING ====================
 
 $("btn-pick-dir").addEventListener("click", () => post({ cmd: "pick_models_dir" }));
 $("btn-default-dir").addEventListener("click", () => post({ cmd: "reset_default_models_dir" }));
 $("btn-open-dir").addEventListener("click", () => post({ cmd: "open_models_folder" }));
+$("btn-pick-sec-dir").addEventListener("click", () => post({ cmd: "pick_secondary_models_dir" }));
+$("btn-clear-sec-dir").addEventListener("click", () => post({ cmd: "clear_secondary_models_dir" }));
 $("btn-add-gguf").addEventListener("click", () => post({ cmd: "add_custom_gguf" }));
 
 $("btn-wiz-pick-dir").addEventListener("click", () => post({ cmd: "pick_models_dir" }));
@@ -112,6 +587,7 @@ $("btn-wiz-default-dir").addEventListener("click", () => post({ cmd: "reset_defa
 $("wiz-sel-kv-tier").addEventListener("change", () => {
   $("wiz-kv-hint").textContent = formatWizKvHint($("wiz-sel-kv-tier").value);
 });
+
 let supportsDisplayTransition;
 function canTransitionDisplay() {
   if (supportsDisplayTransition !== undefined) return supportsDisplayTransition;
@@ -152,7 +628,6 @@ $("btn-wiz-init").addEventListener("click", () => {
   const btn = $("btn-wiz-init");
   if (btn.disabled) return;
   btn.disabled = true;
-  btn.classList.add("calibrating");
   const icon = $("wiz-btn-icon");
   const txt = $("wiz-btn-text");
   const kicker = $("wiz-hero-status");
@@ -181,12 +656,10 @@ $("btn-wiz-init").addEventListener("click", () => {
   kicker.textContent = "VERIFYING NVMe DIRECT I/O & ZERO-LAG LOCK...";
   bar.style.width = "45%";
   setTimeout(() => {
-    kicker.textContent = "CALIBRATION COMPLETE · LAUNCHING PANEL";
+    kicker.textContent = "CALIBRATION COMPLETE \u00b7 LAUNCHING PANEL";
     bar.style.width = "100%";
   }, 240);
-  setTimeout(() => {
-    post(payload);
-  }, 480);
+  setTimeout(() => post(payload), 480);
 });
 
 $("chk-e5").addEventListener("change", () => {
@@ -198,7 +671,7 @@ $("chk-e5").addEventListener("change", () => {
   if (!on) {
     showToast("warn", "Not recommended: without E5/E6 optimization, speed drops 10–25% and RAM usage grows for virtually identical quality.");
   }
-  renderModels();
+  renderHeroModel();
   renderEngineStatus();
 });
 
@@ -215,6 +688,20 @@ $("chk-gpu").addEventListener("change", () => {
 
 $("chk-gpu-idle").addEventListener("change", () => {
   post({ cmd: "save_settings", gpuIdleBoost: $("chk-gpu-idle").checked });
+});
+
+$("hero-quant-select").addEventListener("change", () => {
+  const selId = state.settings?.selectedModelId;
+  if (!selId) return;
+  post({ cmd: "set_model_quant", id: selId, quant: $("hero-quant-select").value });
+});
+
+$("hero-gpu-chip").addEventListener("click", () => {
+  const p = state.plan;
+  const selId = state.settings?.selectedModelId;
+  if (!selId || !p || !p.gpu || !p.gpu.available) return;
+  const next = !p.gpu.enabled;
+  post({ cmd: "set_model_gpu", modelId: selId, gpuEnabled: next });
 });
 
 const GPU_PRESET_TITLES = ["LITE", "PROMPT", "GENERATE", "MAX"];
@@ -283,10 +770,15 @@ $("btn-open-release").addEventListener("click", () => {
 });
 
 function syncSliderCss(slider) {
-  slider.style.setProperty("--attr-min", slider.min || "0");
-  slider.style.setProperty("--attr-max", slider.max || "100");
-  slider.style.setProperty("--control-value", slider.value);
-  slider.setAttribute("aria-valuetext", `${Number(slider.value).toFixed(1)} GiB RAM`);
+  const min = parseFloat(slider.min) || 0;
+  const max = parseFloat(slider.max) || 100;
+  const val = parseFloat(slider.value) || min;
+  const pct = max > min ? Math.max(0, Math.min(100, ((val - min) / (max - min)) * 100)) : 100;
+  slider.style.setProperty("--pct", `${pct.toFixed(1)}%`);
+  slider.style.setProperty("--attr-min", String(min));
+  slider.style.setProperty("--attr-max", String(max));
+  slider.style.setProperty("--control-value", String(val));
+  slider.setAttribute("aria-valuetext", `${val.toFixed(1)} GiB RAM`);
 }
 
 $("ram-slider").addEventListener("input", (e) => {
@@ -303,7 +795,7 @@ $("ram-slider").addEventListener("input", (e) => {
       modelId: state.settings?.selectedModelId,
       ramTargetGib: val,
       mode: state.settings?.mode || "lossless",
-      ctxSize: Number($("sel-ctx").value) || 4096,
+      ctxSize: Number($("ctrl-sel-ctx").value) || 4096,
     });
   }, 60);
 });
@@ -319,33 +811,87 @@ document.querySelectorAll(".mode-pill").forEach((btn) => {
       modelId: state.settings?.selectedModelId,
       ramTargetGib: parseFloat($("ram-slider").value) || 0,
       mode,
-      ctxSize: Number($("sel-ctx").value) || 4096,
+      ctxSize: Number($("ctrl-sel-ctx").value) || 4096,
     });
   });
 });
 
-$("btn-launch").addEventListener("click", () => {
-  const running = state.engine?.state === "ready" || state.engine?.state === "loading";
-  if (running) {
+// Hero Launch FAB State Machine (STOP / DOWNLOAD / RESUME / BUILD Q3 / SWITCH / LAUNCH)
+$("hero-fab").addEventListener("click", () => {
+  const selId = state.settings?.selectedModelId;
+  const cat = (state.catalog || []).find((m) => m.id === selId);
+  const st = state.engine?.state || "stopped";
+  const isRunning = st === "ready" || st === "loading";
+  const isSameRunning = isRunning && (state.engine?.modelId || "").toLowerCase() === (selId || "").toLowerCase();
+
+  if (isSameRunning) {
     post({ cmd: "stop_engine" });
     return;
   }
-  const selId = state.settings?.selectedModelId;
-  const cat = (state.catalog || []).find((m) => m.id === selId);
   if (cat && !cat.isInstalled) {
     post({ cmd: "download_model", id: cat.id, optimizeE5: $("chk-e5").checked, quant: cat.quant || "q4" });
     return;
   }
-  post({
-    cmd: "start_engine",
+  const launchPayload = {
     modelId: selId,
     ramTargetGib: parseFloat($("ram-slider").value) || 0,
     mode: state.settings?.mode || "lossless",
-    ctxSize: Number($("sel-ctx").value) || 4096,
+    ctxSize: Number($("ctrl-sel-ctx").value) || 4096,
+  };
+  if (isRunning) {
+    post({ cmd: "switch_model", ...launchPayload });
+  } else {
+    post({ cmd: "start_engine", ...launchPayload });
+  }
+});
+
+// Download Pause & Stop+Delete + Installed Model 2-click Delete
+$("hero-dl-pause").addEventListener("click", () => {
+  const selId = state.settings?.selectedModelId;
+  if (selId) post({ cmd: "cancel_download", id: selId, deletePartial: false });
+});
+
+function armOrConfirmDelete(key, onConfirm) {
+  if (state.confirmDeleteKey === key) {
+    clearTimeout(state.confirmDeleteTimer);
+    state.confirmDeleteKey = null;
+    onConfirm();
+    renderHeroModel();
+  } else {
+    state.confirmDeleteKey = key;
+    clearTimeout(state.confirmDeleteTimer);
+    state.confirmDeleteTimer = setTimeout(() => {
+      state.confirmDeleteKey = null;
+      renderHeroModel();
+    }, 3000);
+    renderHeroModel();
+  }
+}
+
+$("hero-dl-discard").addEventListener("click", () => {
+  const selId = state.settings?.selectedModelId;
+  if (!selId) return;
+  armOrConfirmDelete(`cancel:${selId}`, () => {
+    post({ cmd: "cancel_download", id: selId, deletePartial: true });
   });
 });
 
-// -------------------- Chat Wiring --------------------
+$("hero-del-btn").addEventListener("click", () => {
+  const selId = state.settings?.selectedModelId;
+  const cat = (state.catalog || []).find((m) => m.id === selId);
+  if (!cat) return;
+  if (cat.isInstalled) {
+    armOrConfirmDelete(`del:${cat.id}:${cat.quant || "q4"}`, () => {
+      post({ cmd: "delete_model", id: cat.id, quant: cat.quant || "q4" });
+    });
+  } else if (cat.partialBytes > 0) {
+    armOrConfirmDelete(`part:${cat.id}`, () => {
+      post({ cmd: "discard_download", id: cat.id });
+    });
+  }
+});
+
+// ==================== CHAT & BENCH WIRING ====================
 
 $("sel-ctx").addEventListener("change", () => {
   const ctxSize = Number($("sel-ctx").value) || 4096;
@@ -363,7 +909,7 @@ function sendChat() {
   const text = input.value.trim();
   if (!text) return;
   if (state.engine?.state !== "ready") {
-    showToast("warn", "Launch a model on CTRL before sending a message.");
+    showToast("warn", "Launch a model on Control before sending a message.");
     return;
   }
   input.value = "";
@@ -378,12 +924,11 @@ $("chat-input").addEventListener("keydown", (e) => {
   }
 });
 
-// -------------------- Bench Wiring --------------------
-
 $("btn-run-bench").addEventListener("click", () => {
   $("bench-log").textContent = "Launching standardized n=256 benchmark...\n";
   $("btn-run-bench").disabled = true;
   $("btn-cancel-bench").classList.remove("hidden");
+  $("bench-wavy").classList.remove("hidden");
   post({
     cmd: "run_benchmark",
     modelId: state.settings?.selectedModelId,
@@ -399,18 +944,21 @@ $("btn-copy-md").addEventListener("click", () => {
 });
 $("btn-save-json").addEventListener("click", () => post({ cmd: "save_bench_json" }));
 
-// -------------------- Renderers --------------------
+// ==================== RENDERERS ====================
 
 function renderAll() {
+  applyThemeAndOverload();
   renderSetupWizard();
   renderHardware();
-  renderModels();
+  syncDiscToSelectedModel();
+  renderHeroModel();
   renderPlan();
   renderSettingsTab();
   renderEngineStatus();
   renderChatMessages();
   if (state.lastBench) renderBenchResult(state.lastBench);
   if (state.lastUpdate) renderUpdateStatus(state.lastUpdate);
+  requestAnimationFrame(updateNavIndicator);
 }
 
 function renderSetupWizard() {
@@ -428,7 +976,6 @@ function renderSetupWizard() {
         state.wizardDismissing = false;
         const btn = $("btn-wiz-init");
         btn.disabled = false;
-        btn.classList.remove("calibrating");
         $("wiz-btn-icon").textContent = "\u25B6";
         $("wiz-btn-text").textContent = "INITIALIZE mnemonic";
         $("wiz-init-progress").classList.add("hidden");
@@ -458,17 +1005,16 @@ function renderSetupWizard() {
 
     $("wiz-threads-pill").textContent = `${recThreads} ZERO-LAG`;
     $("wiz-cpu").textContent = hw.cpuName;
-    $("wiz-cores").textContent = `${hw.physicalCores}C / ${hw.logicalCores}T · ${recThreads} locked`;
+    $("wiz-cores").textContent = `${hw.physicalCores}C / ${hw.logicalCores}T \u00b7 ${recThreads} locked`;
     $("wiz-ram").textContent = `${hw.availRamGib.toFixed(1)} / ${hw.totalRamGib.toFixed(1)} GiB free`;
     $("wiz-ddr").textContent = `${ddrStr} (~${estBw.toFixed(0)} GB/s)`;
-    $("wiz-drive-free").textContent = `${hw.modelsDriveRoot} · ${hw.modelsDriveFreeGib.toFixed(1)} GiB free`;
+    $("wiz-drive-free").textContent = `${hw.modelsDriveRoot} \u00b7 ${hw.modelsDriveFreeGib.toFixed(1)} GiB free`;
     $("wiz-c-warn").classList.toggle("hidden", !hw.isSystemDriveLowSpace);
-    $("wiz-hero-status").textContent = `${ddrStr} · ${hw.physicalCores}C VERIFIED · READY TO INITIALIZE`;
+    $("wiz-hero-status").textContent = `${ddrStr} \u00b7 ${hw.physicalCores}C VERIFIED \u00b7 READY TO INITIALIZE`;
   }
 
   const curDir = s.modelsDir || state.defaultModelsDir;
   $("wiz-models-dir").textContent = curDir;
-  $("btn-wiz-default-dir").textContent = "DEFAULT";
   $("btn-wiz-default-dir").classList.toggle(
     "hidden",
     curDir.replace(/\\+$/, "").toLowerCase() === state.defaultModelsDir.replace(/\\+$/, "").toLowerCase()
@@ -488,9 +1034,103 @@ function renderHardware() {
   if (!hw) return;
   $("hw-cpu").textContent = `${hw.cpuName} (${hw.physicalCores}C/${hw.logicalCores}T)`;
   const ddrStr = hw.ddrSpeedMhz > 0 ? `${hw.ddrGeneration}-${hw.ddrSpeedMhz}` : hw.ddrGeneration;
-  $("hw-ram").textContent = `${hw.availRamGib.toFixed(1)}/${hw.totalRamGib.toFixed(0)} GB free`;
+  $("hw-ram").textContent = `${hw.availRamGib.toFixed(1)}/${hw.totalRamGib.toFixed(0)}G free`;
   $("c-drive-warn").classList.toggle("hidden", !hw.isSystemDriveLowSpace);
   $("host-ddr-key").textContent = `${ddrStr} (0 CTX)`;
+}
+
+function renderHeroModel() {
+  const selId = state.settings?.selectedModelId || "minicpm5";
+  const cat = (state.catalog || []).find((m) => m.id.toLowerCase() === selId.toLowerCase());
+  const custom = !cat ? (state.customModels || []).find((c) => c.id.toLowerCase() === selId.toLowerCase()) : null;
+
+  $("hero-emblem").replaceChildren(createModelEmblemSvg(selId, 48));
+  $("hero-title").textContent = cat ? cat.displayName : (custom ? custom.displayName : (state.plan?.modelName || "Select a model"));
+  $("hero-subtitle").textContent = cat
+    ? cat.subtitle
+    : (custom ? custom.path : "Drag the circular disc or add a local GGUF");
+
+  const optTag = $("hero-opt-tag");
+  if (cat && cat.isOptimizedE5) {
+    optTag.textContent = cat.quant === "q3" ? "E6" : "E5";
+    optTag.classList.remove("hidden");
+  } else if (cat && cat.isDenseGpu && cat.hasDraft) {
+    optTag.textContent = "DFLASH2";
+    optTag.classList.remove("hidden");
+  } else {
+    optTag.classList.add("hidden");
+  }
+
+  $("profile-saved-pill").classList.toggle("hidden", !(cat && cat.hasProfile));
+
+  // Quant / Unified Device Selector (Nanbeige4.3-3B gets unified GPU · DF2 / CPU · 0GB chip!)
+  const qSel = $("hero-quant-select");
+  if (!cat) {
+    qSel.classList.add("hidden");
+  } else {
+    qSel.classList.remove("hidden");
+    qSel.replaceChildren();
+    if (cat.isDenseGpu) {
+      const gpuOn = cat.quant === "gpu" && cat.gpuReadyForDense;
+      qSel.className = "quant-select m3-chip mono" + (gpuOn ? " gpu-active" : "");
+      const optGpu = document.createElement("option");
+      optGpu.value = "gpu";
+      optGpu.textContent = cat.gpuReadyForDense ? "GPU \u00b7 DF2" : "GPU (NEED 4G+)";
+      optGpu.disabled = !cat.gpuReadyForDense;
+      optGpu.selected = gpuOn;
+      const optCpu = document.createElement("option");
+      optCpu.value = "cpu";
+      optCpu.textContent = "CPU \u00b7 0GB";
+      optCpu.selected = !gpuOn;
+      qSel.append(optGpu, optCpu);
+    } else {
+      qSel.className = "quant-select m3-chip mono" + (cat.quant === "q3" ? " q3-active" : "");
+      for (const [val, lbl] of [["q4", "Q4"], ["q3", "Q3"]]) {
+        const opt = document.createElement("option");
+        opt.value = val;
+        opt.textContent = lbl;
+        opt.selected = (cat.quant === "q3" ? val === "q3" : val === "q4");
+        qSel.appendChild(opt);
+      }
+    }
+  }
+
+  // Inline Download / Optimization Wavy Bar
+  const dl = cat ? state.downloads[cat.id] : null;
+  const dlActive = !!(dl && (dl.stage === "downloading" || dl.stage === "optimizing_e5"));
+  $("hero-dl-wrap").classList.toggle("hidden", !dlActive);
+  if (dlActive) {
+    const pct = dl.bytesTotal > 0 ? Math.min(100, (100 * dl.bytesDone) / dl.bytesTotal) : 0;
+    $("hero-dl-bar").style.width = `${dl.stage === "optimizing_e5" ? 100 : pct.toFixed(1)}%`;
+    $("hero-dl-text").textContent = dl.stage === "optimizing_e5"
+      ? (dl.message || "Optimizing E5/E6...")
+      : `File ${dl.fileIndex}/${dl.fileCount} \u00b7 ${pct.toFixed(1)}% \u00b7 ${dl.megabytesPerSec.toFixed(1)} MB/s`;
+    const armCancel = state.confirmDeleteKey === `cancel:${cat.id}`;
+    $("hero-dl-discard").textContent = armCancel ? "SURE?" : "DEL";
+  }
+
+  // Delete Installed / Discard Partial Button (2-click safety)
+  const delBtn = $("hero-del-btn");
+  if (cat && !dlActive && cat.isInstalled) {
+    delBtn.classList.remove("hidden");
+    const qLbl = (cat.quant || "q4").toUpperCase();
+    const otherExists = cat.quant === "q3" ? !!cat.hasQ4Base : !!cat.hasQ3;
+    const otherLbl = cat.quant === "q3" ? "Q4" : "Q3";
+    const armed = state.confirmDeleteKey === `del:${cat.id}:${cat.quant || "q4"}`;
+    delBtn.textContent = armed ? "SURE?" : "DEL";
+    delBtn.title = armed
+      ? `Click again to delete ${qLbl}`
+      : (otherExists ? `Delete ${qLbl} only (${otherLbl} stays intact)` : `Delete ${qLbl} model files`);
+  } else if (cat && !dlActive && cat.partialBytes > 0) {
+    delBtn.classList.remove("hidden");
+    const armed = state.confirmDeleteKey === `part:${cat.id}`;
+    delBtn.textContent = armed ? "SURE?" : "DEL PART";
+    delBtn.title = armed
+      ? "Click again to delete partial download"
+      : `Delete partial download (${(cat.partialBytes / 1073741824).toFixed(1)} GB)`;
+  } else {
+    delBtn.classList.add("hidden");
+  }
 }
 
 function renderGpuToggle(s, p) {
@@ -511,8 +1151,8 @@ function renderGpuToggle(s, p) {
   $("gpu-name").textContent = locked ? `LOCKED \u00b7 ${lock}` : (name ? `${name} \u00b7 ${(total / 1024).toFixed(0)} GB` : "");
   const idle = $("chk-gpu-idle");
   idle.checked = s.gpuIdleBoost !== false;
-  idle.disabled = locked || !s.gpuEnabled;
-  $("row-gpu-idle").classList.toggle("cfg-hazard", locked || !s.gpuEnabled);
+  idle.disabled = locked || !(s.gpuEnabled || s.overloadMode);
+  $("row-gpu-idle").classList.toggle("cfg-hazard", idle.disabled);
 }
 
 function renderGpuBudget(p) {
@@ -521,6 +1161,18 @@ function renderGpuBudget(p) {
   const on = !!(g && g.available && g.enabled);
   const presets = (g && Array.isArray(g.presets)) ? g.presets : [];
   const sel = g && g.available ? (on ? g.preset : (s.gpuPreset ?? 1)) : -1;
+
+  // Per-model GPU quick toggle chip on Hero Stage (hidden for Nanbeige, which uses its unified GPU/CPU selector)
+  const heroGpuChip = $("hero-gpu-chip");
+  if (!p || p.arch === "nanbeige" || !g || !g.available) {
+    heroGpuChip.classList.add("hidden");
+  } else {
+    heroGpuChip.classList.remove("hidden");
+    heroGpuChip.classList.toggle("toggled-on", on);
+    $("hero-gpu-chip-lbl").textContent = on
+      ? `GPU ${GPU_PRESET_TITLES[g.preset] || ""} \u00b7 ${formatVram(g.estVramMib)}`
+      : "GPU OFF";
+  }
 
   // CFG: four preset buttons, each sized for the selected model and context
   const box = $("gpu-presets");
@@ -539,7 +1191,6 @@ function renderGpuBudget(p) {
     b.disabled = !x.available;
     const size = document.createElement("span");
     size.className = "gp-size mono";
-    // a locked preset shows its ceiling, not what a plan that does not fit would need
     size.textContent = x.available ? formatVram(x.vramMib) : formatVram(x.vramMib).replace("~", "\u2264");
     const title = document.createElement("span");
     title.className = "gp-title";
@@ -550,23 +1201,21 @@ function renderGpuBudget(p) {
       eff.textContent = x.lockReason || "LOCKED";
     } else if (x.mode === "stream") {
       eff.textContent = `prompt ~${Math.round(x.promptTps)}`;
+    } else if (x.mode === "hybrid" && x.expertLayers > 0) {
+      eff.textContent = `${x.expertLayers}L \u00b7 ~${x.decodeTps.toFixed(0)} t/s`;
     } else {
       eff.textContent = `gen ~${x.decodeTps.toFixed(0)} t/s`;
     }
     const kvLabel = KV_LABELS[x.kvType] || "KV";
     b.title = x.mode === "stream"
-      ? `Prompt read through the GPU (ub ${x.ubatch}); generation stays on the CPU`
-      : (x.kvOnGpu === false
-        ? (x.denseLayers > 0 && g.nLayer > 0
-          ? `Output head plus attention, router and shared expert weights of the last ${x.denseLayers} of ${g.nLayer} layers in VRAM; the KV cache and attention stay in RAM, so VRAM does not grow with the context; experts and the first layers stay in RAM`
-          : x.kvGpuSparse
-          ? `Attention, router, shared expert weights and mnemo-kv sparse attention on the GPU (512-page K8V4 hot cache in VRAM, full cache in RAM); experts stay in RAM`
-          : x.kvGpuLayers > 0 && g.nLayer > 0
-          ? `Attention, router and shared expert weights in VRAM, with the ${kvLabel} cache of the last ${x.kvGpuLayers} of ${g.nLayer} layers; mnemo-kv keeps the other layers' KV cache in RAM and on the NVMe; experts stay in RAM`
-          : `Attention, router and shared expert weights in VRAM; the KV cache and attention stay in RAM, so VRAM does not grow with the context; experts stay in RAM`)
-        : x.denseLayers > 0 && g.nLayer > 0
-        ? `Output head plus attention, router, shared expert and ${kvLabel} cache of the last ${x.denseLayers} of ${g.nLayer} layers in VRAM: faster generation; experts and the first layers stay in RAM`
-        : `Attention, router, shared expert and the ${kvLabel} cache in VRAM: faster generation; experts stay in RAM`);
+      ? `Prompt read through GPU (ub ${x.ubatch}); generation stays on CPU`
+      : (x.mode === "hybrid"
+        ? `OVERLOAD Hybrid: dense + ${kvLabel} + ${x.expertLayers} routed MoE layers in VRAM`
+        : (x.kvOnGpu === false
+          ? (x.kvGpuSparse
+            ? `Dense weights + mnemo-kv C4 GPU sparse attention in VRAM`
+            : `Dense weights in VRAM; KV cache served by mnemo-kv in RAM/NVMe`)
+          : `Dense weights + ${kvLabel} cache in VRAM`));
     b.append(size, title, eff);
     box.append(b);
   });
@@ -582,14 +1231,13 @@ function renderGpuBudget(p) {
     const resident = cur && cur.mode !== "stream";
     const gen = resident
       ? `GEN ~${decodeTps.toFixed(1)} tok/s (CPU ~${cpuDecode.toFixed(1)}) \u00b7 ${KV_LABELS[cur.kvType] || "KV"}` +
-        (cur.denseLayers > 0 && g.nLayer > 0 ? ` \u00b7 ${cur.denseLayers}/${g.nLayer} layers` : "") +
-        (cur.kvGpuLayers > 0 && g.nLayer > 0 ? ` \u00b7 KV ${cur.kvGpuLayers}/${g.nLayer} layers in VRAM` : "")
+        (cur.mode === "hybrid" && cur.expertLayers > 0 ? ` \u00b7 ${cur.expertLayers}/${g.moeLayers || cur.expertLayers} MoE layers in VRAM` : "")
       : "GEN on CPU";
     const cap = g.capMib > 0 ? ` \u00b7 VRAM limit ~${(g.capMib / 1024).toFixed(1)} GB (measured)` : "";
     fc.textContent = `${on ? "" : "OFF \u00b7 "}PROMPT ~${Math.round(promptTps)} tok/s (CPU ~${cpuPrompt}) \u00b7 ${gen}${cap}`;
   }
 
-  // CTRL: preset pill + prompt speed instead of the UI-lag box while GPU Assist is on
+  // Hero companion GPU pill + Prompt speed readout
   const pill = $("gpu-pill");
   pill.classList.toggle("hidden", !on);
   const lagKey = $("ui-lag-key");
@@ -598,6 +1246,8 @@ function renderGpuBudget(p) {
     const cur = presets.find((x) => x.index === g.preset);
     if (p.arch === "nanbeige") {
       pill.textContent = `${p.hasDraft ? "GPU DFLASH2" : "GPU 22L"} \u00b7 ${formatVram(g.estVramMib)}`;
+    } else if (g.mode === "hybrid" && g.gpuExpertLayers > 0) {
+      pill.textContent = `HYBRID ${g.gpuExpertLayers}/${g.moeLayers}L \u00b7 ${formatVram(g.estVramMib)}`;
     } else {
       pill.textContent = `GPU ${GPU_PRESET_TITLES[g.preset] || ""} \u00b7 ${formatVram(g.estVramMib)}`;
     }
@@ -621,13 +1271,16 @@ function renderSettingsTab() {
 
   $("cfg-models-dir").textContent = s.modelsDir || state.defaultModelsDir;
   $("btn-default-dir").title = `Use ${state.defaultModelsDir}`;
+  const secDir = s.secondaryModelsDir || "";
+  $("cfg-secondary-dir").textContent = secDir || "Not set (single NVMe)";
+  $("btn-clear-sec-dir").classList.toggle("hidden", !secDir);
+
   if (hw) {
-    $("cfg-drive-free").textContent = `${hw.modelsDriveRoot} · ${hw.modelsDriveFreeGib.toFixed(1)} GiB free`;
+    $("cfg-drive-free").textContent = `${hw.modelsDriveRoot} \u00b7 ${hw.modelsDriveFreeGib.toFixed(1)} GiB free`;
   }
   const autoE5On = s.autoE5 !== false;
   $("chk-e5").checked = autoE5On;
-  const e5Warn = $("cfg-e5-warn");
-  if (e5Warn) e5Warn.classList.toggle("hidden", autoE5On);
+  $("cfg-e5-warn").classList.toggle("hidden", autoE5On);
   $("chk-idle-boost").checked = s.idleBoost !== false;
   renderGpuToggle(s, p);
 
@@ -649,286 +1302,43 @@ function renderSettingsTab() {
   const kvBadge = $("cfg-kv-badge");
   const isQsa = p && p.arch === "qwen4exp";
   if (!kvSupported) {
-    kvBadge.className = "pill pill-yellow";
+    kvBadge.className = "pill pill-yellow mono";
     kvBadge.textContent = "NATIVE QSA";
     $("cfg-kv-savings").textContent = p
-      ? `${ctxK}K · NATIVE QSA active (${p.kvBytesGib.toFixed(2)} GiB KV) — Qwen4 uses trained sparse attention natively`
+      ? `${ctxK}K \u00b7 NATIVE QSA active (${p.kvBytesGib.toFixed(2)} GiB KV) — Qwen4 uses trained sparse attention natively`
       : "NATIVE QSA — Qwen4 uses trained sparse attention natively";
   } else if (tierVal === "0.00") {
-    kvBadge.className = "pill pill-yellow";
+    kvBadge.className = "pill pill-yellow mono";
     kvBadge.textContent = "STOCK KV";
     $("cfg-kv-savings").textContent = p
       ? `${ctxK}K Stock Q8_0 KV: ${p.stockKvBytesGib.toFixed(2)} GiB (mnemo-kv Off)`
       : `${ctxK}K Stock llama.cpp Q8_0 KV (mnemo-kv Off)`;
   } else if (ctx < 16384 && p && p.mnemoKvActive && (p.mnemoKvRamFraction || 0) >= 0.99) {
-    kvBadge.className = "pill pill-green";
+    kvBadge.className = "pill pill-green mono";
     kvBadge.textContent = "K8V4 RAM";
-    $("cfg-kv-savings").textContent = `${ctxK}K Pure-RAM K8V4 (v5.1): ${p.kvBytesGib.toFixed(2)} GiB · 0 SSD I/O · ${tierShort} NVMe auto-activates at >=16K`;
+    $("cfg-kv-savings").textContent = `${ctxK}K Pure-RAM K8V4 (v5.2): ${p.kvBytesGib.toFixed(2)} GiB \u00b7 0 SSD I/O \u00b7 ${tierShort} NVMe auto-activates at >=16K`;
   } else if (ctx < 16384) {
-    kvBadge.className = "pill pill-cyan";
+    kvBadge.className = "pill pill-cyan mono";
     kvBadge.textContent = isQsa ? "QSA AUTO >=16K" : "AUTO >=16K";
-    $("cfg-kv-savings").textContent = `${ctxK}K uses compact RAM KV · mnemo-kv v5.1 K8V4 (${tierShort}) auto-activates at >=16K`;
+    $("cfg-kv-savings").textContent = `${ctxK}K uses compact RAM KV \u00b7 mnemo-kv v5.2 K8V4 (${tierShort}) auto-activates at >=16K`;
   } else {
-    kvBadge.className = "pill pill-green";
+    kvBadge.className = "pill pill-green mono";
     kvBadge.textContent = isQsa ? `QSA K8V4 ${tierShort}` : (tierVal === "1.00" ? "K8V4 RAM" : `K8V4 ${tierShort}`);
     if (p && p.mnemoKvActive) {
       if (tierVal === "1.00") {
-        $("cfg-kv-savings").textContent = `${ctxK}K Pure-RAM K8V4 Sparse: ${p.kvBytesGib.toFixed(2)} GiB (stock Q8_0: ${p.stockKvBytesGib.toFixed(2)} GiB · 0 SSD I/O)`;
+        $("cfg-kv-savings").textContent = `${ctxK}K Pure-RAM K8V4 Sparse: ${p.kvBytesGib.toFixed(2)} GiB (stock Q8_0: ${p.stockKvBytesGib.toFixed(2)} GiB \u00b7 0 SSD I/O)`;
       } else {
         const saved = Math.max(0, p.stockKvBytesGib - p.kvBytesGib);
-        $("cfg-kv-savings").textContent = `${ctxK}K K8V4 KV RAM: ${p.kvBytesGib.toFixed(2)} GiB vs stock Q8_0 ${p.stockKvBytesGib.toFixed(2)} GiB (saved ${saved.toFixed(2)} GiB · ${tierShort} NVMe)`;
+        $("cfg-kv-savings").textContent = `${ctxK}K K8V4 KV RAM: ${p.kvBytesGib.toFixed(2)} GiB vs stock Q8_0 ${p.stockKvBytesGib.toFixed(2)} GiB (saved ${saved.toFixed(2)} GiB \u00b7 ${tierShort} NVMe)`;
       }
     } else {
-      $("cfg-kv-savings").textContent = `${ctxK}K: mnemo-kv v5.1 K8V4 ${tierShort} active (sparse pages · constant RAM 32K–256K)`;
+      $("cfg-kv-savings").textContent = `${ctxK}K: mnemo-kv v5.2 K8V4 ${tierShort} active (sparse pages \u00b7 constant RAM 32K–256K)`;
     }
   }
 
   const port = s.apiPort || 11435;
   $("cfg-port").value = String(port);
   $("cfg-api-url").textContent = `http://127.0.0.1:${port}/v1`;
-}
-
-function renderModels() {
-  const list = $("model-list");
-  list.replaceChildren();
-  const selectedId = state.settings?.selectedModelId || "minicpm5";
-  const customCount = (state.customModels || []).length;
-  const lblEl = $("models-section-label");
-  if (lblEl) {
-    lblEl.textContent = customCount > 0
-      ? `CURATED MODELS (${state.catalog.length}) + ${customCount} LOCAL`
-      : `CURATED MODELS (${state.catalog.length})`;
-  }
-
-  for (const m of state.catalog) {
-    const row = document.createElement("div");
-    row.className = `model-row${m.id === selectedId ? " selected" : ""}`;
-    row.addEventListener("click", (e) => {
-      if (e.target.closest("button")) return;
-      post({ cmd: "select_model", modelId: m.id });
-    });
-
-    const top = document.createElement("div");
-    top.className = "model-top";
-
-    const name = document.createElement("div");
-    name.className = "model-name";
-    name.textContent = m.displayName;
-    if (m.isOptimizedE5) {
-      const tag = document.createElement("span");
-      tag.className = "e5-tag";
-      tag.textContent = m.quant === "q3" ? "E6" : "E5";
-      name.appendChild(tag);
-    } else if (m.isDenseGpu && m.hasDraft) {
-      const tag = document.createElement("span");
-      tag.className = "e5-tag";
-      tag.textContent = "DFLASH2";
-      name.appendChild(tag);
-    }
-
-    const qSel = document.createElement("select");
-    if (m.isDenseGpu) {
-      const gpuOn = m.quant === "gpu" && m.gpuReadyForDense;
-      qSel.className = "quant-select mono" + (gpuOn ? " gpu-active" : "");
-      qSel.title = m.gpuReadyForDense
-        ? "Select target device: GPU (all 22 layers + DFlash2 in VRAM, KV in RAM) or CPU (0 VRAM + DFlash2)"
-        : "No >=4 GB discrete Vulkan GPU detected — running in pure CPU mode (0 VRAM + DFlash2)";
-      const optGpu = document.createElement("option");
-      optGpu.value = "gpu";
-      optGpu.textContent = m.gpuReadyForDense ? "GPU" : "GPU (NEED 4G+)";
-      optGpu.disabled = !m.gpuReadyForDense;
-      optGpu.selected = gpuOn;
-      const optCpu = document.createElement("option");
-      optCpu.value = "cpu";
-      optCpu.textContent = "CPU";
-      optCpu.selected = !gpuOn;
-      qSel.append(optGpu, optCpu);
-    } else {
-      qSel.className = "quant-select mono" + (m.quant === "q3" ? " q3-active" : "");
-      qSel.title = "Select quantization: Q4 (standard) or Q3 (fast Q3_K experts)";
-      for (const [val, lbl] of [["q4", "Q4"], ["q3", "Q3"]]) {
-        const opt = document.createElement("option");
-        opt.value = val;
-        opt.textContent = lbl;
-        opt.selected = (m.quant === "q3" ? val === "q3" : val === "q4");
-        qSel.appendChild(opt);
-      }
-    }
-    qSel.addEventListener("click", (e) => e.stopPropagation());
-    qSel.addEventListener("change", (e) => {
-      e.stopPropagation();
-      post({ cmd: "set_model_quant", id: m.id, quant: qSel.value });
-    });
-    name.appendChild(qSel);
-
-    const actions = document.createElement("div");
-    actions.className = "model-actions";
-    const dl = state.downloads[m.id];
-    const autoE5On = state.settings?.autoE5 !== false;
-    const targetDlGib = (m.quant === "q3" && m.hasDirectQ3 && m.q3DownloadGib > 0)
-      ? m.q3DownloadGib
-      : m.downloadGib;
-    const q3FinalGib = m.q3FinalDiskGib > 0 ? m.q3FinalDiskGib : targetDlGib;
-
-    const makeConfirmBtn = (key, label, armedLabel, title, armedTitle, onConfirm) => {
-      const btn = document.createElement("button");
-      btn.className = "btn-del";
-      const armed = state.confirmDeleteId === key;
-      btn.title = armed ? armedTitle : title;
-      btn.textContent = armed ? armedLabel : label;
-      btn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        if (state.confirmDeleteId === key) {
-          clearTimeout(state.confirmDeleteTimer);
-          state.confirmDeleteId = null;
-          onConfirm();
-        } else {
-          state.confirmDeleteId = key;
-          clearTimeout(state.confirmDeleteTimer);
-          state.confirmDeleteTimer = setTimeout(() => {
-            state.confirmDeleteId = null;
-            renderModels();
-          }, 3000);
-          renderModels();
-        }
-      });
-      return btn;
-    };
-
-    if (dl && (dl.stage === "downloading" || dl.stage === "optimizing_e5")) {
-      const btnPause = document.createElement("button");
-      btnPause.className = "btn-del";
-      btnPause.title = "Pause download (keeps partial files for resume)";
-      btnPause.textContent = "PAUSE";
-      btnPause.addEventListener("click", (e) => {
-        e.stopPropagation();
-        post({ cmd: "cancel_download", id: m.id, deletePartial: false });
-      });
-      actions.appendChild(btnPause);
-
-      const btnStopDel = makeConfirmBtn(
-        `cancel:${m.id}`,
-        "DEL",
-        "SURE?",
-        "Stop download and delete partial files",
-        "Click again to stop and delete partial files",
-        () => post({ cmd: "cancel_download", id: m.id, deletePartial: true })
-      );
-      actions.appendChild(btnStopDel);
-    } else if (m.isInstalled) {
-      const ready = document.createElement("span");
-      ready.className = "badge-ready";
-      ready.textContent = `READY · ${m.sizeGib.toFixed(2)} GB`;
-      actions.appendChild(ready);
-
-      const qLbl = (m.quant || "q4").toUpperCase();
-      const otherExists = m.quant === "q3" ? !!m.hasQ4Base : !!m.hasQ3;
-      const otherLbl = m.quant === "q3" ? "Q4" : "Q3";
-      const btnDel = makeConfirmBtn(
-        `del:${m.id}:${m.quant || "q4"}`,
-        "DEL",
-        "SURE?",
-        otherExists ? `Delete ${qLbl} only (${otherLbl} stays intact)` : `Delete ${qLbl} model files`,
-        `Click again to delete ${qLbl}`,
-        () => post({ cmd: "delete_model", id: m.id, quant: m.quant || "q4" })
-      );
-      actions.appendChild(btnDel);
-    } else {
-      const btnDl = document.createElement("button");
-      btnDl.className = "btn-dl";
-      const hasPart = m.partialBytes > 0;
-      if (m.quant === "q3" && m.hasQ4Base) {
-        btnDl.textContent = "BUILD Q3";
-        btnDl.title = "Convert local Q4 experts to fast E6 Q3_K (0 download, keeps Q4 intact)";
-      } else if (hasPart) {
-        btnDl.textContent = `RESUME (${(m.partialBytes / 1073741824).toFixed(1)}/${targetDlGib.toFixed(1)}G)`;
-        btnDl.title = "Resume paused download";
-      } else if (m.quant === "q3") {
-        btnDl.textContent = m.hasDirectQ3
-          ? `DOWNLOAD Q3 (${targetDlGib.toFixed(1)}G)`
-          : `DOWNLOAD Q3 (\u2192${q3FinalGib.toFixed(1)}G)`;
-        btnDl.title = m.hasDirectQ3
-          ? (autoE5On
-              ? `Downloads ${targetDlGib.toFixed(1)} GB HF Q3, optimizes to ~${q3FinalGib.toFixed(1)} GB E6 Q3_K, then removes raw Q3`
-              : `Downloads ${targetDlGib.toFixed(1)} GB raw HuggingFace Q3 directly (unoptimized)`)
-          : `Downloads ${targetDlGib.toFixed(1)} GB Q4 base (no HF Q3 exists), builds ~${q3FinalGib.toFixed(1)} GB E6 Q3_K, then removes temp Q4`;
-      } else {
-        btnDl.textContent = `DOWNLOAD ${targetDlGib.toFixed(1)} GB`;
-      }
-      btnDl.addEventListener("click", (e) => {
-        e.stopPropagation();
-        post({ cmd: "download_model", id: m.id, optimizeE5: $("chk-e5").checked, quant: m.quant || "q4" });
-      });
-      actions.appendChild(btnDl);
-
-      if (hasPart) {
-        const btnDiscard = makeConfirmBtn(
-          `part:${m.id}`,
-          "DEL",
-          "SURE?",
-          `Delete partial download (${(m.partialBytes / 1073741824).toFixed(1)} GB)`,
-          "Click again to delete partial download files",
-          () => post({ cmd: "discard_download", id: m.id })
-        );
-        actions.appendChild(btnDiscard);
-      }
-    }
-
-    top.append(name, actions);
-    row.appendChild(top);
-
-    const sub = document.createElement("div");
-    sub.className = "model-sub";
-    sub.textContent = m.subtitle;
-    row.appendChild(sub);
-
-    if (dl && (dl.stage === "downloading" || dl.stage === "optimizing_e5")) {
-      const pct = dl.bytesTotal > 0 ? Math.min(100, (100 * dl.bytesDone) / dl.bytesTotal) : 0;
-      const pWrap = document.createElement("div");
-      pWrap.className = "dl-progress-wrap";
-
-      const track = document.createElement("div");
-      track.className = "dl-bar-track";
-      const fill = document.createElement("div");
-      fill.className = "dl-bar-fill";
-      fill.style.width = `${dl.stage === "optimizing_e5" ? 100 : pct.toFixed(1)}%`;
-      track.appendChild(fill);
-
-      const meta = document.createElement("div");
-      meta.className = "dl-meta";
-      const left = document.createElement("span");
-      left.textContent = dl.stage === "optimizing_e5"
-        ? dl.message
-        : `File ${dl.fileIndex}/${dl.fileCount} · ${pct.toFixed(1)}%`;
-      const right = document.createElement("span");
-      right.textContent = dl.stage === "optimizing_e5"
-        ? "E5 QUANT"
-        : `${dl.megabytesPerSec.toFixed(1)} MB/s`;
-      meta.append(left, right);
-
-      pWrap.append(track, meta);
-      row.appendChild(pWrap);
-    }
-
-    list.appendChild(row);
-  }
-
-  for (const cm of state.customModels || []) {
-    const row = document.createElement("div");
-    row.className = `model-row${cm.id === selectedId ? " selected" : ""}`;
-    row.addEventListener("click", () => post({ cmd: "select_model", modelId: cm.id }));
-    const top = document.createElement("div");
-    top.className = "model-top";
-    const name = document.createElement("div");
-    name.className = "model-name";
-    name.textContent = cm.displayName;
-    const tag = document.createElement("span");
-    tag.className = "badge-ready";
-    tag.textContent = "LOCAL GGUF";
-    top.append(name, tag);
-    row.appendChild(top);
-    list.appendChild(row);
-  }
 }
 
 function updateModeButtons(mode, plan) {
@@ -940,9 +1350,9 @@ function updateModeButtons(mode, plan) {
   const turBtn = $("mode-turbo");
   const turSub = $("mode-turbo-sub");
 
-  const llTps = plan && plan.estimatedLosslessTokPerSec > 0 ? ` · ~${plan.estimatedLosslessTokPerSec.toFixed(1)}` : "";
-  const balTps = plan && plan.estimatedBalancedTokPerSec > 0 ? ` · ~${plan.estimatedBalancedTokPerSec.toFixed(1)}` : "";
-  const turTps = plan && plan.estimatedTurboTokPerSec > 0 ? ` · ~${plan.estimatedTurboTokPerSec.toFixed(1)}` : "";
+  const llTps = plan && plan.estimatedLosslessTokPerSec > 0 ? ` \u00b7 ~${plan.estimatedLosslessTokPerSec.toFixed(1)}` : "";
+  const balTps = plan && plan.estimatedBalancedTokPerSec > 0 ? ` \u00b7 ~${plan.estimatedBalancedTokPerSec.toFixed(1)}` : "";
+  const turTps = plan && plan.estimatedTurboTokPerSec > 0 ? ` \u00b7 ~${plan.estimatedTurboTokPerSec.toFixed(1)}` : "";
 
   llSub.textContent = `0% quality loss${llTps}`;
 
@@ -968,13 +1378,13 @@ function updateModeButtons(mode, plan) {
     if (plan && plan.arch === "nanbeige") {
       balSub.textContent = `C4 + safe cascades${balTps}`;
     } else if (plan && plan.arch === "qwen4exp") {
-      balSub.textContent = `<1% quality loss${balTps || " · +16%"}`;
+      balSub.textContent = `<1% quality loss${balTps || " \u00b7 +16%"}`;
     } else {
-      balSub.textContent = `~1% quality loss${balTps || " · +18%"}`;
+      balSub.textContent = `~1% quality loss${balTps || " \u00b7 +18%"}`;
     }
     if (!canTur) {
       const minG = plan && plan.turboMinRamGib > 0 ? plan.turboMinRamGib.toFixed(1) : "4.5";
-      turSub.textContent = `LOCKED · NEED \u2265 ${minG}G RAM`;
+      turSub.textContent = `LOCKED \u00b7 NEED \u2265 ${minG}G RAM`;
     } else if (plan && plan.arch === "nanbeige") {
       turSub.textContent = `fast cascades + C4${turTps}`;
     } else {
@@ -1006,27 +1416,35 @@ function renderPlan() {
   slider.value = p.ramTargetGib.toFixed(2);
   syncSliderCss(slider);
 
-  const ramLocked = !!p.ramLocked;
-  const sliderWrap = slider.closest(".slider-wrap");
-  if (sliderWrap) sliderWrap.classList.toggle("ram-locked", ramLocked);
+  const ramLocked = !!p.ramLocked || (p.ramMaxGib - p.ramMinGib < 0.05);
+  $("ram-slider-wrap").classList.toggle("ram-locked", ramLocked);
   slider.disabled = ramLocked;
 
   $("plan-preview-pill").classList.toggle("hidden", p.isInstalled !== false);
   $("ram-readout").textContent = ramLocked
     ? `FIXED ${p.ramTargetGib.toFixed(2)} / ${hw.totalRamGib.toFixed(1)} GB`
     : `${p.ramTargetGib.toFixed(2)} / ${hw.totalRamGib.toFixed(1)} GB`;
+
   if (ramLocked) {
-    const inGpu = p.gpu && p.gpu.enabled && p.gpu.mode === "dense";
-    $("ram-min-lbl").textContent = inGpu ? "LOCKED \u00b7 ALL 22 LAYERS IN GPU" : "LOCKED \u00b7 DENSE 3B IN RAM";
-    $("ram-plateau-lbl").textContent = inGpu
-      ? (p.gpu.kvOnGpu ? "KV IN VRAM \u00b7 NO SSD" : (p.gpu.kvGpuSparse ? "C4 GPU KV \u00b7 NO SSD" : "KV IN RAM \u00b7 NO SSD"))
-      : "NO SSD STREAMING";
+    const inGpu = p.gpu && p.gpu.enabled && (p.gpu.mode === "dense" || p.gpu.mode === "hybrid");
+    if (p.gpu && p.gpu.mode === "hybrid" && p.gpu.gpuExpertLayers >= p.gpu.moeLayers) {
+      $("ram-min-lbl").textContent = "OVERLOAD \u00b7 100% IN VRAM";
+      $("ram-plateau-lbl").textContent = "ZERO SSD STREAMING";
+    } else {
+      $("ram-min-lbl").textContent = inGpu ? "LOCKED \u00b7 ALL 22 LAYERS IN GPU" : "LOCKED \u00b7 DENSE 3B IN RAM";
+      $("ram-plateau-lbl").textContent = inGpu
+        ? (p.gpu.kvOnGpu ? "KV IN VRAM \u00b7 NO SSD" : (p.gpu.kvGpuSparse ? "C4 GPU KV \u00b7 NO SSD" : "KV IN RAM \u00b7 NO SSD"))
+        : "NO SSD STREAMING";
+    }
   } else {
     $("ram-min-lbl").textContent = `${p.ramMinGib.toFixed(1)}G min`;
     $("ram-plateau-lbl").textContent = `${p.ramMaxGib.toFixed(1)}G all-in-RAM`;
   }
-  $("cpu-lock-pill").textContent = `ZERO-LAG -t ${p.threads}`;
-  $("cpu-lock-pill").title = `Zero-lag: EcoQoS, ${p.threads} decode threads`;
+
+  $("cpu-lock-pill").textContent = p.overload
+    ? `OVERLOAD \u00b7 ZERO-LAG -t ${p.threads}`
+    : `ZERO-LAG -t ${p.threads}`;
+  $("cpu-lock-pill").title = `Zero-lag: EcoQoS, ${p.threads} decode threads (+ IdleBoost when idle)`;
 
   const kvPill = $("kv-active-pill");
   kvPill.classList.toggle("hidden", !p.mnemoKvActive);
@@ -1048,7 +1466,7 @@ function renderPlan() {
 
   $("leg-dense").textContent = `${denseG.toFixed(1)}G`;
   $("leg-cache").textContent = ramLocked
-    ? "0.0G (dense)"
+    ? (p.gpu && p.gpu.mode === "hybrid" ? "0.0G (VRAM)" : "0.0G (dense)")
     : (p.poolMb <= 0 ? `${cacheG.toFixed(1)}G (100%)` : `${cacheG.toFixed(1)}G (${p.cachePct.toFixed(0)}%)`);
   $("leg-free").textContent = `${freeG.toFixed(1)}G`;
 
@@ -1059,7 +1477,7 @@ function renderPlan() {
   const kvTag = !p.mnemoKvActive && ctxK >= 16 ? `${ctxK}K STK` : `${ctxK}K`;
   const baseKeyEl = $("host-ddr-key");
   if (baseKeyEl) {
-    if (p.arch === "nanbeige" && p.gpu && p.gpu.enabled) {
+    if ((p.arch === "nanbeige" || (p.gpu && p.gpu.mode === "hybrid")) && p.gpu && p.gpu.enabled) {
       baseKeyEl.textContent = "GPU (0 CTX)";
     } else {
       const ddrLabel = hw ? `${hw.ddrGeneration || "DDR4"}-${hw.ddrSpeedMhz || 3200}` : "DDR4-3200";
@@ -1086,57 +1504,67 @@ function renderEngineStatus() {
   if (!e) return;
   const st = e.state || "stopped";
   const isRunning = st === "ready" || st === "loading";
-  const selId = state.settings?.selectedModelId;
-  const cat = (state.catalog || []).find((m) => m.id === selId);
-  const needsDownload = !isRunning && cat && !cat.isInstalled;
+  const selId = state.settings?.selectedModelId || "";
+  const isSameRunning = isRunning && (e.modelId || "").toLowerCase() === selId.toLowerCase();
+  const cat = (state.catalog || []).find((m) => m.id.toLowerCase() === selId.toLowerCase());
+  const needsDownload = !!(cat && !cat.isInstalled);
   const activeDl = needsDownload ? state.downloads[cat.id] : null;
+  const port = e.port || state.settings?.apiPort || 11435;
 
-  const btn = $("btn-launch");
-  btn.classList.toggle("running", isRunning);
-  btn.classList.toggle("download-cta", !!needsDownload && !activeDl);
-  btn.disabled = (!isRunning && !state.plan && !needsDownload) || !!activeDl;
+  $("app-shell").classList.toggle("engine-live", isRunning);
 
+  // Persistent Top-Bar Running-Engine Pill
+  const runPill = $("running-pill");
+  runPill.classList.toggle("hidden", !isRunning);
+  runPill.classList.toggle("loading", st === "loading");
   if (isRunning) {
+    $("running-dot").className = `status-dot ${st}`;
+    $("running-name").textContent = e.modelName || e.modelId || "Engine";
+    $("running-port").textContent = `:${port}`;
+  }
+
+  // Hero FAB State Machine
+  const fab = $("hero-fab");
+  fab.classList.remove("running", "expanded", "switch-cta");
+  fab.disabled = (!isRunning && !state.plan && !needsDownload) || !!activeDl;
+
+  if (isSameRunning) {
+    fab.classList.add("running", "expanded");
     $("launch-icon").textContent = "\u25A0";
     const warming = st === "loading" && /warming/i.test(e.lastLogLine || "");
     $("launch-label").textContent = st === "loading"
-      ? (warming ? "WARMING GPU... (STOP)" : "LOADING... (STOP)")
-      : "STOP ENGINE";
+      ? (warming ? "WARMING GPU..." : "LOADING...")
+      : `STOP \u00b7 :${port}`;
   } else if (activeDl) {
+    fab.classList.add("expanded");
     const pct = activeDl.bytesTotal > 0 ? Math.min(100, (100 * activeDl.bytesDone) / activeDl.bytesTotal) : 0;
     $("launch-icon").textContent = "\u2193";
-    $("launch-label").textContent = activeDl.stage === "optimizing_e5"
-      ? "OPTIMIZING E5..."
-      : `DOWNLOADING ${pct.toFixed(0)}%...`;
+    $("launch-label").textContent = activeDl.stage === "optimizing_e5" ? "OPTIMIZING..." : `${pct.toFixed(0)}%`;
   } else if (needsDownload) {
-    const dlGib = (cat.quant === "q3" && cat.hasDirectQ3 && cat.q3DownloadGib > 0)
-      ? cat.q3DownloadGib
-      : cat.downloadGib;
-    const q3Final = cat.q3FinalDiskGib > 0 ? cat.q3FinalDiskGib : dlGib;
+    fab.classList.add("expanded");
+    const dlGib = (cat.quant === "q3" && cat.hasDirectQ3 && cat.q3DownloadGib > 0) ? cat.q3DownloadGib : cat.downloadGib;
     $("launch-icon").textContent = "\u2193";
     if (cat.quant === "q3" && cat.hasQ4Base) {
-      $("launch-label").textContent = `BUILD ${cat.displayName} Q3 (FROM LOCAL Q4)`;
+      $("launch-label").textContent = "BUILD Q3";
     } else if (cat.partialBytes > 0) {
-      $("launch-label").textContent = `RESUME ${cat.displayName} (${(cat.partialBytes / 1073741824).toFixed(1)}/${dlGib.toFixed(1)} GB)`;
-    } else if (cat.quant === "q3") {
-      $("launch-label").textContent = cat.hasDirectQ3
-        ? `DOWNLOAD ${cat.displayName} Q3 (${dlGib.toFixed(1)} GB)`
-        : `DOWNLOAD ${cat.displayName} Q3 (\u2192${q3Final.toFixed(1)} GB)`;
+      $("launch-label").textContent = `RESUME ${(cat.partialBytes / 1073741824).toFixed(1)}/${dlGib.toFixed(1)}G`;
     } else {
-      $("launch-label").textContent = `DOWNLOAD ${cat.displayName} (${dlGib.toFixed(1)} GB)`;
+      $("launch-label").textContent = `DOWNLOAD ${dlGib.toFixed(1)}G`;
     }
+  } else if (isRunning) {
+    fab.classList.add("expanded", "switch-cta");
+    $("launch-icon").textContent = "\u21C4";
+    $("launch-label").textContent = "SWITCH";
   } else {
     $("launch-icon").textContent = "\u25B6";
-    $("launch-label").textContent = "LAUNCH ENGINE";
+    $("launch-label").textContent = "";
+    fab.title = "Launch engine";
   }
 
-  $("status-dot").className = `status-dot ${st}`;
   $("chat-dot").className = `status-dot ${st}`;
-  $("status-text").textContent = st.toUpperCase();
-  $("api-badge").textContent = `:${e.port || state.settings?.apiPort || 11435}`;
   $("chat-model-name").textContent = st === "ready"
-    ? `${e.modelName} · WS ${e.peakWsGib.toFixed(2)} GiB`
-    : (st === "loading" ? `Loading ${e.modelName}...` : "Engine stopped — launch on CTRL");
+    ? `${e.modelName} \u00b7 WS ${e.peakWsGib.toFixed(2)} GiB`
+    : (st === "loading" ? `Loading ${e.modelName}...` : "Engine stopped — launch on Control");
 
   const live = $("live-strip");
   live.classList.toggle("hidden", !isRunning);
@@ -1144,18 +1572,18 @@ function renderEngineStatus() {
     $("live-ws").textContent = `WS: ${e.currentWsGib.toFixed(2)}G (peak ${e.peakWsGib.toFixed(2)}G)`;
     $("live-hit").textContent = e.liveHitPfPct > 0 ? `hit+pf: ${e.liveHitPfPct.toFixed(1)}%` : "hit+pf: warm...";
     $("live-wait").textContent = e.liveWaitMs > 0 ? `wait: ${e.liveWaitMs.toFixed(1)} ms` : "wait: --";
+    $("live-status-text").textContent = `${st.toUpperCase()} :${port}`;
   }
 }
 
+// ==================== UPDATER RELEASE NOTES RENDERER (SAFE DOM) ====================
+
 function appendReleaseInline(parent, text) {
-  // Safe inline renderer for **bold**, `code`, and [label](url) — strictly safe DOM APIs
   const tokenRe = /(\*\*[^*]+\*\*|`[^`]+`|\[[^\]]+\]\([^)]+\))/g;
   let last = 0;
   let m;
   while ((m = tokenRe.exec(text)) !== null) {
-    if (m.index > last) {
-      parent.appendChild(document.createTextNode(text.slice(last, m.index)));
-    }
+    if (m.index > last) parent.appendChild(document.createTextNode(text.slice(last, m.index)));
     const tok = m[0];
     if (tok.startsWith("**") && tok.endsWith("**")) {
       const strong = document.createElement("strong");
@@ -1174,9 +1602,7 @@ function appendReleaseInline(parent, text) {
     }
     last = m.index + tok.length;
   }
-  if (last < text.length) {
-    parent.appendChild(document.createTextNode(text.slice(last)));
-  }
+  if (last < text.length) parent.appendChild(document.createTextNode(text.slice(last)));
 }
 
 function renderReleaseNotesCard(box, titleText, notes) {
@@ -1198,25 +1624,12 @@ function renderReleaseNotesCard(box, titleText, notes) {
 
   for (const raw of lines) {
     const line = raw.trim();
-    if (line.startsWith("```")) {
-      inCode = !inCode;
-      continue;
-    }
-    if (inCode || !line) {
-      flushList();
-      continue;
-    }
-    // Skip raw markdown tables & top H1 duplicate title & SHA checksum header in compact card
-    if (line.startsWith("|") || /^#\s+/.test(line)) {
-      flushList();
-      continue;
-    }
+    if (line.startsWith("```")) { inCode = !inCode; continue; }
+    if (inCode || !line) { flushList(); continue; }
+    if (line.startsWith("|") || /^#\s+/.test(line)) { flushList(); continue; }
     if (/^#{2,3}\s+/.test(line)) {
       const heading = line.replace(/^#{2,3}\s+/, "").replace(/`/g, "");
-      if (/which file|sha-?256|checksum/i.test(heading)) {
-        flushList();
-        continue;
-      }
+      if (/which file|sha-?256|checksum/i.test(heading)) { flushList(); continue; }
       flushList();
       const sec = document.createElement("div");
       sec.className = "upd-sec";
@@ -1269,7 +1682,7 @@ function renderUpdateStatus(u) {
   }
 }
 
-// -------------------- Safe Markdown/Code DOM Builder (strictly safe DOM APIs) --------------------
+// ==================== SAFE MARKDOWN/CODE DOM BUILDER & CHAT ====================
 
 function buildSafeRichContent(container, text) {
   container.replaceChildren();
@@ -1279,8 +1692,6 @@ function buildSafeRichContent(container, text) {
 
   while (i < lines.length) {
     const line = lines[i];
-
-    // 1. Fenced code block (also handles unclosed fence while streaming)
     const fence = line.match(/^```([a-zA-Z0-9_+-]*)\s*$/);
     if (fence) {
       const lang = fence[1] || "code";
@@ -1300,8 +1711,8 @@ function buildSafeRichContent(container, text) {
       const lbl = document.createElement("span");
       lbl.textContent = lang.toUpperCase();
       const copyBtn = document.createElement("button");
-      copyBtn.className = "btn-micro";
-      copyBtn.textContent = "COPY";
+      copyBtn.className = "m3-chip btn-micro";
+      copyBtn.textContent = "Copy";
       copyBtn.addEventListener("click", () => post({ cmd: "copy_text", text: codeText }));
       head.append(lbl, copyBtn);
 
@@ -1313,13 +1724,8 @@ function buildSafeRichContent(container, text) {
       continue;
     }
 
-    // 2. Blank line
-    if (!line.trim()) {
-      i++;
-      continue;
-    }
+    if (!line.trim()) { i++; continue; }
 
-    // 3. Horizontal rule
     if (/^\s*([-*_])\1{2,}\s*$/.test(line)) {
       const hr = document.createElement("hr");
       hr.className = "md-hr";
@@ -1328,7 +1734,6 @@ function buildSafeRichContent(container, text) {
       continue;
     }
 
-    // 4. Headings (# .. ######)
     const hMatch = line.match(/^\s*(#{1,6})\s+(.*)$/);
     if (hMatch) {
       const lvl = Math.min(4, hMatch[1].length);
@@ -1340,7 +1745,6 @@ function buildSafeRichContent(container, text) {
       continue;
     }
 
-    // 5. Blockquote
     if (/^\s*>\s?/.test(line)) {
       const bq = document.createElement("blockquote");
       bq.className = "md-quote";
@@ -1354,7 +1758,6 @@ function buildSafeRichContent(container, text) {
       continue;
     }
 
-    // 6. Markdown table (header | separator | rows)
     if (line.includes("|") && i + 1 < lines.length && /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)+\|?\s*$/.test(lines[i + 1])) {
       const splitRow = (r) => r.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => c.trim());
       const tbl = document.createElement("table");
@@ -1388,7 +1791,6 @@ function buildSafeRichContent(container, text) {
       continue;
     }
 
-    // 7. Unordered list (- / * / +)
     if (/^\s*[-*+]\s+/.test(line)) {
       const ul = document.createElement("ul");
       ul.className = "md-list";
@@ -1402,7 +1804,6 @@ function buildSafeRichContent(container, text) {
       continue;
     }
 
-    // 8. Ordered list (1. / 2) )
     if (/^\s*\d+[.)]\s+/.test(line)) {
       const ol = document.createElement("ol");
       ol.className = "md-list";
@@ -1416,7 +1817,6 @@ function buildSafeRichContent(container, text) {
       continue;
     }
 
-    // 9. Paragraph (collect consecutive plain lines)
     const pLines = [];
     while (
       i < lines.length &&
@@ -1444,9 +1844,7 @@ function appendInlineText(container, chunk) {
   let last = 0;
   let m;
   while ((m = tokenRe.exec(chunk)) !== null) {
-    if (m.index > last) {
-      container.appendChild(document.createTextNode(chunk.slice(last, m.index)));
-    }
+    if (m.index > last) container.appendChild(document.createTextNode(chunk.slice(last, m.index)));
     const tok = m[0];
     if (tok.startsWith("`") && tok.endsWith("`")) {
       const code = document.createElement("code");
@@ -1482,9 +1880,7 @@ function appendInlineText(container, chunk) {
     }
     last = m.index + tok.length;
   }
-  if (last < chunk.length) {
-    container.appendChild(document.createTextNode(chunk.slice(last)));
-  }
+  if (last < chunk.length) container.appendChild(document.createTextNode(chunk.slice(last)));
 }
 
 function renderChatMessages() {
@@ -1509,9 +1905,9 @@ function createEmptyPlaceholder() {
   d.id = "chat-empty";
   const t = document.createElement("div");
   t.className = "empty-title";
-  t.textContent = "mnemonic LOCAL TERMINAL";
+  t.textContent = "mnemonic Local Chat";
   const p = document.createElement("p");
-  p.textContent = "Launch a model on CTRL, then chat directly here. Replies keep streaming even if you hide the panel to tray.";
+  p.textContent = "Launch a model on Control, then chat directly here. Replies keep streaming even if you hide the window to tray.";
   d.append(t, p);
   return d;
 }
@@ -1628,20 +2024,17 @@ function applyChatDelta(d) {
 
   const existing = document.querySelector(`.msg[data-id="${d.messageId}"]`);
   if (existing) {
-    // Update in place so <details class="msg-reasoning"> stays smoothly open while streaming!
     updateMessageNodeInPlace(existing, msg);
   } else {
     renderChatMessages();
   }
 
   $("btn-chat-stop").classList.toggle("hidden", !state.isGenerating);
-  const ws = state.engine?.peakWsGib ? ` · WS ${state.engine.peakWsGib.toFixed(2)} GiB` : "";
+  const ws = state.engine?.peakWsGib ? ` \u00b7 WS ${state.engine.peakWsGib.toFixed(2)} GiB` : "";
   $("chat-metrics").textContent = d.done
-    ? `Done · ${msg.tokPerSec.toFixed(1)} tok/s${ws}`
-    : `Streaming · ${msg.tokPerSec.toFixed(1)} tok/s${ws}`;
-  if (nearBottom) {
-    scrollChatToBottom();
-  }
+    ? `Done \u00b7 ${msg.tokPerSec.toFixed(1)} tok/s${ws}`
+    : `Streaming \u00b7 ${msg.tokPerSec.toFixed(1)} tok/s${ws}`;
+  if (nearBottom) scrollChatToBottom();
 }
 
 function scrollChatToBottom() {
@@ -1653,6 +2046,7 @@ function renderBenchResult(r) {
   $("bench-results-card").classList.remove("hidden");
   $("btn-run-bench").disabled = false;
   $("btn-cancel-bench").classList.add("hidden");
+  $("bench-wavy").classList.add("hidden");
   $("b-gen").textContent = `${r.genTps.toFixed(2)} tok/s`;
   $("b-prompt").textContent = `${r.promptTps.toFixed(1)} tok/s`;
   $("b-ws").textContent = `${r.peakWsGib.toFixed(2)} GiB`;
@@ -1660,7 +2054,10 @@ function renderBenchResult(r) {
   $("b-moe-raw").textContent = (r.moeLines || []).join("\n") + `\n\n${r.markdownRow}`;
 }
 
-// -------------------- Bridge Listener --------------------
+// ==================== BRIDGE LISTENER & BOOT ====================
+
+initDisc();
+updateNavIndicator();
 
 if (window.chrome?.webview) {
   window.chrome.webview.addEventListener("message", (ev) => {
@@ -1688,6 +2085,7 @@ if (window.chrome?.webview) {
           }
           $("btn-run-bench").disabled = !!msg.isBenchmarking;
           $("btn-cancel-bench").classList.toggle("hidden", !msg.isBenchmarking);
+          $("bench-wavy").classList.toggle("hidden", !msg.isBenchmarking);
           if (Array.isArray(msg.benchLog) && msg.benchLog.length > 0) {
             $("bench-log").textContent = msg.benchLog.join("\n") + "\n";
           }
@@ -1717,7 +2115,8 @@ if (window.chrome?.webview) {
           if (msg.data.stage === "done" || msg.data.stage === "cancelled" || msg.data.stage === "error") {
             delete state.downloads[msg.data.modelId];
           }
-          renderModels();
+          renderDiscFrame();
+          renderHeroModel();
           renderEngineStatus();
           break;
         case "engine_status":
@@ -1730,6 +2129,7 @@ if (window.chrome?.webview) {
         case "bench_progress":
           $("btn-run-bench").disabled = !!msg.running;
           $("btn-cancel-bench").classList.toggle("hidden", !msg.running);
+          $("bench-wavy").classList.toggle("hidden", !msg.running);
           $("bench-log").textContent += `${msg.line}\n`;
           $("bench-log").scrollTop = $("bench-log").scrollHeight;
           break;
@@ -1758,7 +2158,6 @@ if (window.chrome?.webview) {
             const wizBtn = $("btn-wiz-init");
             if (wizBtn) {
               wizBtn.disabled = false;
-              wizBtn.classList.remove("calibrating");
               $("wiz-btn-icon").textContent = "\u25B6";
               $("wiz-btn-text").textContent = "INITIALIZE mnemonic";
               $("wiz-init-progress").classList.add("hidden");

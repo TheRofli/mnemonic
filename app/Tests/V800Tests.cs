@@ -405,4 +405,58 @@ public sealed class V800Tests
             if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true);
         }
     }
+
+    [Fact]
+    public void FrontendAssets_MeetV800RedesignInvariants()
+    {
+        string appDir = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", ".."));
+        string html = File.ReadAllText(Path.Combine(appDir, "wwwroot", "index.html"));
+        string css = File.ReadAllText(Path.Combine(appDir, "wwwroot", "styles.css"));
+        string js = File.ReadAllText(Path.Combine(appDir, "wwwroot", "app.js"));
+
+        // 1. Version & zero-innerHTML security invariant
+        Assert.Contains("v8.0.0", html);
+        Assert.Contains("v8.0.0", js);
+        Assert.DoesNotContain("innerHTML", js);
+
+        // 2. Dual curated themes (Classic Mnemonic + Yandex Vibe ONLY — no Cyber Hybrid!)
+        Assert.Contains("data-theme=\"classic\"", css);
+        Assert.Contains("data-theme=\"vibe\"", css);
+        Assert.DoesNotContain("cyber-hybrid", css, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("data-overload=\"true\"", css);
+
+        // 3. Zero-bloat idle animation pause + accessibility
+        Assert.Contains(".window-blurred", css);
+        Assert.Contains("animation-play-state: paused", css);
+        Assert.Contains("prefers-reduced-motion: reduce", css);
+        Assert.Contains("color-scheme: only dark;", css);
+
+        // 4. Infinite circular rotary model disc (original '(' left-bowing arc, no flip toggle)
+        Assert.Contains("id=\"disc-viewport\"", html);
+        Assert.Contains("setPointerCapture", js);
+        Assert.Contains("requestAnimationFrame", js);
+
+        // 5. Persistent Top-Bar Running-Engine Pill + Hero FAB State Machine + Sliding Nav Pill
+        Assert.Contains("id=\"running-pill\"", html);
+        Assert.Contains("id=\"nav-indicator\"", html);
+        Assert.Contains("id=\"hero-fab\"", html);
+        Assert.Contains("switch_model", js);
+        Assert.Contains("set_overload", js);
+        Assert.Contains("set_theme", js);
+        Assert.Contains("set_model_gpu", js);
+
+        // 6. M3 Expressive motion & ripple + wavy bar + Dual-NVMe Config hook
+        Assert.Contains("m3-ripple", css);
+        Assert.Contains("cubic-bezier(0.34, 1.56, 0.64, 1)", css);
+        Assert.Contains("pick_secondary_models_dir", js);
+
+        // 7. Every $("id") reference in app.js exists in index.html
+        var idRefs = System.Text.RegularExpressions.Regex.Matches(js, @"\$\(""([a-z0-9-]+)""\)");
+        Assert.True(idRefs.Count > 35, $"Expected >35 DOM ID references, found {idRefs.Count}");
+        foreach (System.Text.RegularExpressions.Match m in idRefs)
+        {
+            string id = m.Groups[1].Value;
+            Assert.Contains($"id=\"{id}\"", html);
+        }
+    }
 }

@@ -164,6 +164,9 @@ public sealed class TrayHost : ApplicationContext
             case "show_tab":
                 ShowTab(string.IsNullOrWhiteSpace(payload) ? "ctrl" : payload);
                 break;
+            case "quit":
+                ExitAppOnUiThread();
+                break;
         }
     }
 

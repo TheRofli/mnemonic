@@ -344,8 +344,8 @@ public sealed class V56FeaturesTests
         string css = File.ReadAllText(Path.Combine(wwwroot, "styles.css"));
 
         // 1. Version bump & 3-way Runtime Mode + 0->max KV range + CTRL Context Window + live Thinking Trace
-        Assert.Contains("v7.2.0", html);
-        Assert.Contains("v7.2.0", js);
+        Assert.Contains("v8.0.0", html);
+        Assert.Contains("v8.0.0", js);
         Assert.Contains("id=\"mode-turbo\"", html);
         Assert.Contains("id=\"ctrl-sel-ctx\"", html);
         Assert.DoesNotContain("id=\"cfg-sel-ctx\"", html);
@@ -368,9 +368,8 @@ public sealed class V56FeaturesTests
         Assert.Contains("estimatedLosslessTokPerSec", js);
         Assert.Contains("estimatedBalancedTokPerSec", js);
 
-        // 3. Future-proof scrollable model list
-        Assert.Contains("class=\"model-list scroller\"", html);
-        Assert.Contains("max-height: 216px;", css);
+        // 3. Future-proof infinite circular rotary model selector (replaces static vertical list in v8.0)
+        Assert.Contains("id=\"disc-viewport\"", html);
         Assert.Contains("overflow-y: auto;", css);
 
         // 4. Single clean KV Cache Tier selector (no old checkbox)

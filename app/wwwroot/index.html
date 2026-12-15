@@ -1,260 +1,318 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="classic" data-overload="false">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>mnemonic v7.2.0</title>
+  <title>mnemonic v8.0.0</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
   <div class="app-shell" id="app-shell">
-    <!-- Retro-Industrial Draggable Header -->
+    <!-- Ambient Breathing Aura (pure CSS transform-only, paused on blur / reduced-motion) -->
+    <div class="aura-layer" id="aura-layer" aria-hidden="true">
+      <div class="aura-blob aura-a"></div>
+      <div class="aura-blob aura-b"></div>
+      <div class="aura-blob aura-c"></div>
+    </div>
+
+    <!-- Unified Top Bar (draggable frameless chrome, M3 sliding nav pill, persistent Stop pill) -->
     <header class="titlebar" id="titlebar">
-      <div class="brand" id="drag-zone" title="Drag panel">
-        <div class="brand-text">
+      <div class="titlebar-left" id="drag-zone" title="Drag window">
+        <div class="brand">
+          <span class="brand-glyph" aria-hidden="true"></span>
           <span class="brand-name">mnemonic</span>
-          <span class="brand-ver" id="app-ver">v7.2.0</span>
+          <span class="brand-ver mono" id="app-ver">v8.0.0</span>
         </div>
+        <button type="button" class="overload-pill m3-chip" id="btn-overload-pill" title="Toggle OVERLOAD mode (lifts 16 GB VRAM/RAM caps while keeping all mnemonic optimizations active)">
+          <span class="ov-dot" aria-hidden="true"></span>
+          <span id="overload-pill-lbl">16GB SAFE</span>
+        </button>
       </div>
 
-      <nav class="tabs" role="tablist" aria-label="Workspace tabs">
-        <button class="tab-btn active" role="tab" aria-selected="true" data-tab="ctrl" id="tab-ctrl">CTRL</button>
-        <button class="tab-btn" role="tab" aria-selected="false" data-tab="chat" id="tab-chat">CHAT</button>
-        <button class="tab-btn" role="tab" aria-selected="false" data-tab="bench" id="tab-bench">BENCH</button>
-        <button class="tab-btn" role="tab" aria-selected="false" data-tab="cfg" id="tab-cfg">CFG</button>
+      <!-- Persistent Running-Engine Pill (always visible when engine is loading/ready) -->
+      <div class="running-pill hidden" id="running-pill" title="Click to focus running model">
+        <span class="status-dot" id="running-dot"></span>
+        <span class="running-name mono" id="running-name">Model</span>
+        <span class="running-port mono" id="running-port">:11435</span>
+        <button type="button" class="running-stop-btn m3-chip" id="btn-running-stop" title="Stop running engine" aria-label="Stop running engine">&#9632;</button>
+      </div>
+
+      <!-- Sliding M3 Pill Navigation -->
+      <nav class="top-nav" id="top-nav" role="tablist" aria-label="Workspace tabs">
+        <div class="nav-indicator" id="nav-indicator" aria-hidden="true"></div>
+        <button type="button" class="tab-btn active" role="tab" aria-selected="true" data-tab="ctrl" id="tab-ctrl">Control</button>
+        <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="chat" id="tab-chat">Chat</button>
+        <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="bench" id="tab-bench">Bench</button>
+        <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="cfg" id="tab-cfg">Config</button>
       </nav>
 
       <div class="win-controls">
-        <button class="win-btn" id="btn-min" title="Minimize to taskbar" aria-label="Minimize to taskbar">&#8211;</button>
-        <button class="win-btn win-close" id="btn-close" title="Hide to system tray" aria-label="Hide to system tray">&times;</button>
+        <button type="button" class="win-btn" id="btn-min" title="Minimize to taskbar" aria-label="Minimize to taskbar">&#8211;</button>
+        <button type="button" class="win-btn win-close" id="btn-close" title="Hide to system tray (~10 MB idle RAM)" aria-label="Hide to system tray">&times;</button>
       </div>
     </header>
-
-    <div class="stripe-divider" aria-hidden="true">
-      <span class="s-cyan"></span><span class="s-green"></span><span class="s-yellow"></span><span class="s-red"></span>
-    </div>
 
     <!-- Toast Banner -->
     <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
 
     <!-- ==================== FIRST-RUN SYSTEM ANALYSIS & QUICK SETUP OVERLAY ==================== -->
     <section class="setup-overlay scroller" id="setup-overlay" hidden aria-label="First-run system setup">
-      <!-- Top: Live Hardware Scan -->
-      <section class="card wiz-scan-card" id="wiz-scan-card">
-        <div class="wiz-scan-beam" aria-hidden="true"></div>
-        <div class="card-head">
-          <span class="section-label">HARDWARE DIAGNOSTICS</span>
-          <span class="pill pill-green" id="wiz-hw-badge">SCAN COMPLETE</span>
-        </div>
-        <div class="telemetry-grid">
-          <div class="t-item">
-            <span class="t-key">PROCESSOR</span>
-            <span class="t-val" id="wiz-cpu">Scanning CPU...</span>
+      <div class="wiz-grid">
+        <section class="glass-card wiz-scan-card" id="wiz-scan-card">
+          <div class="wiz-scan-beam" aria-hidden="true"></div>
+          <div class="card-head">
+            <span class="section-label">HARDWARE DIAGNOSTICS</span>
+            <span class="pill pill-green" id="wiz-hw-badge">SCAN COMPLETE</span>
           </div>
-          <div class="t-item">
-            <span class="t-key">CORES / ZERO-LAG</span>
-            <span class="t-val" id="wiz-cores">Detecting cores...</span>
+          <div class="telemetry-grid">
+            <div class="t-item">
+              <span class="t-key">PROCESSOR</span>
+              <span class="t-val" id="wiz-cpu">Scanning CPU...</span>
+            </div>
+            <div class="t-item">
+              <span class="t-key">CORES / ZERO-LAG</span>
+              <span class="t-val" id="wiz-cores">Detecting cores...</span>
+            </div>
+            <div class="t-item">
+              <span class="t-key">MEMORY (FREE / TOTAL)</span>
+              <span class="t-val" id="wiz-ram">Scanning RAM...</span>
+            </div>
+            <div class="t-item">
+              <span class="t-key">MEMORY BUS</span>
+              <span class="t-val" id="wiz-ddr">Detecting DDR...</span>
+            </div>
           </div>
-          <div class="t-item">
-            <span class="t-key">MEMORY (FREE / TOTAL)</span>
-            <span class="t-val" id="wiz-ram">Scanning RAM...</span>
+          <div class="wiz-scan-meta mono">
+            <span id="wiz-threads-pill">4T ZERO-LAG</span>
+            <span>&middot;</span>
+            <span>NVMe DIRECT I/O &middot; 0 UI DROPS</span>
           </div>
-          <div class="t-item">
-            <span class="t-key">MEMORY BUS</span>
-            <span class="t-val" id="wiz-ddr">Detecting DDR...</span>
-          </div>
-        </div>
-        <div class="wiz-scan-meta mono">
-          <span id="wiz-threads-pill">4T ZERO-LAG</span>
-          <span>&middot;</span>
-          <span>PURE CPU &middot; 0% GPU</span>
-        </div>
-      </section>
+        </section>
 
-      <!-- Center Hero: Animated Initialize CTA -->
-      <div class="wiz-hero" id="wiz-hero">
-        <div class="wiz-orb-wrap" aria-hidden="true">
-          <div class="wiz-orb-ring"></div>
-          <div class="wiz-orb-ring wiz-orb-ring-2"></div>
+        <div class="wiz-hero" id="wiz-hero">
+          <div class="wiz-orb-wrap" aria-hidden="true">
+            <div class="wiz-orb-ring"></div>
+            <div class="wiz-orb-ring wiz-orb-ring-2"></div>
+          </div>
+          <div class="wiz-hero-kicker mono" id="wiz-hero-status">SYSTEM VERIFIED &middot; READY TO CALIBRATE</div>
+          <button type="button" class="m3-fab wiz-init-btn" id="btn-wiz-init">
+            <span class="wiz-btn-icon" id="wiz-btn-icon">&#9654;</span>
+            <span id="wiz-btn-text">INITIALIZE mnemonic</span>
+          </button>
+          <div class="wavy-track hidden" id="wiz-init-progress">
+            <div class="wavy-fill" id="wiz-init-bar" style="width:0%"></div>
+          </div>
+          <div class="wiz-note mono">Creates workspace &amp; calibrates NVMe Direct I/O</div>
         </div>
-        <div class="wiz-hero-kicker mono" id="wiz-hero-status">SYSTEM VERIFIED &middot; READY TO CALIBRATE</div>
-        <button class="btn-launch wiz-init-btn" id="btn-wiz-init">
-          <span class="wiz-btn-sweep" aria-hidden="true"></span>
-          <span class="wiz-btn-icon" id="wiz-btn-icon">&#9654;</span>
-          <span id="wiz-btn-text">INITIALIZE mnemonic</span>
-        </button>
-        <div class="wiz-init-progress hidden" id="wiz-init-progress">
-          <div class="wiz-init-bar" id="wiz-init-bar"></div>
-        </div>
-        <div class="wiz-note mono">Creates workspace &amp; calibrates NVMe Direct I/O</div>
+
+        <section class="glass-card wiz-bottom-card">
+          <div class="card-head">
+            <span class="section-label">NVMe MODELS FOLDER</span>
+            <span class="mono cfg-free" id="wiz-drive-free">D:\ free</span>
+          </div>
+          <div class="cfg-dir-row">
+            <div class="cfg-path mono" id="wiz-models-dir">D:\mnemonic-models</div>
+            <button type="button" class="m3-chip btn-micro" id="btn-wiz-pick-dir">Change</button>
+            <button type="button" class="m3-chip btn-micro" id="btn-wiz-default-dir">Default</button>
+          </div>
+          <div class="warn-strip hidden" id="wiz-c-warn">
+            C: drive low on space — choose D: or another NVMe drive before downloading 8–35 GB models.
+          </div>
+          <div class="cfg-divider"></div>
+          <div class="cfg-inline-row">
+            <label class="t-key" for="wiz-sel-kv-tier">256K KV TIER (AUTO &ge;16K)</label>
+            <select id="wiz-sel-kv-tier" class="m3-select mono" aria-label="Initial KV cache tier">
+              <option value="0.20" selected>20% RAM / 80% NVMe (Recommended)</option>
+              <option value="0.35">35% RAM / 65% NVMe (Warm)</option>
+              <option value="1.00">100% Pure-RAM Sparse (No SSD)</option>
+              <option value="0.00">Off (Stock llama.cpp KV)</option>
+            </select>
+          </div>
+          <label class="m3-switch-row wiz-e5-inline">
+            <input type="checkbox" class="m3-switch" id="wiz-chk-e5" checked />
+            <span class="mono">Auto optimize E5/E6 (-0.5..2.3 GB RAM, +12–25% speed)</span>
+          </label>
+          <div class="wiz-kv-micro mono" id="wiz-kv-hint">4K uses compact RAM KV &middot; mnemo-kv 20/80 auto-activates at &ge;16K</div>
+        </section>
       </div>
-
-      <!-- Bottom: Compact Workspace & Engine Defaults -->
-      <section class="card wiz-bottom-card">
-        <div class="card-head">
-          <span class="section-label">NVMe MODELS FOLDER</span>
-          <span class="mono cfg-free" id="wiz-drive-free">D:\ free</span>
-        </div>
-        <div class="wiz-dir-row">
-          <div class="cfg-path mono wiz-dir-path" id="wiz-models-dir">D:\mnemonic-models</div>
-          <button class="btn-micro" id="btn-wiz-pick-dir">CHANGE</button>
-          <button class="btn-micro" id="btn-wiz-default-dir">D:\</button>
-        </div>
-        <div class="warn-strip hidden" id="wiz-c-warn">
-          C: drive low on space — choose D: or another NVMe drive before downloading 8–35 GB models.
-        </div>
-
-        <div class="wiz-defaults-divider"></div>
-
-        <div class="cfg-inline-row">
-          <label class="t-key" for="wiz-sel-kv-tier">256K KV TIER (AUTO &ge;16K)</label>
-          <select id="wiz-sel-kv-tier" class="cfg-select mono" aria-label="Initial KV cache tier">
-            <option value="0.20" selected>20% RAM / 80% NVMe (Recommended)</option>
-            <option value="0.35">35% RAM / 65% NVMe (Warm)</option>
-            <option value="1.00">100% Pure-RAM Sparse (No SSD)</option>
-            <option value="0.00">Off (Stock llama.cpp KV)</option>
-          </select>
-        </div>
-        <label class="wiz-e5-inline">
-          <input type="checkbox" id="wiz-chk-e5" checked />
-          <span class="mono">Auto optimize E5/E6 (-0.5..2.3 GB RAM, +12–25% speed)</span>
-        </label>
-        <div class="wiz-kv-micro mono" id="wiz-kv-hint">4K uses compact RAM KV · mnemo-kv 20/80 auto-activates at &gt;=16K</div>
-      </section>
     </section>
 
-    <!-- ==================== TAB 1: CONTROL PANEL (ZERO-SCROLL) ==================== -->
-    <main class="tab-panel active scroller ctrl-panel" id="panel-ctrl" role="tabpanel" aria-labelledby="tab-ctrl">
-      <!-- Compact Hardware Telemetry -->
-      <section class="card telemetry-card">
-        <div class="tele-row">
-          <span class="t-val tele-cpu" id="hw-cpu" title="Processor">Detecting CPU...</span>
-          <span class="t-val tele-ram mono" id="hw-ram" title="Free / total RAM">Detecting RAM...</span>
-          <span class="pill pill-green" id="cpu-lock-pill">ZERO-LAG 50% CPU</span>
+    <!-- ==================== TAB 1: CONTROL (INFINITE ROTARY DISC + HERO STAGE) ==================== -->
+    <main class="tab-panel active ctrl-layout" id="panel-ctrl" role="tabpanel" aria-labelledby="tab-ctrl">
+      <!-- Left Rail: Infinite Circular Rotary Model Disc -->
+      <aside class="disc-rail" aria-label="Rotary model selector">
+        <div class="disc-rail-head">
+          <span class="section-label" id="models-section-label">MODELS (4)</span>
+          <span class="hw-mini mono" id="hw-ram" title="Free / total RAM">-- GB</span>
         </div>
-        <!-- Engine live stats (while running), inside the card so CTRL never needs scrolling -->
-        <div class="live-strip hidden mono" id="live-strip">
-          <span id="live-ws">WS: 0.00 GiB</span>
-          <span id="live-hit">hit+pf: --%</span>
-          <span id="live-wait">wait: -- ms</span>
-        </div>
+        <div class="hw-cpu-line mono" id="hw-cpu" title="Processor">Detecting CPU...</div>
         <div class="warn-strip hidden" id="c-drive-warn">
-          C: drive low on space — switch Models Folder to D: in <b>CFG</b> before downloading.
+          C: low on space — switch Models Folder to D: in <b>Config</b>.
         </div>
-      </section>
 
-      <!-- Curated 4-Model Selector -->
-      <section class="card">
-        <div class="card-head">
-          <span class="section-label" id="models-section-label">CURATED MODELS (5)</span>
-          <div class="head-actions">
-            <button class="btn-micro" id="btn-add-gguf">+ LOCAL GGUF</button>
+        <div class="disc-viewport" id="disc-viewport" tabindex="0" role="listbox" aria-label="Drag or scroll to select model">
+          <svg class="disc-rim-svg" id="disc-rim-svg" viewBox="0 0 360 360" aria-hidden="true">
+            <circle cx="-18" cy="180" r="168" fill="none" stroke="currentColor" stroke-width="1.2" stroke-dasharray="4 7" opacity="0.26" />
+            <circle cx="-18" cy="180" r="144" fill="none" stroke="currentColor" stroke-width="1" stroke-dasharray="2 10" opacity="0.16" />
+          </svg>
+          <div class="disc-center-cradle" aria-hidden="true"></div>
+          <div class="disc-slots" id="disc-slots"></div>
+        </div>
+
+        <div class="disc-footer">
+          <button type="button" class="m3-chip btn-add-gguf" id="btn-add-gguf">+ Local GGUF</button>
+          <span class="disc-counter mono" id="disc-counter">1 / 4 &middot; &infin;</span>
+        </div>
+      </aside>
+
+      <!-- Right Stage: Hero Vibe Stage + Glass Control Deck -->
+      <section class="hero-stage">
+        <!-- Top Status & Quick Chips Row -->
+        <div class="hero-top-chips">
+          <div class="chip-cluster">
+            <span class="pill pill-green mono" id="cpu-lock-pill">ZERO-LAG -t 4</span>
+            <span class="pill pill-yellow mono hidden" id="plan-preview-pill">PREVIEW</span>
+            <span class="pill pill-cyan mono hidden" id="profile-saved-pill" title="Settings remembered for this model">SAVED</span>
+          </div>
+          <div class="chip-cluster">
+            <select id="hero-quant-select" class="quant-select m3-chip mono" aria-label="Model quantization or target device"></select>
+            <button type="button" class="m3-chip hero-gpu-chip mono" id="hero-gpu-chip" title="Toggle GPU Assist for this model">
+              <span class="chip-dot" aria-hidden="true"></span>
+              <span id="hero-gpu-chip-lbl">GPU OFF</span>
+            </button>
           </div>
         </div>
 
-        <div class="model-list scroller" id="model-list"></div>
-      </section>
+        <!-- Center Hero Identity + Launch FAB -->
+        <div class="hero-center">
+          <div class="hero-id-row">
+            <div class="hero-emblem" id="hero-emblem" aria-hidden="true"></div>
+            <div class="hero-titles">
+              <div class="hero-title-line">
+                <h1 class="hero-title" id="hero-title">MiniCPM5-15B-A2.5B</h1>
+                <span class="e5-tag mono hidden" id="hero-opt-tag">E5</span>
+              </div>
+              <p class="hero-subtitle" id="hero-subtitle">Best all-rounder for 16 GB PCs · 160 experts · 4-core zero-lag</p>
+            </div>
+          </div>
 
-      <!-- RAM Allocation Slider, Context Window & Mode -->
-      <section class="card" id="ram-card">
-        <div class="card-head">
-          <span class="section-label">RAM ALLOCATION</span>
-          <div class="head-actions">
-            <span class="pill pill-yellow hidden" id="plan-preview-pill">PREVIEW</span>
+          <div class="hero-action-row">
+            <div class="hero-side-control">
+              <label class="sr-only" for="ctrl-sel-ctx">Context window</label>
+              <select id="ctrl-sel-ctx" class="m3-select ctrl-ctx-select mono" aria-label="Context window">
+                <option value="4096" selected>4K &middot; Chat</option>
+                <option value="16384">16K &middot; Docs</option>
+                <option value="32768">32K &middot; Repo</option>
+                <option value="65536">64K &middot; Code</option>
+                <option value="131072">128K &middot; Archive</option>
+                <option value="262144">256K &middot; NVMe</option>
+              </select>
+            </div>
+
+            <!-- Material 3 Expressive Shape-Morphing Hero Launch FAB -->
+            <button type="button" class="m3-fab hero-fab" id="hero-fab" aria-label="Launch or manage model">
+              <span class="fab-icon" id="launch-icon">&#9654;</span>
+              <span class="fab-label" id="launch-label"></span>
+            </button>
+
+            <div class="hero-side-right">
+              <span class="pill pill-cyan mono hidden" id="kv-active-pill">mnemo-kv 20/80</span>
+              <span class="pill pill-yellow mono hidden" id="gpu-pill">GPU</span>
+              <button type="button" class="m3-chip btn-del hidden" id="hero-del-btn" title="Delete installed model files">DEL</button>
+            </div>
+          </div>
+
+          <!-- Inline Active Download / E5 Optimization Progress (Wavy M3 bar + Pause & Stop+Delete) -->
+          <div class="hero-dl-wrap hidden" id="hero-dl-wrap">
+            <div class="wavy-track">
+              <div class="wavy-fill" id="hero-dl-bar" style="width:0%"></div>
+            </div>
+            <div class="hero-dl-meta mono">
+              <span id="hero-dl-text">Downloading...</span>
+              <div class="hero-dl-btns">
+                <button type="button" class="m3-chip btn-micro" id="hero-dl-pause">PAUSE</button>
+                <button type="button" class="m3-chip btn-del" id="hero-dl-discard">DEL</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Bottom Glass Control Deck -->
+        <section class="glass-card control-deck" id="ram-card">
+          <!-- Connected M3 Segmented Mode Group -->
+          <div class="m3-seg-group mode-row" role="group" aria-label="Inference quality mode">
+            <button type="button" class="m3-seg-btn mode-pill active" data-mode="lossless" id="mode-lossless">
+              <span class="mode-title">Lossless</span>
+              <span class="mode-sub mono" id="mode-lossless-sub">0% quality loss</span>
+            </button>
+            <button type="button" class="m3-seg-btn mode-pill" data-mode="balanced" id="mode-balanced">
+              <span class="mode-title">Balanced</span>
+              <span class="mode-sub mono" id="mode-balanced-sub">~1% quality loss</span>
+            </button>
+            <button type="button" class="m3-seg-btn mode-pill mode-turbo" data-mode="turbo" id="mode-turbo">
+              <span class="mode-title">Turbo</span>
+              <span class="mode-sub mono" id="mode-turbo-sub">Q4 fast (~3% loss)</span>
+            </button>
+          </div>
+
+          <!-- M3 Expressive RAM Allocation Slider -->
+          <div class="ram-head">
+            <span class="section-label">RAM ALLOCATION</span>
             <span class="ram-readout mono" id="ram-readout">5.50 / 16.0 GB</span>
           </div>
-        </div>
 
-        <div class="slider-wrap">
-          <label class="sr-only" for="ram-slider">RAM allocation in GiB</label>
-          <input type="range" id="ram-slider" min="2.0" max="8.5" step="0.1" value="5.5" />
-          <div class="slider-bounds mono">
-            <span id="ram-min-lbl">2.0G min</span>
-            <span id="ram-plateau-lbl">8.5G max</span>
+          <div class="slider-wrap" id="ram-slider-wrap">
+            <label class="sr-only" for="ram-slider">RAM allocation in GiB</label>
+            <input type="range" class="m3-slider" id="ram-slider" min="2.0" max="8.5" step="0.1" value="5.5" />
+            <div class="slider-bounds mono">
+              <span id="ram-min-lbl">2.0G min</span>
+              <span id="ram-plateau-lbl">8.5G all-in-RAM</span>
+            </div>
           </div>
-        </div>
 
-        <!-- Segmented LED Allocation Bar -->
-        <div class="led-bar" aria-label="Memory breakdown">
-          <div class="led-seg seg-dense" id="seg-dense" style="width:12%"></div>
-          <div class="led-seg seg-cache" id="seg-cache" style="width:28%"></div>
-          <div class="led-seg seg-free" id="seg-free" style="width:60%"></div>
-        </div>
-        <div class="led-legend mono">
-          <span><i class="dot dot-cyan"></i>Dense+KV <b id="leg-dense">1.1G</b></span>
-          <span><i class="dot dot-green"></i>Hot MoE <b id="leg-cache">4.4G (60%)</b></span>
-          <span><i class="dot dot-dim"></i>Win Free <b id="leg-free">10.5G</b></span>
-        </div>
+          <!-- Compact Memory Breakdown Bar -->
+          <div class="led-bar" aria-label="Memory breakdown">
+            <div class="led-seg seg-dense" id="seg-dense" style="width:12%"></div>
+            <div class="led-seg seg-cache" id="seg-cache" style="width:28%"></div>
+            <div class="led-seg seg-free" id="seg-free" style="width:60%"></div>
+          </div>
+          <div class="led-legend mono">
+            <span><i class="dot dot-cyan"></i>Dense+KV <b id="leg-dense">1.1G</b></span>
+            <span><i class="dot dot-green"></i>Hot MoE <b id="leg-cache">4.4G</b></span>
+            <span><i class="dot dot-dim"></i>Win Free <b id="leg-free">10.5G</b></span>
+          </div>
 
-        <!-- Direct Context Window Selector (syncs with CHAT CTX & mnemo-kv auto >=16K) -->
-        <div class="ctx-ctrl-row">
-          <div class="ctx-ctrl-left">
-            <label class="t-key" for="ctrl-sel-ctx">CONTEXT WINDOW</label>
-            <span class="pill pill-cyan hidden" id="kv-active-pill">mnemo-kv 20/80</span>
-            <span class="pill pill-yellow hidden" id="gpu-pill" title="GPU Assist preset (CFG)">GPU</span>
+          <!-- Honest Speed Formula Readout + Live Running Telemetry -->
+          <div class="forecast-grid mono">
+            <div class="f-box">
+              <span class="f-key" id="host-ddr-key">DDR4-3200 (0 CTX)</span>
+              <span class="f-val" id="base-tps">~18.4</span>
+            </div>
+            <div class="f-box">
+              <span class="f-key" id="kv-cost-key">KV (0 &rarr; 4K)</span>
+              <span class="f-val accent-amber" id="kv-cost-tps">0.0</span>
+            </div>
+            <div class="f-box">
+              <span class="f-key" id="net-speed-key">SPEED (0 &rarr; 4K)</span>
+              <span class="f-val accent-cyan" id="host-tps">~18.4 tok/s</span>
+            </div>
+            <div class="f-box">
+              <span class="f-key" id="ui-lag-key">UI LAG</span>
+              <span class="f-val accent-green" id="ui-lag-val">0 drops</span>
+            </div>
           </div>
-          <select id="ctrl-sel-ctx" class="ctrl-ctx-select mono" aria-label="Context window">
-            <option value="4096" selected>4K &middot; Short chat</option>
-            <option value="16384">16K &middot; Docs / Code</option>
-            <option value="32768">32K &middot; Long repo</option>
-            <option value="65536">64K &middot; Codebase</option>
-            <option value="131072">128K &middot; Archive</option>
-            <option value="262144">256K &middot; Extreme NVMe</option>
-          </select>
-        </div>
 
-        <!-- Quality Mode Toggle (Same Q4 Model: Lossless / Balanced / Cache-Aware Turbo) -->
-        <div class="mode-row">
-          <button class="mode-pill active" data-mode="lossless" id="mode-lossless">
-            <span class="mode-title">LOSSLESS</span>
-            <span class="mode-sub" id="mode-lossless-sub">0% quality loss</span>
-          </button>
-          <button class="mode-pill" data-mode="balanced" id="mode-balanced">
-            <span class="mode-title">BALANCED</span>
-            <span class="mode-sub" id="mode-balanced-sub">~1% quality loss</span>
-          </button>
-          <button class="mode-pill mode-turbo" data-mode="turbo" id="mode-turbo">
-            <span class="mode-title">TURBO</span>
-            <span class="mode-sub" id="mode-turbo-sub">Q4 fast &middot; ~1–3%</span>
-          </button>
-        </div>
-
-        <!-- Honest Speed Formula Readout: 0-ctx Base, 0 -> max ctx KV Cost, Net Range + UI Lag -->
-        <div class="forecast-grid forecast-eq mono">
-          <div class="f-box">
-            <span class="f-key" id="host-ddr-key">DDR4-3200 (0 CTX)</span>
-            <span class="f-val" id="base-tps">~18.4</span>
+          <div class="live-strip hidden mono" id="live-strip">
+            <span id="live-ws">WS: 0.00G</span>
+            <span id="live-hit">hit+pf: --%</span>
+            <span id="live-wait">wait: -- ms</span>
+            <span id="live-status-text">READY</span>
           </div>
-          <div class="f-box">
-            <span class="f-key" id="kv-cost-key">KV (0 &rarr; 4K)</span>
-            <span class="f-val accent-amber" id="kv-cost-tps">0 &rarr; -1.2</span>
-          </div>
-          <div class="f-box">
-            <span class="f-key" id="net-speed-key">SPEED (0 &rarr; 4K)</span>
-            <span class="f-val accent-cyan" id="host-tps">18.4 &rarr; 17.2</span>
-          </div>
-          <div class="f-box">
-            <span class="f-key" id="ui-lag-key">UI LAG</span>
-            <span class="f-val accent-green" id="ui-lag-val">0 drops</span>
-          </div>
-        </div>
+        </section>
       </section>
-
-      <!-- Launch / Stop Bar -->
-      <footer class="launch-bar">
-        <button class="btn-launch" id="btn-launch">
-          <span class="launch-icon" id="launch-icon">&#9654;</span>
-          <span id="launch-label">LAUNCH ENGINE</span>
-        </button>
-        <div class="status-meta mono">
-          <span class="status-dot" id="status-dot"></span>
-          <span id="status-text">IDLE</span>
-          <span class="api-badge" id="api-badge">:11435</span>
-        </div>
-      </footer>
     </main>
 
-    <!-- ==================== TAB 2: BUILT-IN CHAT ==================== -->
+    <!-- ==================== TAB 2: BUILT-IN CHAT (UNIFIED 820x560) ==================== -->
     <section class="tab-panel chat-panel" id="panel-chat" role="tabpanel" aria-labelledby="tab-chat">
       <div class="chat-toolbar">
         <div class="chat-model-tag mono">
@@ -264,7 +322,7 @@
         <div class="chat-controls">
           <label class="ctx-wrap mono">
             CTX
-            <select id="sel-ctx" aria-label="Context length">
+            <select id="sel-ctx" class="m3-select" aria-label="Context length">
               <option value="4096" selected>4K</option>
               <option value="16384">16K</option>
               <option value="32768">32K</option>
@@ -273,8 +331,8 @@
               <option value="262144">256K</option>
             </select>
           </label>
-          <button class="btn-micro" id="btn-sys-toggle">SYS</button>
-          <button class="btn-micro" id="btn-chat-clear">CLEAR</button>
+          <button type="button" class="m3-chip btn-micro" id="btn-sys-toggle">System</button>
+          <button type="button" class="m3-chip btn-micro" id="btn-chat-clear">Clear</button>
         </div>
       </div>
 
@@ -285,46 +343,49 @@
 
       <div class="chat-messages scroller" id="chat-messages">
         <div class="chat-empty" id="chat-empty">
-          <div class="empty-title">mnemonic LOCAL TERMINAL</div>
-          <p>Launch any model on <b>CTRL</b>, then chat here directly. Streams run in C# — hiding the window to tray never interrupts generation.</p>
+          <div class="empty-title">mnemonic Local Chat</div>
+          <p>Launch any model on <b>Control</b>, then chat directly here. Streams run natively in C# — hiding the window to tray never interrupts generation.</p>
         </div>
       </div>
 
       <div class="chat-composer">
-        <textarea id="chat-input" rows="2" placeholder="Message local MoE engine (Enter to send, Shift+Enter newline)..."></textarea>
+        <textarea id="chat-input" rows="2" placeholder="Message local model (Enter to send, Shift+Enter newline)..."></textarea>
         <div class="composer-footer">
-          <div class="composer-metrics mono" id="chat-metrics">Ready · 0 tok/s</div>
+          <div class="composer-metrics mono" id="chat-metrics">Ready &middot; 0 tok/s</div>
           <div class="composer-btns">
-            <button class="btn-stop hidden" id="btn-chat-stop">STOP</button>
-            <button class="btn-send" id="btn-chat-send">SEND</button>
+            <button type="button" class="m3-chip btn-stop hidden" id="btn-chat-stop">Stop</button>
+            <button type="button" class="m3-fab btn-send" id="btn-chat-send">Send</button>
           </div>
         </div>
       </div>
     </section>
 
     <!-- ==================== TAB 3: 1-CLICK BENCHMARK ==================== -->
-    <section class="tab-panel scroller" id="panel-bench" role="tabpanel" aria-labelledby="tab-bench">
-      <section class="card">
+    <section class="tab-panel scroller bench-panel" id="panel-bench" role="tabpanel" aria-labelledby="tab-bench">
+      <section class="glass-card">
         <div class="card-head">
           <span class="section-label">STANDARDIZED HARDWARE BENCHMARK</span>
-          <span class="pill pill-yellow">n=256 · ZERO-LAG AUDIT</span>
+          <span class="pill pill-yellow mono">n=256 &middot; ZERO-LAG AUDIT</span>
         </div>
         <p class="bench-desc">
           Measures deterministic greedy decode speed, Prompt tok/s, real Peak RAM Working Set, Windows UI frame jitter (5 ms timer, &gt;16.6 ms drops), and Direct I/O cache hit rate.
         </p>
         <div class="bench-actions">
-          <button class="btn-launch" id="btn-run-bench">&#9654; RUN BENCHMARK</button>
-          <button class="btn-stop hidden" id="btn-cancel-bench">CANCEL</button>
+          <button type="button" class="m3-fab btn-bench-run" id="btn-run-bench">&#9654; Run Benchmark</button>
+          <button type="button" class="m3-chip btn-stop hidden" id="btn-cancel-bench">Cancel</button>
         </div>
-        <div class="bench-log mono" id="bench-log">Idle — press RUN BENCHMARK to test the currently selected model &amp; RAM slider setting.</div>
+        <div class="wavy-track hidden" id="bench-wavy">
+          <div class="wavy-fill wavy-indeterminate"></div>
+        </div>
+        <div class="bench-log mono scroller" id="bench-log">Idle — press Run Benchmark to test the currently selected model &amp; RAM allocation.</div>
       </section>
 
-      <section class="card hidden" id="bench-results-card">
+      <section class="glass-card hidden" id="bench-results-card">
         <div class="card-head">
           <span class="section-label">BENCHMARK TELEMETRY</span>
           <div class="head-actions">
-            <button class="btn-micro" id="btn-copy-md">COPY MD</button>
-            <button class="btn-micro" id="btn-save-json">SAVE JSON</button>
+            <button type="button" class="m3-chip btn-micro" id="btn-copy-md">Copy Markdown</button>
+            <button type="button" class="m3-chip btn-micro" id="btn-save-json">Save JSON</button>
           </div>
         </div>
         <div class="bench-grid mono">
@@ -345,105 +406,143 @@
             <span class="b-big" id="b-ui">-- ms (0)</span>
           </div>
         </div>
-        <pre class="bench-raw mono" id="b-moe-raw"></pre>
+        <pre class="bench-raw mono scroller" id="b-moe-raw"></pre>
       </section>
     </section>
 
-    <!-- ==================== TAB 4: SETTINGS & UPDATES (CFG, ZERO-SCROLL) ==================== -->
+    <!-- ==================== TAB 4: CONFIG (2-COLUMN M3 CARDS) ==================== -->
     <section class="tab-panel scroller cfg-panel" id="panel-cfg" role="tabpanel" aria-labelledby="tab-cfg">
-      <!-- Storage & CPU engine -->
-      <section class="card">
-        <div class="card-head">
-          <span class="section-label">MODELS FOLDER</span>
-          <span class="mono cfg-free" id="cfg-drive-free">D:\ free</span>
-        </div>
-        <div class="cfg-dir-row">
-          <div class="cfg-path mono" id="cfg-models-dir" title="Models folder">D:\mnemonic-models</div>
-          <button class="btn-micro" id="btn-pick-dir">CHANGE</button>
-          <button class="btn-micro" id="btn-default-dir" title="Use the suggested folder">DEFAULT</button>
-          <button class="btn-micro" id="btn-open-dir">OPEN</button>
-        </div>
-        <label class="cfg-toggle-row" title="Optimizes Q4 -> E5 and Q3 -> E6 after download (-0.5 to -2.3 GB RAM, +12-25% speed, virtually identical quality)">
-          <input type="checkbox" id="chk-e5" checked />
-          <div class="cfg-toggle-text">
-            <span class="cfg-toggle-title">Auto optimize after download (E5 / E6)</span>
-            <span class="cfg-toggle-sub">Q4 &rarr; E5, Q3 &rarr; E6 (-0.5..2.3 GB RAM, +12–25% speed)</span>
-          </div>
-        </label>
-        <div class="cfg-e5-warn mono hidden" id="cfg-e5-warn">
-          &#9888; Not recommended: raw HuggingFace files run 10–25% slower and use more RAM for virtually identical quality.
-        </div>
-        <label class="cfg-toggle-row" title="After 4 s without mouse/keyboard the engine uses every core at full clocks (+24% prompt, +5-11% generation); your first input restores zero-lag mode">
-          <input type="checkbox" id="chk-idle-boost" checked />
-          <div class="cfg-toggle-text">
-            <span class="cfg-toggle-title">IdleBoost (all cores while idle)</span>
-            <span class="cfg-toggle-sub">After 4 s idle: +24% prompt, +5–11% generation</span>
-          </div>
-        </label>
-      </section>
+      <div class="cfg-columns">
+        <!-- Left Column: Appearance, Rig Mode, Storage -->
+        <div class="cfg-col">
+          <section class="glass-card">
+            <div class="card-head">
+              <span class="section-label">APPEARANCE &amp; RIG MODE</span>
+            </div>
+            <div class="theme-seg m3-seg-group" role="group" aria-label="Color theme">
+              <button type="button" class="m3-seg-btn theme-btn active" data-theme-pick="classic" id="btn-theme-classic">
+                <span class="theme-swatch swatch-classic" aria-hidden="true"></span>
+                <span>Classic Mnemonic</span>
+              </button>
+              <button type="button" class="m3-seg-btn theme-btn" data-theme-pick="vibe" id="btn-theme-vibe">
+                <span class="theme-swatch swatch-vibe" aria-hidden="true"></span>
+                <span>Yandex Vibe</span>
+              </button>
+            </div>
 
-      <!-- GPU Assist: toggle + four presets -->
-      <section class="card" id="cfg-gpu-card">
-        <label class="cfg-toggle-row cfg-toggle-head" id="row-gpu" title="Vulkan, any discrete GPU, at most 2 GB of VRAM; applies on the next engine start">
-          <input type="checkbox" id="chk-gpu" />
-          <div class="cfg-toggle-text">
-            <span class="cfg-toggle-title">GPU Assist (Vulkan) <span class="mono cfg-gpu-name" id="gpu-name"></span></span>
-            <span class="cfg-toggle-sub" id="gpu-sub">Off by default. Never more than 2 GB of VRAM; pick how much:</span>
-          </div>
-        </label>
-        <div class="gpu-presets" id="gpu-presets" role="radiogroup" aria-label="GPU Assist preset"></div>
-        <div class="gpu-forecast mono" id="gpu-forecast">&nbsp;</div>
-        <label class="cfg-toggle-row" id="row-gpu-idle" title="While a fullscreen game runs or you work in another app, the engine frees its VRAM scratch and reads prompts on the CPU; after 4 s idle, or while you chat here, it uses the GPU again">
-          <input type="checkbox" id="chk-gpu-idle" checked />
-          <div class="cfg-toggle-text">
-            <span class="cfg-toggle-title">GPU IdleBoost (give the GPU back while you play or work)</span>
-          </div>
-        </label>
-      </section>
+            <label class="m3-switch-row cfg-toggle-row" title="Lifts the 16 GB PC VRAM (~92% VRAM) and RAM ceilings while keeping Direct I/O, mnemo-kv, C4, Tail-Skip, and Zero-Lag + IdleBoost active">
+              <input type="checkbox" class="m3-switch" id="chk-overload" />
+              <div class="cfg-toggle-text">
+                <span class="cfg-toggle-title">OVERLOAD Mode (Full-Rig Uncap)</span>
+                <span class="cfg-toggle-sub">Lifts 2 GB VRAM &amp; 16 GB RAM caps (up to ~92% VRAM + full-RAM hybrid) &middot; all optimizations &amp; Zero-Lag stay ON</span>
+              </div>
+            </label>
+          </section>
 
-      <!-- Long Context & mnemo-kv Tier (Context Window lives directly on CTRL & CHAT) -->
-      <section class="card" id="cfg-kv-card">
-        <div class="cfg-inline-row" id="cfg-kv-tier-row">
-          <label class="section-label" for="cfg-sel-kv-tier">mnemo-kv v5.1 TIER</label>
-          <span class="pill pill-cyan" id="cfg-kv-badge">AUTO &ge;16K</span>
-          <select id="cfg-sel-kv-tier" class="cfg-select mono" aria-label="KV cache tier">
-            <option value="0.20" selected>20% RAM / 80% NVMe (Recommended)</option>
-            <option value="0.35">35% RAM / 65% NVMe (Warm)</option>
-            <option value="1.00">100% Pure-RAM Sparse (No SSD)</option>
-            <option value="0.00">Off (Stock llama.cpp KV)</option>
-          </select>
-        </div>
-        <div class="cfg-kv-savings mono" id="cfg-kv-savings">4K uses compact RAM KV &middot; mnemo-kv v5.1 K8V4 (20/80, O(1) 256K) auto-activates at &gt;=16K</div>
-      </section>
+          <section class="glass-card">
+            <div class="card-head">
+              <span class="section-label">STORAGE &amp; DUAL-NVMe</span>
+              <span class="mono cfg-free" id="cfg-drive-free">D:\ free</span>
+            </div>
+            <div class="cfg-dir-row">
+              <div class="cfg-path mono" id="cfg-models-dir" title="Primary NVMe models folder">D:\mnemonic-models</div>
+              <button type="button" class="m3-chip btn-micro" id="btn-pick-dir">Change</button>
+              <button type="button" class="m3-chip btn-micro" id="btn-default-dir">Default</button>
+              <button type="button" class="m3-chip btn-micro" id="btn-open-dir">Open</button>
+            </div>
+            <div class="cfg-sec-label mono">SECONDARY NVMe (OPTIONAL SPLIT-PATH MAP)</div>
+            <div class="cfg-dir-row">
+              <div class="cfg-path mono" id="cfg-secondary-dir" title="Optional 2nd NVMe drive for multi-split local GGUF models">Not set (single NVMe)</div>
+              <button type="button" class="m3-chip btn-micro" id="btn-pick-sec-dir">Pick</button>
+              <button type="button" class="m3-chip btn-micro hidden" id="btn-clear-sec-dir">Clear</button>
+            </div>
 
-      <!-- Local OpenAI Server + Auto-Updater (GitHub Releases) -->
-      <section class="card">
-        <div class="cfg-inline-row">
-          <span class="section-label">OPENAI API</span>
-          <span class="cfg-hint mono" id="cfg-api-url">http://127.0.0.1:11435/v1</span>
-          <div class="cfg-port-group">
-            <input type="number" id="cfg-port" class="cfg-input mono" min="1024" max="65535" value="11435" aria-label="API port (127.0.0.1)" />
-            <button class="btn-micro" id="btn-save-port">APPLY</button>
-            <button class="btn-micro" id="btn-copy-api">COPY</button>
-          </div>
+            <div class="cfg-divider"></div>
+
+            <label class="m3-switch-row cfg-toggle-row" title="Optimizes Q4 -> E5 and Q3 -> E6 after download (-0.5 to -2.3 GB RAM, +12-25% speed, virtually identical quality)">
+              <input type="checkbox" class="m3-switch" id="chk-e5" checked />
+              <div class="cfg-toggle-text">
+                <span class="cfg-toggle-title">Auto optimize after download (E5 / E6)</span>
+                <span class="cfg-toggle-sub">Q4 &rarr; E5, Q3 &rarr; E6 (-0.5..2.3 GB RAM, +12–25% speed)</span>
+              </div>
+            </label>
+            <div class="cfg-e5-warn mono hidden" id="cfg-e5-warn">
+              &#9888; Not recommended: raw HuggingFace files run 10–25% slower and use more RAM for virtually identical quality.
+            </div>
+            <label class="m3-switch-row cfg-toggle-row" title="After 4 s without mouse/keyboard the engine uses every core at full clocks; your first input restores zero-lag mode">
+              <input type="checkbox" class="m3-switch" id="chk-idle-boost" checked />
+              <div class="cfg-toggle-text">
+                <span class="cfg-toggle-title">IdleBoost (all cores while idle)</span>
+                <span class="cfg-toggle-sub">After 4 s idle: +24% prompt, +5–11% generation</span>
+              </div>
+            </label>
+          </section>
         </div>
-        <div class="cfg-divider"></div>
-        <div class="cfg-inline-row">
-          <span class="section-label">UPDATES</span>
-          <span class="mono cfg-free" id="cfg-cur-ver">v7.2.0</span>
+
+        <!-- Right Column: GPU Assist, mnemo-kv, API & Updates -->
+        <div class="cfg-col">
+          <section class="glass-card" id="cfg-gpu-card">
+            <label class="m3-switch-row cfg-toggle-row cfg-toggle-head" id="row-gpu" title="Vulkan GPU Assist global default (can also be overridden per model on Control)">
+              <input type="checkbox" class="m3-switch" id="chk-gpu" />
+              <div class="cfg-toggle-text">
+                <span class="cfg-toggle-title">GPU Assist (Vulkan) <span class="mono cfg-gpu-name" id="gpu-name"></span></span>
+                <span class="cfg-toggle-sub" id="gpu-sub">Global default (override per model on Control):</span>
+              </div>
+            </label>
+            <div class="gpu-presets" id="gpu-presets" role="radiogroup" aria-label="GPU Assist preset"></div>
+            <div class="gpu-forecast mono" id="gpu-forecast">&nbsp;</div>
+            <label class="m3-switch-row cfg-toggle-row" id="row-gpu-idle" title="Releases GPU scratch while you play or work in another app; reclaims GPU after 4 s idle or while chatting here">
+              <input type="checkbox" class="m3-switch" id="chk-gpu-idle" checked />
+              <div class="cfg-toggle-text">
+                <span class="cfg-toggle-title">GPU IdleBoost (yield GPU while gaming/working)</span>
+              </div>
+            </label>
+          </section>
+
+          <section class="glass-card" id="cfg-kv-card">
+            <div class="cfg-inline-row" id="cfg-kv-tier-row">
+              <label class="section-label" for="cfg-sel-kv-tier">mnemo-kv v5.2 TIER</label>
+              <span class="pill pill-cyan mono" id="cfg-kv-badge">AUTO &ge;16K</span>
+              <select id="cfg-sel-kv-tier" class="m3-select mono" aria-label="KV cache tier">
+                <option value="0.20" selected>20% RAM / 80% NVMe (Recommended)</option>
+                <option value="0.35">35% RAM / 65% NVMe (Warm)</option>
+                <option value="1.00">100% Pure-RAM Sparse (No SSD)</option>
+                <option value="0.00">Off (Stock llama.cpp KV)</option>
+              </select>
+            </div>
+            <div class="cfg-kv-savings mono" id="cfg-kv-savings">4K uses compact RAM KV &middot; mnemo-kv v5.2 K8V4 (20/80, O(1) 256K) auto-activates at &ge;16K</div>
+          </section>
+
+          <section class="glass-card">
+            <div class="cfg-inline-row">
+              <span class="section-label">OPENAI API</span>
+              <span class="cfg-hint mono" id="cfg-api-url">http://127.0.0.1:11435/v1</span>
+              <div class="cfg-port-group">
+                <input type="number" id="cfg-port" class="cfg-input mono" min="1024" max="65535" value="11435" aria-label="API port" />
+                <button type="button" class="m3-chip btn-micro" id="btn-save-port">Apply</button>
+                <button type="button" class="m3-chip btn-micro" id="btn-copy-api">Copy</button>
+              </div>
+            </div>
+            <div class="cfg-divider"></div>
+            <div class="cfg-inline-row">
+              <span class="section-label">UPDATES</span>
+              <span class="mono cfg-free" id="cfg-cur-ver">v8.0.0</span>
+            </div>
+            <div class="cfg-update-status mono scroller" id="cfg-update-status">
+              Click Check Updates to query github.com/TheRofli/mnemonic/releases.
+            </div>
+            <div class="wavy-track hidden" id="cfg-update-prog">
+              <div class="wavy-fill" id="cfg-update-bar" style="width:0%"></div>
+            </div>
+            <div class="cfg-btn-row">
+              <button type="button" class="m3-chip btn-micro" id="btn-check-updates">Check Updates</button>
+              <button type="button" class="m3-chip btn-dl hidden" id="btn-install-update">Install Update</button>
+              <button type="button" class="m3-chip btn-micro hidden" id="btn-open-release">Release Notes</button>
+              <button type="button" class="m3-chip btn-del cfg-quit-btn" id="btn-quit" title="Stop engine and exit mnemonic completely">Quit App</button>
+            </div>
+          </section>
         </div>
-        <div class="cfg-update-status mono" id="cfg-update-status">
-          Click CHECK UPDATES to query github.com/TheRofli/mnemonic/releases.
-        </div>
-        <div class="dl-progress-wrap hidden" id="cfg-update-prog">
-          <div class="dl-bar-track"><div class="dl-bar-fill" id="cfg-update-bar" style="width:0%"></div></div>
-        </div>
-        <div class="cfg-btn-row">
-          <button class="btn-micro" id="btn-check-updates">CHECK UPDATES</button>
-          <button class="btn-dl hidden" id="btn-install-update">INSTALL UPDATE</button>
-          <button class="btn-micro hidden" id="btn-open-release">RELEASE NOTES</button>
-        </div>
-      </section>
+      </div>
     </section>
   </div>
 

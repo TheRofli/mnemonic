@@ -97,7 +97,7 @@ public sealed class V55FeaturesTests
         var compact = OverlayWindow.ComputeScaledSize(compact: true, dpi: 96, workingArea: wa);
         var chat = OverlayWindow.ComputeScaledSize(compact: false, dpi: 96, workingArea: wa);
         Assert.Equal(compact.Height, chat.Height);
-        Assert.True(chat.Width > compact.Width);
+        Assert.Equal(compact.Width, chat.Width); // v8.0 unified 820x560 eliminates horizontal jump too!
     }
 
     [Fact]
