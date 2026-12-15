@@ -1,4 +1,4 @@
-// mnemonic v8.0.6 — Seamless Liquid Glass × Summer Vibe × Google Material 3 Expressive
+// mnemonic v8.0.7 — Seamless Liquid Glass × Summer Vibe × Google Material 3 Expressive
 // Zero external dependencies, safe DOM APIs only, full C# WebView2 bridge integration.
 
 const post = (payload) => {
@@ -136,11 +136,11 @@ function makeGlassGlowFilter(id, stdDev = 2.3) {
 }
 
 const GLASS_PNG_ICONS = {
-  mneme1: "icons/mneme1.png?v=8.0.6",
-  minicpm5: "icons/minicpm5.png?v=8.0.6",
-  nanbeige43: "icons/nanbeige43.png?v=8.0.6",
-  "mnemonic-safe": "icons/mnemonic-safe.png?v=8.0.6",
-  "mnemonic-overload": "icons/mnemonic-overload.png?v=8.0.6",
+  mneme1: "icons/mneme1.png?v=8.0.7",
+  minicpm5: "icons/minicpm5.png?v=8.0.7",
+  nanbeige43: "icons/nanbeige43.png?v=8.0.7",
+  "mnemonic-safe": "icons/mnemonic-safe.png?v=8.0.7",
+  "mnemonic-overload": "icons/mnemonic-overload.png?v=8.0.7",
 };
 
 // Preload all sculpted glass PNGs so OVERLOAD toggle and disc scrolling never flash a blank frame.
@@ -733,10 +733,22 @@ function updateSplitSliderVisual() {
   }
 
   const readout = $("ram-readout");
-  readout.replaceChildren(
-    document.createTextNode(locked ? `Fixed ${state.ramValue.toFixed(1)} GB ` : `${state.ramValue.toFixed(1)} GB `),
-    Object.assign(document.createElement("span"), { textContent: `/ ${totalRam.toFixed(1)} GB` })
-  );
+  const isOverload = !!state.plan?.overload;
+  const titleEl = $("ram-title");
+  if (titleEl) titleEl.textContent = isOverload ? "Auto Allocation (OVERLOAD)" : "RAM Allocation";
+  if (isOverload && state.plan) {
+    const g = state.plan.gpu;
+    const vramTxt = g && g.enabled && g.estVramMib > 0 ? `${formatVram(g.estVramMib)} VRAM + ` : "";
+    readout.replaceChildren(
+      document.createTextNode(`${vramTxt}${state.ramValue.toFixed(1)} GB RAM `),
+      Object.assign(document.createElement("span"), { textContent: `/ ${totalRam.toFixed(1)} GB` })
+    );
+  } else {
+    readout.replaceChildren(
+      document.createTextNode(locked ? `Fixed ${state.ramValue.toFixed(1)} GB ` : `${state.ramValue.toFixed(1)} GB `),
+      Object.assign(document.createElement("span"), { textContent: `/ ${totalRam.toFixed(1)} GB` })
+    );
+  }
 }
 
 function emitSliderPlan(val) {
@@ -1825,23 +1837,58 @@ function renderPlan() {
   state.ramMin = p.ramMinGib;
   state.ramMax = p.ramMaxGib;
   state.ramValue = p.ramTargetGib;
-  state.ramLocked = !!p.ramLocked || (p.ramMaxGib - p.ramMinGib < 0.05);
+  state.ramLocked = !!p.overload || !!p.ramLocked || (p.ramMaxGib - p.ramMinGib < 0.05);
   $("plan-preview-pill").classList.toggle("hidden", p.isInstalled !== false);
 
   if (state.ramLocked) {
     const inGpu = p.gpu && p.gpu.enabled && (p.gpu.mode === "dense" || p.gpu.mode === "hybrid");
-    if (p.gpu && p.gpu.mode === "hybrid" && p.gpu.gpuExpertLayers >= p.gpu.moeLayers) {
-      $("sl-locked-title").textContent = `OVERLOAD \u00b7 100% resident in VRAM (${p.ramTargetGib.toFixed(1)} GB fixed)`;
+    if (p.overload) {
+      if (p.gpu && p.gpu.mode === "hybrid" && p.gpu.gpuExpertLayers >= p.gpu.moeLayers) {
+        $("sl-locked-title").textContent = `OVERLOAD Auto \u00b7 100% in VRAM (${formatVram(p.gpu.estVramMib)})`;
+        $("sl-locked-sub").textContent = "Zero SSD I/O";
+        $("ram-min-lbl").textContent = "100% in VRAM";
+        $("ram-break").textContent = "Auto max VRAM + RAM";
+        $("ram-plateau-lbl").textContent = "0 GB SSD I/O";
+      } else if (p.gpu && p.gpu.mode === "hybrid" && p.gpu.gpuExpertLayers > 0) {
+        $("sl-locked-title").textContent = `OVERLOAD Auto \u00b7 ${p.gpu.gpuExpertLayers}/${p.gpu.moeLayers}L VRAM (${formatVram(p.gpu.estVramMib)}) + ${p.ramTargetGib.toFixed(1)} GB RAM`;
+        $("sl-locked-sub").textContent = "Zero SSD I/O";
+        $("ram-min-lbl").textContent = `${p.gpu.gpuExpertLayers}/${p.gpu.moeLayers}L on GPU`;
+        $("ram-break").textContent = "Auto max VRAM + 88% free RAM";
+        $("ram-plateau-lbl").textContent = "0 GB SSD I/O";
+      } else if (!p.isMoe) {
+        $("sl-locked-title").textContent = inGpu
+          ? (p.gpu.kvOnGpu
+            ? `OVERLOAD Auto \u00b7 22L + KV in VRAM (${formatVram(p.gpu.estVramMib)})`
+            : `OVERLOAD Auto \u00b7 22L VRAM (${formatVram(p.gpu.estVramMib)}) + ${p.ramTargetGib.toFixed(1)} GB RAM`)
+          : `OVERLOAD Auto \u00b7 Pure CPU (${p.ramTargetGib.toFixed(1)} GB RAM)`;
+        $("sl-locked-sub").textContent = inGpu
+          ? (p.gpu.kvOnGpu ? "Full VRAM KV" : (p.gpu.kvGpuSparse ? "C4 GPU Sparse" : "Zero SSD I/O"))
+          : "Zero SSD I/O";
+        $("ram-min-lbl").textContent = inGpu ? "22\u00d72 Looped in VRAM" : "Pure CPU kq256";
+        $("ram-break").textContent = inGpu
+          ? (p.gpu.kvOnGpu ? `KV in VRAM (${(p.gpu.kvType || "q8_0").toUpperCase()})` : (p.gpu.kvGpuSparse ? "C4 GPU KV active" : "KV in RAM"))
+          : "Dense 3B in RAM";
+        $("ram-plateau-lbl").textContent = "0 GB SSD I/O";
+      } else {
+        const pctStr = p.poolMb <= 0 ? "100% in RAM" : `${p.cachePct.toFixed(0)}% hot MoE`;
+        $("sl-locked-title").textContent = inGpu
+          ? `OVERLOAD Auto \u00b7 Dense VRAM (${formatVram(p.gpu.estVramMib)}) + ${p.ramTargetGib.toFixed(1)} GB RAM`
+          : `OVERLOAD Auto \u00b7 ${p.ramTargetGib.toFixed(1)} GB RAM (${pctStr})`;
+        $("sl-locked-sub").textContent = p.poolMb <= 0 ? "Zero SSD I/O" : "NVMe SSD overflow";
+        $("ram-min-lbl").textContent = inGpu ? "Dense on GPU" : "Pure CPU";
+        $("ram-break").textContent = `Auto max hardware (${pctStr})`;
+        $("ram-plateau-lbl").textContent = p.poolMb <= 0 ? "0 GB SSD I/O" : "Direct I/O NVMe";
+      }
+    } else if (p.gpu && p.gpu.mode === "hybrid" && p.gpu.gpuExpertLayers >= p.gpu.moeLayers) {
+      $("sl-locked-title").textContent = `100% resident in VRAM (${p.ramTargetGib.toFixed(1)} GB fixed)`;
       $("sl-locked-sub").textContent = "Zero SSD I/O";
       $("ram-min-lbl").textContent = "100% in VRAM";
-      $("ram-break").textContent = "OVERLOAD Hybrid";
+      $("ram-break").textContent = "GPU Hybrid";
       $("ram-plateau-lbl").textContent = "0 GB SSD I/O";
     } else {
       const gpuLockTag = (!inGpu && p.gpu && !p.gpu.available && p.gpu.lockReason) ? ` (${p.gpu.lockReason})` : "";
       $("sl-locked-title").textContent = inGpu
-        ? (p.overload && p.gpu.kvOnGpu
-          ? `OVERLOAD \u00b7 22L + KV in GPU (${formatVram(p.gpu.estVramMib)})`
-          : `22L in GPU (${formatVram(p.gpu.estVramMib)}) \u00b7 ${p.ramTargetGib.toFixed(1)} GB RAM`)
+        ? `22L in GPU (${formatVram(p.gpu.estVramMib)}) \u00b7 ${p.ramTargetGib.toFixed(1)} GB RAM`
         : `Pure CPU dense${gpuLockTag} \u00b7 ${p.ramTargetGib.toFixed(1)} GB fixed`;
       $("sl-locked-sub").textContent = inGpu
         ? (p.gpu.kvOnGpu ? "Full VRAM KV" : (p.gpu.kvGpuSparse ? "C4 GPU Sparse" : "No SSD streaming"))
@@ -2303,7 +2350,7 @@ function renderChatMessages() {
   const box = $("chat-messages");
   const msgs = state.messages || [];
   if (msgs.length === 0) {
-    box.replaceChildren($("chat-empty") || createEmptyPlaceholder());
+    box.replaceChildren();
     $("btn-chat-stop").classList.add("hidden");
     return;
   }
@@ -2311,19 +2358,6 @@ function renderChatMessages() {
   for (const m of msgs) box.appendChild(createMessageNode(m));
   $("btn-chat-stop").classList.toggle("hidden", !state.isGenerating);
   scrollChatToBottom();
-}
-
-function createEmptyPlaceholder() {
-  const d = document.createElement("div");
-  d.className = "chat-empty";
-  d.id = "chat-empty";
-  const t = document.createElement("div");
-  t.className = "empty-title";
-  t.textContent = "mnemonic Local Chat";
-  const p = document.createElement("p");
-  p.textContent = "Launch a model on Control, then chat directly here. Replies keep streaming even if you hide the window to tray.";
-  d.append(t, p);
-  return d;
 }
 
 function createMessageNode(m) {

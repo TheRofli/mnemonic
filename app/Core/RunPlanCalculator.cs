@@ -535,16 +535,20 @@ public static class RunPlanCalculator
             ramMaxGib = Math.Round((fixedBytes + routedRamBytes) / (1024.0 * 1024 * 1024), 2);
             if (ramMaxGib < ramMinGib) ramMaxGib = ramMinGib;
 
-            // When an OVERLOAD profile saved RamTargetGib from a 100%-in-VRAM session (e.g. 1.0 GiB fixed) and live free VRAM
-            // now leaves a few expert layers on CPU, auto-fit those remaining layers in RAM instead of clamping to the stale
-            // 1.0 GiB floor and needlessly collapsing hybrid down to dense (0 GPU expert layers).
-            bool staleFixedVramTarget = overload && gpuPlan.Mode == "hybrid" && routedRamBytes > 0
-                && ramTargetGib > 0.0 && ramTargetGib <= 1.5 && ramTargetGib < ramMinGib;
-            targetGib = (ramTargetGib <= 0.0 || staleFixedVramTarget)
-                ? (overload
-                    ? Math.Round(Math.Clamp(Math.Max(ramMinGib, host.AvailRamGib - 1.5), ramMinGib, ramMaxGib), 2)
-                    : HardwareProbe.ComputeRecommendedRamGib(host.TotalRamGib, host.AvailRamGib, ramMinGib, ramMaxGib))
-                : Math.Round(Math.Clamp(ramTargetGib, ramMinGib, ramMaxGib), 2);
+            // OVERLOAD always auto-allocates RAM (no manual slider!): uses all free RAM minus a ~12% (2-4 GiB) OS/app reserve,
+            // so VRAM relaunches or model switches can NEVER starve RAM into NVMe SSD streaming and kill GPU hybrid layers!
+            if (overload)
+            {
+                double osReserveGib = Math.Clamp(host.AvailRamGib * 0.12, 2.0, 4.0);
+                double autoBudgetGib = Math.Max(ramMinGib, host.AvailRamGib - osReserveGib);
+                targetGib = Math.Round(Math.Clamp(autoBudgetGib, ramMinGib, ramMaxGib), 2);
+            }
+            else
+            {
+                targetGib = ramTargetGib <= 0.0
+                    ? HardwareProbe.ComputeRecommendedRamGib(host.TotalRamGib, host.AvailRamGib, ramMinGib, ramMaxGib)
+                    : Math.Round(Math.Clamp(ramTargetGib, ramMinGib, ramMaxGib), 2);
+            }
 
             // v6.5.4: Turbo (Cache-Aware Cold Tail-Skip) requires a real hot RAM expert pool (otherwise 80-90% of experts
             // stay cold on SSD and speeds drop to ~7-8 tok/s, confusing users). Lock Turbo below the per-model floor!
@@ -1222,53 +1226,61 @@ public static class RunPlanCalculator
             double dT = balancedSupported ? PredictDenseGpuTps(info, poolMb, cachePct, kTurboEff, hostBwGbs, archEffGpu * turboExtraEff, 0.50, tf, ctxSize, kvT) : dL;
             if (gpuPlan.Mode == "hybrid")
             {
-                // experts of the last layers in VRAM, exact routing in every mode
+                // Unified physical decode model for GPU hybrid (all MoE architectures): scales CPU routed + handoff by (1 - f),
+                // keeps GPU dense + KV scan + Vulkan kernel floor honest (no hyperbolic blowup and real 0 -> ctxK KV drop!).
                 double f = gpuPlan.GpuExpertLayers / (double)Math.Max(1, gpuPlan.MoeLayers);
-                dL = dB = dT = PredictHybridGpuTps(info, dL, f, tf);
+                double baseArchEff = qwenMtp ? archEff / QwenMtpCpuGain : archEff;
+                double mtpGpuGain = qwenMtp ? (selfMtp ? QwenMtpGpuGainSelf(ctxSize) : QwenMtpGpuGainDraft) : 1.0;
+                var hyb = PredictHybridGpuTps(info, hostBwGbs, baseArchEff, mtpGpuGain, f, tf, ctxSize, kvT);
+                predLossless = predBalanced = predTurbo = (hyb.BaseTps, hyb.NetTps, hyb.KvPenaltyTps, hyb.NetTps);
+                gpuPlan = gpuPlan with { DecodeTpsGpu = hyb.NetTps };
             }
-            else if (!gpuPlan.KvOnGpu)
+            else
             {
-                if (gpuPlan.KvGpuSparse)
+                if (!gpuPlan.KvOnGpu)
                 {
-                    // Native Vulkan GPU sparse attention (C4): single-split GPU dense + Quest + paged K8V4 decode.
-                    // Adds ~6.5 ms (32K) / ~8.5 ms (128K) over short dense GPU decode (MiniCPM5 MAX 128K: ~28-30 tok/s).
-                    double sparseMs = 6.5 + 2.0 * Math.Clamp((ctxSize - 32768.0) / 98304.0, 0.0, 1.0);
-                    double baseL = PredictDenseGpuTps(info, poolMb, cachePct, info.KTrain, hostBwGbs, archEffGpu, 1.0, tf, 4096, "q8_0");
-                    double baseB = balancedSupported ? PredictDenseGpuTps(info, poolMb, cachePct, kBalEff, hostBwGbs, archEffGpu, 0.88, tf, 4096, "q8_0") : baseL;
-                    double baseT = balancedSupported ? PredictDenseGpuTps(info, poolMb, cachePct, kTurboEff, hostBwGbs, archEffGpu * turboExtraEff, 0.50, tf, 4096, "q8_0") : baseL;
-                    dL = Math.Round(1000.0 / (1000.0 / Math.Max(1.0, baseL) + sparseMs), 1);
-                    dB = Math.Round(1000.0 / (1000.0 / Math.Max(1.0, baseB) + sparseMs), 1);
-                    dT = Math.Round(1000.0 / (1000.0 / Math.Max(1.0, baseT) + sparseMs), 1);
+                    if (gpuPlan.KvGpuSparse)
+                    {
+                        // Native Vulkan GPU sparse attention (C4): single-split GPU dense + Quest + paged K8V4 decode.
+                        // Adds ~6.5 ms (32K) / ~8.5 ms (128K) over short dense GPU decode (MiniCPM5 MAX 128K: ~28-30 tok/s).
+                        double sparseMs = 6.5 + 2.0 * Math.Clamp((ctxSize - 32768.0) / 98304.0, 0.0, 1.0);
+                        double baseL = PredictDenseGpuTps(info, poolMb, cachePct, info.KTrain, hostBwGbs, archEffGpu, 1.0, tf, 4096, "q8_0");
+                        double baseB = balancedSupported ? PredictDenseGpuTps(info, poolMb, cachePct, kBalEff, hostBwGbs, archEffGpu, 0.88, tf, 4096, "q8_0") : baseL;
+                        double baseT = balancedSupported ? PredictDenseGpuTps(info, poolMb, cachePct, kTurboEff, hostBwGbs, archEffGpu * turboExtraEff, 0.50, tf, 4096, "q8_0") : baseL;
+                        dL = Math.Round(1000.0 / (1000.0 / Math.Max(1.0, baseL) + sparseMs), 1);
+                        dB = Math.Round(1000.0 / (1000.0 / Math.Max(1.0, baseB) + sparseMs), 1);
+                        dT = Math.Round(1000.0 / (1000.0 / Math.Max(1.0, baseT) + sparseMs), 1);
+                    }
+                    else
+                    {
+                        // dense weights in VRAM (all, or the head and those of the last blocks), attention on the CPU: every GPU layer
+                        // hands off twice more than in dense mode and the attention cost is the CPU path's, so it is scaled from the CPU
+                        // path (128K: MiniCPM5 all blocks 1.28x, Qwen4 30 of 41 1.50x)
+                        double g = GpuPlanner.KvInRamGain(info, gpuPlan.PartialDense ? gpuPlan.DenseLayers / (double)Math.Max(1, info.NLayer) : 1.0)
+                            * GpuPlanner.KvSplitGain(info, gpuPlan.KvGpuLayers);
+                        dL = Math.Round(predLossless.NetHostTps * g * mtpRescale, 1);
+                        dB = balancedSupported ? Math.Round(predBalanced.NetHostTps * g * mtpRescale, 1) : dL;
+                        dT = balancedSupported ? Math.Round(predTurbo.NetHostTps * g * mtpRescale, 1) : dL;
+                    }
+                    // prompts: attention stays on the CPU between the resident matmuls (ub 512, 128K: MiniCPM5 411 vs 128 tok/s with
+                    // mnemo-kv; Qwen4, whose sparse attention reads ~2K cells, 455 vs 79)
+                    double cpuPp = gpuPlan.EstCpuPrefillTps * 0.97;
+                    double ppGain = info.Arch == "qwen4exp" ? 5.5 : gpuPlan.Ubatch >= 1024 ? 3.3 : gpuPlan.Ubatch >= 512 ? 2.65 : 1.9;
+                    gpuPlan = gpuPlan with { EstPrefillTps = Math.Round(Math.Min(gpuPlan.EstPrefillTps, cpuPp * ppGain), 0) };
                 }
-                else
+                else if (gpuPlan.PartialDense)
                 {
-                    // dense weights in VRAM (all, or the head and those of the last blocks), attention on the CPU: every GPU layer
-                    // hands off twice more than in dense mode and the attention cost is the CPU path's, so it is scaled from the CPU
-                    // path (128K: MiniCPM5 all blocks 1.28x, Qwen4 30 of 41 1.50x)
-                    double g = GpuPlanner.KvInRamGain(info, gpuPlan.PartialDense ? gpuPlan.DenseLayers / (double)Math.Max(1, info.NLayer) : 1.0)
-                        * GpuPlanner.KvSplitGain(info, gpuPlan.KvGpuLayers);
-                    dL = Math.Round(predLossless.NetHostTps * g * mtpRescale, 1);
-                    dB = balancedSupported ? Math.Round(predBalanced.NetHostTps * g * mtpRescale, 1) : dL;
-                    dT = balancedSupported ? Math.Round(predTurbo.NetHostTps * g * mtpRescale, 1) : dL;
+                    // the CPU blocks run as without GPU Assist, the GPU ones as in dense mode
+                    double f = gpuPlan.DenseLayers / (double)Math.Max(1, info.NLayer);
+                    dL = PredictPartialDenseTps(predLossless.NetHostTps * mtpRescale, dL, f);
+                    dB = balancedSupported ? PredictPartialDenseTps(predBalanced.NetHostTps * mtpRescale, dB, f) : dL;
+                    dT = balancedSupported ? PredictPartialDenseTps(predTurbo.NetHostTps * mtpRescale, dT, f) : dL;
                 }
-                // prompts: attention stays on the CPU between the resident matmuls (ub 512, 128K: MiniCPM5 411 vs 128 tok/s with
-                // mnemo-kv; Qwen4, whose sparse attention reads ~2K cells, 455 vs 79)
-                double cpuPp = gpuPlan.EstCpuPrefillTps * 0.97;
-                double ppGain = info.Arch == "qwen4exp" ? 5.5 : gpuPlan.Ubatch >= 1024 ? 3.3 : gpuPlan.Ubatch >= 512 ? 2.65 : 1.9;
-                gpuPlan = gpuPlan with { EstPrefillTps = Math.Round(Math.Min(gpuPlan.EstPrefillTps, cpuPp * ppGain), 0) };
+                predLossless = (dL, dL, 0.0, dL);
+                predBalanced = (dB, dB, 0.0, dB);
+                predTurbo = (dT, dT, 0.0, dT);
+                gpuPlan = gpuPlan with { DecodeTpsGpu = mode == "turbo" ? dT : (mode == "balanced" ? dB : dL) };
             }
-            else if (gpuPlan.PartialDense)
-            {
-                // the CPU blocks run as without GPU Assist, the GPU ones as in dense mode
-                double f = gpuPlan.DenseLayers / (double)Math.Max(1, info.NLayer);
-                dL = PredictPartialDenseTps(predLossless.NetHostTps * mtpRescale, dL, f);
-                dB = balancedSupported ? PredictPartialDenseTps(predBalanced.NetHostTps * mtpRescale, dB, f) : dL;
-                dT = balancedSupported ? PredictPartialDenseTps(predTurbo.NetHostTps * mtpRescale, dT, f) : dL;
-            }
-            predLossless = (dL, dL, 0.0, dL);
-            predBalanced = (dB, dB, 0.0, dB);
-            predTurbo = (dT, dT, 0.0, dT);
-            gpuPlan = gpuPlan with { DecodeTpsGpu = mode == "turbo" ? dT : (mode == "balanced" ? dB : dL) };
         }
         else if (gpuPlan.Mode == "stream" && mnemoKvActive)
         {
@@ -1596,17 +1608,31 @@ public static class RunPlanCalculator
     }
 
     /// <summary>
-    /// GPU Assist max: dense-mode decode time minus the CPU time of the expert layers that moved into VRAM, plus their GPU
-    /// read time. Fitted on the 4070 SUPER (-t 4): the CPU experts are ~90-95% of a dense-mode token (MiniCPM5 26.1 -> 50.8 tok/s
-    /// with 14 of 27 expert layers in VRAM, Qwen4 22.3 -> 29.6 with 10 of 41).
+    /// Unified first-principles decode model for GPU hybrid mode (identical across all MoE models):
+    ///   - CPU routed-expert read + CPU↔GPU handoff scale linearly with (1 - f), the fraction of MoE layers left on CPU.
+    ///   - GPU dense weights, GPU routed experts (f * activeRouted / 42% Vulkan MUL_MAT_ID bandwidth), Vulkan per-layer
+    ///     dispatch floor (0.14 ms/layer), and GPU KV-cache scan (growing honestly with context) never shrink below hardware limits.
+    /// Anchored to RTX 4070 SUPER measurements (MiniCPM5 Q4 14/27L @ 8K: ~46 predicted vs 50.8 measured; Qwen4 Q3 10/41L: ~32 vs 29.6).
     /// </summary>
-    private static double PredictHybridGpuTps(GgufModelInfo info, double denseTps, double gpuExpertFrac, double tflops)
+    private static (double BaseTps, double NetTps, double KvPenaltyTps) PredictHybridGpuTps(
+        GgufModelInfo info, double hostBwGbs, double baseArchEff, double mtpGpuGain, double gpuExpertFrac, double tflops, int ctxSize, string kvType)
     {
         double f = Math.Clamp(gpuExpertFrac, 0.0, 1.0);
+        double memGbs = GpuPlanner.EstimateMemGbs(tflops);
         double activeRoutedGib = info.RoutedBytes * (info.KTrain / (double)Math.Max(1, info.NExperts)) / (1024.0 * 1024 * 1024);
-        // conservative: 41.8 / 28.2 tok/s predicted for the measured 50.8 / 29.6 points; beyond half the layers it is extrapolated
-        double ms = 1000.0 / Math.Max(1.0, denseTps) * (1.0 - 0.90 * f) + f * activeRoutedGib / (GpuPlanner.EstimateMemGbs(tflops) * 0.35) * 1000.0;
-        return Math.Round(1000.0 / Math.Max(4.0, ms), 1);
+        double cpuRoutedMs = (1.0 - f) * (activeRoutedGib / Math.Max(1.0, hostBwGbs * baseArchEff)) * 1000.0;
+        double handoffMs = (1.0 - f) * GpuPlanner.HandoffMsPerLayer * Math.Max(1, info.NLayer);
+        double denseGpuMs = GpuPlanner.DenseGpuMib(info) / 1024.0 / memGbs * 1000.0;
+        double gpuRoutedMs = f * activeRoutedGib / (memGbs * 0.42) * 1000.0;
+        double kernelFloorMs = 0.14 * Math.Max(1, info.NLayer);
+        double kvGpuMs = GpuPlanner.KvMib(info, ctxSize, kvType) / 1024.0 / memGbs * 1000.0;
+
+        double gain = Math.Max(1.0, mtpGpuGain);
+        double baseMs = Math.Max(5.0, (cpuRoutedMs + handoffMs + denseGpuMs + gpuRoutedMs + kernelFloorMs) / gain);
+        double netMs = Math.Max(5.0, (cpuRoutedMs + handoffMs + denseGpuMs + gpuRoutedMs + kernelFloorMs + kvGpuMs) / gain);
+        double baseTps = Math.Round(1000.0 / baseMs, 1);
+        double netTps = Math.Round(1000.0 / netMs, 1);
+        return (baseTps, netTps, Math.Round(Math.Max(0.0, baseTps - netTps), 1));
     }
 
     private static string ResolveBinary(string engineDir, string packagedName, bool preferNoomp)

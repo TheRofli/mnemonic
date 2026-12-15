@@ -3,6 +3,20 @@
 What changed in each version of `mnemonic`, newest first. Installers and checksums for every version are on the
 [Releases](https://github.com/TheRofli/mnemonic/releases) page; the app updates itself from there (CFG → *Updates*).
 
+## v8.0.7 — True Auto-Hardware `OVERLOAD` (No RAM Slider, No 16 tok/s WDDM Relaunch Collapse), Unified Hybrid Physics & Clean Chat
+
+*2026-12-15*
+
+- **True Automatic Hardware Allocation in `OVERLOAD` (Removed Manual RAM Slider):**
+  - `OVERLOAD` now ALWAYS auto-allocates all usable VRAM (leaving ~12.5% live free headroom) + all usable RAM (leaving ~12% / 2–4 GB for Windows & apps) with zero manual `RAM Allocation` slider.
+  - Fixed the catastrophic WDDM relaunch collapse where a stale `2.8 GB` RAM slider value forced NVMe SSD streaming (`30%` cache) and killed ALL GPU hybrid expert layers (`19L → 0L`, dropping `mneme-1` from `~40–50 tok/s` down to `16.6 tok/s` on an 80 GB RAM PC!). Even under a 6.2 GB Windows WDDM VRAM limit, `OVERLOAD` now automatically allocates RAM for the remaining CPU layers and stays in fast `Hybrid` (`10–16/27L` VRAM + 100% remaining layers in RAM, zero SSD I/O).
+  - Also fixed `PlanNanbeige` in `OVERLOAD` to respect live WDDM VRAM caps on relaunch.
+- **Unified First-Principles Hybrid GPU Speed Formula (All MoE Models):**
+  - Replaced the old hyperbolic extrapolation (`msDense * (1 - 0.90 * f)`) that shrank GPU dense/KV scan time and inflated high-layer previews (`105–167 tok/s`, fake `0.0` KV drop).
+  - Every MoE model (`Qwen4`, `mneme-1`, `MiniCPM5`) now uses the exact same physical time model: CPU routed + handoff scale with `(1 - f)`, while GPU dense, GPU routed (`42%` Vulkan `MUL_MAT_ID` bandwidth), per-layer dispatch floor, and real `0 → 128K` GPU KV scan cost never vanish.
+- **Cleaner Chat Viewport:**
+  - Removed the empty-state `mnemonic Local Chat` welcome card from the Chat tab so the chat area opens clean and ready to type.
+
 ## v8.0.6 — Real Live Free VRAM Detection, Zero Bogus "Game Holding VRAM" Relaunches & Honest Spill Recovery
 
 *2026-12-15*

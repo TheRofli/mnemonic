@@ -101,7 +101,8 @@ public static class GpuPlanner
         int totalCeiling = Math.Max(512, (totalGpuMib - reserve) / 32 * 32);
         if (freeGpuMib > 0 && freeGpuMib < totalGpuMib)
         {
-            int freeReserve = Math.Max(384, freeGpuMib / 16);
+            // Leave ~12.5% (at least 640 MiB) of live free VRAM for Windows DWM/apps so WDDM stays comfortable.
+            int freeReserve = Math.Max(640, freeGpuMib / 8);
             int liveCeiling = Math.Max(512, (freeGpuMib - freeReserve) / 32 * 32);
             return Math.Min(totalCeiling, liveCeiling);
         }
@@ -756,7 +757,7 @@ public static class GpuPlanner
         bool mnemoKv = false, bool engineKvGpu = false, bool kvGpuModeOk = true, bool overload = false)
     {
         if (gpu.TotalMib < 3800) return GpuPlan.Locked("NEEDS >= 4 GB VRAM", gpu);
-        int effCap = overload ? 0 : capMib;
+        int effCap = capMib;
         int availMib = effCap > 0
             ? Math.Min(gpu.TotalMib, effCap)
             : (overload ? OverloadMaxVramMib(gpu.TotalMib, gpu.FreeMib) : Math.Min(gpu.TotalMib, LiveFreeCeilingMib(gpu.TotalMib, gpu.FreeMib)));
