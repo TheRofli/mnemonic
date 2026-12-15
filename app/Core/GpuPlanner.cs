@@ -53,6 +53,15 @@ public sealed record GpuPresetInfo(int Index, string Key, string Mode, int Ubatc
     double PromptTps = 0, double DecodeTps = 0, string KvType = "f16", int DenseLayers = 0, bool HeadOnGpu = false,
     bool KvOnGpu = true, int KvGpuLayers = 0, bool MtpOff = false, bool KvGpuSparse = false);
 
+/// <summary>Decision produced when post-launch VRAM verification detects Windows WDDM shared-memory spilling.</summary>
+public sealed record SpillRecoveryDecision(
+    int RetryCapMib,
+    bool PersistCap,
+    bool OtherAppHoldingVram,
+    bool LikelySlabEviction,
+    double SpilledMib,
+    string ToastMessage);
+
 /// <summary>
 /// GPU Assist planning (v6.7). Calibrated on an RTX 4070 SUPER (MiniCPM5-15B-A2.5B Q4_K, Qwen4 e6 Q3_K):
 /// with the LM head kept on the CPU and outputs capped at 80, weight streaming needs about one expert tensor of the
@@ -81,11 +90,88 @@ public static class GpuPlanner
     /// </summary>
     public const int Qwen4MaxCapMib = 2560;
 
-    /// <summary>Usable VRAM ceiling in OVERLOAD mode: leaves ~8% (at least 896 MiB) for Windows/DWM (~11.3 GiB on 12 GB GPUs).</summary>
-    public static int OverloadMaxVramMib(int totalGpuMib)
+    /// <summary>
+    /// Usable VRAM ceiling in OVERLOAD mode: leaves ~8% (at least 896 MiB) of total VRAM for Windows/DWM (~11.0 GiB on 12 GB GPUs)
+    /// and also respects live free VRAM (leaving ~6% / >=384 MiB breathing room so Vulkan allocations never overflow desktop usage
+    /// and trigger Windows WDDM multi-GB slab eviction to Shared RAM).
+    /// </summary>
+    public static int OverloadMaxVramMib(int totalGpuMib, int freeGpuMib = 0)
     {
         int reserve = Math.Max(896, totalGpuMib / 12);
-        return Math.Max(512, (totalGpuMib - reserve) / 32 * 32);
+        int totalCeiling = Math.Max(512, (totalGpuMib - reserve) / 32 * 32);
+        if (freeGpuMib > 0 && freeGpuMib < totalGpuMib)
+        {
+            int freeReserve = Math.Max(384, freeGpuMib / 16);
+            int liveCeiling = Math.Max(512, (freeGpuMib - freeReserve) / 32 * 32);
+            return Math.Min(totalCeiling, liveCeiling);
+        }
+        return totalCeiling;
+    }
+
+    /// <summary>
+    /// Live free VRAM ceiling applied to both SAFE and OVERLOAD plans so we never knowingly exceed real free VRAM.
+    /// </summary>
+    public static int LiveFreeCeilingMib(int totalGpuMib, int freeGpuMib)
+    {
+        if (freeGpuMib <= 0 || freeGpuMib >= totalGpuMib) return totalGpuMib;
+        int freeReserve = Math.Max(384, freeGpuMib / 16);
+        return Math.Max(512, (freeGpuMib - freeReserve) / 32 * 32);
+    }
+
+    /// <summary>
+    /// Computes an honest, non-destructive recovery plan when post-launch PDH counters show a WDDM Shared-RAM spill.
+    /// Distinguishes (1) genuine game/3D-app VRAM pressure, (2) Windows WDDM 4 GiB Vulkan slab eviction on a slight
+    /// overflow (where DedicatedMib collapses to ~4.7 GB even while 9+ GB was free!), and (3) a real WDDM per-process budget cap.
+    /// </summary>
+    public static SpillRecoveryDecision ComputeSpillRecovery(
+        double dedicatedMib, double sharedMib, int estVramMib, int hostWeightsMib,
+        int totalGpuMib, int liveFreeMib, bool fullscreenApp)
+    {
+        double spilled = Math.Max(0.0, sharedMib - hostWeightsMib);
+        int dedCap = Math.Max(256, (int)(dedicatedMib - 128));
+        int effFree = liveFreeMib > 0 ? Math.Min(totalGpuMib > 0 ? totalGpuMib : liveFreeMib, liveFreeMib) : totalGpuMib;
+
+        // Only blame another app/game when a fullscreen 3D app is active OR real live free VRAM is genuinely low (<55%).
+        bool otherAppHolding = fullscreenApp || (totalGpuMib > 0 && effFree > 0 && effFree < (int)(totalGpuMib * 0.55));
+
+        // NVIDIA Vulkan maxMemoryAllocationSize is 4 GiB: overflowing free VRAM by even ~0.5 GiB makes WDDM evict an
+        // entire 4 GiB weight slab to Shared RAM, dropping DedicatedMib far below actual free VRAM.
+        bool likelySlabEviction = !otherAppHolding
+            && totalGpuMib > 0
+            && effFree >= (int)(totalGpuMib * 0.60)
+            && dedicatedMib < effFree * 0.65
+            && estVramMib > effFree - 1024;
+
+        int retryCap;
+        bool persistCap;
+        string toast;
+        if (otherAppHolding)
+        {
+            retryCap = dedCap;
+            persistCap = false;
+            toast = string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                $"Another app/game is holding VRAM right now (~{effFree / 1024.0:0.0} GB free) — relaunching smaller for this session only.");
+        }
+        else if (likelySlabEviction)
+        {
+            int stepDown = Math.Min(effFree - 896, estVramMib - 1280);
+            retryCap = Math.Max(dedCap, Math.Max(512, stepDown / 32 * 32));
+            persistCap = false;
+            toast = string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                $"Plan exceeded live free VRAM (~{effFree / 1024.0:0.0} GB free; {spilled / 1024.0:0.0} GB spilled to RAM) — relaunching at ~{retryCap / 1024.0:0.0} GB to fit cleanly.");
+        }
+        else
+        {
+            retryCap = dedCap;
+            persistCap = totalGpuMib <= 0 || dedCap >= (int)(totalGpuMib * 0.40);
+            toast = effFree > 0
+                ? string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                    $"Windows WDDM gave the engine ~{dedicatedMib / 1024.0:0.0} GB of {effFree / 1024.0:0.0} GB free VRAM ({spilled / 1024.0:0.0} GB spilled to RAM) — relaunching with a plan that fits.")
+                : string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                    $"Windows gave the engine only ~{dedCap / 1024.0:0.0} GB of VRAM ({spilled / 1024.0:0.0} GB spilled to RAM) — relaunching with a plan that fits.");
+        }
+
+        return new SpillRecoveryDecision(retryCap, persistCap, otherAppHolding, likelySlabEviction, spilled, toast);
     }
 
     /// <summary>
@@ -474,10 +560,11 @@ public static class GpuPlanner
 
         int minMib = (int)Math.Ceiling(StreamVramMib(info, 128) / SafetyFraction / 32.0) * 32;
         // 16GB SAFE leaves >=1 GiB (or 25% of a small card) and respects the 2–2.5 GB ceiling;
-        // OVERLOAD lifts the artificial ceiling up to ~92% of GPU VRAM (leaving >=896 MiB for DWM).
+        // OVERLOAD lifts the artificial ceiling up to ~92% of GPU VRAM while still respecting live free VRAM.
         int maxMib = overload
-            ? Math.Max(minMib, OverloadMaxVramMib(gpu.TotalMib))
-            : Math.Min(HardCap(info), Math.Max(minMib, (gpu.TotalMib - Math.Max(1024, gpu.TotalMib / 4)) / 32 * 32));
+            ? Math.Max(minMib, OverloadMaxVramMib(gpu.TotalMib, gpu.FreeMib))
+            : Math.Min(HardCap(info), Math.Max(minMib,
+                Math.Min((gpu.TotalMib - Math.Max(1024, gpu.TotalMib / 4)) / 32 * 32, LiveFreeCeilingMib(gpu.TotalMib, gpu.FreeMib))));
         if (gpu.TotalMib < minMib + 256) return GpuPlan.Locked("NOT ENOUGH VRAM", gpu);
         // what Windows really gave the engine on this PC (Vulkan and DXGI can report far more than a process gets)
         if (capMib > 0) maxMib = Math.Max(minMib, Math.Min(maxMib, capMib));
@@ -580,6 +667,8 @@ public static class GpuPlanner
             if (!overload || !allowHybrid || !info.IsMoe || moeLayers <= 0) return null;
             double room = Room(3);
             double layerMib = Math.Max(1.0, ExpertLayerMib(info));
+            // When 100% of MoE layers fit in VRAM, -ot is omitted so token_embd (~15% of DenseBytes) also resides in VRAM.
+            double fullGpuEmbdMib = info.DenseBytes * 0.15 / MiB;
             GpuPresetInfo? best = null;
             foreach (var (kv, ub) in maxOrder)
             {
@@ -587,8 +676,12 @@ public static class GpuPlanner
                 double spare = room - denseV;
                 if (spare < layerMib) continue;
                 int layers = Math.Min(moeLayers, (int)Math.Floor(spare / layerMib));
+                if (layers == moeLayers && denseV + layers * layerMib + fullGpuEmbdMib > room)
+                {
+                    layers = Math.Max(0, moeLayers - 1);
+                }
                 if (layers < 1) continue;
-                int totalV = (int)Math.Ceiling(denseV + layers * layerMib);
+                int totalV = (int)Math.Ceiling(denseV + layers * layerMib + (layers == moeLayers ? fullGpuEmbdMib : 0.0));
                 if (best == null || layers > best.ExpertLayers)
                 {
                     best = new(3, "max", "hybrid", ub, totalV, layers, true, "", KvType: kv, HeadOnGpu: true, KvOnGpu: true);
@@ -666,12 +759,12 @@ public static class GpuPlanner
         int effCap = overload ? 0 : capMib;
         int availMib = effCap > 0
             ? Math.Min(gpu.TotalMib, effCap)
-            : (overload ? OverloadMaxVramMib(gpu.TotalMib) : gpu.TotalMib);
+            : (overload ? OverloadMaxVramMib(gpu.TotalMib, gpu.FreeMib) : Math.Min(gpu.TotalMib, LiveFreeCeilingMib(gpu.TotalMib, gpu.FreeMib)));
         if (availMib < 2500) return GpuPlan.Locked("VRAM CAP TOO LOW", gpu);
 
         double tflops = EstimateTflops(gpu.Name, gpu.TotalMib);
         double cpuTps = EstimateCpuPrefillTps(info, prefillThreads);
-        bool fitsDflash2 = availMib >= 5500; // 6+ GB cards hold all 22 layers + 5-layer DFlash2 + KV comfortably
+        bool fitsDflash2 = gpu.TotalMib >= 5500 && availMib >= 4400; // 6+ GB cards with >=4.3 GiB free/cap hold all 22 layers + DFlash2 + KV
 
         bool kvInVram = fitsDflash2 && ctxSize <= 8192;
         string kvType = kvInVram ? "q8_0" : "k8v4";

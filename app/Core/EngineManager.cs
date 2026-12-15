@@ -77,6 +77,19 @@ public sealed class EngineManager : IDisposable
     /// <summary>GPU memory of the engine right after the warm-up (GPU Assist generation / max only), null otherwise.</summary>
     public (double DedicatedMib, double SharedMib)? LastGpuMemory { get; private set; }
 
+    /// <summary>OS process ID of the currently running llama-server instance, or null if stopped.</summary>
+    public int? RunningPid
+    {
+        get
+        {
+            lock (_lock)
+            {
+                try { return _serverProc != null && !_serverProc.HasExited ? _serverProc.Id : null; }
+                catch { return null; }
+            }
+        }
+    }
+
     public static bool IsPortAvailable(int port)
     {
         try

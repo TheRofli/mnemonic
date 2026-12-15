@@ -36,6 +36,9 @@ public sealed class BridgeController : IDisposable
     private IReadOnlyList<GpuInfo> _gpus = Array.Empty<GpuInfo>();
     private GpuInfo? _gpu;
     private bool _gpuProbed;
+    private int _liveFreeVramCacheMib = -1;
+    private DateTime _liveFreeVramCacheUtc = DateTime.MinValue;
+    private int _sessionGpuVramCapMib;
     private List<CatalogModelStatus> _catalog = new();
     private readonly ConcurrentDictionary<string, CancellationTokenSource> _activeDownloads = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, Task> _activeDownloadTasks = new(StringComparer.OrdinalIgnoreCase);
@@ -115,6 +118,19 @@ public sealed class BridgeController : IDisposable
 
     public void SetPendingTab(string tab) => _pendingTab = tab;
 
+    private GpuInfo? GetLiveGpuInfo(bool forceRefresh = false)
+    {
+        if (_gpu == null || _gpu.IsIntegrated) return _gpu;
+        var now = DateTime.UtcNow;
+        if (forceRefresh || _liveFreeVramCacheMib < 0 || (now - _liveFreeVramCacheUtc).TotalSeconds >= 2.0)
+        {
+            int? pdhFree = GpuMemoryProbe.ReadLiveFreeVramMib(_gpu.TotalMib, _engine.RunningPid);
+            _liveFreeVramCacheMib = GpuMemoryProbe.ComputeEffectiveFreeMib(_gpu.TotalMib, pdhFree, _gpu.FreeMib);
+            _liveFreeVramCacheUtc = now;
+        }
+        return _gpu with { FreeMib = _liveFreeVramCacheMib };
+    }
+
     private void ProbeGpu()
     {
         try
@@ -128,10 +144,11 @@ public sealed class BridgeController : IDisposable
             _gpu = null;
         }
         _gpuProbed = true;
+        var liveGpu = GetLiveGpuInfo(forceRefresh: true);
         // Auto-heal stale gaming-time VRAM caps (e.g. 3.3 GB recorded while a game held 8 GB of a 12 GB GPU)
-        // as soon as the desktop has >=75% free VRAM again.
-        if (_gpu != null && !_gpu.IsIntegrated &&
-            GpuPlanner.IsStaleGamingCap(_settings.ActiveGpuVramCapMib(DateTime.UtcNow), _gpu.TotalMib, _gpu.FreeMib))
+        // as soon as the desktop has >=75% real free VRAM again.
+        if (liveGpu != null && !liveGpu.IsIntegrated &&
+            GpuPlanner.IsStaleGamingCap(_settings.ActiveGpuVramCapMib(DateTime.UtcNow), liveGpu.TotalMib, liveGpu.FreeMib))
         {
             _settings.GpuVramCapMib = 0;
             _settings.GpuVramCapUtc = DateTime.MinValue;
@@ -139,7 +156,7 @@ public sealed class BridgeController : IDisposable
         }
         // a small event of its own: a full state push here could consume a pending initial tab
         var plan = BuildPlanFor(_settings.SelectedModelId, _settings.RamTargetGib, _settings.Mode, _settings.ContextSize, allowPreview: true);
-        PostObject(new { @event = "gpu", gpuProbed = true, gpuDevice = _gpu, gpuDevices = _gpus, plan = SerializePlan(plan), rig = BuildRigAdvisor() });
+        PostObject(new { @event = "gpu", gpuProbed = true, gpuDevice = liveGpu, gpuDevices = _gpus, plan = SerializePlan(plan), rig = BuildRigAdvisor() });
     }
 
     public async Task HandleMessageAsync(string rawJson)
@@ -197,6 +214,7 @@ public sealed class BridgeController : IDisposable
                                 _settings.GpuVramCapMib = 0;
                                 _settings.GpuVramCapUtc = DateTime.MinValue;
                             }
+                            _sessionGpuVramCapMib = 0;
                             ApplyProfileFor(_settings.SelectedModelId);
                             _settings.Save(_settingsPath);
                             RefreshCatalog();
@@ -209,6 +227,7 @@ public sealed class BridgeController : IDisposable
                 case "clear_gpu_cap":
                     _settings.GpuVramCapMib = 0;
                     _settings.GpuVramCapUtc = DateTime.MinValue;
+                    _sessionGpuVramCapMib = 0;
                     _settings.Save(_settingsPath);
                     PushFullState();
                     PushToast("ok", "GPU VRAM cap reset — using full detected VRAM.");
@@ -403,6 +422,7 @@ public sealed class BridgeController : IDisposable
 
                 case "stop_engine":
                     _chat.Stop();
+                    _sessionGpuVramCapMib = 0;
                     await _engine.StopServerAsync().ConfigureAwait(false);
                     break;
 
@@ -457,6 +477,8 @@ public sealed class BridgeController : IDisposable
 
     public async Task StartQuickFromTrayAsync()
     {
+        _sessionGpuVramCapMib = 0;
+        _ = GetLiveGpuInfo(forceRefresh: true);
         var plan = BuildPlanFor(_settings.SelectedModelId, _settings.RamTargetGib, _settings.Mode, _settings.ContextSize);
         if (plan == null)
         {
@@ -595,11 +617,13 @@ public sealed class BridgeController : IDisposable
             info ??= GgufInspector.Inspect(mainPath!, extraSplits);
             if (cat != null) info = info with { Name = cat.Spec.DisplayName };
             var (effectiveGpuEnabled, effectiveGpuPreset) = ResolveEffectiveGpu(modelId, info, cat);
-            int effCapMib = capOverrideMib ?? _settings.ActiveGpuVramCapMib(DateTime.UtcNow);
+            int savedCap = _settings.ActiveGpuVramCapMib(DateTime.UtcNow);
+            int effCapMib = capOverrideMib ?? (_sessionGpuVramCapMib > 0 ? _sessionGpuVramCapMib : savedCap);
+            var liveGpu = GetLiveGpuInfo();
             return RunPlanCalculator.Compute(
                 info, _hardware, ramTargetGib, mode, ctxSize, draftPath, _engineDir, _settings.ThreadsOverride,
                 _settings.MnemoKvEnabled, _settings.MnemoKvRamFraction, _settings.ModelsDir, isInstalled,
-                _gpu, effectiveGpuEnabled, effectiveGpuPreset, effCapMib,
+                liveGpu, effectiveGpuEnabled, effectiveGpuPreset, effCapMib,
                 overload: _settings.OverloadMode, secondaryModelsDir: _settings.SecondaryModelsDir);
         }
         catch
@@ -654,6 +678,7 @@ public sealed class BridgeController : IDisposable
                     _settings.GpuVramCapMib = 0;
                     _settings.GpuVramCapUtc = DateTime.MinValue;
                 }
+                _sessionGpuVramCapMib = 0;
                 ApplyProfileFor(_settings.SelectedModelId);
                 overloadSwitched = true;
             }
@@ -1001,6 +1026,8 @@ public sealed class BridgeController : IDisposable
         SaveActiveToProfile(modelId);
         _settings.Save(_settingsPath);
 
+        _sessionGpuVramCapMib = 0;
+        _ = GetLiveGpuInfo(forceRefresh: true);
         var plan = BuildPlanFor(modelId, ramTarget, mode, ctx);
         if (plan == null)
         {
@@ -1026,19 +1053,33 @@ public sealed class BridgeController : IDisposable
     /// </summary>
     private async Task StartEngineWithVramGuardAsync(EngineRunPlan plan, string modelId, double ramTarget, string mode, int ctx)
     {
+        var preLaunchGpu = GetLiveGpuInfo(forceRefresh: true);
+        int liveFreeMib = preLaunchGpu?.FreeMib ?? 0;
         await _engine.StartServerAsync(plan, modelId, _settings.ApiPort, CancellationToken.None).ConfigureAwait(false);
         var mem = _engine.LastGpuMemory;
         if (plan.Gpu is not { ResidentLayers: true } || !GpuMemoryProbe.Spilled(mem, plan.Gpu.EstVramMib, plan.Gpu.HostWeightsMib)) return;
 
-        int cap = Math.Max(256, (int)(mem!.Value.DedicatedMib - 128));
-        bool transientGameSpill = GpuIdleBoost.FullscreenAppRunning() || cap < (int)(plan.Gpu.TotalMib * 0.40);
-        if (!transientGameSpill)
+        // Re-check live free VRAM (excluding our own engine) in case another app freed or grabbed VRAM mid-load
+        var postGpu = GetLiveGpuInfo(forceRefresh: true);
+        if (postGpu != null && postGpu.FreeMib > 0) liveFreeMib = postGpu.FreeMib;
+
+        var recovery = GpuPlanner.ComputeSpillRecovery(
+            mem!.Value.DedicatedMib, mem.Value.SharedMib, plan.Gpu.EstVramMib, plan.Gpu.HostWeightsMib,
+            plan.Gpu.TotalMib, liveFreeMib, GpuIdleBoost.FullscreenAppRunning());
+
+        if (recovery.PersistCap)
         {
-            _settings.GpuVramCapMib = cap;
+            _settings.GpuVramCapMib = recovery.RetryCapMib;
             _settings.GpuVramCapUtc = DateTime.UtcNow;
             _settings.Save(_settingsPath);
+            _sessionGpuVramCapMib = 0;
         }
-        var fitted = BuildPlanFor(modelId, ramTarget, mode, ctx, capOverrideMib: cap);
+        else
+        {
+            _sessionGpuVramCapMib = recovery.RetryCapMib;
+        }
+
+        var fitted = BuildPlanFor(modelId, ramTarget, mode, ctx, capOverrideMib: recovery.RetryCapMib);
         if (fitted == null || (fitted.GpuMode == plan.GpuMode && fitted.Gpu?.GpuExpertLayers == plan.Gpu.GpuExpertLayers
                                 && fitted.Gpu?.DenseLayers == plan.Gpu.DenseLayers && fitted.Gpu?.KvOnGpu == plan.Gpu.KvOnGpu
                                 && fitted.Gpu?.KvGpuLayers == plan.Gpu.KvGpuLayers && fitted.Gpu?.KvGpuSparse == plan.Gpu.KvGpuSparse))
@@ -1046,12 +1087,35 @@ public sealed class BridgeController : IDisposable
             PushFullState();
             return;
         }
-        double spilled = Math.Max(0.0, mem.Value.SharedMib - plan.Gpu.HostWeightsMib);
-        PushToast("warn", transientGameSpill
-            ? $"Another app/game is holding VRAM right now (~{cap / 1024.0:0.0} GB free) — relaunching smaller for this session only."
-            : $"Windows gave the engine only ~{cap / 1024.0:0.0} GB of VRAM ({spilled / 1024.0:0.0} GB spilled to RAM) — relaunching with a plan that fits.");
+        PushToast("warn", recovery.ToastMessage);
         PushFullState();
         await _engine.StartServerAsync(fitted, modelId, _settings.ApiPort, CancellationToken.None).ConfigureAwait(false);
+
+        // If a Vulkan slab-eviction step-down still hit a hard WDDM per-process budget, settle cleanly on DedicatedMib - 128.
+        var retryMem = _engine.LastGpuMemory;
+        if (recovery.LikelySlabEviction && fitted.Gpu is { ResidentLayers: true }
+            && GpuMemoryProbe.Spilled(retryMem, fitted.Gpu.EstVramMib, fitted.Gpu.HostWeightsMib))
+        {
+            int hardCap = Math.Max(256, (int)(retryMem!.Value.DedicatedMib - 128));
+            if (hardCap < recovery.RetryCapMib - 128)
+            {
+                _sessionGpuVramCapMib = hardCap;
+                if (hardCap >= (int)(fitted.Gpu.TotalMib * 0.40))
+                {
+                    _settings.GpuVramCapMib = hardCap;
+                    _settings.GpuVramCapUtc = DateTime.UtcNow;
+                    _settings.Save(_settingsPath);
+                    _sessionGpuVramCapMib = 0;
+                }
+                var fitted2 = BuildPlanFor(modelId, ramTarget, mode, ctx, capOverrideMib: hardCap);
+                if (fitted2 != null && !(fitted2.GpuMode == fitted.GpuMode && fitted2.Gpu?.GpuExpertLayers == fitted.Gpu.GpuExpertLayers
+                                         && fitted2.Gpu?.DenseLayers == fitted.Gpu.DenseLayers && fitted2.Gpu?.KvOnGpu == fitted.Gpu.KvOnGpu))
+                {
+                    PushFullState();
+                    await _engine.StartServerAsync(fitted2, modelId, _settings.ApiPort, CancellationToken.None).ConfigureAwait(false);
+                }
+            }
+        }
         PushFullState();
     }
 
@@ -1228,7 +1292,7 @@ public sealed class BridgeController : IDisposable
             hardware = _hardware,
             rig = BuildRigAdvisor(),
             gpuProbed = _gpuProbed,
-            gpuDevice = _gpu,
+            gpuDevice = GetLiveGpuInfo(),
             gpuDevices = _gpus,
             settings = _settings,
             catalog = catDto,
