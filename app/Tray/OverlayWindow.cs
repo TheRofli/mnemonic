@@ -6,8 +6,8 @@ namespace Mnemonic.App.Tray;
 
 public sealed class OverlayWindow : Form
 {
-    private const int DefaultWidth = 820;
-    private const int DefaultHeight = 560;
+    private const int DefaultWidth = 900;
+    private const int DefaultHeight = 590;
 
     private readonly string _wwwrootDir;
     private readonly string _userDataDir;
@@ -36,7 +36,7 @@ public sealed class OverlayWindow : Form
         _windowIcon = TrayIconFactory.CreateArcIcon();
         Icon = _windowIcon;
         StartPosition = FormStartPosition.Manual;
-        BackColor = Color.FromArgb(0x11, 0x10, 0x15);
+        BackColor = Color.FromArgb(0x07, 0x07, 0x0B);
         Size = new Size(DefaultWidth, DefaultHeight);
         Padding = new Padding(1); // Crisp 1px ARC border painted in OnPaint
         DoubleBuffered = true;
@@ -103,7 +103,7 @@ public sealed class OverlayWindow : Form
 
     public static Size ComputeScaledSize(bool compact, int dpi, Rectangle workingArea)
     {
-        _ = compact; // v8.0: unified 820x560 desktop size across all 4 tabs (zero width jumping!)
+        _ = compact; // v8.0: unified 900x590 flagship desktop size across all 4 tabs (zero width jumping!)
         double scale = Math.Max(1.0, dpi / 96.0);
         int targetW = (int)Math.Round(DefaultWidth * scale);
         int targetH = (int)Math.Round(DefaultHeight * scale);
@@ -192,7 +192,7 @@ public sealed class OverlayWindow : Form
         var wv = new WebView2
         {
             Dock = DockStyle.Fill,
-            DefaultBackgroundColor = Color.FromArgb(0x11, 0x10, 0x15),
+            DefaultBackgroundColor = Color.FromArgb(0x07, 0x07, 0x0B),
         };
         Controls.Add(wv);
         _webView = wv;
@@ -224,8 +224,8 @@ public sealed class OverlayWindow : Form
             };
 
             _webViewReady = true;
-            // Cache-busting query string guarantees WebView2 never serves stale v7.x HTML after an in-place upgrade
-            wv.CoreWebView2.Navigate($"https://mnemonic.local/index.html?v={Uri.EscapeDataString(Core.AppSettings.AppVersion)}");
+            // Cache-busting query string guarantees WebView2 never serves stale HTML/CSS/JS after an in-place upgrade
+            wv.CoreWebView2.Navigate($"https://mnemonic.local/index.html?v={Uri.EscapeDataString(Core.AppSettings.AppVersion)}-r2");
         }
         catch (Exception ex)
         {

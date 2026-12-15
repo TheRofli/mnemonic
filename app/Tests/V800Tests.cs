@@ -298,17 +298,17 @@ public sealed class V800Tests
     }
 
     [Fact]
-    public void OverlayWindow_HasMinimizeBoxAndSysMenu_AndUnified820x560Size()
+    public void OverlayWindow_HasMinimizeBoxAndSysMenu_AndUnified900x590Size()
     {
         var wa = new Rectangle(0, 0, 1920, 1040);
         var szCtrl96 = OverlayWindow.ComputeScaledSize(compact: true, dpi: 96, workingArea: wa);
         var szChat96 = OverlayWindow.ComputeScaledSize(compact: false, dpi: 96, workingArea: wa);
-        Assert.Equal(new Size(820, 560), szCtrl96);
+        Assert.Equal(new Size(900, 590), szCtrl96);
         Assert.Equal(szCtrl96, szChat96); // Zero tab-switch jump!
 
         var sz150 = OverlayWindow.ComputeScaledSize(compact: true, dpi: 144, workingArea: wa);
-        Assert.Equal(1230, sz150.Width);
-        Assert.Equal(840, sz150.Height);
+        Assert.Equal(1350, sz150.Width);
+        Assert.Equal(885, sz150.Height);
         Assert.True(sz150.Height <= wa.Height - 24);
 
         // Clamp cleanly on small 1366x728 displays at 150% DPI
@@ -436,18 +436,25 @@ public sealed class V800Tests
         Assert.Contains("setPointerCapture", js);
         Assert.Contains("requestAnimationFrame", js);
 
-        // 5. Persistent Top-Bar Running-Engine Pill + Hero FAB State Machine + Sliding Nav Pill
-        Assert.Contains("id=\"running-pill\"", html);
+        // 5. Seamless Floating Header (no running-pill clutter) + Sliding Nav + Fixed-Circle Hero FAB + Interactive mnemonic OVERLOAD trigger
+        Assert.DoesNotContain("id=\"running-pill\"", html);
+        Assert.Contains("id=\"btn-mnemonic-mode\"", html);
+        Assert.Contains("id=\"mnemo-wave\"", html);
         Assert.Contains("id=\"nav-indicator\"", html);
         Assert.Contains("id=\"hero-fab\"", html);
+        Assert.Contains("id=\"quant-seg\"", html);
+        Assert.Contains("id=\"ctx-track\"", html);
+        Assert.Contains("id=\"cfg-port\"", html);
+        Assert.Contains("id=\"btn-add-gguf\"", html);
         Assert.Contains("switch_model", js);
         Assert.Contains("set_overload", js);
         Assert.Contains("set_theme", js);
         Assert.Contains("set_model_gpu", js);
 
-        // 6. M3 Expressive motion & ripple + wavy bar + Dual-NVMe Config hook
+        // 6. M3 Expressive motion & ripple + wavy bar + Dual-NVMe Config hook + Living Running Aura
         Assert.Contains("m3-ripple", css);
         Assert.Contains("cubic-bezier(0.34, 1.56, 0.64, 1)", css);
+        Assert.Contains("data-running=\"true\"", css);
         Assert.Contains("pick_secondary_models_dir", js);
 
         // 7. Every $("id") reference in app.js exists in index.html
@@ -613,21 +620,16 @@ public sealed class V800Tests
         Assert.DoesNotContain("setPointerCapture", pdBody);
         Assert.Contains("clearTimeout(disc.commitTimer)", pdBody);
 
-        // Important #4: ram-slider must capture modelId synchronously on input, and select_model clears sliderDebounce
-        int slStart = js.IndexOf("$(\"ram-slider\").addEventListener(\"input\"", StringComparison.Ordinal);
-        int slEnd = js.IndexOf("document.querySelectorAll(\".mode-pill\")", slStart, StringComparison.Ordinal);
+        // Important #4: split-track M3 slider must capture targetModelId synchronously on drag, and select_model clears sliderDebounce
+        int slStart = js.IndexOf("function emitSliderPlan", StringComparison.Ordinal);
+        int slEnd = js.IndexOf("function setSliderFromClientX", slStart, StringComparison.Ordinal);
         string slBody = js[slStart..slEnd];
         Assert.Contains("const targetModelId =", slBody);
 
-        // Critical #5 & Important #6: #kv-active-pill / #gpu-pill moved out of cramped .hero-action-row, and .hero-stage scrolls cleanly on small DPI
-        int actStart = html.IndexOf("class=\"hero-action-row\"", StringComparison.Ordinal);
-        int actEnd = html.IndexOf("id=\"hero-dl-wrap\"", actStart, StringComparison.Ordinal);
-        string actHtml = html[actStart..actEnd];
-        Assert.Contains("id=\"gpu-pill\"", html);
-        Assert.DoesNotContain("id=\"gpu-pill\"", actHtml);
-        Assert.Contains("hero-stage scroller", html);
-        Assert.Contains("styles.css?v=8.0.0", html);
-        Assert.Contains("app.js?v=8.0.0", html);
+        // Seamless layout & cache-busting invariants: scrollable hero column + versioned assets + no top-bar clutter
+        Assert.Contains("hero-column scroller", html);
+        Assert.Contains("styles.css?v=8.0.0-r2", html);
+        Assert.Contains("app.js?v=8.0.0-r2", html);
         Assert.Contains("index.html?v=", winCs);
     }
 }

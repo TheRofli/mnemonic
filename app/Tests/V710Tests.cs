@@ -160,10 +160,10 @@ public sealed class V710Tests
         string appJs = File.ReadAllText(Path.Combine(appRoot, "wwwroot", "app.js"));
         string css = File.ReadAllText(Path.Combine(appRoot, "wwwroot", "styles.css"));
 
-        Assert.Contains("ram-locked", appJs);
-        Assert.Contains(".slider-wrap.ram-locked", css);
-        Assert.Contains("gpu-active", appJs);
-        Assert.Contains(".quant-select.gpu-active", css);
+        Assert.Contains("ramLocked", appJs);
+        Assert.Contains(".m3-exp-slider.locked", css);
+        Assert.Contains("isDenseGpu", appJs);
+        Assert.Contains(".quant-seg-wrap", css);
         Assert.Contains("DFLASH2", appJs);
         // Regression (v7.1.1): renderGpuBudget(p) must use `p` (never undefined `plan.`) and check `g.enabled`
         int fnStart = appJs.IndexOf("function renderGpuBudget(p)", StringComparison.Ordinal);
