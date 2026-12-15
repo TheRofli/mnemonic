@@ -3,6 +3,23 @@
 What changed in each version of `mnemonic`, newest first. Installers and checksums for every version are on the
 [Releases](https://github.com/TheRofli/mnemonic/releases) page; the app updates itself from there (CFG → *Updates*).
 
+## v8.0.3 — Fix Stale Gaming VRAM Cap, Nanbeige GPU/OVERLOAD Unlock, Qwen4 Q4 Preview MAX & Clear GPU Preset Badge
+
+*2026-12-15*
+
+- **Fixed Stale Gaming VRAM Cap Locking Nanbeige to CPU & Throttling OVERLOAD:**
+  - Previously, launching a model while a game held most of GPU VRAM saved a low `GpuVramCapMib` (e.g. `3.3 GB` on a `12 GB` GPU) for 24 hours with no reset button — silently locking `Nanbeige4.3-3B` to Pure CPU (`17–20 tok/s` even with `GPU · DF2` selected), capping `OVERLOAD` to `3.3 GB`, and distorting `Rig` tab estimates.
+  - `mnemonic` now **auto-heals** stale gaming caps (`<40%` VRAM cap when `>=75%` VRAM is free on startup), refuses to persist 24-hour caps when a fullscreen game is active, clears any prior cap when switching **`OVERLOAD`** ON, keeps `Rig` advisor uncapped, and counts host KV (`mnemo-kv` C4 HostStore) in `HostWeightsMib` to eliminate false spill triggers.
+  - Added a 1-click **`Reset cap`** button in `Config → GPU Assist` whenever a VRAM limit is active.
+- **Nanbeige4.3-3B True GPU + OVERLOAD Scaling:**
+  - Under a tight `2.5–4 GB` VRAM cap, `Nanbeige` now gracefully runs its 22-layer GPU + C4 mode (`~2.6 GB`, `~51 tok/s`) instead of dropping to Pure CPU (`17–20 tok/s`).
+  - In **`OVERLOAD`** mode on 8–12+ GB GPUs, `Nanbeige` unlocks **Full-VRAM FlashAttention KV** at `16K–64K` (`~90–122 tok/s`, zero CPU/RAM KV round-trip) and **512-slot C4 GPU Sparse KV** at `128K` (`~88 tok/s`).
+- **Fixed `Qwen4-35B-A3B` `Q4 · E5` Preview Falling Back to `PROMPT (~638 MB)`:**
+  - Restored missing real `OutputBytes` (`398 MiB`), `NLayer = 41`, `MoeLayers = 41`, and E5 `DenseBytes` (`2.30 GiB`) in `ModelCatalog.BuildPreviewGgufInfo` for `qwen4` (and `OutputBytes` for `minicpm5`) so `Q4 · E5` @ `128K` properly plans **`MAX · ~2.3 GB`** (`~23–24 tok/s` in `16GB Safe`) and **`Hybrid 13L`** in `OVERLOAD` instead of dropping to `PROMPT (~638 MB)`.
+- **Clearer GPU & KV Readouts on Control:**
+  - The Control GPU pill now displays the exact active preset + VRAM (`MAX · ~2.3 GB`, `GEN · ~1.4 GB`, `Hybrid 13L · 10.0G`, `PROMPT · ~638 MB`) with detailed tooltip.
+  - Active VRAM KV (`16K–64K`) now displays as green **`VRAM 8-bit` / `VRAM 8/4-bit`** instead of red `"Stock Q8_0 KV"`, and Nanbeige's locked RAM bar displays its live GPU VRAM footprint (`~3.9 GB` Safe vs `~6.8 GB` OVERLOAD).
+
 ## v8.0.2 — Chat Sampling & DRY Anti-Loop Guard, Multi-Monitor DPI Fix, Q3 Turbo Guard & Amber Turbo Accent
 
 *2026-12-15*

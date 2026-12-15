@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>mnemonic v8.0.2</title>
-  <link rel="stylesheet" href="styles.css?v=8.0.2" />
+  <title>mnemonic v8.0.3</title>
+  <link rel="stylesheet" href="styles.css?v=8.0.3" />
 </head>
 <body>
   <div class="app-shell" id="app-shell">
@@ -600,7 +600,10 @@
               <input type="checkbox" class="m3-switch-input" id="chk-gpu" />
             </label>
             <div class="gpu-presets" id="gpu-presets" role="radiogroup" aria-label="GPU Assist preset"></div>
-            <div class="gpu-forecast mono" id="gpu-forecast">&nbsp;</div>
+            <div class="gpu-forecast-row">
+              <div class="gpu-forecast mono" id="gpu-forecast">&nbsp;</div>
+              <button type="button" class="m3-btn m3-tonal-pill btn-xs btn-warn-soft hidden" id="btn-reset-gpu-cap" title="Clear saved Windows VRAM cap and use full GPU VRAM">Reset cap</button>
+            </div>
             <label class="m3-switch-item" id="row-gpu-idle" style="padding-bottom:0" title="Releases GPU scratch while you play games or work in another app">
               <div class="m3-switch-text">
                 <span class="m3-switch-title">GPU IdleBoost</span>
@@ -642,7 +645,7 @@
 
             <div class="card-head" style="margin-bottom:5px">
               <span class="m3-card-title" style="margin:0">Updates</span>
-              <span class="mono cfg-free" id="cfg-cur-ver">v8.0.2</span>
+              <span class="mono cfg-free" id="cfg-cur-ver">v8.0.3</span>
             </div>
             <div class="cfg-update-status mono scroller" id="cfg-update-status">
               Ready to check github.com/TheRofli/mnemonic/releases
@@ -662,6 +665,6 @@
     </section>
   </div>
 
-  <script type="module" src="app.js?v=8.0.2"></script>
+  <script type="module" src="app.js?v=8.0.3"></script>
 </body>
 </html>
