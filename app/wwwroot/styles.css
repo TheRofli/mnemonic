@@ -1,4 +1,4 @@
-/* mnemonic v8.0.3 — Seamless Liquid Glass × Summer Vibe × Google Material 3 Expressive
+/* mnemonic v8.0.4 — Seamless Liquid Glass × Summer Vibe × Google Material 3 Expressive
    Strictly two themes: Classic Mnemonic + Summer Vibe. Zero external dependencies. */
 
 :root,
@@ -325,13 +325,14 @@ html, body {
   height: 58px;
   flex-shrink: 0;
   display: grid;
-  grid-template-columns: 1fr auto 1fr;
+  grid-template-columns: 288px 1fr;
   align-items: center;
-  padding: 8px 14px 0 16px;
+  padding: 8px 20px 0 16px;
   cursor: move;
 }
 
 .mnemonic-trigger {
+  grid-column: 1;
   justify-self: start;
   position: relative;
   display: inline-flex;
@@ -400,8 +401,9 @@ html, body {
   text-shadow: 0 0 14px rgba(255, 42, 74, 0.72);
 }
 
-/* Centered Floating Nav Pill */
+/* Floating Nav Pill — centered directly over the right hero stage & Play/Pause button */
 .nav-float {
+  grid-column: 2;
   justify-self: center;
   position: relative;
   display: inline-flex;
@@ -445,7 +447,15 @@ html, body {
 .nav-tab.active { color: #ffffff; }
 .nav-tab.active svg { opacity: 1; color: var(--primary); }
 
-.win-btns { justify-self: end; display: flex; align-items: center; gap: 4px; cursor: default; }
+.win-btns {
+  position: absolute;
+  right: 14px;
+  top: 14px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  cursor: default;
+}
 
 /* ==================== M3 EXPRESSIVE BASE BUTTON & RIPPLE ==================== */
 .m3-btn {
@@ -771,11 +781,11 @@ html, body {
   text-overflow: ellipsis;
 }
 
-/* ==================== TRANSPORT DOCK (RESPONSIVE FLEX, ZERO HORIZONTAL OVERFLOW!) ==================== */
+/* ==================== TRANSPORT DOCK (LOCKED DEAD-CENTER PLAY/PAUSE GRID — ZERO SHIFT EVER!) ==================== */
 .transport-dock {
-  display: flex;
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
   align-items: center;
-  justify-content: center;
   gap: 14px;
   padding: 2px 4px;
   width: 100%;
@@ -783,6 +793,8 @@ html, body {
 }
 
 .quant-seg-wrap {
+  grid-column: 1;
+  justify-self: end;
   position: relative;
   display: inline-flex;
   align-items: center;
@@ -823,6 +835,8 @@ html, body {
 .quant-seg-btn:disabled { opacity: 0.38; cursor: not-allowed; }
 
 .hero-fab-stack {
+  grid-column: 2;
+  justify-self: center;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -865,6 +879,8 @@ html, body {
 }
 
 .dock-right {
+  grid-column: 3;
+  justify-self: start;
   display: flex;
   align-items: center;
   flex-shrink: 0;
@@ -1150,6 +1166,7 @@ html, body {
   border: 1px solid rgba(255, 255, 255, 0.10);
   border-radius: 24px;
   padding: 15px 17px;
+  min-width: 0;
 }
 .m3-card-title {
   font-family: var(--font-display);
@@ -1572,9 +1589,9 @@ html, body {
 .rig-giant-note { font-size: 11px; color: var(--on-surf-var); margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 /* ==================== TAB 5: CONFIG (COMPACT ZERO-SCROLL FIT INSIDE 900x590!) ==================== */
-.cfg-panel { flex-direction: column; padding: 6px 20px 14px; overflow-y: auto; }
-.cfg-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
-.cfg-col { display: flex; flex-direction: column; gap: 10px; }
+.cfg-panel { flex-direction: column; padding: 6px 20px 14px; overflow-y: auto; overflow-x: hidden; }
+.cfg-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; width: 100%; }
+.cfg-col { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 .cfg-compact { padding: 11px 14px !important; border-radius: 20px !important; }
 .cfg-compact .m3-card-title { margin-bottom: 8px; font-size: 11px; }
 .cfg-compact .card-head { margin-bottom: 7px; }
@@ -1616,9 +1633,9 @@ html, body {
 }
 
 .cfg-gpu-name { font-size: 10.5px; color: var(--primary); margin-left: 4px; }
-.gpu-presets { display: grid; grid-template-columns: repeat(4, 1fr); gap: 5px; margin: 5px 0; }
+.gpu-presets { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; margin: 6px 0; }
 .gpu-preset {
-  border-radius: 13px; padding: 6px 5px;
+  border-radius: 14px; padding: 8px 10px;
   background: rgba(255, 255, 255, 0.055); border: 1px solid var(--outline);
   color: var(--on-surf-var); cursor: pointer;
   display: flex; flex-direction: column; align-items: center; gap: 1px;
@@ -1632,7 +1649,7 @@ html, body {
 .gp-eff { font-size: 9px; opacity: 0.86; }
 .gpu-forecast-row {
   display: flex; align-items: center; justify-content: space-between; gap: 6px;
-  min-height: 18px; margin-bottom: 3px;
+  min-height: 18px; margin-bottom: 3px; min-width: 0; max-width: 100%;
 }
 .gpu-forecast {
   font-size: 10px; color: var(--on-surf-var); min-height: 14px; flex: 1; min-width: 0;

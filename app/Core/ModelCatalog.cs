@@ -182,11 +182,15 @@ public static class ModelCatalog
         var (info, draft) = BuildPreviewQ4Info(spec, assumeE5);
         if (string.Equals(quant, "q3", StringComparison.OrdinalIgnoreCase) && info.RoutedBytes > 0)
         {
-            // Measured E6 Q3_K (_exps -> Q3_K, dense preserved): routed tensors shrink by ~27% (0.73x)
-            long routedQ3 = (long)(info.RoutedBytes * 0.73);
+            // Exact GGML Q3_K/Q4_K block ratio: 110/144 = 0.763889 for Q4_K-exps (MiniCPM5 / mneme-1 -> exact 5,839,257,600 B);
+            // Qwen4 UD-Q4_K_M has mixed Q5_K/Q6_K routed tensors so E6 Q3_K shrinks by 14,187,233,280 / 20,300,000,000 = 0.6989.
+            double q3Ratio = info.Arch == "qwen4exp" ? (14_187_233_280.0 / 20_300_000_000.0) : (110.0 / 144.0);
+            long routedQ3 = (long)Math.Round(info.RoutedBytes * q3Ratio);
             long totalQ3 = routedQ3 + info.DenseBytes + info.LazyBytes;
-            long routedActive = Math.Max(0L, info.ActiveBytesPerTok - info.DenseBytes);
-            long activeQ3 = info.DenseBytes + (long)(routedActive * 0.73);
+            long routedActiveDelta = info.NExperts > 0 && info.KTrain > 0
+                ? (long)Math.Round((info.RoutedBytes - routedQ3) * ((double)info.KTrain / info.NExperts))
+                : 0L;
+            long activeQ3 = Math.Max(info.DenseBytes / 2, info.ActiveBytesPerTok - routedActiveDelta);
             return (info with { TotalBytes = totalQ3, RoutedBytes = routedQ3, ActiveBytesPerTok = activeQ3 }, draft);
         }
         return (info, draft);
@@ -209,17 +213,18 @@ public static class ModelCatalog
                     FfnExpDim: 512,
                     NKvHeads: 2,
                     HeadDim: 128,
-                    TotalBytes: assumeE5 ? 8_560_000_000L : 9_116_000_000L,
-                    RoutedBytes: assumeE5 ? 7_660_000_000L : 8_214_000_000L,
-                    DenseBytes: assumeE5 ? 880_000_000L : 890_000_000L,
+                    TotalBytes: assumeE5 ? 8_548_434_816L : 9_116_000_000L,
+                    RoutedBytes: assumeE5 ? 7_644_119_040L : 8_214_000_000L,
+                    DenseBytes: 904_315_776L,
                     LazyBytes: 0L,
                     BlkNextnBytes: 0L,
-                    ActiveBytesPerTok: assumeE5 ? 1_450_000_000L : 1_575_000_000L,
+                    ActiveBytesPerTok: assumeE5 ? 1_553_800_000L : 1_610_000_000L,
                     HasRouterBias: true,
                     HasAttnNorm: true,
                     KvQ84kBytes: 64_000_000L,
                     NAttnLayers: 28,
                     MaxContext: 524288,
+                    MoeLayers: 27,
                     OutputBytes: 219_340_800L),
                 null
             ),
@@ -247,6 +252,7 @@ public static class ModelCatalog
                     KvQ84kBytes: 64_000_000L,
                     NAttnLayers: 28,
                     MaxContext: 524288,
+                    MoeLayers: 27,
                     OutputBytes: 284_098_560L),
                 null
             ),

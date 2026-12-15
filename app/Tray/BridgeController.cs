@@ -512,19 +512,25 @@ public sealed class BridgeController : IDisposable
         if (info.Arch == "nanbeige")
         {
             bool hasGpu4g = _gpu != null && !_gpu.IsIntegrated && _gpu.TotalMib >= 3800;
+            if (_settings.OverloadMode)
+            {
+                // OVERLOAD automatically uses full GPU when a >=4 GB discrete GPU exists, or pure CPU otherwise
+                return (hasGpu4g, 3);
+            }
             string nbMode = cat?.SelectedQuant ?? _settings.GetModelQuant("nanbeige43");
             return (string.Equals(nbMode, "gpu", StringComparison.OrdinalIgnoreCase) && hasGpu4g, 3);
         }
-        var prof = _settings.GetProfile(modelId, _settings.OverloadMode);
+        if (_settings.OverloadMode)
+        {
+            // OVERLOAD automatically harnesses the entire discrete GPU (preset 3 / MAX) if present, or full RAM on CPU-only rigs
+            bool hasGpu = _gpu != null && !_gpu.IsIntegrated;
+            return (hasGpu, 3);
+        }
+        var prof = _settings.GetProfile(modelId, false);
         if (prof?.GpuEnabled.HasValue == true)
         {
-            int pr = prof.GpuPreset ?? (_settings.OverloadMode ? 3 : _settings.GpuPreset);
+            int pr = prof.GpuPreset ?? _settings.GpuPreset;
             return (prof.GpuEnabled.Value, pr);
-        }
-        if (_settings.OverloadMode && _gpu != null && !_gpu.IsIntegrated)
-        {
-            // First OVERLOAD activation with a discrete GPU defaults to GPU MAX automatically
-            return (true, prof?.GpuPreset ?? 3);
         }
         return (_settings.GpuEnabled, prof?.GpuPreset ?? _settings.GpuPreset);
     }

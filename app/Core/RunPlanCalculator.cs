@@ -594,6 +594,15 @@ public static class RunPlanCalculator
             break;
         }
 
+        // Hybrid VRAM mode runs exact GPU routing (0% loss AND faster than tail-skip on Vulkan MUL_MAT_ID):
+        // lock Balanced/Turbo so the UI never shows identical redundant modes.
+        if (gpuPlan.Mode == "hybrid")
+        {
+            balancedSupported = false;
+            turboSupported = false;
+            mode = "lossless";
+        }
+
         // v7.0.0: keep the whole mnemo-kv cache in RAM whenever it fits without starving the expert pool:
         // - Full RAM (poolMb == 0): when host has headroom (target + extra <= avail - 1.5 GiB).
         // - SSD mode (poolMb > 0, Balanced/Turbo K8V4): when full K8V4 KV <= 35% of the RAM budget and leaves >= 2.5 GiB for

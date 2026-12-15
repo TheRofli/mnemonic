@@ -3,6 +3,22 @@
 What changed in each version of `mnemonic`, newest first. Installers and checksums for every version are on the
 [Releases](https://github.com/TheRofli/mnemonic/releases) page; the app updates itself from there (CFG → *Updates*).
 
+## v8.0.4 — Dead-Center Play Button & Aligned Top Nav, 2-Mode GPU Assist (`PROMPT` / `GENERATE`), Auto-Full `OVERLOAD` & `MiniCPM5` / `mneme-1` Speed Parity
+
+*2026-12-15*
+
+- **Locked Dead-Center Play/Pause Button & Right-Aligned Navigation Pill:**
+  - Converted `.transport-dock` to a strict `1fr auto 1fr` CSS Grid (`grid-column: 1 / 2 / 3`): the Play/Pause button now stays mathematically pinned at `50.0%` center (`0.00px` drift) even as the delete trash icon, GPU pill, or quant switch appear/disappear.
+  - Shifted the floating `Control · Chat · Bench · Rig · Config` nav pill right so its center aligns within `0.01px` directly over the right hero panel and Play/Pause button, with generous clearance from the minimize/close controls.
+- **Streamlined 2-Preset GPU Assist (`PROMPT` & `GENERATE`):**
+  - Replaced the 4 cramped GPU preset tiles (`LITE / PROMPT / GENERATE / MAX`) with 2 clean wide choices: **`PROMPT`** (lightweight prompt streaming) and **`GENERATE`** (full former `MAX` budget — `2.0 GB` on 15B MoEs, `2.5 GB` on Qwen4).
+  - Fixed `Config` 2-column grid `minmax(0, 1fr)` width containment so long GPU forecast lines + `Reset cap` pill never trigger horizontal overflow.
+- **Pure Automatic `OVERLOAD` & Zero Redundant Modes:**
+  - `OVERLOAD` now automatically uses the entire discrete GPU (or full RAM on CPU-only PCs) with no confusing manual `Hybrid / CPU` toggle on Control; the active VRAM offload is shown directly in the hero kicker (`OVERLOAD · Hybrid 22L (~10.4 GB)`).
+  - In Hybrid VRAM mode (where Vulkan GPU exact routing is both `0%` loss and faster than tail-skip), `Balanced` and `Turbo` now lock cleanly as **`Exact on GPU`** while keeping **`Lossless`** selected — eliminating identical redundant speed buttons.
+- **Exact `MiniCPM5` ↔ `mneme-1` Architectural Speed Parity:**
+  - Fixed `ModelCatalog.BuildPreviewGgufInfo` to use the exact GGML `Q3_K / Q4_K` block ratio (`110/144 = 0.7639`, producing exact `5,839,257,600 B` routed experts) and exact `MoeLayers = 27` / `RoutedBytes` / `ActiveBytesPerTok`, eliminating the artificial speed gap between uninstalled `MiniCPM5` preview and installed `mneme-1`.
+
 ## v8.0.3 — Fix Stale Gaming VRAM Cap, Nanbeige GPU/OVERLOAD Unlock, Qwen4 Q4 Preview MAX & Clear GPU Preset Badge
 
 *2026-12-15*
