@@ -459,4 +459,171 @@ public sealed class V800Tests
             Assert.Contains($"id=\"{id}\"", html);
         }
     }
+
+    [Fact]
+    public void ReviewFix_DeepSeek41_BalancedAndTurbo_EmitTailSkipEnvVars()
+    {
+        string eng = FakeV8EngineDir();
+        try
+        {
+            var dsInfo = new GgufModelInfo(
+                Path: @"D:\models\deepseek41\ds41-00001-of-00004.gguf",
+                SplitFiles: new[] { @"D:\models\deepseek41\ds41-00001-of-00004.gguf" },
+                Arch: "deepseek41", Name: "DeepSeek-V4.1-Flash", NLayer: 40, NEmbd: 4096,
+                NExperts: 384, KTrain: 6, FfnExpDim: 1024, NKvHeads: 4, HeadDim: 128,
+                TotalBytes: 240_000_000_000L, RoutedBytes: 200_000_000_000L, DenseBytes: 8_000_000_000L,
+                LazyBytes: 32_000_000_000L, BlkNextnBytes: 0L, ActiveBytesPerTok: 4_500_000_000L,
+                HasRouterBias: true, HasAttnNorm: true, KvQ84kBytes: 64_000_000L, NAttnLayers: 40, MaxContext: 131072);
+
+            var bal = RunPlanCalculator.Compute(dsInfo, Host80G, 40.0, "balanced", 32768, null, eng, overload: true);
+            Assert.Equal("off", bal.PrefetchMode);
+            Assert.True(bal.EnvVars.ContainsKey("LLAMA_MOE_TAIL_TOPP"), "Balanced must emit LLAMA_MOE_TAIL_TOPP for deepseek41");
+            Assert.True(bal.EnvVars.ContainsKey("LLAMA_MOE_TAIL_MIN_K"));
+
+            var turb = RunPlanCalculator.Compute(dsInfo, Host80G, 40.0, "turbo", 32768, null, eng, overload: true);
+            Assert.Equal("off", turb.PrefetchMode);
+            Assert.True(turb.EnvVars.ContainsKey("LLAMA_MOE_TAIL_TOPP"), "Turbo must emit LLAMA_MOE_TAIL_TOPP for deepseek41");
+            Assert.True(turb.EnvVars.ContainsKey("LLAMA_MOE_TAIL_COLD_TOPP"), "Turbo must emit LLAMA_MOE_TAIL_COLD_TOPP for deepseek41");
+        }
+        finally
+        {
+            if (Directory.Exists(eng)) Directory.Delete(eng, true);
+        }
+    }
+
+    [Fact]
+    public void ReviewFix_OverloadSsd_PresetForecasts_DegradeMaxTileMetadataFromHybridToDense()
+    {
+        string eng = FakeV8EngineDir();
+        try
+        {
+            var q4Spec = ModelCatalog.FindSpec("qwen4")!;
+            var (q4Info, _) = ModelCatalog.BuildPreviewGgufInfo(q4Spec, assumeE5: true, quant: "q4");
+            q4Info = q4Info with { Path = @"D:\models\qwen4\qwen4_e5_v2a-00001-of-00002.gguf" };
+
+            // Outer call is GPU OFF (or preset 1) in SSD streaming + OVERLOAD -> MAX tile in presetForecasts
+            // must reflect the real degraded dense plan (0 expert layers), NOT stale hybrid layers/VRAM!
+            var plan = RunPlanCalculator.Compute(q4Info, Host16G, 7.5, "turbo", 32768, null, eng,
+                mnemoKvEnabled: true, mnemoKvRamFrac: 0.20, isInstalled: true, gpu: Rtx4070S, gpuEnabled: false, gpuPreset: 1,
+                presetForecasts: true, overload: true);
+
+            var maxTile = plan.Gpu!.Presets![3];
+            Assert.True(maxTile.Available);
+            Assert.Equal("dense", maxTile.Mode);
+            Assert.Equal(0, maxTile.ExpertLayers);
+        }
+        finally
+        {
+            if (Directory.Exists(eng)) Directory.Delete(eng, true);
+        }
+    }
+
+    [Fact]
+    public async Task ReviewFix_Bridge_OverloadConfigGpu_CatalogRefresh_V7Upgrade_AndBenchReset()
+    {
+        var tmpDir = Path.Combine(Path.GetTempPath(), $"mnemo_v800_rev_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tmpDir);
+        try
+        {
+            var settingsPath = Path.Combine(tmpDir, "settings.json");
+            // 1. v7.x upgrade: RamTargetGib=6.5 with empty ModelProfiles MUST NOT be zeroed out on startup!
+            File.WriteAllText(settingsPath, """
+            {
+              "SelectedModelId": "qwen4",
+              "RamTargetGib": 6.5,
+              "Mode": "balanced",
+              "ContextSize": 16384,
+              "GpuEnabled": false,
+              "GpuPreset": 1
+            }
+            """);
+            var settings = AppSettings.Load(settingsPath);
+            settings.ModelsDir = Path.Combine(tmpDir, "models");
+
+            using var engine = new EngineManager();
+            using var chat = new ChatSessionService();
+            var dl = new ModelDownloader();
+            var sent = new List<string>();
+
+            using var bridge = new BridgeController(
+                settings, settingsPath, tmpDir, Array.Empty<string>(),
+                engine, chat, dl,
+                postToUi: json => sent.Add(json),
+                requestWindowAction: (_, _) => { },
+                pickFolderDialog: () => null,
+                pickGgufDialog: () => null,
+                saveJsonDialog: (_, _) => { },
+                copyClipboard: _ => { });
+
+            Assert.Equal(6.5, settings.RamTargetGib, 2);
+
+            // 2. Scope switch quant refresh: set q3 in safe, switch to overload, set q4, switch back to safe -> catalog must refresh to q3!
+            await bridge.HandleMessageAsync("{\"cmd\":\"set_model_quant\",\"id\":\"qwen4\",\"quant\":\"q3\"}");
+            await bridge.HandleMessageAsync("{\"cmd\":\"set_overload\",\"overload\":true}");
+            await bridge.HandleMessageAsync("{\"cmd\":\"set_model_quant\",\"id\":\"qwen4\",\"quant\":\"q4\"}");
+            await bridge.HandleMessageAsync("{\"cmd\":\"set_overload\",\"overload\":false}");
+            string lastSafeState = sent.Last(s => s.Contains("\"event\":\"state\"", StringComparison.Ordinal));
+            using (var docSafe = JsonDocument.Parse(lastSafeState))
+            {
+                var q4Cat = docSafe.RootElement.GetProperty("catalog").EnumerateArray().First(c => c.GetProperty("id").GetString() == "qwen4");
+                Assert.Equal("q3", q4Cat.GetProperty("quant").GetString());
+            }
+
+            // 3. Config GPU toggle & preset in OVERLOAD mode must stick in overload profile (not get overridden back to true/3!)
+            await bridge.HandleMessageAsync("{\"cmd\":\"set_overload\",\"overload\":true}");
+            await bridge.HandleMessageAsync("{\"cmd\":\"save_settings\",\"gpuPreset\":1}");
+            var ovProf = settings.GetProfile("qwen4", overload: true);
+            Assert.NotNull(ovProf);
+            Assert.Equal(1, ovProf!.GpuPreset);
+            await bridge.HandleMessageAsync("{\"cmd\":\"save_settings\",\"gpuEnabled\":false}");
+            Assert.False(ovProf.GpuEnabled);
+
+            // 4. Running benchmark on uninstalled model MUST emit bench_progress running=false so UI never sticks disabled!
+            sent.Clear();
+            await bridge.HandleMessageAsync("{\"cmd\":\"run_benchmark\",\"modelId\":\"qwen4\"}");
+            Assert.Contains(sent, s => s.Contains("\"event\":\"bench_progress\"", StringComparison.Ordinal) && s.Contains("\"running\":false", StringComparison.Ordinal));
+        }
+        finally
+        {
+            if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true);
+        }
+    }
+
+    [Fact]
+    public void ReviewFix_OverlayWindow_AndFrontend_DiscClick_SliderCapture_AndHeroLayoutInvariants()
+    {
+        string appDir = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", ".."));
+        string winCs = File.ReadAllText(Path.Combine(appDir, "Tray", "OverlayWindow.cs"));
+        string js = File.ReadAllText(Path.Combine(appDir, "wwwroot", "app.js"));
+        string css = File.ReadAllText(Path.Combine(appDir, "wwwroot", "styles.css"));
+        string html = File.ReadAllText(Path.Combine(appDir, "wwwroot", "index.html"));
+
+        // Important #2: OverlayWindow.ShowPanel must restore FormWindowState.Normal BEFORE ApplySizeMode/ClampToScreen
+        int showStart = winCs.IndexOf("public async void ShowPanel", StringComparison.Ordinal);
+        int showEnd = winCs.IndexOf("public void MinimizeToTaskbar", showStart, StringComparison.Ordinal);
+        string showBody = winCs[showStart..showEnd];
+        int restoreIdx = showBody.IndexOf("WindowState = FormWindowState.Normal", StringComparison.Ordinal);
+        int applyIdx = showBody.IndexOf("ApplySizeMode(", StringComparison.Ordinal);
+        Assert.True(restoreIdx > 0 && applyIdx > restoreIdx, "ShowPanel must restore WindowState.Normal before ApplySizeMode");
+
+        // Critical #1: setPointerCapture must be deferred to pointermove (NOT unconditional in pointerdown before drag threshold!)
+        int pdStart = js.IndexOf("vp.addEventListener(\"pointerdown\"", StringComparison.Ordinal);
+        int pmStart = js.IndexOf("vp.addEventListener(\"pointermove\"", pdStart, StringComparison.Ordinal);
+        string pdBody = js[pdStart..pmStart];
+        Assert.DoesNotContain("setPointerCapture", pdBody);
+        Assert.Contains("clearTimeout(disc.commitTimer)", pdBody);
+
+        // Important #4: ram-slider must capture modelId synchronously on input, and select_model clears sliderDebounce
+        int slStart = js.IndexOf("$(\"ram-slider\").addEventListener(\"input\"", StringComparison.Ordinal);
+        int slEnd = js.IndexOf("document.querySelectorAll(\".mode-pill\")", slStart, StringComparison.Ordinal);
+        string slBody = js[slStart..slEnd];
+        Assert.Contains("const targetModelId =", slBody);
+
+        // Critical #5 & Important #6: #kv-active-pill / #gpu-pill moved out of cramped .hero-action-row, and .hero-stage scrolls cleanly on small DPI
+        int actStart = html.IndexOf("class=\"hero-action-row\"", StringComparison.Ordinal);
+        int actEnd = html.IndexOf("id=\"hero-dl-wrap\"", actStart, StringComparison.Ordinal);
+        string actHtml = html[actStart..actEnd];
+        Assert.DoesNotContain("id=\"gpu-pill\"", actHtml);
+        Assert.Contains("hero-stage scroller", html);
+    }
 }

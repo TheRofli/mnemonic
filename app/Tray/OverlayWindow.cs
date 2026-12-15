@@ -59,6 +59,13 @@ public sealed class OverlayWindow : Form
     {
         _disposeTimer.Stop();
 
+        // Restore minimized state BEFORE sizing/clamping so Windows' (-32000,-32000) minimized bounds never jump the window!
+        if (!Visible) Show();
+        if (WindowState == FormWindowState.Minimized)
+        {
+            WindowState = FormWindowState.Normal;
+        }
+
         bool wantChat = string.Equals(tab, "chat", StringComparison.OrdinalIgnoreCase);
         ApplySizeMode(!wantChat);
 
@@ -72,11 +79,6 @@ public sealed class OverlayWindow : Form
             ClampToScreen();
         }
 
-        if (!Visible) Show();
-        if (WindowState == FormWindowState.Minimized)
-        {
-            WindowState = FormWindowState.Normal;
-        }
         BringToFront();
         Activate();
 

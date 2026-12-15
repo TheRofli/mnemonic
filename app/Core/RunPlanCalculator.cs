@@ -814,12 +814,7 @@ public static class RunPlanCalculator
                     env["LLAMA_MOE_TAIL_TOPP"] = "0.88";
                     env["LLAMA_MOE_TAIL_MIN_K"] = "4";
                 }
-                else if (info.Arch == "deepseek41")
-        {
-            // hc_mult=4 residual rotation makes Naive1L inaccurate: keep prefetch off for zero read amplification
-            prefetchMode = "off";
-        }
-        else if (info.Arch == "flint")
+                else if (info.Arch == "flint")
                 {
                     env["LLAMA_MOE_TAIL_TOPP"] = "0.88";
                     env["LLAMA_MOE_TAIL_MIN_K"] = "4";
@@ -856,12 +851,7 @@ public static class RunPlanCalculator
                         env["LLAMA_MOE_TAIL_COLD_MIN_K"] = "4";
                     }
                 }
-                else if (info.Arch == "deepseek41")
-        {
-            // hc_mult=4 residual rotation makes Naive1L inaccurate: keep prefetch off for zero read amplification
-            prefetchMode = "off";
-        }
-        else if (info.Arch == "flint")
+                else if (info.Arch == "flint")
                 {
                     // v6.3 Flint v1.1 Turbo Q4: 9.4 tok/s @ 8.5 GiB SSD, 8.8 tok/s @ 32K (100% RULER)
                     env["LLAMA_MOE_TAIL_TOPP"] = "0.84";
@@ -1353,7 +1343,8 @@ public static class RunPlanCalculator
                     list.Add(WithContextHint(pr with { Available = false, Lock = lockFrom?.Lock is { Length: > 0 } l ? l : "NOT AVAILABLE" }));
                     continue;
                 }
-                list.Add(pr with { PromptTps = g.EstPrefillTps, DecodeTps = alt.EstimatedTokPerSec });
+                var resolvedPr = g.Presets?.FirstOrDefault(x => x.Index == pr.Index) ?? pr;
+                list.Add(resolvedPr with { PromptTps = g.EstPrefillTps, DecodeTps = alt.EstimatedTokPerSec });
             }
             result = result with { Gpu = gpuPlan with { Presets = list } };
         }

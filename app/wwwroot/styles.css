@@ -966,10 +966,12 @@ html, body {
 .hero-stage {
   flex: 1;
   min-width: 0;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
+  padding-right: 2px;
 }
 
 .hero-top-chips {
@@ -1041,8 +1043,15 @@ html, body {
 .hero-center {
   display: flex;
   flex-direction: column;
-  gap: 11px;
-  padding: 4px 2px 0;
+  gap: 8px;
+  padding: 2px 2px 0;
+}
+
+.hero-meta-pills {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
 }
 
 .hero-id-row {

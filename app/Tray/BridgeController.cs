@@ -83,7 +83,11 @@ public sealed class BridgeController : IDisposable
         _requestAppExit = requestAppExit;
 
         _hardware = HardwareProbe.Probe(_settings.ModelsDir);
-        ApplyProfileFor(_settings.SelectedModelId);
+        // Preserve v7.x RamTargetGib on first upgrade when no scoped ModelProfile exists yet
+        if (_settings.GetProfile(_settings.SelectedModelId, _settings.OverloadMode) != null)
+        {
+            ApplyProfileFor(_settings.SelectedModelId);
+        }
         RefreshCatalog();
         // GPU Assist: list Vulkan devices through the engine binary in the background (initialising Vulkan takes ~0.3-1 s);
         // without a Vulkan engine there is nothing to probe
@@ -155,6 +159,7 @@ public sealed class BridgeController : IDisposable
                             _settings.SelectedModelId = nextId;
                             ApplyProfileFor(nextId);
                             _settings.Save(_settingsPath);
+                            RefreshCatalog();
                         }
                         PushFullState();
                     }
@@ -179,6 +184,7 @@ public sealed class BridgeController : IDisposable
                             _settings.OverloadMode = nextOv;
                             ApplyProfileFor(_settings.SelectedModelId);
                             _settings.Save(_settingsPath);
+                            RefreshCatalog();
                         }
                         PushFullState();
                     }
@@ -602,6 +608,7 @@ public sealed class BridgeController : IDisposable
         if (root.TryGetProperty("autoE5", out var e5)) _settings.AutoE5 = e5.GetBoolean();
         if (root.TryGetProperty("idleBoost", out var ib)) { _settings.IdleBoost = ib.GetBoolean(); _engine.IdleBoostEnabled = _settings.IdleBoost; }
         if (root.TryGetProperty("theme", out var th)) _settings.Theme = AppSettings.ValidateTheme(th.GetString());
+        bool overloadSwitched = false;
         if (root.TryGetProperty("overloadMode", out var ov))
         {
             bool nextOv = ov.GetBoolean();
@@ -610,19 +617,31 @@ public sealed class BridgeController : IDisposable
                 SaveActiveToProfile(_settings.SelectedModelId);
                 _settings.OverloadMode = nextOv;
                 ApplyProfileFor(_settings.SelectedModelId);
+                overloadSwitched = true;
             }
         }
-        bool globalGpuChanged = false;
-        if (root.TryGetProperty("gpuEnabled", out var ge)) { _settings.GpuEnabled = ge.GetBoolean(); globalGpuChanged = true; }
-        if (root.TryGetProperty("gpuPreset", out var gps)) { _settings.GpuPreset = AppSettings.ValidateGpuPreset(gps.GetInt32()); globalGpuChanged = true; }
-        if (globalGpuChanged)
+        bool hasGpuEnabledProp = root.TryGetProperty("gpuEnabled", out var ge);
+        bool hasGpuPresetProp = root.TryGetProperty("gpuPreset", out var gps);
+        if (hasGpuEnabledProp) _settings.GpuEnabled = ge.GetBoolean();
+        if (hasGpuPresetProp) _settings.GpuPreset = AppSettings.ValidateGpuPreset(gps.GetInt32());
+        if (hasGpuEnabledProp || hasGpuPresetProp)
         {
-            // Config edits global GPU default and clears the current model's override so the change applies immediately
-            var curProf = _settings.GetProfile(_settings.SelectedModelId, _settings.OverloadMode);
-            if (curProf != null)
+            if (_settings.OverloadMode)
             {
-                curProf.GpuEnabled = null;
-                curProf.GpuPreset = null;
+                // In OVERLOAD, write explicit GPU choice to the overload profile so ResolveEffectiveGpu honors it instead of auto-forcing MAX
+                var ovProf = _settings.GetOrCreateProfile(_settings.SelectedModelId, true);
+                if (hasGpuEnabledProp) ovProf.GpuEnabled = _settings.GpuEnabled;
+                if (hasGpuPresetProp) ovProf.GpuPreset = _settings.GpuPreset;
+            }
+            else
+            {
+                // In 16GB SAFE, Config edits global GPU default and clears the current model's override so the change applies immediately
+                var curProf = _settings.GetProfile(_settings.SelectedModelId, false);
+                if (curProf != null)
+                {
+                    if (hasGpuEnabledProp) curProf.GpuEnabled = null;
+                    if (hasGpuPresetProp) curProf.GpuPreset = null;
+                }
             }
         }
         if (root.TryGetProperty("gpuIdleBoost", out var gib)) { _settings.GpuIdleBoost = gib.GetBoolean(); _engine.GpuIdleBoostEnabled = _settings.GpuIdleBoost; }
@@ -641,6 +660,7 @@ public sealed class BridgeController : IDisposable
         }
         SaveActiveToProfile(_settings.SelectedModelId);
         _settings.Save(_settingsPath);
+        if (overloadSwitched) RefreshCatalog();
         PushFullState();
     }
 
@@ -678,7 +698,11 @@ public sealed class BridgeController : IDisposable
         Directory.CreateDirectory(_settings.ModelsDir);
         _settings.Save(_settingsPath);
         _hardware = HardwareProbe.Probe(_settings.ModelsDir);
-        ApplyProfileFor(_settings.SelectedModelId);
+        // Preserve v7.x RamTargetGib on first upgrade when no scoped ModelProfile exists yet
+        if (_settings.GetProfile(_settings.SelectedModelId, _settings.OverloadMode) != null)
+        {
+            ApplyProfileFor(_settings.SelectedModelId);
+        }
         RefreshCatalog();
         PushFullState();
         PushToast("ok", $"mnemonic initialized · {_settings.ModelsDir}");
@@ -775,9 +799,13 @@ public sealed class BridgeController : IDisposable
             await dlTask.ConfigureAwait(false);
             _activeDownloadProgress.TryRemove(id, out _);
             _hardware = HardwareProbe.Probe(_settings.ModelsDir);
+            if (!string.Equals(_settings.SelectedModelId, spec.Id, StringComparison.OrdinalIgnoreCase))
+            {
+                SaveActiveToProfile(_settings.SelectedModelId);
+                _settings.SelectedModelId = spec.Id;
+                ApplyProfileFor(spec.Id);
+            }
             RefreshCatalog();
-            _settings.SelectedModelId = spec.Id;
-            _settings.RamTargetGib = 0;
             _settings.Save(_settingsPath);
             PushFullState();
             PushToast("ok", $"{spec.DisplayName} ({targetQuant.ToUpperInvariant()}) is ready!");
@@ -845,7 +873,11 @@ public sealed class BridgeController : IDisposable
         long freed = ModelDownloader.DiscardPartialDownloads(spec, _settings.ModelsDir);
         _activeDownloadProgress.TryRemove(id, out _);
         _hardware = HardwareProbe.Probe(_settings.ModelsDir);
-        ApplyProfileFor(_settings.SelectedModelId);
+        // Preserve v7.x RamTargetGib on first upgrade when no scoped ModelProfile exists yet
+        if (_settings.GetProfile(_settings.SelectedModelId, _settings.OverloadMode) != null)
+        {
+            ApplyProfileFor(_settings.SelectedModelId);
+        }
         RefreshCatalog();
         PushFullState();
         string freedStr = freed > 0 ? $" (freed {freed / (1024.0 * 1024.0 * 1024.0):F2} GB)" : "";
@@ -1015,6 +1047,7 @@ public sealed class BridgeController : IDisposable
         {
             lock (_benchLock) { _isBenchmarking = false; _benchCts = null; }
             cts.Dispose();
+            PostObject(new { @event = "bench_progress", running = false, line = "Install or select a local model before running benchmark." });
             PushToast("error", "Install or select a local model before running benchmark.");
             return;
         }

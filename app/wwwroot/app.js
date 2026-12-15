@@ -235,6 +235,8 @@ const disc = {
   target: null,
   dragging: false,
   dragMoved: false,
+  pointerCaptured: false,
+  startY: 0,
   lastY: 0,
   lastTime: 0,
   rafId: 0,
@@ -299,22 +301,29 @@ function initDisc() {
 
   vp.addEventListener("pointerdown", (e) => {
     if (e.button !== 0 || disc.items.length === 0) return;
+    clearTimeout(disc.commitTimer);
     disc.dragging = true;
     disc.dragMoved = false;
+    disc.pointerCaptured = false;
     disc.target = null;
     disc.vel = 0;
+    disc.startY = e.clientY;
     disc.lastY = e.clientY;
     disc.lastTime = performance.now();
-    vp.classList.add("dragging");
-    vp.setPointerCapture(e.pointerId);
-    startDiscLoop();
   });
 
   vp.addEventListener("pointermove", (e) => {
     if (!disc.dragging) return;
     const now = performance.now();
     const dy = e.clientY - disc.lastY;
-    if (Math.abs(dy) > 2) disc.dragMoved = true;
+    if (!disc.dragMoved && Math.abs(e.clientY - disc.startY) > 3) {
+      disc.dragMoved = true;
+      disc.pointerCaptured = true;
+      vp.classList.add("dragging");
+      try { vp.setPointerCapture(e.pointerId); } catch {}
+      startDiscLoop();
+    }
+    if (!disc.dragMoved) return;
     const dt = Math.max(8, now - disc.lastTime);
     const deltaItems = -dy / 74;
     disc.pos += deltaItems;
@@ -328,8 +337,11 @@ function initDisc() {
     if (!disc.dragging) return;
     disc.dragging = false;
     vp.classList.remove("dragging");
-    try { vp.releasePointerCapture(e.pointerId); } catch {}
-    startDiscLoop();
+    if (disc.pointerCaptured) {
+      disc.pointerCaptured = false;
+      try { vp.releasePointerCapture(e.pointerId); } catch {}
+      startDiscLoop();
+    }
   };
   vp.addEventListener("pointerup", endDrag);
   vp.addEventListener("pointercancel", endDrag);
@@ -369,6 +381,7 @@ function scheduleDiscCommit(targetPos, immediate) {
   clearTimeout(disc.commitTimer);
   const commit = () => {
     if (item.id !== state.settings?.selectedModelId || item.id !== disc.lastCommittedId) {
+      clearTimeout(state.sliderDebounce);
       disc.lastCommittedId = item.id;
       if (state.settings) state.settings.selectedModelId = item.id;
       post({ cmd: "select_model", modelId: item.id });
@@ -519,8 +532,9 @@ function syncDiscToSelectedModel() {
   const selId = state.settings?.selectedModelId || "minicpm5";
   const wantIdx = disc.items.findIndex((it) => it.id.toLowerCase() === selId.toLowerCase());
   if (wantIdx >= 0 && !disc.dragging) {
+    const animatingToSame = disc.target !== null && mod(Math.round(disc.target), n) === wantIdx;
     const curIdx = mod(Math.round(disc.pos), n);
-    if (curIdx !== wantIdx) {
+    if (!animatingToSame && curIdx !== wantIdx) {
       // Shortest circular path to selected model
       let delta = wantIdx - curIdx;
       if (delta > n / 2) delta -= n;
@@ -785,17 +799,21 @@ $("ram-slider").addEventListener("input", (e) => {
   const slider = e.target;
   syncSliderCss(slider);
   const val = parseFloat(slider.value);
+  const targetModelId = state.settings?.selectedModelId;
+  const targetMode = state.settings?.mode || "lossless";
+  const targetCtx = Number($("ctrl-sel-ctx").value) || 4096;
   if (state.hardware) {
     $("ram-readout").textContent = `${val.toFixed(1)} / ${state.hardware.totalRamGib.toFixed(1)} GB`;
   }
   clearTimeout(state.sliderDebounce);
   state.sliderDebounce = setTimeout(() => {
+    if (!targetModelId || targetModelId !== state.settings?.selectedModelId) return;
     post({
       cmd: "compute_plan",
-      modelId: state.settings?.selectedModelId,
+      modelId: targetModelId,
       ramTargetGib: val,
-      mode: state.settings?.mode || "lossless",
-      ctxSize: Number($("ctrl-sel-ctx").value) || 4096,
+      mode: targetMode,
+      ctxSize: targetCtx,
     });
   }, 60);
 });
@@ -1143,15 +1161,16 @@ function renderGpuToggle(s, p) {
   else if (g && !g.available) lock = g.lockReason || "NO VULKAN GPU";
   else if (!g && !dev) lock = "NO VULKAN GPU";
   const locked = lock !== "";
+  const effectiveGpuOn = !locked && (g ? !!g.enabled : !!s.gpuEnabled);
   chk.disabled = locked;
-  chk.checked = !locked && !!s.gpuEnabled;
+  chk.checked = effectiveGpuOn;
   row.classList.toggle("cfg-hazard", locked);
   const name = (g && g.deviceName) || (dev && dev.name) || "";
   const total = (g && g.totalMib) || (dev && dev.totalMib) || 0;
   $("gpu-name").textContent = locked ? `LOCKED \u00b7 ${lock}` : (name ? `${name} \u00b7 ${(total / 1024).toFixed(0)} GB` : "");
   const idle = $("chk-gpu-idle");
   idle.checked = s.gpuIdleBoost !== false;
-  idle.disabled = locked || !(s.gpuEnabled || s.overloadMode);
+  idle.disabled = locked || !effectiveGpuOn;
   $("row-gpu-idle").classList.toggle("cfg-hazard", idle.disabled);
 }
 
