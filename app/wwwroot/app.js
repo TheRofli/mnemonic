@@ -1,4 +1,4 @@
-// mnemonic v8.0.3 — Seamless Liquid Glass × Summer Vibe × Google Material 3 Expressive
+// mnemonic v8.0.4 — Seamless Liquid Glass × Summer Vibe × Google Material 3 Expressive
 // Zero external dependencies, safe DOM APIs only, full C# WebView2 bridge integration.
 
 const post = (payload) => {
@@ -136,11 +136,11 @@ function makeGlassGlowFilter(id, stdDev = 2.3) {
 }
 
 const GLASS_PNG_ICONS = {
-  mneme1: "icons/mneme1.png?v=8.0.3",
-  minicpm5: "icons/minicpm5.png?v=8.0.3",
-  nanbeige43: "icons/nanbeige43.png?v=8.0.3",
-  "mnemonic-safe": "icons/mnemonic-safe.png?v=8.0.3",
-  "mnemonic-overload": "icons/mnemonic-overload.png?v=8.0.3",
+  mneme1: "icons/mneme1.png?v=8.0.4",
+  minicpm5: "icons/minicpm5.png?v=8.0.4",
+  nanbeige43: "icons/nanbeige43.png?v=8.0.4",
+  "mnemonic-safe": "icons/mnemonic-safe.png?v=8.0.4",
+  "mnemonic-overload": "icons/mnemonic-overload.png?v=8.0.4",
 };
 
 // Preload all sculpted glass PNGs so OVERLOAD toggle and disc scrolling never flash a blank frame.
@@ -919,8 +919,8 @@ $("hero-gpu-chip").addEventListener("click", () => {
   post({ cmd: "set_model_gpu", modelId: selId, gpuEnabled: !p.gpu.enabled });
 });
 
-const GPU_PRESET_TITLES = ["LITE", "PROMPT", "GENERATE", "MAX"];
-const GPU_PILL_SHORT = ["LITE", "PROMPT", "GEN", "MAX"];
+const GPU_PRESET_TITLES = ["PROMPT", "PROMPT", "GENERATE", "GENERATE"];
+const GPU_PILL_SHORT = ["PROMPT", "PROMPT", "GEN", "GEN"];
 const KV_LABELS = { f16: "KV 16-bit", q8_0: "KV 8-bit", "q8_0/q4_0": "KV 8/4-bit", k8v4: "GPU sparse KV" };
 
 function formatVram(mib) {
@@ -1463,9 +1463,9 @@ function renderHeroModel() {
     optTag.classList.add("hidden");
   }
 
-  // Inline 1-Click Quant Switch
+  // Inline 1-Click Quant Switch (hidden for local GGUFs and for Nanbeige in OVERLOAD where GPU is automatic)
   const qSeg = $("quant-seg");
-  if (!cat) {
+  if (!cat || (cat.isDenseGpu && state.settings?.overloadMode)) {
     qSeg.classList.add("hidden");
   } else {
     qSeg.classList.remove("hidden");
@@ -1491,6 +1491,8 @@ function renderHeroModel() {
       q1.disabled = false;
       q1.classList.toggle("active", cat.quant === "q3");
     }
+    void qSeg.offsetWidth;
+    syncThumb("#quant-seg", ".quant-seg-btn.active", "quant-thumb");
     requestAnimationFrame(() => syncThumb("#quant-seg", ".quant-seg-btn.active", "quant-thumb"));
   }
 
@@ -1552,18 +1554,23 @@ function renderGpuToggle(s, p) {
   if (!state.gpuProbed) lock = "DETECTING GPU\u2026";
   else if (g && !g.available) lock = g.lockReason || "NO VULKAN GPU";
   else if (!g && !dev) lock = "NO VULKAN GPU";
-  const locked = lock !== "";
-  const effectiveGpuOn = !locked && (g ? !!g.enabled : !!s.gpuEnabled);
+  const isOverload = !!s.overloadMode;
+  const locked = lock !== "" || isOverload;
+  const effectiveGpuOn = lock === "" && (isOverload ? !!dev : (g ? !!g.enabled : !!s.gpuEnabled));
   chk.disabled = locked;
   chk.checked = effectiveGpuOn;
-  row.classList.toggle("cfg-hazard", locked);
+  row.classList.toggle("cfg-hazard", lock !== "");
   const rawName = (g && g.deviceName) || (dev && dev.name) || "";
   const shortName = rawName.replace(/^NVIDIA\s+GeForce\s+/i, "").replace(/^AMD\s+Radeon\s+/i, "");
   const total = (g && g.totalMib) || (dev && dev.totalMib) || 0;
-  $("gpu-name").textContent = locked ? `LOCKED \u00b7 ${lock}` : (shortName ? `${shortName} \u00b7 ${(total / 1024).toFixed(0)}G` : "");
+  $("gpu-name").textContent = lock !== ""
+    ? `LOCKED \u00b7 ${lock}`
+    : (isOverload
+      ? (shortName ? `${shortName} \u00b7 AUTO OVERLOAD` : "AUTO OVERLOAD")
+      : (shortName ? `${shortName} \u00b7 ${(total / 1024).toFixed(0)}G` : ""));
   const idle = $("chk-gpu-idle");
   idle.checked = s.gpuIdleBoost !== false;
-  idle.disabled = locked || !effectiveGpuOn;
+  idle.disabled = lock !== "" || !effectiveGpuOn;
   $("row-gpu-idle").classList.toggle("cfg-hazard", idle.disabled);
 }
 
@@ -1574,9 +1581,9 @@ function renderGpuBudget(p) {
   const presets = (g && Array.isArray(g.presets)) ? g.presets : [];
   const sel = g && g.available ? (on ? g.preset : (s.gpuPreset ?? 1)) : -1;
 
-  // Per-model GPU glass toggle on Hero Transport Dock (hidden for Nanbeige)
+  // Per-model GPU glass toggle on Hero Transport Dock (hidden for Nanbeige & hidden in OVERLOAD where GPU is auto-full)
   const heroGpuChip = $("hero-gpu-chip");
-  if (!p || p.arch === "nanbeige" || !g || !g.available) {
+  if (!p || p.arch === "nanbeige" || p.overload || !g || !g.available) {
     heroGpuChip.classList.add("hidden");
   } else {
     heroGpuChip.classList.remove("hidden");
@@ -1594,41 +1601,55 @@ function renderGpuBudget(p) {
       : "GPU Assist OFF for this model — click to enable";
   }
 
-  // Config 4 GPU presets
+  // Config 2 streamlined GPU presets: PROMPT (weight streaming, index 1/0) and GENERATE (full MAX budget, index 3/2)
   const box = $("gpu-presets");
   box.replaceChildren();
   box.classList.toggle("hidden", !(g && g.available));
-  const cpuDecode = presets.length > 1 && presets[1].available ? presets[1].decodeTps : 0;
-  presets.forEach((x) => {
+  const promptItem = presets.find((x) => x.index === 1 && x.available)
+    || presets.find((x) => x.index === 0 && x.available)
+    || presets.find((x) => x.index === 1)
+    || presets[0];
+  const genItem = presets.find((x) => x.index === 3 && x.available)
+    || presets.find((x) => x.index === 2 && x.available)
+    || presets.find((x) => x.index === 3)
+    || presets[presets.length - 1];
+  const cpuDecode = promptItem && promptItem.available ? promptItem.decodeTps : 0;
+  const twoChoices = [];
+  if (promptItem) twoChoices.push({ label: "PROMPT", item: promptItem, targetIdx: promptItem.index === 0 ? 0 : 1, active: !p.overload && sel <= 1 });
+  if (genItem) twoChoices.push({ label: "GENERATE", item: genItem, targetIdx: 3, active: !!p.overload || sel >= 2 });
+
+  twoChoices.forEach(({ label, item: x, targetIdx, active }) => {
     const b = document.createElement("button");
     b.type = "button";
     b.className = "gpu-preset";
-    b.dataset.preset = String(x.index);
+    b.dataset.preset = String(targetIdx);
     b.setAttribute("role", "radio");
-    b.setAttribute("aria-checked", String(x.index === sel));
-    b.classList.toggle("active", x.index === sel);
+    b.setAttribute("aria-checked", String(active));
+    b.classList.toggle("active", active);
     b.classList.toggle("locked", !x.available);
-    b.disabled = !x.available;
+    b.disabled = !x.available || !!p.overload;
     const size = document.createElement("span");
     size.className = "gp-size mono";
     size.textContent = x.available ? formatVram(x.vramMib) : formatVram(x.vramMib).replace("~", "\u2264");
     const title = document.createElement("span");
     title.className = "gp-title";
-    title.textContent = GPU_PRESET_TITLES[x.index] || x.key;
+    title.textContent = label;
     const eff = document.createElement("span");
     eff.className = "gp-eff mono";
     if (!x.available) eff.textContent = x.lockReason || "LOCKED";
-    else if (x.mode === "stream") eff.textContent = `prompt ~${Math.round(x.promptTps)}`;
-    else if (x.mode === "hybrid" && x.expertLayers > 0) eff.textContent = `${x.expertLayers}L \u00b7 ~${x.decodeTps.toFixed(0)} t/s`;
-    else eff.textContent = `gen ~${x.decodeTps.toFixed(0)} t/s`;
+    else if (x.mode === "stream") eff.textContent = `prompt ~${Math.round(x.promptTps)} t/s`;
+    else if (x.mode === "hybrid" && x.expertLayers > 0) eff.textContent = `Hybrid ${x.expertLayers}L \u00b7 ~${x.decodeTps.toFixed(0)} t/s`;
+    else eff.textContent = `gen ~${x.decodeTps.toFixed(1)} t/s`;
     const kvLabel = KV_LABELS[x.kvType] || "KV";
-    b.title = x.mode === "stream"
-      ? `Prompt read through GPU (ub ${x.ubatch}); generation stays on CPU`
-      : (x.mode === "hybrid"
-        ? `OVERLOAD Hybrid: dense + ${kvLabel} + ${x.expertLayers} routed MoE layers in VRAM`
-        : (x.kvOnGpu === false
-          ? (x.kvGpuSparse ? "Dense weights + mnemo-kv C4 GPU sparse attention in VRAM" : "Dense weights in VRAM; KV served by mnemo-kv in RAM/NVMe")
-          : `Dense weights + ${kvLabel} cache in VRAM`));
+    b.title = p.overload
+      ? "OVERLOAD automatically uses full GPU VRAM"
+      : (x.mode === "stream"
+        ? `Prompt streamed through GPU (ub ${x.ubatch}); generation stays on CPU`
+        : (x.mode === "hybrid"
+          ? `OVERLOAD Hybrid: dense + ${kvLabel} + ${x.expertLayers} routed MoE layers in VRAM`
+          : (x.kvOnGpu === false
+            ? (x.kvGpuSparse ? "Dense weights + mnemo-kv C4 GPU sparse attention in VRAM" : "Dense weights in VRAM; KV served by mnemo-kv in RAM/NVMe")
+            : `Dense weights + ${kvLabel} cache in VRAM`)));
     b.append(size, title, eff);
     box.appendChild(b);
   });
@@ -1764,8 +1785,9 @@ function updateModeButtons(mode, plan) {
     $("mode-lossless").classList.add("active");
     balBtn.classList.remove("active");
     turBtn.classList.remove("active");
-    balSub.textContent = "Lossless only";
-    turSub.textContent = "Lossless only";
+    const exactLbl = plan?.gpu?.mode === "hybrid" ? "Exact on GPU" : "Lossless only";
+    balSub.textContent = exactLbl;
+    turSub.textContent = exactLbl;
   } else {
     const effMode = (mode === "turbo" && !canTur) ? "balanced" : mode;
     $("mode-lossless").classList.toggle("active", effMode !== "balanced" && effMode !== "turbo");
@@ -1905,7 +1927,13 @@ function renderEngineStatus() {
       ? (warming ? `Warming GPU \u00b7 :${port}` : `Loading engine \u00b7 :${port}`)
       : `Live on :${port} \u00b7 Zero-Lag -t ${tCount}`;
   } else if (state.settings?.overloadMode) {
-    $("hero-kicker").textContent = `OVERLOAD \u00b7 Zero-Lag -t ${tCount}`;
+    const g = state.plan?.gpu;
+    const gpuTag = g && g.enabled
+      ? (g.mode === "hybrid" && g.gpuExpertLayers > 0
+        ? `Hybrid ${g.gpuExpertLayers}L (${formatVram(g.estVramMib)})`
+        : `GPU ${formatVram(g.estVramMib)}`)
+      : "Full RAM CPU";
+    $("hero-kicker").textContent = `OVERLOAD \u00b7 ${gpuTag} \u00b7 -t ${tCount}`;
   } else {
     $("hero-kicker").textContent = `Zero-Lag -t ${tCount}`;
   }

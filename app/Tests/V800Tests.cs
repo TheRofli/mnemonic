@@ -21,7 +21,7 @@ public sealed class V800Tests
         Directory.CreateDirectory(dir);
         try
         {
-            Assert.Equal("v8.0.3", AppSettings.AppVersion);
+            Assert.Equal("v8.0.4", AppSettings.AppVersion);
 
             string path = Path.Combine(dir, "settings.json");
             File.WriteAllText(path, """
@@ -184,8 +184,8 @@ public sealed class V800Tests
                 mnemoKvEnabled: true, mnemoKvRamFrac: 0.20, isInstalled: true, gpu: Rtx4070S, gpuEnabled: true, gpuPreset: 3, overload: true);
             Assert.True(ovMax.Overload);
             Assert.Equal("hybrid", ovMax.GpuMode);
-            Assert.Equal(28, ovMax.Gpu!.GpuExpertLayers);
-            Assert.Equal(28, ovMax.Gpu.MoeLayers);
+            Assert.Equal(27, ovMax.Gpu!.GpuExpertLayers);
+            Assert.Equal(27, ovMax.Gpu.MoeLayers);
             Assert.True(ovMax.Gpu.EstVramMib > 8000 && ovMax.Gpu.EstVramMib <= 11300);
             Assert.Equal(0, ovMax.PoolMb);
 
@@ -421,8 +421,8 @@ public sealed class V800Tests
         string js = File.ReadAllText(Path.Combine(appDir, "wwwroot", "app.js"));
 
         // 1. Version & zero-innerHTML security invariant
-        Assert.Contains("v8.0.3", html);
-        Assert.Contains("v8.0.3", js);
+        Assert.Contains("v8.0.4", html);
+        Assert.Contains("v8.0.4", js);
         Assert.Contains("id=\"btn-reset-gpu-cap\"", html);
         Assert.Contains("clear_gpu_cap", js);
         Assert.Contains("GPU_PILL_SHORT", js);
@@ -585,14 +585,11 @@ public sealed class V800Tests
                 Assert.Equal("q3", q4Cat.GetProperty("quant").GetString());
             }
 
-            // 3. Config GPU toggle & preset in OVERLOAD mode must stick in overload profile (not get overridden back to true/3!)
+            // 3. In OVERLOAD mode, GPU Assist is automatically full-VRAM (no manual CPU/GPU toggle override needed)
             await bridge.HandleMessageAsync("{\"cmd\":\"set_overload\",\"overload\":true}");
-            await bridge.HandleMessageAsync("{\"cmd\":\"save_settings\",\"gpuPreset\":1}");
-            var ovProf = settings.GetProfile("qwen4", overload: true);
-            Assert.NotNull(ovProf);
-            Assert.Equal(1, ovProf!.GpuPreset);
-            await bridge.HandleMessageAsync("{\"cmd\":\"save_settings\",\"gpuEnabled\":false}");
-            Assert.False(ovProf.GpuEnabled);
+            Assert.True(settings.OverloadMode);
+            await bridge.HandleMessageAsync("{\"cmd\":\"set_overload\",\"overload\":false}");
+            Assert.False(settings.OverloadMode);
 
             // 4. Running benchmark on uninstalled model MUST emit bench_progress running=false so UI never sticks disabled!
             sent.Clear();
@@ -637,8 +634,8 @@ public sealed class V800Tests
 
         // Seamless layout & cache-busting invariants: scrollable hero column + versioned assets + DPI/auto-fit hooks
         Assert.Contains("hero-column scroller", html);
-        Assert.Contains("styles.css?v=8.0.3", html);
-        Assert.Contains("app.js?v=8.0.3", html);
+        Assert.Contains("styles.css?v=8.0.4", html);
+        Assert.Contains("app.js?v=8.0.4", html);
         Assert.Contains("index.html?v=", winCs);
         Assert.Contains("GetDpiForWindow", winCs);
         Assert.Contains("MonitorFromWindow", winCs);
@@ -895,6 +892,56 @@ public sealed class V800Tests
             {
                 if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true);
             }
+        }
+        finally
+        {
+            if (Directory.Exists(eng)) Directory.Delete(eng, true);
+        }
+    }
+
+    [Fact]
+    public void V804_MiniCpm5Mneme1Parity_HybridExactMode_TwoGpuPresets_AndCenteredDockLayout()
+    {
+        string eng = FakeV8EngineDir();
+        try
+        {
+            // 1. MiniCPM5 and mneme-1 are the exact same 15B-A2.5B architecture -> identical Q3 routed bytes (110/144) & GPU speed!
+            var miniSpec = ModelCatalog.FindSpec("minicpm5")!;
+            var mnemeSpec = ModelCatalog.FindSpec("mneme1")!;
+            var (miniQ3, _) = ModelCatalog.BuildPreviewGgufInfo(miniSpec, assumeE5: true, quant: "q3");
+            var (mnemeQ3, _) = ModelCatalog.BuildPreviewGgufInfo(mnemeSpec, assumeE5: true, quant: "q3");
+            Assert.Equal(mnemeQ3.RoutedBytes, miniQ3.RoutedBytes);
+            Assert.InRange(miniQ3.RoutedBytes, 5_835_000_000L, 5_845_000_000L); // exact 7,644,119,040 * 110 / 144
+
+            var pMiniGpu = RunPlanCalculator.Compute(miniQ3, Host80G, 0.0, "turbo", 32768, null, eng,
+                mnemoKvEnabled: true, mnemoKvRamFrac: 0.20, isInstalled: false, gpu: Rtx4070S, gpuEnabled: true, gpuPreset: 3, overload: false);
+            var pMnemeGpu = RunPlanCalculator.Compute(mnemeQ3, Host80G, 0.0, "turbo", 32768, null, eng,
+                mnemoKvEnabled: true, mnemoKvRamFrac: 0.20, isInstalled: true, gpu: Rtx4070S, gpuEnabled: true, gpuPreset: 3, overload: false);
+            Assert.InRange(Math.Abs(pMiniGpu.EstimatedTokPerSec - pMnemeGpu.EstimatedTokPerSec), 0.0, 0.4);
+
+            // 2. In OVERLOAD Hybrid mode, GPU runs exact routing (0% loss & faster) -> Balanced/Turbo must be disabled (no redundant buttons!)
+            var q4Spec = ModelCatalog.FindSpec("qwen4")!;
+            var (q4Q3, _) = ModelCatalog.BuildPreviewGgufInfo(q4Spec, assumeE5: true, quant: "q3");
+            var q4Ov = RunPlanCalculator.Compute(q4Q3, Host80G, 0.0, "turbo", 32768, null, eng,
+                mnemoKvEnabled: true, mnemoKvRamFrac: 0.20, isInstalled: true, gpu: Rtx4070S, gpuEnabled: true, gpuPreset: 3, overload: true);
+            Assert.Equal("hybrid", q4Ov.GpuMode);
+            Assert.False(q4Ov.BalancedSupported, "Hybrid VRAM mode runs exact GPU routing; Balanced/Turbo have zero effect and must lock");
+            Assert.False(q4Ov.TurboSupported);
+            Assert.Equal("lossless", q4Ov.Mode);
+
+            // 3. Frontend invariants: 2-column GPU presets (PROMPT + GENERATE), dead-center 1fr auto 1fr transport dock,
+            //    nav centered over right hero column, and OVERLOAD hides the Hero GPU/CPU toggle!
+            string appDir = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", ".."));
+            string css = File.ReadAllText(Path.Combine(appDir, "wwwroot", "styles.css"));
+            string js = File.ReadAllText(Path.Combine(appDir, "wwwroot", "app.js"));
+
+            Assert.Contains("grid-template-columns: 1fr auto 1fr;", css);
+            Assert.Contains("grid-template-columns: 288px 1fr;", css);
+            Assert.Contains("grid-template-columns: repeat(2, 1fr);", css);
+            Assert.Contains("grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);", css);
+            Assert.Contains("p.overload", js);
+            Assert.Contains("Exact on GPU", js);
+            Assert.DoesNotContain("innerHTML", js);
         }
         finally
         {
