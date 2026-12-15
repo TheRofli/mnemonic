@@ -1,4 +1,4 @@
-// mnemonic v8.0.4 — Seamless Liquid Glass × Summer Vibe × Google Material 3 Expressive
+// mnemonic v8.0.5 — Seamless Liquid Glass × Summer Vibe × Google Material 3 Expressive
 // Zero external dependencies, safe DOM APIs only, full C# WebView2 bridge integration.
 
 const post = (payload) => {
@@ -136,11 +136,11 @@ function makeGlassGlowFilter(id, stdDev = 2.3) {
 }
 
 const GLASS_PNG_ICONS = {
-  mneme1: "icons/mneme1.png?v=8.0.4",
-  minicpm5: "icons/minicpm5.png?v=8.0.4",
-  nanbeige43: "icons/nanbeige43.png?v=8.0.4",
-  "mnemonic-safe": "icons/mnemonic-safe.png?v=8.0.4",
-  "mnemonic-overload": "icons/mnemonic-overload.png?v=8.0.4",
+  mneme1: "icons/mneme1.png?v=8.0.5",
+  minicpm5: "icons/minicpm5.png?v=8.0.5",
+  nanbeige43: "icons/nanbeige43.png?v=8.0.5",
+  "mnemonic-safe": "icons/mnemonic-safe.png?v=8.0.5",
+  "mnemonic-overload": "icons/mnemonic-overload.png?v=8.0.5",
 };
 
 // Preload all sculpted glass PNGs so OVERLOAD toggle and disc scrolling never flash a blank frame.
@@ -1454,7 +1454,7 @@ function renderHeroModel() {
 
   const optTag = $("hero-opt-tag");
   if (cat && cat.isOptimizedE5) {
-    optTag.textContent = cat.quant === "q3" ? "E6" : "E5";
+    optTag.textContent = (cat.id === "mneme1" && cat.quant === "q3") ? "IMATRIX" : (cat.quant === "q3" ? "E6" : "E5");
     optTag.classList.remove("hidden");
   } else if (cat && cat.isDenseGpu && cat.hasDraft) {
     optTag.textContent = "DFLASH2";
@@ -1487,7 +1487,9 @@ function renderHeroModel() {
       q0.disabled = false;
       q0.classList.toggle("active", cat.quant !== "q3");
       q1.dataset.q = "q3";
-      q1.textContent = (state.settings?.autoE5 !== false) ? "Q3 \u00b7 E6" : "Q3";
+      q1.textContent = cat.id === "mneme1"
+        ? "Q3 \u00b7 imx"
+        : ((state.settings?.autoE5 !== false) ? "Q3 \u00b7 E6" : "Q3");
       q1.disabled = false;
       q1.classList.toggle("active", cat.quant === "q3");
     }
@@ -1964,7 +1966,7 @@ function renderEngineStatus() {
   } else if (needsDownload) {
     const dlGib = (cat.quant === "q3" && cat.hasDirectQ3 && cat.q3DownloadGib > 0) ? cat.q3DownloadGib : cat.downloadGib;
     fSvg.replaceChildren(svgEl("path", { d: "M12 4v11m0 0l-4.5-4.5M12 15l4.5-4.5M5 19h14", fill: "none", stroke: "currentColor", "stroke-width": "2.4", "stroke-linecap": "round", "stroke-linejoin": "round" }));
-    if (cat.quant === "q3" && cat.hasQ4Base) fCap.textContent = "Build Q3";
+    if (cat.quant === "q3" && cat.hasQ4Base && cat.id !== "mneme1") fCap.textContent = "Build Q3";
     else if (cat.partialBytes > 0) fCap.textContent = `Resume ${(cat.partialBytes / 1073741824).toFixed(1)}/${dlGib.toFixed(1)}G`;
     else fCap.textContent = `Download \u00b7 ${dlGib.toFixed(1)} GB`;
     fab.title = fCap.textContent;

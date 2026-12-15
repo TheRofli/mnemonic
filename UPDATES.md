@@ -3,6 +3,16 @@
 What changed in each version of `mnemonic`, newest first. Installers and checksums for every version are on the
 [Releases](https://github.com/TheRofli/mnemonic/releases) page; the app updates itself from there (CFG → *Updates*).
 
+## v8.0.5 — Updated `mneme-1` Q3 (`Q3_K_M-imatrix-prot`) & Config Update Progress Bar Spacing
+
+*2026-12-15*
+
+- **Updated `mneme-1 Preview` 3-Bit Quant to Official `Q3_K_M-imatrix-prot.gguf` (`7.17 GiB`):**
+  - Replaced the removed pre-imatrix `Q3_K_M.gguf` with [`mneme-1-15B-A2.5B-preview-Q3_K_M-imatrix-prot.gguf`](https://huggingface.co/TheRofli/mneme-1-15B-A2.5B-preview-GGUF) (`Q8_0` output + `225× Q6_K` always-active tensors + `27× Q4_K` `ffn_down_exps` + `54× Q3_K` `ffn_gate/up_exps`, EN/RU/Python/JSON `imatrix` calibrated).
+  - `ModelDownloader` downloads the pre-calibrated `imatrix-prot` file directly **without** running local `llama-quantize` over it (preserving full imatrix & `Q4_K` `ffn_down_exps` protection) and automatically cleans up any legacy broken `Q3_K_exps.gguf` / `Q3_K_M.gguf` file on disk once the new download finishes.
+  - `RunPlanCalculator` keeps `minicpm5_moe` permanently on the fast `-nr noomp` narrow-expert path even with `Q6_K` protected dense tensors, and the quant pill shows **`Q3 · imx`** (`IMATRIX` tag).
+- **Fixed `Config` Update Progress Bar Spacing:** added vertical margin (`2px 0 9px`) on `#cfg-update-prog` so the animated download bar never touches or crowds the `Check Updates` / `Install Update` / `Release Notes` / `Quit App` buttons below.
+
 ## v8.0.4 — Dead-Center Play Button & Aligned Top Nav, 2-Mode GPU Assist (`PROMPT` / `GENERATE`), Auto-Full `OVERLOAD` & `MiniCPM5` / `mneme-1` Speed Parity
 
 *2026-12-15*

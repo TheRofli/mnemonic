@@ -97,27 +97,27 @@ public static class ModelCatalog
             FinalDiskGib: 8.02,
             PeakDiskGib: 16.6,
             SupportsE5: true,
-            E5Description: "E5 C2: 13 ffn_down_exps -> Q4_K (-536 MiB, output Q6_K preserved)",
+            E5Description: "E5 C2 on Q4 (-536 MiB); Q3 uses official EN/RU/Python imatrix-prot (Q6_K dense + Q4_K down_exps)",
             Files: new[]
             {
                 new CatalogModelFile(
                     Role: "main",
                     FileName: "mneme-1-15B-A2.5B-preview-Q4_K_M.gguf",
                     Url: "https://huggingface.co/TheRofli/mneme-1-15B-A2.5B-preview-GGUF/resolve/main/mneme-1-15B-A2.5B-preview-Q4_K_M.gguf",
-                    ExpectedBytes: 9_180_638_080L
+                    ExpectedBytes: 9_180_638_368L
                 ),
             },
             Q3Files: new[]
             {
                 new CatalogModelFile(
                     Role: "main",
-                    FileName: "mneme-1-15B-A2.5B-preview-Q3_K_M.gguf",
-                    Url: "https://huggingface.co/TheRofli/mneme-1-15B-A2.5B-preview-GGUF/resolve/main/mneme-1-15B-A2.5B-preview-Q3_K_M.gguf",
-                    ExpectedBytes: 7_290_000_000L
+                    FileName: "mneme-1-15B-A2.5B-preview-Q3_K_M-imatrix-prot.gguf",
+                    Url: "https://huggingface.co/TheRofli/mneme-1-15B-A2.5B-preview-GGUF/resolve/main/mneme-1-15B-A2.5B-preview-Q3_K_M-imatrix-prot.gguf",
+                    ExpectedBytes: 7_698_410_880L
                 ),
             },
-            Q3DownloadGib: 6.79,
-            Q3FinalDiskGib: 6.3
+            Q3DownloadGib: 7.17,
+            Q3FinalDiskGib: 7.2
         ),
         new CatalogModelSpec(
             Id: "minicpm5",
@@ -182,7 +182,19 @@ public static class ModelCatalog
         var (info, draft) = BuildPreviewQ4Info(spec, assumeE5);
         if (string.Equals(quant, "q3", StringComparison.OrdinalIgnoreCase) && info.RoutedBytes > 0)
         {
-            // Exact GGML Q3_K/Q4_K block ratio: 110/144 = 0.763889 for Q4_K-exps (MiniCPM5 / mneme-1 -> exact 5,839,257,600 B);
+            if (string.Equals(spec.Id, "mneme1", StringComparison.OrdinalIgnoreCase))
+            {
+                // Official mneme-1 Q3_K_M-imatrix-prot (7,698,410,880 B = 7.17 GiB):
+                // Q8_0 output + 225x Q6_K always-active dense (~1.25 GB) + 27x Q4_K ffn_down_exps + 54x Q3_K ffn_gate/up_exps (6.44 GB routed).
+                return (info with
+                {
+                    TotalBytes = 7_698_410_880L,
+                    RoutedBytes = 6_440_878_080L,
+                    DenseBytes = 1_250_000_000L,
+                    ActiveBytesPerTok = 1_685_000_000L,
+                }, draft);
+            }
+            // Exact GGML Q3_K/Q4_K block ratio: 110/144 = 0.763889 for Q4_K-exps (MiniCPM5 -> exact 5,839,257,600 B);
             // Qwen4 UD-Q4_K_M has mixed Q5_K/Q6_K routed tensors so E6 Q3_K shrinks by 14,187,233,280 / 20,300,000,000 = 0.6989.
             double q3Ratio = info.Arch == "qwen4exp" ? (14_187_233_280.0 / 20_300_000_000.0) : (110.0 / 144.0);
             long routedQ3 = (long)Math.Round(info.RoutedBytes * q3Ratio);
@@ -413,11 +425,9 @@ public static class ModelCatalog
             {
                 if (q3Main == null)
                 {
-                    var e6 = FirstExisting(
-                        Path.Combine(sub, "mneme-1-15B-A2.5B-preview-Q3_K_exps.gguf"),
-                        Path.Combine(sub, "E5_work", "mneme-1-15B-A2.5B-preview-Q3_K_exps.gguf"));
-                    if (e6 != null) { q3Main = e6; q3IsE6 = true; }
-                    else q3Main = FirstExisting(Path.Combine(sub, "mneme-1-15B-A2.5B-preview-Q3_K_M.gguf"));
+                    // Only accept the fixed imatrix-protected Q3_K_M (the earlier non-imatrix Q3_K_M / Q3_K_exps was removed on HF)
+                    var imx = FirstExisting(Path.Combine(sub, "mneme-1-15B-A2.5B-preview-Q3_K_M-imatrix-prot.gguf"));
+                    if (imx != null) { q3Main = imx; q3IsE6 = true; }
                 }
                 if (q4Main == null)
                 {

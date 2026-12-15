@@ -19,8 +19,8 @@ public sealed record InstallOptions(
 
 public static class InstallerEngine
 {
-    public const string AppVersion = "8.0.4";
-    public const string DisplayVersion = "v8.0.4";
+    public const string AppVersion = "8.0.5";
+    public const string DisplayVersion = "v8.0.5";
     public const string UninstallRegKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\mnemonic";
     public const string AppPathsRegKey = @"Software\Microsoft\Windows\CurrentVersion\App Paths\mnemonic.exe";
     public const string PayloadResourceName = "mnemonic.payload.zip";
