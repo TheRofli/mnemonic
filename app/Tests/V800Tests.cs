@@ -1,0 +1,712 @@
+using System.Drawing;
+using System.Text.Json;
+using System.Windows.Forms;
+using Mnemonic.App.Core;
+using Mnemonic.App.Tray;
+using Xunit;
+
+namespace Mnemonic.Tests;
+
+/// <summary>
+/// v8.0.0: Redesign (Classic Mnemonic + Yandex Vibe themes, infinite rotary disc, M3 Expressive controls,
+/// unified 820x560 native-taskbar window, scoped ModelProfiles, Flint v1.1 removal) + OVERLOAD mode
+/// (uncapped VRAM/RAM while preserving all mnemonic optimizations + Dual-NVMe & DeepSeek Phase 0 hooks).
+/// </summary>
+public sealed class V800Tests
+{
+    [Fact]
+    public void AppSettings_V800Defaults_UpgradeCleanlyFromV7_AndMigrateFlint11()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "mnemo_v800_cfg_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            Assert.Equal("v8.0.0", AppSettings.AppVersion);
+
+            string path = Path.Combine(dir, "settings.json");
+            File.WriteAllText(path, """
+            {
+              "SelectedModelId": "flint11",
+              "RamTargetGib": 6.5,
+              "Mode": "turbo",
+              "ContextSize": 32768,
+              "GpuEnabled": true,
+              "GpuPreset": 2
+            }
+            """);
+
+            var cfg = AppSettings.Load(path);
+            Assert.Equal("minicpm5", cfg.SelectedModelId);
+            Assert.Equal("classic", cfg.Theme);
+            Assert.False(cfg.OverloadMode);
+            Assert.Equal("", cfg.SecondaryModelsDir);
+            Assert.NotNull(cfg.ModelProfiles);
+
+            // Rejected/unknown theme falls back cleanly to "classic"
+            cfg.Theme = "cyber-hybrid";
+            cfg.Normalize();
+            Assert.Equal("classic", cfg.Theme);
+
+            cfg.Theme = "VIBE";
+            cfg.Normalize();
+            Assert.Equal("vibe", cfg.Theme);
+
+            // Scoped profiles keep safe: and overload: strictly isolated
+            var safeProf = cfg.GetOrCreateProfile("qwen4", overload: false);
+            safeProf.RamTargetGib = 7.8;
+            safeProf.Mode = "turbo";
+            safeProf.ContextSize = 32768;
+            safeProf.GpuEnabled = false;
+
+            var ovProf = cfg.GetOrCreateProfile("qwen4", overload: true);
+            ovProf.RamTargetGib = 36.0;
+            ovProf.Mode = "balanced";
+            ovProf.ContextSize = 131072;
+            ovProf.GpuEnabled = true;
+            ovProf.GpuPreset = 3;
+
+            cfg.OverloadMode = true;
+            cfg.SecondaryModelsDir = @"C:\mnemo_nvme2";
+            cfg.Save(path);
+
+            var reloaded = AppSettings.Load(path);
+            Assert.Equal("vibe", reloaded.Theme);
+            Assert.True(reloaded.OverloadMode);
+            Assert.Equal(@"C:\mnemo_nvme2", reloaded.SecondaryModelsDir);
+
+            var rSafe = reloaded.GetProfile("qwen4", overload: false);
+            var rOv = reloaded.GetProfile("qwen4", overload: true);
+            Assert.NotNull(rSafe);
+            Assert.NotNull(rOv);
+            Assert.Equal(7.8, rSafe!.RamTargetGib, 2);
+            Assert.Equal("turbo", rSafe.Mode);
+            Assert.False(rSafe.GpuEnabled);
+            Assert.Equal(36.0, rOv!.RamTargetGib, 2);
+            Assert.Equal("balanced", rOv.Mode);
+            Assert.True(rOv.GpuEnabled);
+            Assert.Equal(3, rOv.GpuPreset);
+
+            // Legacy bare modelId key normalizes to "safe:<id>"
+            File.WriteAllText(path, """
+            {
+              "ModelProfiles": {
+                "minicpm5": { "RamTargetGib": 5.5, "Mode": "balanced", "ContextSize": 16384 }
+              }
+            }
+            """);
+            var legacy = AppSettings.Load(path);
+            var migrated = legacy.GetProfile("minicpm5", overload: false);
+            Assert.NotNull(migrated);
+            Assert.Equal(5.5, migrated!.RamTargetGib, 2);
+            Assert.Null(legacy.GetProfile("minicpm5", overload: true));
+        }
+        finally
+        {
+            if (Directory.Exists(dir)) Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public void ModelCatalog_RemovesFlint11_AndKeepsExactlyFourCuratedModels()
+    {
+        Assert.Null(ModelCatalog.FindSpec("flint11"));
+        Assert.Null(ModelCatalog.FindSpec("qwen3_80b"));
+        Assert.Equal(
+            new[] { "qwen4", "mneme1", "minicpm5", "nanbeige43" },
+            ModelCatalog.CuratedModels.Select(m => m.Id).ToArray());
+    }
+
+    [Fact]
+    public void GgufInspector_Inspect_FindsSplitShardsAcrossSecondaryDirectory()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "mnemo_v800_split_" + Guid.NewGuid().ToString("N"));
+        string drive1 = Path.Combine(root, "nvme1");
+        string drive2 = Path.Combine(root, "nvme2");
+        Directory.CreateDirectory(drive1);
+        Directory.CreateDirectory(drive2);
+        try
+        {
+            string s1 = Path.Combine(drive1, "deepseek41-00001-of-00002.gguf");
+            string s2 = Path.Combine(drive2, "deepseek41-00002-of-00002.gguf");
+            ModelPlanningTests.WriteSyntheticGguf(s1);
+            ModelPlanningTests.WriteSyntheticGguf(s2);
+
+            var singleDir = GgufInspector.Inspect(s1);
+            Assert.Single(singleDir.SplitFiles);
+
+            var dualDir = GgufInspector.Inspect(s1, new[] { drive2 });
+            Assert.Equal(2, dualDir.SplitFiles.Count);
+            Assert.Contains(s1, dualDir.SplitFiles);
+            Assert.Contains(s2, dualDir.SplitFiles);
+            Assert.Equal(singleDir.TotalBytes * 2, dualDir.TotalBytes);
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, true);
+        }
+    }
+
+    private static readonly HardwareInfo Host80G =
+        new("AMD Ryzen 7 5800XT 8-Core", 8, 16, 80.0, 62.0, 22, "DDR4", 3200, @"D:\", 400.0, false);
+
+    private static readonly HardwareInfo Host16G =
+        new("AMD Ryzen 5 5600 6-Core", 6, 12, 16.0, 9.5, 40, "DDR4", 3200, @"D:\", 200.0, false);
+
+    private static readonly GpuInfo Rtx4070S = new(0, "NVIDIA GeForce RTX 4070 SUPER", 12288, 11400, false);
+
+    private static string FakeV8EngineDir()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "mnemo_v800_eng_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        foreach (var n in new[] { "llama-server-clang-vulkan.exe", "llama-server-noomp-vulkan.exe", "llama-server-clang.exe", "llama-server-noomp.exe" })
+            File.WriteAllText(Path.Combine(dir, n), "LLAMA_KV_GPU_LAYERS LLAMA_MNEMO_KV_GPU LLAMA_N_OUTPUTS_MAX ngram-mod --cache-disk-min-new");
+        return dir;
+    }
+
+    [Fact]
+    public void Overload_HybridFullVram_EmitsKvCacheTypeWithoutOt_AndSsdModeDegradesToUncappedDense()
+    {
+        string eng = FakeV8EngineDir();
+        try
+        {
+            // 1. MiniCPM5 (8.0 GiB total) on 12 GB RTX 4070 SUPER in OVERLOAD MAX @ 4K:
+            //    All 28 routed MoE layers fit in ~92% VRAM (~11.3 GiB) -> 100% hybrid in VRAM!
+            var miniSpec = ModelCatalog.FindSpec("minicpm5")!;
+            var (miniInfo, _) = ModelCatalog.BuildPreviewGgufInfo(miniSpec, assumeE5: true, quant: "q4");
+            miniInfo = miniInfo with { Path = @"D:\models\minicpm5\MiniCPM5-15B-A2.5B-Q4_K_exps.gguf" };
+
+            var safeMax = RunPlanCalculator.Compute(miniInfo, Host80G, 0.0, "turbo", 4096, null, eng,
+                mnemoKvEnabled: true, mnemoKvRamFrac: 0.20, isInstalled: true, gpu: Rtx4070S, gpuEnabled: true, gpuPreset: 3, overload: false);
+            Assert.Equal("dense", safeMax.GpuMode);
+            Assert.True(safeMax.Gpu!.EstVramMib <= 2048);
+
+            var ovMax = RunPlanCalculator.Compute(miniInfo, Host80G, 0.0, "turbo", 4096, null, eng,
+                mnemoKvEnabled: true, mnemoKvRamFrac: 0.20, isInstalled: true, gpu: Rtx4070S, gpuEnabled: true, gpuPreset: 3, overload: true);
+            Assert.True(ovMax.Overload);
+            Assert.Equal("hybrid", ovMax.GpuMode);
+            Assert.Equal(28, ovMax.Gpu!.GpuExpertLayers);
+            Assert.Equal(28, ovMax.Gpu.MoeLayers);
+            Assert.True(ovMax.Gpu.EstVramMib > 8000 && ovMax.Gpu.EstVramMib <= 11300);
+            Assert.Equal(0, ovMax.PoolMb);
+
+            // BuildBaseArgs MUST still emit -ctk/-ctv (q8_0) when GpuExpertLayers == MoeLayers, and MUST NOT emit -ot!
+            var fullVramArgs = ovMax.BuildServerArgs("127.0.0.1", 11435);
+            Assert.Contains("-ctk", fullVramArgs);
+            Assert.Contains("-ctv", fullVramArgs);
+            Assert.DoesNotContain("-ot", fullVramArgs);
+            // Optimizations + Zero-Lag threads stay active in OVERLOAD
+            Assert.Equal("1", ovMax.EnvVars["LLAMA_MOE_KQ256"]);
+            Assert.Contains("--cache-disk", fullVramArgs);
+            Assert.Equal(safeMax.Threads, ovMax.Threads); // Zero-Lag thread budget stays identical to 16GB SAFE (IdleBoost scales on idle)
+
+            // 2. Qwen4 (32.2 GiB) on 16 GB PC in OVERLOAD MAX (SSD streaming poolMb > 0):
+            //    MUST degrade MAX cleanly to uncapped dense (NOT lock MAX down to GENERATE!)
+            var q4Spec = ModelCatalog.FindSpec("qwen4")!;
+            var (q4Info, _) = ModelCatalog.BuildPreviewGgufInfo(q4Spec, assumeE5: true, quant: "q4");
+            q4Info = q4Info with { Path = @"D:\models\qwen4\qwen4_e5_v2a-00001-of-00002.gguf" };
+
+            var q4Ssd = RunPlanCalculator.Compute(q4Info, Host16G, 7.5, "turbo", 32768, null, eng,
+                mnemoKvEnabled: true, mnemoKvRamFrac: 0.20, isInstalled: true, gpu: Rtx4070S, gpuEnabled: true, gpuPreset: 3, overload: true);
+            Assert.True(q4Ssd.PoolMb > 0);
+            Assert.Equal("dense", q4Ssd.GpuMode);
+            Assert.Equal(3, q4Ssd.Gpu!.Preset); // MAX stays selected, never locked to GENERATE!
+            Assert.True(q4Ssd.Gpu.Presets![3].Available);
+            Assert.True(q4Ssd.Gpu.KvOnGpu); // Uncapped 12 GB VRAM holds full Qwen4 dense + 32K KV!
+            Assert.True(q4Ssd.EnvVars.ContainsKey("LLAMA_MOE_TAIL_COLD_TOPP"));
+
+            // 3. Local Qwen3-Next / long-context 256K on 4 GB GPU in OVERLOAD MAX:
+            //    Dense stays in VRAM while KV falls back to mnemo-kv + LLAMA_RS_OFFLOAD=1!
+            var localQ3Next = q4Info with
+            {
+                Path = @"D:\models\local\qwen3next.gguf",
+                Arch = "qwen3next", NLayer = 48, NAttnLayers = 12, NExperts = 512, KTrain = 10,
+                RoutedBytes = 46_800_000_000L, DenseBytes = 1_598_000_000L, LazyBytes = 0L, BlkNextnBytes = 0L, MtpLayers = 0
+            };
+            var gtx4g = new GpuInfo(0, "NVIDIA GeForce GTX 1650", 4096, 3800, false);
+            var q3Long = RunPlanCalculator.Compute(localQ3Next, Host16G, 6.5, "turbo", 262144, null, eng,
+                mnemoKvEnabled: true, mnemoKvRamFrac: 0.20, isInstalled: true, gpu: gtx4g, gpuEnabled: true, gpuPreset: 3, overload: true);
+            Assert.Equal("dense", q3Long.GpuMode);
+            Assert.False(q3Long.Gpu!.KvOnGpu);
+            Assert.True(q3Long.MnemoKvActive);
+            Assert.Equal("1", q3Long.EnvVars["LLAMA_RS_OFFLOAD"]);
+        }
+        finally
+        {
+            if (Directory.Exists(eng)) Directory.Delete(eng, true);
+        }
+    }
+
+    [Fact]
+    public void Overload_PresetForecasts_ForwardOverloadToMaxPresetTile()
+    {
+        string eng = FakeV8EngineDir();
+        try
+        {
+            var miniSpec = ModelCatalog.FindSpec("minicpm5")!;
+            var (miniInfo, _) = ModelCatalog.BuildPreviewGgufInfo(miniSpec, assumeE5: true, quant: "q4");
+            miniInfo = miniInfo with { Path = @"D:\models\minicpm5\MiniCPM5-15B-A2.5B-Q4_K_exps.gguf" };
+
+            // Even when currently on preset 1 (PROMPT), presetForecasts must forecast MAX using overload=true!
+            var plan = RunPlanCalculator.Compute(miniInfo, Host80G, 0.0, "lossless", 4096, null, eng,
+                mnemoKvEnabled: true, mnemoKvRamFrac: 0.20, isInstalled: true, gpu: Rtx4070S, gpuEnabled: true, gpuPreset: 1,
+                presetForecasts: true, overload: true);
+
+            var maxPreset = plan.Gpu!.Presets![3];
+            Assert.True(maxPreset.Available);
+            Assert.Equal("hybrid", maxPreset.Mode);
+            Assert.True(maxPreset.ExpertLayers > 0);
+            Assert.True(maxPreset.VramMib > 4096);
+            Assert.True(maxPreset.DecodeTps > plan.Gpu.Presets[2].DecodeTps);
+        }
+        finally
+        {
+            if (Directory.Exists(eng)) Directory.Delete(eng, true);
+        }
+    }
+
+    [Fact]
+    public void Overload_DeepSeek41Phase0Hooks_EmitSplitPathMap_PrefetchOff_AndDraftDspark()
+    {
+        string eng = FakeV8EngineDir();
+        try
+        {
+            var dsInfo = new GgufModelInfo(
+                Path: @"D:\models\deepseek41\ds41-00001-of-00004.gguf",
+                SplitFiles: new[] { @"D:\models\deepseek41\ds41-00001-of-00004.gguf" },
+                Arch: "deepseek41", Name: "DeepSeek-V4.1-Flash", NLayer: 40, NEmbd: 4096,
+                NExperts: 384, KTrain: 6, FfnExpDim: 1024, NKvHeads: 4, HeadDim: 128,
+                TotalBytes: 240_000_000_000L, RoutedBytes: 200_000_000_000L, DenseBytes: 8_000_000_000L,
+                LazyBytes: 32_000_000_000L, BlkNextnBytes: 0L, ActiveBytesPerTok: 4_500_000_000L,
+                HasRouterBias: true, HasAttnNorm: true, KvQ84kBytes: 64_000_000L, NAttnLayers: 40, MaxContext: 131072);
+
+            var plan = RunPlanCalculator.Compute(dsInfo, Host80G, 0.0, "balanced", 32768,
+                draftPath: @"D:\models\deepseek41\dspark-deepseek41-Q4_0.gguf", engineDir: eng,
+                mnemoKvEnabled: true, mnemoKvRamFrac: 0.20, mnemoKvDir: @"D:\models",
+                isInstalled: true, gpu: Rtx4070S, gpuEnabled: true, gpuPreset: 3,
+                overload: true, secondaryModelsDir: @"C:\mnemo_nvme2");
+
+            Assert.Equal("off", plan.PrefetchMode);
+            Assert.Equal("draft-dspark", plan.DraftSpecType);
+            Assert.Equal(@"D:\models;C:\mnemo_nvme2", plan.EnvVars["LLAMA_SPLIT_PATH_MAP"]);
+            Assert.True(plan.RamTargetGib >= 58.0);
+            Assert.True(plan.PoolMb > 40000);
+        }
+        finally
+        {
+            if (Directory.Exists(eng)) Directory.Delete(eng, true);
+        }
+    }
+
+    [Fact]
+    public void OverlayWindow_HasMinimizeBoxAndSysMenu_AndUnified900x590Size()
+    {
+        var wa = new Rectangle(0, 0, 1920, 1040);
+        var szCtrl96 = OverlayWindow.ComputeScaledSize(compact: true, dpi: 96, workingArea: wa);
+        var szChat96 = OverlayWindow.ComputeScaledSize(compact: false, dpi: 96, workingArea: wa);
+        Assert.Equal(new Size(900, 590), szCtrl96);
+        Assert.Equal(szCtrl96, szChat96); // Zero tab-switch jump!
+
+        var sz150 = OverlayWindow.ComputeScaledSize(compact: true, dpi: 144, workingArea: wa);
+        Assert.Equal(1350, sz150.Width);
+        Assert.Equal(885, sz150.Height);
+        Assert.True(sz150.Height <= wa.Height - 24);
+
+        // Clamp cleanly on small 1366x728 displays at 150% DPI
+        var smallWa = new Rectangle(0, 0, 1366, 728);
+        var szSmall = OverlayWindow.ComputeScaledSize(compact: true, dpi: 144, workingArea: smallWa);
+        Assert.True(szSmall.Width <= smallWa.Width - 24);
+        Assert.True(szSmall.Height <= smallWa.Height - 24);
+
+        using var win = new OverlayWindow(Path.GetTempPath(), 0);
+        var cp = (CreateParams)typeof(OverlayWindow)
+            .GetProperty("CreateParams", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+            .GetValue(win)!;
+        const int WS_MINIMIZEBOX = 0x00020000;
+        const int WS_SYSMENU = 0x00080000;
+        Assert.Equal(WS_MINIMIZEBOX, cp.Style & WS_MINIMIZEBOX);
+        Assert.Equal(WS_SYSMENU, cp.Style & WS_SYSMENU);
+        Assert.Equal(FormBorderStyle.None, win.FormBorderStyle);
+    }
+
+    [Fact]
+    public async Task ModelProfiles_ScopeIsolatesSafeAndOverload_AndRestoresLastSelectedModel()
+    {
+        var tmpDir = Path.Combine(Path.GetTempPath(), $"mnemo_v800_br_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tmpDir);
+        try
+        {
+            var settingsPath = Path.Combine(tmpDir, "settings.json");
+            var settings = AppSettings.Load(settingsPath);
+            settings.ModelsDir = Path.Combine(tmpDir, "models");
+
+            using var engine = new EngineManager();
+            using var chat = new ChatSessionService();
+            var dl = new ModelDownloader();
+            var sent = new List<string>();
+
+            using var bridge = new BridgeController(
+                settings, settingsPath, tmpDir, Array.Empty<string>(),
+                engine, chat, dl,
+                postToUi: json => sent.Add(json),
+                requestWindowAction: (_, _) => { },
+                pickFolderDialog: () => @"C:\mnemo_nvme2",
+                pickGgufDialog: () => null,
+                saveJsonDialog: (_, _) => { },
+                copyClipboard: _ => { });
+
+            await bridge.HandleMessageAsync("{\"cmd\":\"get_state\"}");
+
+            // Configure qwen4 in 16GB SAFE mode
+            await bridge.HandleMessageAsync("{\"cmd\":\"select_model\",\"modelId\":\"qwen4\"}");
+            await bridge.HandleMessageAsync("{\"cmd\":\"compute_plan\",\"modelId\":\"qwen4\",\"ramTargetGib\":7.9,\"mode\":\"turbo\",\"ctxSize\":32768}");
+            await bridge.HandleMessageAsync("{\"cmd\":\"set_model_gpu\",\"modelId\":\"qwen4\",\"gpuEnabled\":false}");
+
+            // Switch to minicpm5 and configure separately
+            await bridge.HandleMessageAsync("{\"cmd\":\"select_model\",\"modelId\":\"minicpm5\"}");
+            await bridge.HandleMessageAsync("{\"cmd\":\"compute_plan\",\"modelId\":\"minicpm5\",\"ramTargetGib\":5.2,\"mode\":\"balanced\",\"ctxSize\":16384}");
+
+            // Switch back to qwen4 -> MUST restore 7.9 GiB / turbo / 32768 (NOT reset RamTargetGib to 0!)
+            await bridge.HandleMessageAsync("{\"cmd\":\"select_model\",\"modelId\":\"qwen4\"}");
+            Assert.Equal(7.9, settings.RamTargetGib, 2);
+            Assert.Equal("turbo", settings.Mode);
+            Assert.Equal(32768, settings.ContextSize);
+
+            // Toggle Theme to Yandex Vibe
+            await bridge.HandleMessageAsync("{\"cmd\":\"set_theme\",\"theme\":\"vibe\"}");
+            Assert.Equal("vibe", settings.Theme);
+
+            // Toggle OVERLOAD ON -> configure qwen4 with 32 GiB in OVERLOAD -> SAFE profile stays untouched!
+            await bridge.HandleMessageAsync("{\"cmd\":\"set_overload\",\"overload\":true}");
+            Assert.True(settings.OverloadMode);
+            await bridge.HandleMessageAsync("{\"cmd\":\"compute_plan\",\"modelId\":\"qwen4\",\"ramTargetGib\":32.0,\"mode\":\"balanced\",\"ctxSize\":131072}");
+            Assert.Equal(32.0, settings.RamTargetGib, 2);
+
+            // Toggle OVERLOAD OFF -> MUST restore SAFE profile (7.9 GiB / turbo / 32768), NOT 32 GiB!
+            await bridge.HandleMessageAsync("{\"cmd\":\"set_overload\",\"overload\":false}");
+            Assert.False(settings.OverloadMode);
+            Assert.Equal(7.9, settings.RamTargetGib, 2);
+            Assert.Equal("turbo", settings.Mode);
+            Assert.Equal(32768, settings.ContextSize);
+
+            // Secondary NVMe dir picker & clear
+            await bridge.HandleMessageAsync("{\"cmd\":\"pick_secondary_models_dir\"}");
+            Assert.Equal(@"C:\mnemo_nvme2", settings.SecondaryModelsDir);
+            await bridge.HandleMessageAsync("{\"cmd\":\"clear_secondary_models_dir\"}");
+            Assert.Equal("", settings.SecondaryModelsDir);
+
+            // Curated catalog stays strictly 4 models in both modes (no qwen3_80b, no flint11)
+            string lastState = sent.Last(s => s.Contains("\"event\":\"state\"", StringComparison.Ordinal));
+            using var doc = JsonDocument.Parse(lastState);
+            Assert.Equal(4, doc.RootElement.GetProperty("catalog").GetArrayLength());
+            Assert.Equal("vibe", doc.RootElement.GetProperty("settings").GetProperty("theme").GetString());
+        }
+        finally
+        {
+            if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true);
+        }
+    }
+
+    [Fact]
+    public void FrontendAssets_MeetV800RedesignInvariants()
+    {
+        string appDir = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", ".."));
+        string html = File.ReadAllText(Path.Combine(appDir, "wwwroot", "index.html"));
+        string css = File.ReadAllText(Path.Combine(appDir, "wwwroot", "styles.css"));
+        string js = File.ReadAllText(Path.Combine(appDir, "wwwroot", "app.js"));
+
+        // 1. Version & zero-innerHTML security invariant
+        Assert.Contains("v8.0.0", html);
+        Assert.Contains("v8.0.0", js);
+        Assert.DoesNotContain("innerHTML", js);
+
+        // 2. Dual curated themes (Classic Mnemonic + Yandex Vibe ONLY — no Cyber Hybrid!)
+        Assert.Contains("data-theme=\"classic\"", css);
+        Assert.Contains("data-theme=\"vibe\"", css);
+        Assert.DoesNotContain("cyber-hybrid", css, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("data-overload=\"true\"", css);
+
+        // 3. Zero-bloat idle animation pause + accessibility
+        Assert.Contains(".window-blurred", css);
+        Assert.Contains("animation-play-state: paused", css);
+        Assert.Contains("prefers-reduced-motion: reduce", css);
+        Assert.Contains("color-scheme: only dark;", css);
+
+        // 4. Infinite circular rotary model disc (original '(' left-bowing arc, no flip toggle)
+        Assert.Contains("id=\"disc-viewport\"", html);
+        Assert.Contains("setPointerCapture", js);
+        Assert.Contains("requestAnimationFrame", js);
+
+        // 5. Seamless Floating Header (no running-pill clutter) + Sliding Nav + Fixed-Circle Hero FAB + Interactive mnemonic OVERLOAD trigger
+        Assert.DoesNotContain("id=\"running-pill\"", html);
+        Assert.Contains("id=\"btn-mnemonic-mode\"", html);
+        Assert.Contains("id=\"mnemo-wave\"", html);
+        Assert.Contains("id=\"nav-indicator\"", html);
+        Assert.Contains("id=\"hero-fab\"", html);
+        Assert.Contains("id=\"quant-seg\"", html);
+        Assert.Contains("id=\"ctx-track\"", html);
+        Assert.Contains("id=\"cfg-port\"", html);
+        Assert.Contains("id=\"btn-add-gguf\"", html);
+        Assert.Contains("switch_model", js);
+        Assert.Contains("set_overload", js);
+        Assert.Contains("set_theme", js);
+        Assert.Contains("set_model_gpu", js);
+
+        // 6. M3 Expressive motion & ripple + wavy bar + Dual-NVMe Config hook + Living Running Aura
+        Assert.Contains("m3-ripple", css);
+        Assert.Contains("cubic-bezier(0.34, 1.56, 0.64, 1)", css);
+        Assert.Contains("data-running=\"true\"", css);
+        Assert.Contains("pick_secondary_models_dir", js);
+
+        // 7. Every $("id") reference in app.js exists in index.html
+        var idRefs = System.Text.RegularExpressions.Regex.Matches(js, @"\$\(""([a-z0-9-]+)""\)");
+        Assert.True(idRefs.Count > 35, $"Expected >35 DOM ID references, found {idRefs.Count}");
+        foreach (System.Text.RegularExpressions.Match m in idRefs)
+        {
+            string id = m.Groups[1].Value;
+            Assert.Contains($"id=\"{id}\"", html);
+        }
+    }
+
+    [Fact]
+    public void ReviewFix_DeepSeek41_BalancedAndTurbo_EmitTailSkipEnvVars()
+    {
+        string eng = FakeV8EngineDir();
+        try
+        {
+            var dsInfo = new GgufModelInfo(
+                Path: @"D:\models\deepseek41\ds41-00001-of-00004.gguf",
+                SplitFiles: new[] { @"D:\models\deepseek41\ds41-00001-of-00004.gguf" },
+                Arch: "deepseek41", Name: "DeepSeek-V4.1-Flash", NLayer: 40, NEmbd: 4096,
+                NExperts: 384, KTrain: 6, FfnExpDim: 1024, NKvHeads: 4, HeadDim: 128,
+                TotalBytes: 240_000_000_000L, RoutedBytes: 200_000_000_000L, DenseBytes: 8_000_000_000L,
+                LazyBytes: 32_000_000_000L, BlkNextnBytes: 0L, ActiveBytesPerTok: 4_500_000_000L,
+                HasRouterBias: true, HasAttnNorm: true, KvQ84kBytes: 64_000_000L, NAttnLayers: 40, MaxContext: 131072);
+
+            var bal = RunPlanCalculator.Compute(dsInfo, Host80G, 40.0, "balanced", 32768, null, eng, overload: true);
+            Assert.Equal("off", bal.PrefetchMode);
+            Assert.True(bal.EnvVars.ContainsKey("LLAMA_MOE_TAIL_TOPP"), "Balanced must emit LLAMA_MOE_TAIL_TOPP for deepseek41");
+            Assert.True(bal.EnvVars.ContainsKey("LLAMA_MOE_TAIL_MIN_K"));
+
+            var turb = RunPlanCalculator.Compute(dsInfo, Host80G, 40.0, "turbo", 32768, null, eng, overload: true);
+            Assert.Equal("off", turb.PrefetchMode);
+            Assert.True(turb.EnvVars.ContainsKey("LLAMA_MOE_TAIL_TOPP"), "Turbo must emit LLAMA_MOE_TAIL_TOPP for deepseek41");
+            Assert.True(turb.EnvVars.ContainsKey("LLAMA_MOE_TAIL_COLD_TOPP"), "Turbo must emit LLAMA_MOE_TAIL_COLD_TOPP for deepseek41");
+        }
+        finally
+        {
+            if (Directory.Exists(eng)) Directory.Delete(eng, true);
+        }
+    }
+
+    [Fact]
+    public void ReviewFix_OverloadSsd_PresetForecasts_DegradeMaxTileMetadataFromHybridToDense()
+    {
+        string eng = FakeV8EngineDir();
+        try
+        {
+            var q4Spec = ModelCatalog.FindSpec("qwen4")!;
+            var (q4Info, _) = ModelCatalog.BuildPreviewGgufInfo(q4Spec, assumeE5: true, quant: "q4");
+            q4Info = q4Info with { Path = @"D:\models\qwen4\qwen4_e5_v2a-00001-of-00002.gguf" };
+
+            // Outer call is GPU OFF (or preset 1) in SSD streaming + OVERLOAD -> MAX tile in presetForecasts
+            // must reflect the real degraded dense plan (0 expert layers), NOT stale hybrid layers/VRAM!
+            var plan = RunPlanCalculator.Compute(q4Info, Host16G, 7.5, "turbo", 32768, null, eng,
+                mnemoKvEnabled: true, mnemoKvRamFrac: 0.20, isInstalled: true, gpu: Rtx4070S, gpuEnabled: false, gpuPreset: 1,
+                presetForecasts: true, overload: true);
+
+            var maxTile = plan.Gpu!.Presets![3];
+            Assert.True(maxTile.Available);
+            Assert.Equal("dense", maxTile.Mode);
+            Assert.Equal(0, maxTile.ExpertLayers);
+        }
+        finally
+        {
+            if (Directory.Exists(eng)) Directory.Delete(eng, true);
+        }
+    }
+
+    [Fact]
+    public async Task ReviewFix_Bridge_OverloadConfigGpu_CatalogRefresh_V7Upgrade_AndBenchReset()
+    {
+        var tmpDir = Path.Combine(Path.GetTempPath(), $"mnemo_v800_rev_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tmpDir);
+        try
+        {
+            var settingsPath = Path.Combine(tmpDir, "settings.json");
+            // 1. v7.x upgrade: RamTargetGib=6.5 with empty ModelProfiles MUST NOT be zeroed out on startup!
+            File.WriteAllText(settingsPath, """
+            {
+              "SelectedModelId": "qwen4",
+              "RamTargetGib": 6.5,
+              "Mode": "balanced",
+              "ContextSize": 16384,
+              "GpuEnabled": false,
+              "GpuPreset": 1
+            }
+            """);
+            var settings = AppSettings.Load(settingsPath);
+            settings.ModelsDir = Path.Combine(tmpDir, "models");
+
+            using var engine = new EngineManager();
+            using var chat = new ChatSessionService();
+            var dl = new ModelDownloader();
+            var sent = new List<string>();
+
+            using var bridge = new BridgeController(
+                settings, settingsPath, tmpDir, Array.Empty<string>(),
+                engine, chat, dl,
+                postToUi: json => sent.Add(json),
+                requestWindowAction: (_, _) => { },
+                pickFolderDialog: () => null,
+                pickGgufDialog: () => null,
+                saveJsonDialog: (_, _) => { },
+                copyClipboard: _ => { });
+
+            Assert.Equal(6.5, settings.RamTargetGib, 2);
+
+            // 2. Scope switch quant refresh: set q3 in safe, switch to overload, set q4, switch back to safe -> catalog must refresh to q3!
+            await bridge.HandleMessageAsync("{\"cmd\":\"set_model_quant\",\"id\":\"qwen4\",\"quant\":\"q3\"}");
+            await bridge.HandleMessageAsync("{\"cmd\":\"set_overload\",\"overload\":true}");
+            await bridge.HandleMessageAsync("{\"cmd\":\"set_model_quant\",\"id\":\"qwen4\",\"quant\":\"q4\"}");
+            await bridge.HandleMessageAsync("{\"cmd\":\"set_overload\",\"overload\":false}");
+            string lastSafeState = sent.Last(s => s.Contains("\"event\":\"state\"", StringComparison.Ordinal));
+            using (var docSafe = JsonDocument.Parse(lastSafeState))
+            {
+                var q4Cat = docSafe.RootElement.GetProperty("catalog").EnumerateArray().First(c => c.GetProperty("id").GetString() == "qwen4");
+                Assert.Equal("q3", q4Cat.GetProperty("quant").GetString());
+            }
+
+            // 3. Config GPU toggle & preset in OVERLOAD mode must stick in overload profile (not get overridden back to true/3!)
+            await bridge.HandleMessageAsync("{\"cmd\":\"set_overload\",\"overload\":true}");
+            await bridge.HandleMessageAsync("{\"cmd\":\"save_settings\",\"gpuPreset\":1}");
+            var ovProf = settings.GetProfile("qwen4", overload: true);
+            Assert.NotNull(ovProf);
+            Assert.Equal(1, ovProf!.GpuPreset);
+            await bridge.HandleMessageAsync("{\"cmd\":\"save_settings\",\"gpuEnabled\":false}");
+            Assert.False(ovProf.GpuEnabled);
+
+            // 4. Running benchmark on uninstalled model MUST emit bench_progress running=false so UI never sticks disabled!
+            sent.Clear();
+            await bridge.HandleMessageAsync("{\"cmd\":\"run_benchmark\",\"modelId\":\"qwen4\"}");
+            Assert.Contains(sent, s => s.Contains("\"event\":\"bench_progress\"", StringComparison.Ordinal) && s.Contains("\"running\":false", StringComparison.Ordinal));
+        }
+        finally
+        {
+            if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true);
+        }
+    }
+
+    [Fact]
+    public void ReviewFix_OverlayWindow_AndFrontend_DiscClick_SliderCapture_AndHeroLayoutInvariants()
+    {
+        string appDir = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", ".."));
+        string winCs = File.ReadAllText(Path.Combine(appDir, "Tray", "OverlayWindow.cs"));
+        string js = File.ReadAllText(Path.Combine(appDir, "wwwroot", "app.js"));
+        string css = File.ReadAllText(Path.Combine(appDir, "wwwroot", "styles.css"));
+        string html = File.ReadAllText(Path.Combine(appDir, "wwwroot", "index.html"));
+
+        // Important #2: OverlayWindow.ShowPanel must restore FormWindowState.Normal BEFORE ApplySizeMode/ClampToScreen
+        int showStart = winCs.IndexOf("public async void ShowPanel", StringComparison.Ordinal);
+        int showEnd = winCs.IndexOf("public void MinimizeToTaskbar", showStart, StringComparison.Ordinal);
+        string showBody = winCs[showStart..showEnd];
+        int restoreIdx = showBody.IndexOf("WindowState = FormWindowState.Normal", StringComparison.Ordinal);
+        int applyIdx = showBody.IndexOf("ApplySizeMode(", StringComparison.Ordinal);
+        Assert.True(restoreIdx > 0 && applyIdx > restoreIdx, "ShowPanel must restore WindowState.Normal before ApplySizeMode");
+
+        // Critical #1: setPointerCapture must be deferred to pointermove (NOT unconditional in pointerdown before drag threshold!)
+        int pdStart = js.IndexOf("vp.addEventListener(\"pointerdown\"", StringComparison.Ordinal);
+        int pmStart = js.IndexOf("vp.addEventListener(\"pointermove\"", pdStart, StringComparison.Ordinal);
+        string pdBody = js[pdStart..pmStart];
+        Assert.DoesNotContain("setPointerCapture", pdBody);
+        Assert.Contains("clearTimeout(disc.commitTimer)", pdBody);
+
+        // Important #4: split-track M3 slider must capture targetModelId synchronously on drag, and select_model clears sliderDebounce
+        int slStart = js.IndexOf("function emitSliderPlan", StringComparison.Ordinal);
+        int slEnd = js.IndexOf("function setSliderFromClientX", slStart, StringComparison.Ordinal);
+        string slBody = js[slStart..slEnd];
+        Assert.Contains("const targetModelId =", slBody);
+
+        // Seamless layout & cache-busting invariants: scrollable hero column + versioned assets + no top-bar clutter
+        Assert.Contains("hero-column scroller", html);
+        Assert.Contains("styles.css?v=8.0.0-r3", html);
+        Assert.Contains("app.js?v=8.0.0-r3", html);
+        Assert.Contains("index.html?v=", winCs);
+    }
+
+    [Fact]
+    public async Task V800Polish_RigAdvisor_SummerVibe_GlassGlint_AndSculptedIcons()
+    {
+        string appDir = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", ".."));
+        string html = File.ReadAllText(Path.Combine(appDir, "wwwroot", "index.html"));
+        string css = File.ReadAllText(Path.Combine(appDir, "wwwroot", "styles.css"));
+
+        // 1. Summer Vibe rename + Rig tab + subtle specular glint
+        Assert.Contains("Summer Vibe", html);
+        Assert.DoesNotContain("Yandex Vibe", html);
+        Assert.Contains("id=\"tab-rig\"", html);
+        Assert.Contains("id=\"panel-rig\"", html);
+        Assert.Contains("id=\"btn-rig-pick-sec\"", html);
+        Assert.Contains("glassSheenGlint", css);
+
+        // 2. Sculpted 3D liquid-glass PNG icons + updated app ICO
+        foreach (string icon in new[] { "mneme1.png", "minicpm5.png", "nanbeige43.png", "mnemonic-safe.png", "mnemonic-overload.png" })
+        {
+            string iconPath = Path.Combine(appDir, "wwwroot", "icons", icon);
+            Assert.True(File.Exists(iconPath), $"Missing liquid-glass icon: {iconPath}");
+            Assert.True(new FileInfo(iconPath).Length > 4096, $"Icon unexpectedly small: {icon}");
+        }
+        string icoPath = Path.Combine(appDir, "Assets", "mnemonic.ico");
+        Assert.True(File.Exists(icoPath) && new FileInfo(icoPath).Length > 8192);
+
+        // 3. HardwareProbe.ProbeDrives enumerates fixed drives safely
+        var drives = HardwareProbe.ProbeDrives(Path.GetTempPath(), "");
+        Assert.NotEmpty(drives);
+        Assert.All(drives, d => Assert.True(d.TotalGib > 0));
+
+        // 4. BridgeController emits full rig compatibility matrix on get_state
+        var tmpDir = Path.Combine(Path.GetTempPath(), $"mnemo_v800_rig_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tmpDir);
+        try
+        {
+            var settingsPath = Path.Combine(tmpDir, "settings.json");
+            var settings = AppSettings.Load(settingsPath);
+            settings.ModelsDir = Path.Combine(tmpDir, "models");
+
+            using var engine = new EngineManager();
+            using var chat = new ChatSessionService();
+            var dl = new ModelDownloader();
+            var sent = new List<string>();
+
+            using var bridge = new BridgeController(
+                settings, settingsPath, tmpDir, Array.Empty<string>(),
+                engine, chat, dl,
+                postToUi: json => sent.Add(json),
+                requestWindowAction: (_, _) => { },
+                pickFolderDialog: () => null,
+                pickGgufDialog: () => null,
+                saveJsonDialog: (_, _) => { },
+                copyClipboard: _ => { });
+
+            await bridge.HandleMessageAsync("{\"cmd\":\"get_state\"}");
+            string stateJson = sent.Last(s => s.Contains("\"event\":\"state\"", StringComparison.Ordinal));
+            using var doc = JsonDocument.Parse(stateJson);
+            var rig = doc.RootElement.GetProperty("rig");
+            Assert.False(string.IsNullOrWhiteSpace(rig.GetProperty("rigTier").GetString()));
+            Assert.True(rig.GetProperty("drives").GetArrayLength() >= 1);
+            var models = rig.GetProperty("models");
+            Assert.Equal(4, models.GetArrayLength());
+            foreach (var m in models.EnumerateArray())
+            {
+                Assert.True(m.GetProperty("safeTps").GetDouble() > 0);
+                Assert.True(m.GetProperty("overloadTps").GetDouble() > 0);
+                Assert.False(string.IsNullOrWhiteSpace(m.GetProperty("verdict").GetString()));
+            }
+            var giant = rig.GetProperty("giantOverload");
+            Assert.False(string.IsNullOrWhiteSpace(giant.GetProperty("verdict").GetString()));
+        }
+        finally
+        {
+            if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true);
+        }
+    }
+}

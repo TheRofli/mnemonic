@@ -82,7 +82,12 @@ public sealed class BridgeController : IDisposable
         _copyClipboard = copyClipboard;
         _requestAppExit = requestAppExit;
 
-        _hardware = HardwareProbe.Probe(_settings.ModelsDir);
+        _hardware = HardwareProbe.Probe(_settings.ModelsDir, _settings.SecondaryModelsDir);
+        // Preserve v7.x RamTargetGib on first upgrade when no scoped ModelProfile exists yet
+        if (_settings.GetProfile(_settings.SelectedModelId, _settings.OverloadMode) != null)
+        {
+            ApplyProfileFor(_settings.SelectedModelId);
+        }
         RefreshCatalog();
         // GPU Assist: list Vulkan devices through the engine binary in the background (initialising Vulkan takes ~0.3-1 s);
         // without a Vulkan engine there is nothing to probe
@@ -125,7 +130,7 @@ public sealed class BridgeController : IDisposable
         _gpuProbed = true;
         // a small event of its own: a full state push here could consume a pending initial tab
         var plan = BuildPlanFor(_settings.SelectedModelId, _settings.RamTargetGib, _settings.Mode, _settings.ContextSize, allowPreview: true);
-        PostObject(new { @event = "gpu", gpuProbed = true, gpuDevice = _gpu, gpuDevices = _gpus, plan = SerializePlan(plan) });
+        PostObject(new { @event = "gpu", gpuProbed = true, gpuDevice = _gpu, gpuDevices = _gpus, plan = SerializePlan(plan), rig = BuildRigAdvisor() });
     }
 
     public async Task HandleMessageAsync(string rawJson)
@@ -139,7 +144,7 @@ public sealed class BridgeController : IDisposable
             switch (cmd)
             {
                 case "get_state":
-                    _hardware = HardwareProbe.Probe(_settings.ModelsDir);
+                    _hardware = HardwareProbe.Probe(_settings.ModelsDir, _settings.SecondaryModelsDir);
                     RefreshCatalog();
                     PushFullState();
                     break;
@@ -147,11 +152,82 @@ public sealed class BridgeController : IDisposable
                 case "select_model":
                     if (root.TryGetProperty("modelId", out var midEl) && !string.IsNullOrWhiteSpace(midEl.GetString()))
                     {
-                        _settings.SelectedModelId = midEl.GetString()!;
-                        _settings.RamTargetGib = 0; // re-auto-fit for newly chosen model
+                        string nextId = midEl.GetString()!.Trim();
+                        if (!string.Equals(nextId, _settings.SelectedModelId, StringComparison.OrdinalIgnoreCase))
+                        {
+                            SaveActiveToProfile(_settings.SelectedModelId);
+                            _settings.SelectedModelId = nextId;
+                            ApplyProfileFor(nextId);
+                            _settings.Save(_settingsPath);
+                            RefreshCatalog();
+                        }
+                        PushFullState();
+                    }
+                    break;
+
+                case "set_theme":
+                    if (root.TryGetProperty("theme", out var thEl))
+                    {
+                        _settings.Theme = AppSettings.ValidateTheme(thEl.GetString());
                         _settings.Save(_settingsPath);
                         PushFullState();
                     }
+                    break;
+
+                case "set_overload":
+                    if (root.TryGetProperty("overload", out var ovEl))
+                    {
+                        bool nextOv = ovEl.GetBoolean();
+                        if (nextOv != _settings.OverloadMode)
+                        {
+                            SaveActiveToProfile(_settings.SelectedModelId);
+                            _settings.OverloadMode = nextOv;
+                            ApplyProfileFor(_settings.SelectedModelId);
+                            _settings.Save(_settingsPath);
+                            RefreshCatalog();
+                        }
+                        PushFullState();
+                    }
+                    break;
+
+                case "set_model_gpu":
+                    {
+                        string gid = root.TryGetProperty("modelId", out var gidEl) && !string.IsNullOrWhiteSpace(gidEl.GetString())
+                            ? gidEl.GetString()!.Trim() : _settings.SelectedModelId;
+                        var prof = _settings.GetOrCreateProfile(gid, _settings.OverloadMode);
+                        if (root.TryGetProperty("gpuEnabled", out var geEl)) prof.GpuEnabled = geEl.GetBoolean();
+                        if (root.TryGetProperty("gpuPreset", out var gpEl)) prof.GpuPreset = AppSettings.ValidateGpuPreset(gpEl.GetInt32());
+                        _settings.Save(_settingsPath);
+                        PushFullState();
+                    }
+                    break;
+
+                case "switch_model":
+                    _ = SwitchSelectedEngineAsync(root);
+                    break;
+
+                case "pick_secondary_models_dir":
+                    {
+                        var secDir = _pickFolderDialog();
+                        if (!string.IsNullOrWhiteSpace(secDir))
+                        {
+                            _settings.SecondaryModelsDir = secDir.Trim();
+                            _settings.Save(_settingsPath);
+                            _hardware = HardwareProbe.Probe(_settings.ModelsDir, _settings.SecondaryModelsDir);
+                            RefreshCatalog();
+                            PushFullState();
+                            PushToast("ok", $"Secondary NVMe folder set to {secDir}");
+                        }
+                    }
+                    break;
+
+                case "clear_secondary_models_dir":
+                    _settings.SecondaryModelsDir = "";
+                    _settings.Save(_settingsPath);
+                    _hardware = HardwareProbe.Probe(_settings.ModelsDir, _settings.SecondaryModelsDir);
+                    RefreshCatalog();
+                    PushFullState();
+                    PushToast("ok", "Secondary NVMe folder cleared");
                     break;
 
                 case "set_model_quant":
@@ -173,6 +249,9 @@ public sealed class BridgeController : IDisposable
                             }
                         }
                         _settings.ModelQuants[qid] = qv;
+                        var qProf = _settings.GetOrCreateProfile(qid, _settings.OverloadMode);
+                        qProf.Quant = qv;
+                        qProf.RamTargetGib = 0; // re-auto-fit when switching Q4 <-> Q3 or GPU <-> CPU
                         _settings.SelectedModelId = qid;
                         _settings.RamTargetGib = 0;
                         _settings.Save(_settingsPath);
@@ -258,13 +337,16 @@ public sealed class BridgeController : IDisposable
                     {
                         try
                         {
-                            _ = GgufInspector.Inspect(gguf);
+                            var extraSplits = string.IsNullOrWhiteSpace(_settings.SecondaryModelsDir)
+                                ? null : new[] { _settings.SecondaryModelsDir };
+                            _ = GgufInspector.Inspect(gguf, extraSplits);
                             if (!_settings.CustomGgufPaths.Contains(gguf, StringComparer.OrdinalIgnoreCase))
                             {
                                 _settings.CustomGgufPaths.Add(gguf);
                             }
+                            SaveActiveToProfile(_settings.SelectedModelId);
                             _settings.SelectedModelId = gguf;
-                            _settings.RamTargetGib = 0;
+                            ApplyProfileFor(gguf);
                             _settings.Save(_settingsPath);
                             PushFullState();
                         }
@@ -374,6 +456,55 @@ public sealed class BridgeController : IDisposable
         await HandleRunBenchmarkAsync(null).ConfigureAwait(false);
     }
 
+    private void SaveActiveToProfile(string modelId)
+    {
+        if (string.IsNullOrWhiteSpace(modelId)) return;
+        var p = _settings.GetOrCreateProfile(modelId, _settings.OverloadMode);
+        p.RamTargetGib = _settings.RamTargetGib;
+        p.Mode = _settings.Mode;
+        p.ContextSize = _settings.ContextSize;
+        p.Quant = _settings.GetModelQuant(modelId);
+    }
+
+    private void ApplyProfileFor(string modelId)
+    {
+        var p = _settings.GetProfile(modelId, _settings.OverloadMode);
+        if (p != null)
+        {
+            _settings.RamTargetGib = p.RamTargetGib;
+            if (!string.IsNullOrWhiteSpace(p.Mode)) _settings.Mode = AppSettings.ValidateMode(p.Mode);
+            if (p.ContextSize > 0) _settings.ContextSize = AppSettings.ValidateContextSize(p.ContextSize);
+            if (!string.IsNullOrWhiteSpace(p.Quant)) _settings.ModelQuants[modelId] = AppSettings.ValidateQuant(p.Quant);
+        }
+        else
+        {
+            // First visit in this scope (16GB SAFE or OVERLOAD): auto-fit RAM cleanly
+            _settings.RamTargetGib = 0.0;
+        }
+    }
+
+    private (bool Enabled, int Preset) ResolveEffectiveGpu(string modelId, GgufModelInfo info, CatalogModelStatus? cat)
+    {
+        if (info.Arch == "nanbeige")
+        {
+            bool hasGpu4g = _gpu != null && !_gpu.IsIntegrated && _gpu.TotalMib >= 3800;
+            string nbMode = cat?.SelectedQuant ?? _settings.GetModelQuant("nanbeige43");
+            return (string.Equals(nbMode, "gpu", StringComparison.OrdinalIgnoreCase) && hasGpu4g, 3);
+        }
+        var prof = _settings.GetProfile(modelId, _settings.OverloadMode);
+        if (prof?.GpuEnabled.HasValue == true)
+        {
+            int pr = prof.GpuPreset ?? (_settings.OverloadMode ? 3 : _settings.GpuPreset);
+            return (prof.GpuEnabled.Value, pr);
+        }
+        if (_settings.OverloadMode && _gpu != null && !_gpu.IsIntegrated)
+        {
+            // First OVERLOAD activation with a discrete GPU defaults to GPU MAX automatically
+            return (true, prof?.GpuPreset ?? 3);
+        }
+        return (_settings.GpuEnabled, prof?.GpuPreset ?? _settings.GpuPreset);
+    }
+
     private void RefreshCatalog()
     {
         // Only fall back to repo extraModelRoots when user is still pointing at one of them;
@@ -383,7 +514,10 @@ public sealed class BridgeController : IDisposable
             : _settings.ModelsDir;
         bool useExtras = _extraModelRoots.Any(r =>
             string.Equals(Path.GetFullPath(r).TrimEnd('\\'), Path.GetFullPath(curDir).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase));
-        _catalog = ModelCatalog.Scan(curDir, useExtras ? _extraModelRoots : null, _settings.ModelQuants);
+        var extraRoots = new List<string>();
+        if (useExtras) extraRoots.AddRange(_extraModelRoots);
+        if (!string.IsNullOrWhiteSpace(_settings.SecondaryModelsDir)) extraRoots.Add(_settings.SecondaryModelsDir);
+        _catalog = ModelCatalog.Scan(curDir, extraRoots.Count > 0 ? extraRoots : null, _settings.ModelQuants);
     }
 
     private EngineRunPlan? BuildPlanFor(string modelId, double ramTargetGib, string mode, int ctxSize, bool allowPreview = false)
@@ -426,19 +560,16 @@ public sealed class BridgeController : IDisposable
 
         try
         {
-            info ??= GgufInspector.Inspect(mainPath!);
+            var extraSplits = string.IsNullOrWhiteSpace(_settings.SecondaryModelsDir)
+                ? null : new[] { _settings.SecondaryModelsDir };
+            info ??= GgufInspector.Inspect(mainPath!, extraSplits);
             if (cat != null) info = info with { Name = cat.Spec.DisplayName };
-            bool effectiveGpuEnabled = _settings.GpuEnabled;
-            if (info.Arch == "nanbeige")
-            {
-                bool hasGpu4g = _gpu != null && !_gpu.IsIntegrated && _gpu.TotalMib >= 3800;
-                string nbMode = cat?.SelectedQuant ?? _settings.GetModelQuant("nanbeige43");
-                effectiveGpuEnabled = string.Equals(nbMode, "gpu", StringComparison.OrdinalIgnoreCase) && hasGpu4g;
-            }
+            var (effectiveGpuEnabled, effectiveGpuPreset) = ResolveEffectiveGpu(modelId, info, cat);
             return RunPlanCalculator.Compute(
                 info, _hardware, ramTargetGib, mode, ctxSize, draftPath, _engineDir, _settings.ThreadsOverride,
                 _settings.MnemoKvEnabled, _settings.MnemoKvRamFraction, _settings.ModelsDir, isInstalled,
-                _gpu, effectiveGpuEnabled, _settings.GpuPreset, _settings.ActiveGpuVramCapMib(DateTime.UtcNow));
+                _gpu, effectiveGpuEnabled, effectiveGpuPreset, _settings.ActiveGpuVramCapMib(DateTime.UtcNow),
+                overload: _settings.OverloadMode, secondaryModelsDir: _settings.SecondaryModelsDir);
         }
         catch
         {
@@ -459,6 +590,11 @@ public sealed class BridgeController : IDisposable
         _settings.RamTargetGib = ramTarget;
         _settings.Mode = mode;
         _settings.ContextSize = ctx;
+        SaveActiveToProfile(modelId);
+        if (root.TryGetProperty("gpuPreset", out var gpProf))
+        {
+            _settings.GetOrCreateProfile(modelId, _settings.OverloadMode).GpuPreset = AppSettings.ValidateGpuPreset(gpProf.GetInt32());
+        }
         _settings.Save(_settingsPath);
 
         var plan = BuildPlanFor(modelId, ramTarget, mode, ctx, allowPreview: true);
@@ -473,8 +609,43 @@ public sealed class BridgeController : IDisposable
         if (root.TryGetProperty("ramTargetGib", out var rt)) _settings.RamTargetGib = rt.GetDouble();
         if (root.TryGetProperty("autoE5", out var e5)) _settings.AutoE5 = e5.GetBoolean();
         if (root.TryGetProperty("idleBoost", out var ib)) { _settings.IdleBoost = ib.GetBoolean(); _engine.IdleBoostEnabled = _settings.IdleBoost; }
-        if (root.TryGetProperty("gpuEnabled", out var ge)) _settings.GpuEnabled = ge.GetBoolean();
-        if (root.TryGetProperty("gpuPreset", out var gps)) _settings.GpuPreset = AppSettings.ValidateGpuPreset(gps.GetInt32());
+        if (root.TryGetProperty("theme", out var th)) _settings.Theme = AppSettings.ValidateTheme(th.GetString());
+        bool overloadSwitched = false;
+        if (root.TryGetProperty("overloadMode", out var ov))
+        {
+            bool nextOv = ov.GetBoolean();
+            if (nextOv != _settings.OverloadMode)
+            {
+                SaveActiveToProfile(_settings.SelectedModelId);
+                _settings.OverloadMode = nextOv;
+                ApplyProfileFor(_settings.SelectedModelId);
+                overloadSwitched = true;
+            }
+        }
+        bool hasGpuEnabledProp = root.TryGetProperty("gpuEnabled", out var ge);
+        bool hasGpuPresetProp = root.TryGetProperty("gpuPreset", out var gps);
+        if (hasGpuEnabledProp) _settings.GpuEnabled = ge.GetBoolean();
+        if (hasGpuPresetProp) _settings.GpuPreset = AppSettings.ValidateGpuPreset(gps.GetInt32());
+        if (hasGpuEnabledProp || hasGpuPresetProp)
+        {
+            if (_settings.OverloadMode)
+            {
+                // In OVERLOAD, write explicit GPU choice to the overload profile so ResolveEffectiveGpu honors it instead of auto-forcing MAX
+                var ovProf = _settings.GetOrCreateProfile(_settings.SelectedModelId, true);
+                if (hasGpuEnabledProp) ovProf.GpuEnabled = _settings.GpuEnabled;
+                if (hasGpuPresetProp) ovProf.GpuPreset = _settings.GpuPreset;
+            }
+            else
+            {
+                // In 16GB SAFE, Config edits global GPU default and clears the current model's override so the change applies immediately
+                var curProf = _settings.GetProfile(_settings.SelectedModelId, false);
+                if (curProf != null)
+                {
+                    if (hasGpuEnabledProp) curProf.GpuEnabled = null;
+                    if (hasGpuPresetProp) curProf.GpuPreset = null;
+                }
+            }
+        }
         if (root.TryGetProperty("gpuIdleBoost", out var gib)) { _settings.GpuIdleBoost = gib.GetBoolean(); _engine.GpuIdleBoostEnabled = _settings.GpuIdleBoost; }
         if (root.TryGetProperty("mnemoKvEnabled", out var mk)) _settings.MnemoKvEnabled = mk.GetBoolean();
         if (root.TryGetProperty("mnemoKvRamFraction", out var mf))
@@ -489,7 +660,9 @@ public sealed class BridgeController : IDisposable
                 _settings.MnemoKvRamFraction = AppSettings.ValidateMnemoKvRamFraction(val);
             }
         }
+        SaveActiveToProfile(_settings.SelectedModelId);
         _settings.Save(_settingsPath);
+        if (overloadSwitched) RefreshCatalog();
         PushFullState();
     }
 
@@ -526,7 +699,12 @@ public sealed class BridgeController : IDisposable
         _settings.SetupCompleted = true;
         Directory.CreateDirectory(_settings.ModelsDir);
         _settings.Save(_settingsPath);
-        _hardware = HardwareProbe.Probe(_settings.ModelsDir);
+        _hardware = HardwareProbe.Probe(_settings.ModelsDir, _settings.SecondaryModelsDir);
+        // Preserve v7.x RamTargetGib on first upgrade when no scoped ModelProfile exists yet
+        if (_settings.GetProfile(_settings.SelectedModelId, _settings.OverloadMode) != null)
+        {
+            ApplyProfileFor(_settings.SelectedModelId);
+        }
         RefreshCatalog();
         PushFullState();
         PushToast("ok", $"mnemonic initialized · {_settings.ModelsDir}");
@@ -623,9 +801,13 @@ public sealed class BridgeController : IDisposable
             await dlTask.ConfigureAwait(false);
             _activeDownloadProgress.TryRemove(id, out _);
             _hardware = HardwareProbe.Probe(_settings.ModelsDir);
+            if (!string.Equals(_settings.SelectedModelId, spec.Id, StringComparison.OrdinalIgnoreCase))
+            {
+                SaveActiveToProfile(_settings.SelectedModelId);
+                _settings.SelectedModelId = spec.Id;
+                ApplyProfileFor(spec.Id);
+            }
             RefreshCatalog();
-            _settings.SelectedModelId = spec.Id;
-            _settings.RamTargetGib = 0;
             _settings.Save(_settingsPath);
             PushFullState();
             PushToast("ok", $"{spec.DisplayName} ({targetQuant.ToUpperInvariant()}) is ready!");
@@ -692,7 +874,12 @@ public sealed class BridgeController : IDisposable
 
         long freed = ModelDownloader.DiscardPartialDownloads(spec, _settings.ModelsDir);
         _activeDownloadProgress.TryRemove(id, out _);
-        _hardware = HardwareProbe.Probe(_settings.ModelsDir);
+        _hardware = HardwareProbe.Probe(_settings.ModelsDir, _settings.SecondaryModelsDir);
+        // Preserve v7.x RamTargetGib on first upgrade when no scoped ModelProfile exists yet
+        if (_settings.GetProfile(_settings.SelectedModelId, _settings.OverloadMode) != null)
+        {
+            ApplyProfileFor(_settings.SelectedModelId);
+        }
         RefreshCatalog();
         PushFullState();
         string freedStr = freed > 0 ? $" (freed {freed / (1024.0 * 1024.0 * 1024.0):F2} GB)" : "";
@@ -746,6 +933,16 @@ public sealed class BridgeController : IDisposable
         }
     }
 
+    private async Task SwitchSelectedEngineAsync(JsonElement root)
+    {
+        _chat.Stop();
+        if (_engine.Current.State is "ready" or "loading")
+        {
+            await _engine.StopServerAsync().ConfigureAwait(false);
+        }
+        await StartSelectedEngineAsync(root).ConfigureAwait(false);
+    }
+
     private async Task StartSelectedEngineAsync(JsonElement root)
     {
         string modelId = root.TryGetProperty("modelId", out var m) && !string.IsNullOrWhiteSpace(m.GetString())
@@ -759,6 +956,7 @@ public sealed class BridgeController : IDisposable
         _settings.RamTargetGib = ramTarget;
         _settings.Mode = mode;
         _settings.ContextSize = ctx;
+        SaveActiveToProfile(modelId);
         _settings.Save(_settingsPath);
 
         var plan = BuildPlanFor(modelId, ramTarget, mode, ctx);
@@ -851,6 +1049,7 @@ public sealed class BridgeController : IDisposable
         {
             lock (_benchLock) { _isBenchmarking = false; _benchCts = null; }
             cts.Dispose();
+            PostObject(new { @event = "bench_progress", running = false, line = "Install or select a local model before running benchmark." });
             PushToast("error", "Install or select a local model before running benchmark.");
             return;
         }
@@ -937,6 +1136,7 @@ public sealed class BridgeController : IDisposable
                 ? Math.Round((c.InspectedInfo.TotalBytes + (c.DraftPath != null && File.Exists(c.DraftPath) ? new FileInfo(c.DraftPath).Length : 0L)) / (1024.0 * 1024.0 * 1024.0), 2)
                 : c.Spec.FinalDiskGib,
             routedPct = c.InspectedInfo != null ? Math.Round(c.InspectedInfo.RoutedPct, 1) : 90.0,
+            hasProfile = _settings.GetProfile(c.Spec.Id, _settings.OverloadMode) != null,
         }).ToList();
 
         bool isBench;
@@ -956,6 +1156,7 @@ public sealed class BridgeController : IDisposable
             defaultModelsDir = AppSettings.SuggestedDefaultModelsDir(),
             initialTab = tabToSend,
             hardware = _hardware,
+            rig = BuildRigAdvisor(),
             gpuProbed = _gpuProbed,
             gpuDevice = _gpu,
             gpuDevices = _gpus,
@@ -972,6 +1173,146 @@ public sealed class BridgeController : IDisposable
             lastBench = _lastBench,
             lastUpdateCheck = _lastUpdateCheck,
         });
+    }
+
+    private object BuildRigAdvisor()
+    {
+        var drives = _hardware.Drives ?? Array.Empty<StorageDriveInfo>();
+        int ssdCount = drives.Count(d => !d.MediaType.Equals("HDD", StringComparison.OrdinalIgnoreCase));
+        int nvmeCount = drives.Count(d => d.MediaType.Equals("NVMe", StringComparison.OrdinalIgnoreCase));
+        double totalFreeGib = Math.Round(drives.Sum(d => d.FreeGib), 1);
+        double maxSingleFreeGib = drives.Count > 0 ? drives.Max(d => d.FreeGib) : _hardware.ModelsDriveFreeGib;
+        bool hasMultiSsd = ssdCount >= 2 || drives.Count >= 2;
+        bool dualNvmeConfigured = !string.IsNullOrWhiteSpace(_settings.SecondaryModelsDir);
+        bool hasDiscreteGpu = _gpu != null && !_gpu.IsIntegrated && _gpu.TotalMib >= 3800;
+        double gpuVramGib = _gpu != null ? Math.Round(_gpu.TotalMib / 1024.0, 1) : 0.0;
+
+        string rigTier = (_hardware.TotalRamGib >= 30 && hasDiscreteGpu && gpuVramGib >= 10)
+            ? "OVERLOAD BEAST"
+            : (_hardware.TotalRamGib >= 30 || (hasDiscreteGpu && gpuVramGib >= 6))
+                ? "POWER RIG"
+                : (_hardware.TotalRamGib >= 15 ? "16GB SWEET SPOT" : "COMPACT PC");
+
+        var curatedFits = new List<object>();
+        foreach (var cat in _catalog)
+        {
+            var spec = cat.Spec;
+            string bestQuant = spec.Arch == "nanbeige" ? (hasDiscreteGpu ? "gpu" : "cpu") : (cat.SelectedQuant ?? "q3");
+            GgufModelInfo info;
+            string? draftPath;
+            if (cat.IsInstalled && cat.InspectedInfo != null)
+            {
+                info = cat.InspectedInfo with { Name = spec.DisplayName };
+                draftPath = cat.DraftPath;
+            }
+            else
+            {
+                (info, draftPath) = ModelCatalog.BuildPreviewGgufInfo(spec, _settings.AutoE5, bestQuant);
+            }
+
+            var safePlan = RunPlanCalculator.Compute(
+                info, _hardware, 0.0, "turbo", 32768, draftPath, _engineDir, _settings.ThreadsOverride,
+                _settings.MnemoKvEnabled, _settings.MnemoKvRamFraction, _settings.ModelsDir, cat.IsInstalled,
+                _gpu, hasDiscreteGpu, 3, _settings.ActiveGpuVramCapMib(DateTime.UtcNow),
+                overload: false, secondaryModelsDir: _settings.SecondaryModelsDir);
+
+            var ovPlan = RunPlanCalculator.Compute(
+                info, _hardware, 0.0, "turbo", 32768, draftPath, _engineDir, _settings.ThreadsOverride,
+                _settings.MnemoKvEnabled, _settings.MnemoKvRamFraction, _settings.ModelsDir, cat.IsInstalled,
+                _gpu, hasDiscreteGpu, 3, _settings.ActiveGpuVramCapMib(DateTime.UtcNow),
+                overload: true, secondaryModelsDir: _settings.SecondaryModelsDir);
+
+            double diskNeed = bestQuant == "q3" && spec.Q3FinalDiskGib > 0 ? spec.Q3FinalDiskGib : spec.FinalDiskGib;
+            bool diskOk = cat.IsInstalled || maxSingleFreeGib >= diskNeed || (hasMultiSsd && totalFreeGib >= diskNeed);
+            double bestTps = Math.Max(safePlan.EstimatedTokPerSec, ovPlan.EstimatedTokPerSec);
+            bool fullVramOv = ovPlan.Gpu != null && ovPlan.Gpu.Enabled && ovPlan.Gpu.Mode == "hybrid" && ovPlan.Gpu.GpuExpertLayers >= ovPlan.Gpu.MoeLayers;
+            bool allInRamOv = ovPlan.PoolMb <= 0;
+
+            string verdict = !diskOk ? "LOW DISK"
+                : (fullVramOv || bestTps >= 24.0) ? "IDEAL"
+                : (allInRamOv || bestTps >= 12.0) ? "GREAT"
+                : "SSD STREAM";
+
+            string recMode = (ovPlan.EstimatedTokPerSec > safePlan.EstimatedTokPerSec * 1.18) ? "OVERLOAD" : "16GB Safe";
+            string note = !diskOk
+                ? $"Needs ~{diskNeed:F0} GB free disk"
+                : fullVramOv
+                    ? $"100% VRAM hybrid in OVERLOAD · {ovPlan.EstimatedTokPerSec:F0} t/s"
+                    : (spec.Arch == "nanbeige" && hasDiscreteGpu
+                        ? $"All 22L in GPU + DFlash2 · {ovPlan.EstimatedTokPerSec:F0} t/s @ 32K"
+                        : (allInRamOv
+                            ? $"Fits all-in-RAM · {ovPlan.EstimatedTokPerSec:F1} t/s Turbo"
+                            : $"NVMe Direct I/O ({safePlan.RamTargetGib:F1}G RAM) · 0 UI drops"));
+
+            curatedFits.Add(new
+            {
+                id = spec.Id,
+                name = spec.DisplayName,
+                badge = spec.Badge,
+                isInstalled = cat.IsInstalled,
+                verdict,
+                recMode,
+                recQuant = bestQuant.ToUpperInvariant(),
+                diskGib = Math.Round(diskNeed, 1),
+                safeTps = Math.Round(safePlan.EstimatedTokPerSec, 1),
+                overloadTps = Math.Round(ovPlan.EstimatedTokPerSec, 1),
+                safeRamGib = Math.Round(safePlan.RamTargetGib, 1),
+                overloadRamGib = Math.Round(ovPlan.RamTargetGib, 1),
+                overloadVramGib = ovPlan.Gpu != null && ovPlan.Gpu.Enabled ? Math.Round(ovPlan.Gpu.EstVramMib / 1024.0, 1) : 0.0,
+                note,
+            });
+        }
+
+        // Giant OVERLOAD Multi-NVMe Readiness (100B–240B+ e.g. DeepSeek-V4.1-Flash / Qwen 120B)
+        bool giantRamOk = _hardware.TotalRamGib >= 30.0;
+        bool giant120DiskOk = totalFreeGib >= 70.0;
+        bool giant240DiskOk = totalFreeGib >= 145.0;
+        string giantVerdict = (giantRamOk && giant240DiskOk && hasMultiSsd)
+            ? (dualNvmeConfigured ? "MULTI-NVMe READY" : "2+ SSD DETECTED")
+            : (giantRamOk && giant120DiskOk)
+                ? "120B OVERLOAD OK"
+                : (giantRamOk ? "NEED MORE SSD" : "NEED 32G+ RAM");
+
+        string giantNote = (giantRamOk && hasMultiSsd)
+            ? (dualNvmeConfigured
+                ? $"Dual-NVMe split active ({totalFreeGib:F0} GB free across {drives.Count} drives) · ready for 120B–240B GGUF"
+                : $"{drives.Count} drives detected ({totalFreeGib:F0} GB combined) — pick Secondary SSD to split 120B–240B GGUF")
+            : (giantRamOk
+                ? $"{_hardware.TotalRamGib:F0} GB RAM ready for 100B+ · add 2nd NVMe for 240B DeepSeek-V4.1-Flash"
+                : "Best for 15B–57B MoEs on 16 GB RAM; 32–64 GB RAM + 2× NVMe unlocks 120B–240B OVERLOAD");
+
+        return new
+        {
+            rigTier,
+            cpuShort = (_hardware.CpuName ?? "CPU").Replace(" Processor", "", StringComparison.OrdinalIgnoreCase),
+            physicalCores = _hardware.PhysicalCores,
+            logicalCores = _hardware.LogicalCores,
+            totalRamGib = Math.Round(_hardware.TotalRamGib, 1),
+            availRamGib = Math.Round(_hardware.AvailRamGib, 1),
+            ddrLabel = _hardware.DdrSpeedMhz > 0 ? $"{_hardware.DdrGeneration}-{_hardware.DdrSpeedMhz}" : _hardware.DdrGeneration,
+            gpuName = _gpu?.Name ?? "CPU Only (No Vulkan GPU)",
+            gpuVramGib,
+            hasDiscreteGpu,
+            drives,
+            driveCount = drives.Count,
+            ssdCount,
+            nvmeCount,
+            hasMultiSsd,
+            dualNvmeConfigured,
+            totalFreeGib,
+            models = curatedFits,
+            giantOverload = new
+            {
+                title = "120B–240B Giant MoE (DeepSeek-V4.1 / Qwen 120B)",
+                verdict = giantVerdict,
+                diskNeedGib = 145,
+                ramOk = giantRamOk,
+                multiSsd = hasMultiSsd,
+                dualNvmeConfigured,
+                estTps = giantRamOk ? (hasDiscreteGpu ? "5–12 t/s" : "3–7 t/s") : "2–4 t/s",
+                note = giantNote,
+            },
+        };
     }
 
     private static object? SerializePlan(EngineRunPlan? p)
@@ -1021,6 +1362,7 @@ public sealed class BridgeController : IDisposable
             estimatedTurboTokPerSec = p.EstimatedTurboTokPerSec,
             estimatedDdr5TokPerSec = p.EstimatedDdr5TokPerSec,
             isInstalled = p.IsInstalled,
+            overload = p.Overload,
             binaryFound = File.Exists(p.BinaryServerPath),
             gpu = p.Gpu == null ? null : new
             {
@@ -1051,7 +1393,7 @@ public sealed class BridgeController : IDisposable
                 kvGpuLayers = p.Gpu.KvGpuLayers,
                 kvGpuSparse = p.Gpu.KvGpuSparse,
                 nLayer = p.Info.NLayer,
-                hardCapMib = GpuPlanner.HardCap(p.Info),
+                hardCapMib = GpuPlanner.HardCap(p.Info, p.Overload, p.Gpu.TotalMib),
                 presets = p.Gpu.Presets?.Select(x => new
                 {
                     index = x.Index, key = x.Key, mode = x.Mode, ubatch = x.Ubatch, vramMib = x.VramMib,

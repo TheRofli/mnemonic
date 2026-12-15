@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/TheRofli/mnemonic/releases/latest"><img src="https://img.shields.io/badge/DOWNLOAD-v7.2.0-2EE6C5?style=for-the-badge&labelColor=111015" alt="Download v7.2.0" /></a>
+  <a href="https://github.com/TheRofli/mnemonic/releases/latest"><img src="https://img.shields.io/badge/DOWNLOAD-v8.0.0-2EE6C5?style=for-the-badge&labelColor=111015" alt="Download v8.0.0" /></a>
   <img src="https://img.shields.io/badge/GPU%20REQUIRED-NONE%20(PURE%20CPU)-FFB800?style=for-the-badge&labelColor=111015" alt="No GPU Required" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/LICENSE-MIT-18D860?style=for-the-badge&labelColor=111015" alt="MIT License" /></a>
 </p>
@@ -87,16 +87,6 @@ the context filled with text, then three more chat turns at that depth.
 
 </details>
 
-<details>
-<summary><img src="assets/models/recursivesi.png" width="22" alt="" align="middle"> &nbsp;<b>Flint v1.1 (40B-A2.5B)</b> &nbsp;·&nbsp; <code>Q4_K</code> 23 GB</summary>
-
-<br>
-
-In the app's list, 256K native context. Not measured for this release.
-<sub>[ggml-org/Flint-v1.1-GGUF](https://huggingface.co/ggml-org/Flint-v1.1-GGUF) · Apache 2.0</sub>
-
-</details>
-
 <details open>
 <summary><b>Nanbeige4.3-3B (4B Looped)</b> &nbsp;·&nbsp; <code>Q4_K_M</code> + <code>DFlash2</code> 3.1 GB</summary>
 
@@ -154,12 +144,11 @@ NVMe; the rest of the card stays free for the desktop, 3D work or a game.
 
 ## Install
 
-**[Download mnemonic v7.2.0 for Windows →](https://github.com/TheRofli/mnemonic/releases/latest)**
+**[Download mnemonic v8.0.0 for Windows →](https://github.com/TheRofli/mnemonic/releases/latest)**
 
-1-click installer: no GPU required, no Python, no Visual Studio. Five curated models (`Qwen4`, `mneme-1`, `MiniCPM5`,
-`Flint v1.1`, `Nanbeige4.3-3B + DFlash2`), 4K–256K context, built-in chat and an OpenAI-compatible API.
+1-click installer: no GPU required, no Python, no Visual Studio. Seamless Liquid Glass desktop UI (`Classic Mnemonic` & `Summer Vibe` themes, rotary model disc, **Multi-SSD Rig Advisor**, and **Mnemonic OVERLOAD** mode for uncapped RAM/VRAM rigs), four curated models (`Qwen4`, `mneme-1`, `MiniCPM5`, `Nanbeige4.3-3B + DFlash2`), 4K–256K context, built-in chat, and an OpenAI-compatible API.
 
-<sub>Files: `mnemonic-setup-v7.2.0.exe` · `mnemonic-win64-v7.2.0.zip` · `SHA256SUMS.txt`</sub>
+<sub>Files: `mnemonic-setup-v8.0.0.exe` · `mnemonic-win64-v8.0.0.zip` · `SHA256SUMS.txt`</sub>
 
 <details>
 <summary><b>CLI</b></summary>

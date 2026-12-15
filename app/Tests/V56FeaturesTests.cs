@@ -23,7 +23,7 @@ public sealed class V56FeaturesTests
     [Fact]
     public void AppSettings_V56Defaults_VersionMnemoKvOnAndSetupIncomplete()
     {
-        Assert.Equal("v7.2.0", AppSettings.AppVersion);
+        Assert.Equal("v8.0.0", AppSettings.AppVersion);
 
         var cfg = new AppSettings();
         Assert.True(cfg.MnemoKvEnabled);
@@ -254,7 +254,7 @@ public sealed class V56FeaturesTests
             await bridge.HandleMessageAsync("{\"cmd\":\"get_state\"}");
             using (var before = JsonDocument.Parse(sent[^1]))
             {
-                Assert.Equal("v7.2.0", before.RootElement.GetProperty("version").GetString());
+                Assert.Equal("v8.0.0", before.RootElement.GetProperty("version").GetString());
                 var sEl = before.RootElement.GetProperty("settings");
                 Assert.False(sEl.GetProperty("setupCompleted").GetBoolean());
                 Assert.True(sEl.GetProperty("mnemoKvEnabled").GetBoolean());
@@ -343,14 +343,14 @@ public sealed class V56FeaturesTests
         string js = File.ReadAllText(Path.Combine(wwwroot, "app.js"));
         string css = File.ReadAllText(Path.Combine(wwwroot, "styles.css"));
 
-        // 1. Version bump & 3-way Runtime Mode + 0->max KV range + CTRL Context Window + live Thinking Trace
-        Assert.Contains("v7.2.0", html);
-        Assert.Contains("v7.2.0", js);
+        // 1. Version bump & 3-way Runtime Mode + 0->max KV range + inline CTRL Context Track + live Thinking Trace
+        Assert.Contains("v8.0.0", html);
+        Assert.Contains("v8.0.0", js);
         Assert.Contains("id=\"mode-turbo\"", html);
-        Assert.Contains("id=\"ctrl-sel-ctx\"", html);
+        Assert.Contains("id=\"ctx-track\"", html);
         Assert.DoesNotContain("id=\"cfg-sel-ctx\"", html);
-        Assert.Contains("id=\"base-tps\"", html);
-        Assert.Contains("id=\"kv-cost-tps\"", html);
+        Assert.Contains("id=\"host-tps\"", html);
+        Assert.Contains("id=\"kv-mode-val\"", html);
         Assert.Contains("id=\"net-speed-key\"", html);
         Assert.DoesNotContain("DDR5-5600+", html);
         Assert.Contains("estimatedTurboTokPerSec", js);
@@ -362,35 +362,33 @@ public sealed class V56FeaturesTests
         // 2. Plain-language BALANCED hints + live speed preview (no ΔPPL jargon!)
         Assert.DoesNotContain("ΔPPL", js);
         Assert.DoesNotContain("ΔPPL", html);
-        Assert.Contains("~1% quality loss", js);
-        Assert.Contains("<1% quality loss", js);
-        Assert.Contains("LOCKED · LOSSLESS ONLY", js);
+        Assert.Contains("~1% loss", js);
+        Assert.Contains("<1% loss", js);
+        Assert.Contains("Lossless only", js);
         Assert.Contains("estimatedLosslessTokPerSec", js);
         Assert.Contains("estimatedBalancedTokPerSec", js);
 
-        // 3. Future-proof scrollable model list
-        Assert.Contains("class=\"model-list scroller\"", html);
-        Assert.Contains("max-height: 216px;", css);
+        // 3. Future-proof infinite circular rotary model selector (replaces static vertical list in v8.0)
+        Assert.Contains("id=\"disc-viewport\"", html);
         Assert.Contains("overflow-y: auto;", css);
 
-        // 4. Single clean KV Cache Tier selector (no old checkbox)
-        Assert.Contains("cfg-sel-kv-tier", html);
+        // 4. Single clean inline KV Cache Tier selector (no old checkbox or clunky native select)
+        Assert.Contains("id=\"cfg-kv-seg\"", html);
         Assert.DoesNotContain("chk-mnemo-kv", html);
-        Assert.Contains("20% RAM / 80% NVMe (Recommended)", html);
-        Assert.Contains("35% RAM / 65% NVMe (Warm)", html);
-        Assert.Contains("100% Pure-RAM Sparse (No SSD)", html);
-        Assert.Contains("Off (Stock llama.cpp KV)", html);
+        Assert.Contains("20/80 NVMe", html);
+        Assert.Contains("35/65 Warm", html);
+        Assert.Contains("Pure-RAM", html);
+        Assert.Contains("Stock Off", html);
         Assert.Contains("NATIVE QSA", js);
 
         // 5. Centered First-Run Hardware Scan + Animated Initialize + modern-web-guidance entry/exit
         Assert.Contains("id=\"setup-overlay\"", html);
         Assert.Contains("id=\"wiz-hero\"", html);
-        Assert.Contains("INITIALIZE mnemonic", html);
+        Assert.Contains("Initialize mnemonic", html);
         Assert.Contains("complete_setup", js);
         Assert.Contains("@starting-style", css);
         Assert.Contains("transition-behavior: allow-discrete;", css);
         Assert.Contains("prefers-reduced-motion: no-preference", css);
-        Assert.Contains("canTransitionDisplay", js);
 
         // 6. Modern-web-guidance: zero innerHTML, forced dark color-scheme, scrollbar-color, prefers-reduced-motion
         Assert.DoesNotContain("innerHTML", js);
@@ -434,7 +432,7 @@ public sealed class V56FeaturesTests
                 saveJsonDialog: (_, _) => { },
                 copyClipboard: _ => { });
 
-            foreach (string modelId in new[] { "minicpm5", "flint11", "qwen4" })
+            foreach (string modelId in new[] { "minicpm5", "mneme1", "qwen4" })
             {
                 await bridge.HandleMessageAsync($"{{\"cmd\":\"select_model\",\"modelId\":\"{modelId}\"}}");
                 using var doc = JsonDocument.Parse(sent[^1]);

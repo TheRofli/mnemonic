@@ -2,9 +2,53 @@ using System.Text.Json;
 
 namespace Mnemonic.App.Core;
 
+public sealed class ModelProfile
+{
+    public string? Quant { get; set; }
+    public double RamTargetGib { get; set; }
+    public string? Mode { get; set; }
+    public int ContextSize { get; set; }
+    public bool? GpuEnabled { get; set; }
+    public int? GpuPreset { get; set; }
+
+    public void Normalize(string modelId)
+    {
+        if (!string.IsNullOrWhiteSpace(Quant))
+        {
+            string v = AppSettings.ValidateQuant(Quant);
+            bool isDenseGpu = string.Equals(modelId, "nanbeige43", StringComparison.OrdinalIgnoreCase);
+            Quant = isDenseGpu ? (v is "gpu" or "cpu" ? v : "gpu") : (v is "q3" or "q4" ? v : "q4");
+        }
+        else
+        {
+            Quant = null;
+        }
+        if (RamTargetGib < 0 || double.IsNaN(RamTargetGib) || double.IsInfinity(RamTargetGib))
+        {
+            RamTargetGib = 0.0;
+        }
+        if (!string.IsNullOrWhiteSpace(Mode))
+        {
+            Mode = AppSettings.ValidateMode(Mode);
+        }
+        else
+        {
+            Mode = null;
+        }
+        if (ContextSize != 0)
+        {
+            ContextSize = AppSettings.ValidateContextSize(ContextSize);
+        }
+        if (GpuPreset.HasValue)
+        {
+            GpuPreset = AppSettings.ValidateGpuPreset(GpuPreset.Value);
+        }
+    }
+}
+
 public sealed class AppSettings
 {
-    public const string AppVersion = "v7.2.0";
+    public const string AppVersion = "v8.0.0";
     public const string GitHubRepo = "TheRofli/mnemonic";
     public const int DefaultApiPort = 11435;
     public const int DefaultContextSize = 4096;
@@ -31,6 +75,10 @@ public sealed class AppSettings
     public bool MnemoKvEnabled { get; set; } = true;
     public double MnemoKvRamFraction { get; set; } = 0.20; // 0.20 = 20% RAM / 80% NVMe; 1.0 = Pure-RAM Sparse
     public bool SetupCompleted { get; set; } = false;
+    public string Theme { get; set; } = "classic"; // "classic" | "vibe"
+    public bool OverloadMode { get; set; } = false; // v8.0 OVERLOAD: lift 16 GB VRAM/RAM ceilings while keeping all mnemonic optimizations ON
+    public string SecondaryModelsDir { get; set; } = ""; // Phase 0 Dual-NVMe LLAMA_SPLIT_PATH_MAP secondary drive root
+    public Dictionary<string, ModelProfile> ModelProfiles { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 
     private static readonly JsonSerializerOptions JsonOpts = new()
     {
@@ -76,6 +124,30 @@ public sealed class AppSettings
             "mnemonic", "models");
     }
 
+    public static string ValidateTheme(string? theme) =>
+        string.Equals(theme, "vibe", StringComparison.OrdinalIgnoreCase) ? "vibe" : "classic";
+
+    public static string ProfileScopeKey(string modelId, bool overload) =>
+        (overload ? "overload:" : "safe:") + (modelId ?? "").Trim();
+
+    public ModelProfile? GetProfile(string modelId, bool overload)
+    {
+        if (string.IsNullOrWhiteSpace(modelId) || ModelProfiles == null) return null;
+        return ModelProfiles.TryGetValue(ProfileScopeKey(modelId, overload), out var p) ? p : null;
+    }
+
+    public ModelProfile GetOrCreateProfile(string modelId, bool overload)
+    {
+        ModelProfiles ??= new Dictionary<string, ModelProfile>(StringComparer.OrdinalIgnoreCase);
+        string key = ProfileScopeKey(modelId, overload);
+        if (!ModelProfiles.TryGetValue(key, out var p) || p == null)
+        {
+            p = new ModelProfile();
+            ModelProfiles[key] = p;
+        }
+        return p;
+    }
+
     public static string ValidateQuant(string? q) =>
         string.Equals(q, "q3", StringComparison.OrdinalIgnoreCase) ? "q3"
         : string.Equals(q, "gpu", StringComparison.OrdinalIgnoreCase) ? "gpu"
@@ -107,9 +179,15 @@ public sealed class AppSettings
         {
             RamTargetGib = 0.0;
         }
+        Theme = ValidateTheme(Theme);
+        SecondaryModelsDir = string.IsNullOrWhiteSpace(SecondaryModelsDir) ? "" : SecondaryModelsDir.Trim();
         SelectedModelId = string.IsNullOrWhiteSpace(SelectedModelId) ? "minicpm5" : SelectedModelId.Trim();
-        // v6.9 took LFM2.5 out of the curated list: a choice of it would leave the app with no plan
-        if (string.Equals(SelectedModelId, "lfm25", StringComparison.OrdinalIgnoreCase)) SelectedModelId = "minicpm5";
+        // v6.9 removed LFM2.5 and v8.0 removed Flint v1.1 from the curated list: migrate cleanly to minicpm5
+        if (string.Equals(SelectedModelId, "lfm25", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(SelectedModelId, "flint11", StringComparison.OrdinalIgnoreCase))
+        {
+            SelectedModelId = "minicpm5";
+        }
         CustomGgufPaths ??= new List<string>();
         CustomGgufPaths = CustomGgufPaths.Where(p => !string.IsNullOrWhiteSpace(p)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         var normQ = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -121,6 +199,27 @@ public sealed class AppSettings
             }
         }
         ModelQuants = normQ;
+        var normP = new Dictionary<string, ModelProfile>(StringComparer.OrdinalIgnoreCase);
+        if (ModelProfiles != null)
+        {
+            foreach (var kv in ModelProfiles)
+            {
+                if (string.IsNullOrWhiteSpace(kv.Key) || kv.Value == null) continue;
+                string rawKey = kv.Key.Trim();
+                bool hasScope = rawKey.StartsWith("safe:", StringComparison.OrdinalIgnoreCase)
+                    || rawKey.StartsWith("overload:", StringComparison.OrdinalIgnoreCase);
+                string scopedKey = hasScope
+                    ? (rawKey.StartsWith("overload:", StringComparison.OrdinalIgnoreCase)
+                        ? "overload:" + rawKey["overload:".Length..].Trim()
+                        : "safe:" + rawKey["safe:".Length..].Trim())
+                    : "safe:" + rawKey;
+                string modelPart = scopedKey[(scopedKey.IndexOf(':') + 1)..];
+                if (string.IsNullOrWhiteSpace(modelPart)) continue;
+                kv.Value.Normalize(modelPart);
+                normP[scopedKey] = kv.Value;
+            }
+        }
+        ModelProfiles = normP;
     }
 
     public static AppSettings Load(string path)

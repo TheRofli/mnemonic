@@ -8,28 +8,47 @@ public static class TrayIconFactory
 {
     public static Icon CreateArcIcon()
     {
+        try
+        {
+            string pngPath = Path.Combine(AppContext.BaseDirectory, "wwwroot", "icons", "mnemonic-safe.png");
+            if (File.Exists(pngPath))
+            {
+                using var src = Image.FromFile(pngPath);
+                using var resized = new Bitmap(32, 32, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+                using (var g = Graphics.FromImage(resized))
+                {
+                    g.Clear(Color.Transparent);
+                    g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                    g.SmoothingMode = SmoothingMode.HighQuality;
+                    g.DrawImage(src, 0, 0, 32, 32);
+                }
+                IntPtr hPngIcon = resized.GetHicon();
+                try
+                {
+                    using var tmpPng = Icon.FromHandle(hPngIcon);
+                    return (Icon)tmpPng.Clone();
+                }
+                finally
+                {
+                    DestroyIcon(hPngIcon);
+                }
+            }
+        }
+        catch { }
+
         using var bmp = new Bitmap(32, 32);
         using (var g = Graphics.FromImage(bmp))
         {
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
-            g.Clear(Color.FromArgb(0x10, 0x10, 0x14));
+            g.Clear(Color.Transparent);
 
-            using var framePen = new Pen(Color.FromArgb(0x36, 0x34, 0x45), 1.5f);
-            g.DrawRectangle(framePen, 1f, 1f, 29f, 29f);
-
-            // Minimalist lowercase 'm' in warm cream + stepped 3-color retro underline
-            using var font = new Font("Segoe UI", 16f, FontStyle.Bold, GraphicsUnit.Pixel);
-            using var creamBr = new SolidBrush(Color.FromArgb(0xEA, 0xE5, 0xD9));
-            using var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
-            g.DrawString("m", font, creamBr, new RectangleF(0f, 1f, 32f, 21f), sf);
-
-            using var brTeal = new SolidBrush(Color.FromArgb(0x2E, 0xE6, 0xC5));
-            using var brAmber = new SolidBrush(Color.FromArgb(0xFF, 0xB8, 0x00));
-            using var brVerm = new SolidBrush(Color.FromArgb(0xFF, 0x57, 0x22));
-            g.FillRectangle(brTeal, 4f, 23f, 11f, 3.5f);
-            g.FillRectangle(brAmber, 16f, 23f, 7f, 3.5f);
-            g.FillRectangle(brVerm, 24f, 23f, 4f, 3.5f);
+            // Clean fallback blue-green glass triquetra crystal emblem
+            using var ringPen = new Pen(Color.FromArgb(0x2E, 0xE6, 0xC5), 2.4f);
+            g.DrawEllipse(ringPen, 7f, 3f, 18f, 18f);
+            g.DrawEllipse(ringPen, 3f, 11f, 18f, 18f);
+            g.DrawEllipse(ringPen, 11f, 11f, 18f, 18f);
+            using var coreBr = new SolidBrush(Color.FromArgb(0xA6, 0xFF, 0xF0));
+            g.FillPolygon(coreBr, new[] { new PointF(16, 11), new PointF(20, 16), new PointF(16, 21), new PointF(12, 16) });
         }
 
         IntPtr hIcon = bmp.GetHicon();

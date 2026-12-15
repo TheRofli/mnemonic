@@ -1,4 +1,5 @@
-// mnemonic v7.2.0 — WebView2 Frontend Controller (zero external deps, safe DOM rendering)
+// mnemonic v8.0.0 — Seamless Liquid Glass × Summer Vibe × Google Material 3 Expressive
+// Zero external dependencies, safe DOM APIs only, full C# WebView2 bridge integration.
 
 const post = (payload) => {
   if (window.chrome?.webview) {
@@ -10,40 +11,300 @@ const $ = (id) => document.getElementById(id);
 
 const state = {
   hardware: null,
+  rig: null,
   settings: null,
   defaultModelsDir: "D:\\mnemonic-models",
   catalog: [],
   customModels: [],
   plan: null,
+  gpuDevice: null,
+  gpuProbed: false,
   engine: null,
   messages: [],
   isGenerating: false,
   lastBench: null,
   lastUpdate: null,
-  downloads: {}, // id -> DownloadProgress
-  confirmDeleteId: null,
+  downloads: {},
+  confirmDeleteKey: null,
   confirmDeleteTimer: null,
   activeTab: "ctrl",
   sliderDebounce: null,
   toastTimer: null,
   wizardHydrated: false,
   wizardDismissing: false,
+  wizardKvTier: "0.20",
   openThinkingIds: new Set(),
+  ramValue: 5.5,
+  ramMin: 2.0,
+  ramMax: 8.5,
+  ramLocked: false,
+  lastRenderedOverload: null,
 };
 
-// -------------------- Window Chrome & Tabs --------------------
+const MODEL_RUN_PALETTES = {
+  qwen4:      { core: "#6d78ff", mid: "#3b42f6", outer: "#261280", ray: "rgba(130, 155, 255, 0.62)" },
+  mneme1:     { core: "#ffaa2e", mid: "#ff5c00", outer: "#7a1fa2", ray: "rgba(255, 185, 70, 0.68)" },
+  minicpm5:   { core: "#24e5ff", mid: "#007bff", outer: "#0a2472", ray: "rgba(65, 235, 255, 0.64)" },
+  nanbeige43: { core: "#34f5a8", mid: "#0ea874", outer: "#064e3b", ray: "rgba(85, 255, 190, 0.62)" },
+  default:    { core: "#2ee6c5", mid: "#0ea5e9", outer: "#1e3a8a", ray: "rgba(65, 240, 220, 0.62)" },
+};
+
+// ==================== IDLE ANIMATION PAUSE (0% CPU/GPU WHEN BLURRED/HIDDEN) ====================
+
+function syncSvgAnimations(paused) {
+  document.querySelectorAll("svg").forEach((svg) => {
+    try {
+      if (paused && typeof svg.pauseAnimations === "function") svg.pauseAnimations();
+      else if (!paused && typeof svg.unpauseAnimations === "function") svg.unpauseAnimations();
+    } catch {}
+  });
+}
+
+function syncWindowBlurClass() {
+  const paused = document.hidden || (typeof document.hasFocus === "function" && !document.hasFocus());
+  document.documentElement.classList.toggle("window-blurred", paused);
+  syncSvgAnimations(paused);
+}
+
+window.addEventListener("blur", () => {
+  document.documentElement.classList.add("window-blurred");
+  syncSvgAnimations(true);
+});
+window.addEventListener("focus", () => {
+  document.documentElement.classList.remove("window-blurred");
+  syncSvgAnimations(false);
+});
+document.addEventListener("visibilitychange", syncWindowBlurClass);
+
+// ==================== M3 POINTER RIPPLE DELEGATOR ====================
+
+document.addEventListener("pointerdown", (e) => {
+  if (e.button !== 0) return;
+  const target = e.target.closest(".m3-btn");
+  if (!target || target.disabled) return;
+  if (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  const rect = target.getBoundingClientRect();
+  const size = Math.max(rect.width, rect.height);
+  const ripple = document.createElement("span");
+  ripple.className = "m3-ripple";
+  ripple.style.width = `${size}px`;
+  ripple.style.height = `${size}px`;
+  ripple.style.left = `${e.clientX - rect.left - size / 2}px`;
+  ripple.style.top = `${e.clientY - rect.top - size / 2}px`;
+  target.appendChild(ripple);
+  setTimeout(() => ripple.remove(), 540);
+});
+
+// ==================== FREE-FLOATING LIQUID GLASS SCULPTURES (PURE SAFE SVG DOM) ====================
+
+const SVG_NS = "http://www.w3.org/2000/svg";
+let svgUidSeq = 0;
+
+function svgEl(tag, attrs = {}) {
+  const el = document.createElementNS(SVG_NS, tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    el.setAttribute(k, String(v));
+  }
+  return el;
+}
+
+function makeShimmerGrad(id, stops, dur = "5.5s") {
+  const g = svgEl("linearGradient", { id, x1: "-30%", y1: "-20%", x2: "130%", y2: "120%" });
+  for (const [off, col, op] of stops) {
+    const st = svgEl("stop", { offset: off, "stop-color": col });
+    if (op !== undefined) st.setAttribute("stop-opacity", String(op));
+    g.append(st);
+  }
+  g.append(
+    svgEl("animate", { attributeName: "x1", values: "-35%;25%;-35%", dur, repeatCount: "indefinite" }),
+    svgEl("animate", { attributeName: "y1", values: "-25%;20%;-25%", dur, repeatCount: "indefinite" }),
+    svgEl("animate", { attributeName: "x2", values: "125%;75%;125%", dur, repeatCount: "indefinite" })
+  );
+  return g;
+}
+
+function makeGlassGlowFilter(id, stdDev = 2.3) {
+  const f = svgEl("filter", { id, x: "-35%", y: "-35%", width: "170%", height: "170%" });
+  f.append(
+    svgEl("feGaussianBlur", { in: "SourceGraphic", stdDeviation: stdDev, result: "blur" }),
+    svgEl("feColorMatrix", { in: "blur", type: "saturate", values: "1.42", result: "sat" })
+  );
+  const m = svgEl("feMerge");
+  m.append(svgEl("feMergeNode", { in: "sat" }), svgEl("feMergeNode", { in: "SourceGraphic" }));
+  f.append(m);
+  return f;
+}
+
+const GLASS_PNG_ICONS = {
+  mneme1: "icons/mneme1.png?v=8.0.0-r3",
+  minicpm5: "icons/minicpm5.png?v=8.0.0-r3",
+  nanbeige43: "icons/nanbeige43.png?v=8.0.0-r3",
+  "mnemonic-safe": "icons/mnemonic-safe.png?v=8.0.0-r3",
+  "mnemonic-overload": "icons/mnemonic-overload.png?v=8.0.0-r3",
+};
+
+// Preload all sculpted glass PNGs so OVERLOAD toggle and disc scrolling never flash a blank frame.
+const _preloadedGlassImages = Object.values(GLASS_PNG_ICONS).map((src) => {
+  const pre = new Image();
+  pre.src = src;
+  return pre;
+});
+
+function createLiquidGlassEmblem(rawId, size = 56, floating = true, isOverload = false) {
+  const id = (rawId || "").toLowerCase();
+  const wrap = document.createElement("div");
+  wrap.className = floating ? "glass-float-anim" : "";
+
+  // Thick 3D sculpted Nano Banana liquid-glass PNG emblems (mneme-1, MiniCPM5, Nanbeige, mnemonic Safe & OVERLOAD)
+  const pngKey = id === "mnemonic" ? (isOverload ? "mnemonic-overload" : "mnemonic-safe") : id;
+  if (GLASS_PNG_ICONS[pngKey]) {
+    const img = document.createElement("img");
+    img.className = "glass-img-icon";
+    img.src = GLASS_PNG_ICONS[pngKey];
+    img.width = size;
+    img.height = size;
+    img.alt = "";
+    img.decoding = "sync";
+    wrap.append(img);
+    return wrap;
+  }
+
+  const uid = `lg_${id || "custom"}_${++svgUidSeq}`;
+  const svg = svgEl("svg", { viewBox: "0 0 64 64", width: size, height: size, style: "overflow:visible", "aria-hidden": "true" });
+  const defs = svgEl("defs");
+
+  const sheen = svgEl("linearGradient", { id: `${uid}_sh`, x1: "-40%", y1: "0%", x2: "140%", y2: "100%" });
+  sheen.append(
+    svgEl("stop", { offset: "0%", "stop-color": "#ffffff", "stop-opacity": "0" }),
+    svgEl("stop", { offset: "38%", "stop-color": "#ffffff", "stop-opacity": "0.14" }),
+    svgEl("stop", { offset: "50%", "stop-color": "#ffffff", "stop-opacity": "0.60" }),
+    svgEl("stop", { offset: "62%", "stop-color": "#ffffff", "stop-opacity": "0.10" }),
+    svgEl("stop", { offset: "100%", "stop-color": "#ffffff", "stop-opacity": "0" }),
+    svgEl("animateTransform", { attributeName: "gradientTransform", type: "translate", values: "-0.7 -0.4; 0.7 0.4; -0.7 -0.4", dur: "5.2s", repeatCount: "indefinite" })
+  );
+  defs.append(sheen, makeGlassGlowFilter(`${uid}_glow`, 2.2));
+
+  if (id === "qwen4") {
+    // Official Qwen 3-blade hexagonal pinwheel — luminous sapphire-violet liquid glass
+    const qPath = "M19.713 2.825h-5.907c0-.251-.066-.503-.196-.728L12.819.728A1.46 1.46 0 0 0 11.559 0h-1.58c-.52 0-1 .275-1.26.728l-2.42 4.19a1.45 1.45 0 0 0 0 1.453l.791 1.37c.26.448.74.727 1.26.727h11.36c.52 0 1-.275 1.26-.728l.79-1.37a1.45 1.45 0 0 0 0-1.451l-.79-1.37a1.46 1.46 0 0 0-1.26-.728zM.195 9.905l2.951 5.115a1.46 1.46 0 0 0-.531.531l-.791 1.37a1.45 1.45 0 0 0 0 1.452l.79 1.37c.26.448.74.727 1.26.727h4.84c.52 0 1-.275 1.26-.728l.79-1.37a1.45 1.45 0 0 0 0-1.451L5.086 7.083a1.46 1.46 0 0 0-1.26-.728h-1.58c-.52 0-1 .276-1.26.728l-.79 1.37a1.45 1.45 0 0 0 0 1.452m15.888 13.367 2.951-5.115c.217.125.469.196.728.196h1.582c.52 0 1-.275 1.26-.728l.79-1.37a1.45 1.45 0 0 0 0-1.451l-2.42-4.191a1.46 1.46 0 0 0-1.259-.728h-1.582c-.52 0-1 .276-1.259.728l-5.678 9.838a1.45 1.45 0 0 0 0 1.452l.79 1.37c.26.448.74.727 1.26.727h1.582c.52 0 1-.275 1.26-.728z";
+    const g1 = makeShimmerGrad(`${uid}_q`, [
+      ["0%", "#c8ccff", 0.94],
+      ["35%", "#7b78ff", 0.88],
+      ["70%", "#5c4dff", 0.90],
+      ["100%", "#38bdf8", 0.92],
+    ], "5.4s");
+    defs.append(g1);
+    svg.append(defs);
+
+    const g = svgEl("g", { filter: `url(#${uid}_glow)`, transform: "translate(5, 5) scale(2.26)" });
+    g.append(
+      svgEl("path", { d: qPath, fill: `url(#${uid}_q)`, "fill-opacity": "0.86" }),
+      svgEl("path", { d: qPath, fill: `url(#${uid}_sh)`, "fill-opacity": "0.75" }),
+      svgEl("path", { d: qPath, fill: "none", stroke: "#ffffff", "stroke-width": "0.42", "stroke-opacity": "0.72" })
+    );
+    svg.append(g);
+    wrap.append(svg);
+    return wrap;
+  }
+
+  // Custom Local GGUF: free-floating holographic isometric crystal prism
+  const gC = makeShimmerGrad(`${uid}_gc`, [
+    ["0%", "#a5f3fc", 0.95],
+    ["50%", "#2ee6c5", 0.88],
+    ["100%", "#fbbf24", 0.90],
+  ], "5.2s");
+  defs.append(gC);
+  svg.append(defs);
+  const g = svgEl("g", { filter: `url(#${uid}_glow)` });
+  g.append(
+    svgEl("polygon", { points: "32,8 54,20 32,32 10,20", fill: `url(#${uid}_gc)`, "fill-opacity": "0.88", stroke: "#ffffff", "stroke-width": "0.9", "stroke-opacity": "0.65" }),
+    svgEl("polygon", { points: "10,20 32,32 32,56 10,44", fill: "#2ee6c5", "fill-opacity": "0.46", stroke: "#ffffff", "stroke-width": "0.8", "stroke-opacity": "0.52" }),
+    svgEl("polygon", { points: "54,20 32,32 32,56 54,44", fill: "#ffb800", "fill-opacity": "0.52", stroke: "#ffffff", "stroke-width": "0.8", "stroke-opacity": "0.52" }),
+    svgEl("polygon", { points: "32,8 54,20 32,56 10,20", fill: `url(#${uid}_sh)`, opacity: "0.48" })
+  );
+  svg.append(g);
+  wrap.append(svg);
+  return wrap;
+}
+
+// ==================== SEAMLESS CHROME, THEME, OVERLOAD WAVE & SLIDING NAV ====================
 
 $("drag-zone").addEventListener("mousedown", (e) => {
-  if (e.button === 0) post({ cmd: "window_action", action: "drag" });
+  if (e.button === 0 && !e.target.closest("button")) {
+    post({ cmd: "window_action", action: "drag" });
+  }
 });
 
 $("btn-min").addEventListener("click", () => post({ cmd: "window_action", action: "minimize" }));
 $("btn-close").addEventListener("click", () => post({ cmd: "window_action", action: "hide" }));
+$("btn-quit").addEventListener("click", () => post({ cmd: "window_action", action: "quit" }));
+
+function renderBrandEmblem(ov, animateWave = false) {
+  const wrap = $("brand-logo");
+  if (state.lastRenderedOverload !== ov) {
+    state.lastRenderedOverload = ov;
+    wrap.replaceChildren(createLiquidGlassEmblem("mnemonic", 34, false, ov));
+  }
+  if (animateWave) {
+    const wave = $("mnemo-wave");
+    wave.classList.remove("sweeping");
+    wrap.classList.remove("spinning-kick");
+    void wave.offsetWidth;
+    wave.classList.add("sweeping");
+    wrap.classList.add("spinning-kick");
+  }
+}
+
+function applyThemeAndOverload(animateOverloadWave = false) {
+  const s = state.settings;
+  if (!s) return;
+  const theme = s.theme === "vibe" ? "vibe" : "classic";
+  const ov = !!s.overloadMode;
+  document.documentElement.dataset.theme = theme;
+  document.documentElement.dataset.overload = ov ? "true" : "false";
+
+  $("brand-hint").textContent = ov ? "OVERLOAD" : "16GB SAFE";
+  $("chk-overload").checked = ov;
+  renderBrandEmblem(ov, animateOverloadWave);
+
+  $("btn-theme-classic").classList.toggle("active", theme === "classic");
+  $("btn-theme-vibe").classList.toggle("active", theme === "vibe");
+}
+
+function toggleOverload(next) {
+  if (state.settings) state.settings.overloadMode = next;
+  applyThemeAndOverload(true);
+  post({ cmd: "set_overload", overload: next });
+}
+
+$("btn-mnemonic-mode").addEventListener("click", () => toggleOverload(!(state.settings?.overloadMode)));
+$("chk-overload").addEventListener("change", () => toggleOverload($("chk-overload").checked));
+
+document.querySelectorAll("[data-theme-pick]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const t = btn.dataset.themePick === "vibe" ? "vibe" : "classic";
+    if (state.settings) state.settings.theme = t;
+    applyThemeAndOverload(false);
+    post({ cmd: "set_theme", theme: t });
+  });
+});
+
+function syncThumb(containerSelector, activeSelector, thumbId) {
+  const active = document.querySelector(`${containerSelector} ${activeSelector}`);
+  const th = $(thumbId);
+  if (!active || !th) return;
+  th.style.width = `${active.offsetWidth}px`;
+  th.style.transform = `translateX(${active.offsetLeft}px)`;
+}
+
+function updateNavIndicator() {
+  syncThumb("#top-nav", ".nav-tab.active", "nav-indicator");
+}
 
 function switchTab(tab) {
-  if (!["ctrl", "chat", "bench", "cfg"].includes(tab)) tab = "ctrl";
+  if (!["ctrl", "chat", "bench", "rig", "cfg"].includes(tab)) tab = "ctrl";
   state.activeTab = tab;
-  document.querySelectorAll(".tab-btn").forEach((btn) => {
+  document.querySelectorAll(".nav-tab").forEach((btn) => {
     const active = btn.dataset.tab === tab;
     btn.classList.toggle("active", active);
     btn.setAttribute("aria-selected", String(active));
@@ -51,19 +312,336 @@ function switchTab(tab) {
   document.querySelectorAll(".tab-panel").forEach((panel) => {
     panel.classList.toggle("active", panel.id === `panel-${tab}`);
   });
-  const inSetup = state.settings && !state.settings.setupCompleted;
-  post({ cmd: "window_action", action: (!inSetup && tab === "chat") ? "resize_chat" : "resize_compact" });
-  if (tab === "chat") {
+  updateNavIndicator();
+  if (tab === "ctrl") {
+    requestAnimationFrame(() => {
+      syncThumb("#quant-seg", ".quant-seg-btn.active", "quant-thumb");
+      syncThumb("#ctx-track", ".ctx-btn.active", "ctx-thumb");
+      updateSplitSliderVisual();
+    });
+  } else if (tab === "rig") {
+    renderRigTab();
+  } else if (tab === "chat") {
     scrollChatToBottom();
     $("chat-input").focus();
   }
 }
 
-document.querySelectorAll(".tab-btn").forEach((btn) => {
+document.querySelectorAll(".nav-tab").forEach((btn) => {
   btn.addEventListener("click", () => switchTab(btn.dataset.tab));
 });
 
-// -------------------- Toast --------------------
+window.addEventListener("resize", () => {
+  updateNavIndicator();
+  syncThumb("#quant-seg", ".quant-seg-btn.active", "quant-thumb");
+  syncThumb("#ctx-track", ".ctx-btn.active", "ctx-thumb");
+  updateSplitSliderVisual();
+});
+
+// ==================== INFINITE CIRCULAR ROTARY MODEL DISC ====================
+
+const DISC_OFFSETS = [-3, -2, -1, 0, 1, 2, 3];
+const disc = {
+  items: [],
+  pos: 0,
+  vel: 0,
+  target: null,
+  dragging: false,
+  dragMoved: false,
+  pointerCaptured: false,
+  startY: 0,
+  lastY: 0,
+  lastTime: 0,
+  rafId: 0,
+  slotNodes: [],
+  commitTimer: null,
+  lastCommittedId: null,
+};
+
+function mod(n, m) {
+  return m <= 0 ? 0 : ((n % m) + m) % m;
+}
+
+function getAllDiscItems() {
+  const out = [];
+  for (const m of state.catalog || []) {
+    out.push({ kind: "catalog", id: m.id, displayName: m.displayName, data: m });
+  }
+  for (const cm of state.customModels || []) {
+    out.push({ kind: "custom", id: cm.id, displayName: cm.displayName, data: cm });
+  }
+  return out;
+}
+
+function initDisc() {
+  const container = $("disc-slots");
+  container.replaceChildren();
+  disc.slotNodes = DISC_OFFSETS.map((offset) => {
+    const slot = document.createElement("div");
+    slot.className = "disc-item";
+    slot.dataset.offset = String(offset);
+
+    const logo = document.createElement("div");
+    logo.className = "disc-logo";
+
+    const info = document.createElement("div");
+    info.className = "disc-text";
+
+    const title = document.createElement("div");
+    title.className = "disc-name";
+
+    const meta = document.createElement("div");
+    meta.className = "disc-sub";
+
+    info.append(title, meta);
+    slot.append(logo, info);
+
+    slot.addEventListener("click", () => {
+      if (disc.dragMoved) return;
+      const base = Math.round(disc.pos);
+      const clickPos = base + offset;
+      disc.target = clickPos;
+      disc.vel = 0;
+      startDiscLoop();
+      scheduleDiscCommit(clickPos, true);
+    });
+
+    container.appendChild(slot);
+    return { el: slot, logo, title, meta, offset, renderedKey: "" };
+  });
+
+  const vp = $("disc-viewport");
+
+  vp.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0 || disc.items.length === 0) return;
+    clearTimeout(disc.commitTimer);
+    disc.dragging = true;
+    disc.dragMoved = false;
+    disc.pointerCaptured = false;
+    disc.target = null;
+    disc.vel = 0;
+    disc.startY = e.clientY;
+    disc.lastY = e.clientY;
+    disc.lastTime = performance.now();
+  });
+
+  vp.addEventListener("pointermove", (e) => {
+    if (!disc.dragging) return;
+    const now = performance.now();
+    const dy = e.clientY - disc.lastY;
+    if (!disc.dragMoved && Math.abs(e.clientY - disc.startY) > 3) {
+      disc.dragMoved = true;
+      disc.pointerCaptured = true;
+      vp.classList.add("dragging");
+      try { vp.setPointerCapture(e.pointerId); } catch {}
+      startDiscLoop();
+    }
+    if (!disc.dragMoved) return;
+    const dt = Math.max(8, now - disc.lastTime);
+    const deltaItems = -dy / 84;
+    disc.pos += deltaItems;
+    disc.vel = deltaItems * (16 / dt);
+    disc.lastY = e.clientY;
+    disc.lastTime = now;
+    renderDiscFrame();
+  });
+
+  const endDrag = (e) => {
+    if (!disc.dragging) return;
+    disc.dragging = false;
+    vp.classList.remove("dragging");
+    if (disc.pointerCaptured) {
+      disc.pointerCaptured = false;
+      try { vp.releasePointerCapture(e.pointerId); } catch {}
+      startDiscLoop();
+    }
+  };
+  vp.addEventListener("pointerup", endDrag);
+  vp.addEventListener("pointercancel", endDrag);
+
+  vp.addEventListener("wheel", (e) => {
+    if (disc.items.length === 0) return;
+    e.preventDefault();
+    const dir = e.deltaY > 0 ? 1 : -1;
+    const cur = disc.target !== null ? disc.target : Math.round(disc.pos);
+    disc.target = cur + dir;
+    disc.vel = 0;
+    startDiscLoop();
+    scheduleDiscCommit(disc.target, false);
+  }, { passive: false });
+
+  vp.addEventListener("keydown", (e) => {
+    if (disc.items.length === 0) return;
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      const dir = e.key === "ArrowDown" ? 1 : -1;
+      const cur = disc.target !== null ? disc.target : Math.round(disc.pos);
+      disc.target = cur + dir;
+      disc.vel = 0;
+      startDiscLoop();
+      scheduleDiscCommit(disc.target, false);
+    }
+  });
+}
+
+function scheduleDiscCommit(targetPos, immediate) {
+  const n = disc.items.length;
+  if (n === 0) return;
+  const idx = mod(Math.round(targetPos), n);
+  const item = disc.items[idx];
+  if (!item) return;
+
+  clearTimeout(disc.commitTimer);
+  const commit = () => {
+    if (item.id !== state.settings?.selectedModelId || item.id !== disc.lastCommittedId) {
+      clearTimeout(state.sliderDebounce);
+      disc.lastCommittedId = item.id;
+      if (state.settings) state.settings.selectedModelId = item.id;
+      post({ cmd: "select_model", modelId: item.id });
+    }
+  };
+  if (immediate) commit();
+  else disc.commitTimer = setTimeout(commit, 130);
+}
+
+function startDiscLoop() {
+  if (disc.rafId) return;
+  const tick = () => {
+    disc.rafId = 0;
+    if (disc.dragging) {
+      renderDiscFrame();
+      disc.rafId = requestAnimationFrame(tick);
+      return;
+    }
+    if (disc.target !== null) {
+      const err = disc.target - disc.pos;
+      disc.pos += err * 0.22;
+      if (Math.abs(err) < 0.002) {
+        disc.pos = disc.target;
+        disc.target = null;
+        renderDiscFrame();
+        scheduleDiscCommit(disc.pos, true);
+        return;
+      }
+      renderDiscFrame();
+      disc.rafId = requestAnimationFrame(tick);
+      return;
+    }
+    if (Math.abs(disc.vel) > 0.012) {
+      disc.pos += disc.vel;
+      disc.vel *= 0.91;
+      renderDiscFrame();
+      disc.rafId = requestAnimationFrame(tick);
+      return;
+    }
+    const snap = Math.round(disc.pos);
+    const err = snap - disc.pos;
+    if (Math.abs(err) >= 0.002) {
+      disc.vel = 0;
+      disc.pos += err * 0.20;
+      renderDiscFrame();
+      disc.rafId = requestAnimationFrame(tick);
+    } else {
+      disc.pos = snap;
+      disc.vel = 0;
+      renderDiscFrame();
+      scheduleDiscCommit(snap, true);
+    }
+  };
+  disc.rafId = requestAnimationFrame(tick);
+}
+
+function renderDiscFrame() {
+  const n = disc.items.length;
+  if (n === 0) return;
+
+  const base = Math.round(disc.pos);
+  const eng = state.engine;
+  const engLive = eng && (eng.state === "ready" || eng.state === "loading");
+  const liveId = engLive ? (eng.modelId || "").toLowerCase() : "";
+  const port = eng?.port || state.settings?.apiPort || 11435;
+
+  for (const s of disc.slotNodes) {
+    const virtualIdx = base + s.offset;
+    const dist = virtualIdx - disc.pos;
+    const absD = Math.abs(dist);
+    const item = disc.items[mod(virtualIdx, n)];
+
+    const y = dist * 84;
+    const x = 16 - Math.min(dist * dist * 8.5, 34);
+    const scale = Math.max(0.72, 1 - absD * 0.12);
+    const opacity = Math.max(0, 1 - Math.pow(absD / 2.55, 1.55));
+
+    s.el.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0) scale(${scale.toFixed(3)})`;
+    s.el.style.opacity = opacity.toFixed(3);
+    s.el.style.pointerEvents = opacity > 0.2 ? "auto" : "none";
+    s.el.classList.toggle("is-center", absD < 0.45);
+
+    const m = item.data;
+    const isLiveThis = liveId && item.id.toLowerCase() === liveId;
+    const dl = item.kind === "catalog" ? state.downloads[m.id] : null;
+    const dlTag = dl && (dl.stage === "downloading" || dl.stage === "optimizing_e5")
+      ? `dl:${dl.stage}:${dl.bytesTotal > 0 ? Math.round((100 * dl.bytesDone) / dl.bytesTotal) : 0}`
+      : "";
+    const key = `${item.id}|${m.quant || ""}|${m.isInstalled ? 1 : 0}|${m.isOptimizedE5 ? 1 : 0}|${m.partialBytes || 0}|${dlTag}|${isLiveThis ? 1 : 0}`;
+
+    if (s.renderedKey !== key) {
+      s.renderedKey = key;
+      s.logo.replaceChildren(createLiquidGlassEmblem(item.id, 46, true));
+      s.title.textContent = item.displayName;
+      s.meta.replaceChildren();
+
+      const st = document.createElement("span");
+      if (isLiveThis) {
+        st.className = "st-ready";
+        st.textContent = eng.state === "loading" ? "Loading..." : `Live \u00b7 :${port}`;
+      } else if (item.kind === "custom") {
+        st.className = "st-ready";
+        st.textContent = "Local GGUF";
+      } else if (dl && (dl.stage === "downloading" || dl.stage === "optimizing_e5")) {
+        const pct = dl.bytesTotal > 0 ? Math.min(100, (100 * dl.bytesDone) / dl.bytesTotal) : 0;
+        st.className = "st-dl";
+        st.textContent = dl.stage === "optimizing_e5" ? "Optimizing E5/E6..." : `Downloading ${pct.toFixed(0)}%`;
+      } else if (m.isInstalled) {
+        st.className = "st-ready";
+        st.textContent = `Ready \u00b7 ${m.sizeGib.toFixed(1)} GB`;
+      } else {
+        const dlGib = (m.quant === "q3" && m.hasDirectQ3 && m.q3DownloadGib > 0) ? m.q3DownloadGib : m.downloadGib;
+        st.className = "st-dl";
+        st.textContent = m.partialBytes > 0
+          ? `Resume ${(m.partialBytes / 1073741824).toFixed(1)}G`
+          : `Download \u00b7 ${dlGib.toFixed(1)} GB`;
+      }
+      s.meta.appendChild(st);
+    }
+  }
+}
+
+function syncDiscToSelectedModel() {
+  disc.items = getAllDiscItems();
+  const n = disc.items.length;
+  if (n === 0) return;
+
+  const selId = state.settings?.selectedModelId || "minicpm5";
+  const wantIdx = disc.items.findIndex((it) => it.id.toLowerCase() === selId.toLowerCase());
+  if (wantIdx >= 0 && !disc.dragging) {
+    const animatingToSame = disc.target !== null && mod(Math.round(disc.target), n) === wantIdx;
+    const curIdx = mod(Math.round(disc.pos), n);
+    if (!animatingToSame && curIdx !== wantIdx) {
+      let delta = wantIdx - curIdx;
+      if (delta > n / 2) delta -= n;
+      if (delta < -n / 2) delta += n;
+      disc.pos = Math.round(disc.pos) + delta;
+      disc.target = null;
+      disc.vel = 0;
+    }
+    disc.lastCommittedId = disc.items[wantIdx].id;
+  }
+  for (const s of disc.slotNodes) s.renderedKey = "";
+  renderDiscFrame();
+}
+
+// ==================== TOAST & KV HELPERS ====================
 
 function showToast(level, message) {
   const el = $("toast");
@@ -90,76 +668,128 @@ function formatKvTierShort(tierVal) {
 }
 
 function formatWizKvHint(tierVal) {
-  if (tierVal === "0.00") {
-    return "Stock llama.cpp Q8_0 KV at all contexts (mnemo-kv disabled)";
-  }
-  if (tierVal === "1.00") {
-    return "4K uses compact RAM KV · Pure-RAM Sparse auto-activates at >=16K (0 SSD I/O)";
-  }
-  const shortLbl = formatKvTierShort(tierVal);
-  return `4K uses compact RAM KV · mnemo-kv ${shortLbl} auto-activates at >=16K`;
+  if (tierVal === "0.00") return "Stock llama.cpp Q8_0 KV at all contexts (mnemo-kv off)";
+  if (tierVal === "1.00") return "4K compact RAM KV \u00b7 Pure-RAM Sparse at \u226516K (0 SSD I/O)";
+  return `4K compact RAM KV \u00b7 mnemo-kv ${formatKvTierShort(tierVal)} at \u226516K`;
 }
 
-// -------------------- Controls Wiring --------------------
+// ==================== M3 EXPRESSIVE SPLIT-TRACK RAM SLIDER ====================
+
+const sliderEl = $("m3-slider");
+let draggingSlider = false;
+
+function updateSplitSliderVisual() {
+  const hw = state.hardware;
+  const totalRam = hw ? hw.totalRamGib : 16.0;
+  const locked = state.ramLocked || (state.ramMax - state.ramMin < 0.05);
+  sliderEl.classList.toggle("locked", locked);
+  sliderEl.setAttribute("aria-valuemin", state.ramMin.toFixed(1));
+  sliderEl.setAttribute("aria-valuemax", state.ramMax.toFixed(1));
+  sliderEl.setAttribute("aria-valuenow", state.ramValue.toFixed(1));
+
+  if (!locked) {
+    const pct = Math.max(0, Math.min(1, (state.ramValue - state.ramMin) / Math.max(0.05, state.ramMax - state.ramMin)));
+    const w = sliderEl.clientWidth || 500;
+    const px = Math.max(6, Math.min(w - 6, pct * w));
+    const gap = 8;
+    $("sl-active").style.width = `${Math.max(0, px - gap)}px`;
+    $("sl-inactive").style.width = `${Math.max(0, w - px - gap)}px`;
+    $("sl-handle").style.left = `${px}px`;
+    const tip = $("sl-tip");
+    tip.style.left = `${px}px`;
+    tip.textContent = `${state.ramValue.toFixed(1)} GB`;
+  }
+
+  const readout = $("ram-readout");
+  readout.replaceChildren(
+    document.createTextNode(locked ? `Fixed ${state.ramValue.toFixed(1)} GB ` : `${state.ramValue.toFixed(1)} GB `),
+    Object.assign(document.createElement("span"), { textContent: `/ ${totalRam.toFixed(1)} GB` })
+  );
+}
+
+function emitSliderPlan(val) {
+  const targetModelId = state.settings?.selectedModelId;
+  const targetMode = state.settings?.mode || "lossless";
+  const targetCtx = state.settings?.contextSize || 4096;
+  state.ramValue = val;
+  updateSplitSliderVisual();
+  clearTimeout(state.sliderDebounce);
+  state.sliderDebounce = setTimeout(() => {
+    if (!targetModelId || targetModelId !== state.settings?.selectedModelId) return;
+    post({
+      cmd: "compute_plan",
+      modelId: targetModelId,
+      ramTargetGib: val,
+      mode: targetMode,
+      ctxSize: targetCtx,
+    });
+  }, 60);
+}
+
+function setSliderFromClientX(cx) {
+  if (state.ramLocked || state.ramMax - state.ramMin < 0.05) return;
+  const r = sliderEl.getBoundingClientRect();
+  const pct = Math.max(0, Math.min(1, (cx - r.left) / Math.max(1, r.width)));
+  const raw = state.ramMin + pct * (state.ramMax - state.ramMin);
+  const snapped = Math.round(raw * 10) / 10;
+  emitSliderPlan(Math.max(state.ramMin, Math.min(state.ramMax, snapped)));
+}
+
+sliderEl.addEventListener("pointerdown", (e) => {
+  if (e.button !== 0 || state.ramLocked || state.ramMax - state.ramMin < 0.05) return;
+  draggingSlider = true;
+  sliderEl.classList.add("dragging");
+  try { sliderEl.setPointerCapture(e.pointerId); } catch {}
+  setSliderFromClientX(e.clientX);
+});
+sliderEl.addEventListener("pointermove", (e) => {
+  if (draggingSlider) setSliderFromClientX(e.clientX);
+});
+const endSliderDrag = (e) => {
+  if (!draggingSlider) return;
+  draggingSlider = false;
+  sliderEl.classList.remove("dragging");
+  try { sliderEl.releasePointerCapture(e.pointerId); } catch {}
+};
+sliderEl.addEventListener("pointerup", endSliderDrag);
+sliderEl.addEventListener("pointercancel", endSliderDrag);
+sliderEl.addEventListener("keydown", (e) => {
+  if (state.ramLocked || state.ramMax - state.ramMin < 0.05) return;
+  if (e.key === "ArrowRight" || e.key === "ArrowUp") {
+    e.preventDefault();
+    emitSliderPlan(Math.min(state.ramMax, Math.round((state.ramValue + 0.2) * 10) / 10));
+  } else if (e.key === "ArrowLeft" || e.key === "ArrowDown") {
+    e.preventDefault();
+    emitSliderPlan(Math.max(state.ramMin, Math.round((state.ramValue - 0.2) * 10) / 10));
+  }
+});
+
+// ==================== CONTROLS WIRING ====================
 
 $("btn-pick-dir").addEventListener("click", () => post({ cmd: "pick_models_dir" }));
 $("btn-default-dir").addEventListener("click", () => post({ cmd: "reset_default_models_dir" }));
 $("btn-open-dir").addEventListener("click", () => post({ cmd: "open_models_folder" }));
+$("btn-pick-sec-dir").addEventListener("click", () => post({ cmd: "pick_secondary_models_dir" }));
+$("btn-rig-pick-sec").addEventListener("click", () => post({ cmd: "pick_secondary_models_dir" }));
+$("btn-clear-sec-dir").addEventListener("click", () => post({ cmd: "clear_secondary_models_dir" }));
 $("btn-add-gguf").addEventListener("click", () => post({ cmd: "add_custom_gguf" }));
 
 $("btn-wiz-pick-dir").addEventListener("click", () => post({ cmd: "pick_models_dir" }));
 $("btn-wiz-default-dir").addEventListener("click", () => post({ cmd: "reset_default_models_dir" }));
-$("wiz-sel-kv-tier").addEventListener("change", () => {
-  $("wiz-kv-hint").textContent = formatWizKvHint($("wiz-sel-kv-tier").value);
-});
-let supportsDisplayTransition;
-function canTransitionDisplay() {
-  if (supportsDisplayTransition !== undefined) return supportsDisplayTransition;
-  if (!window.CSS?.supports?.("transition-behavior", "allow-discrete") || !document.body) {
-    return false;
-  }
-  const probe = document.createElement("div");
-  probe.style.cssText = "transition: display 1s allow-discrete !important; display: block;";
-  document.body.appendChild(probe);
-  getComputedStyle(probe).display;
-  probe.style.display = "none";
-  supportsDisplayTransition = getComputedStyle(probe).display === "block";
-  probe.remove();
-  return supportsDisplayTransition;
-}
 
-async function hideOverlayAnimated(el, onDone) {
-  if (canTransitionDisplay()) {
-    el.hidden = true;
-  } else {
-    el.setAttribute("data-closing", "");
-  }
-  const animations = el.getAnimations ? el.getAnimations() : [];
-  if (animations.length > 0) {
-    await Promise.race([
-      Promise.allSettled(animations.map((a) => a.finished)),
-      new Promise((r) => setTimeout(r, 400)),
-    ]);
-  }
-  if (el.hasAttribute("data-closing")) {
-    el.removeAttribute("data-closing");
-    el.hidden = true;
-  }
-  onDone();
-}
+$("wiz-kv-seg").addEventListener("click", (e) => {
+  const b = e.target.closest(".cfg-seg-btn");
+  if (!b) return;
+  state.wizardKvTier = b.dataset.kv;
+  document.querySelectorAll("#wiz-kv-seg .cfg-seg-btn").forEach((x) => x.classList.toggle("selected", x === b));
+  $("wiz-kv-hint").textContent = formatWizKvHint(state.wizardKvTier);
+});
 
 $("btn-wiz-init").addEventListener("click", () => {
   const btn = $("btn-wiz-init");
   if (btn.disabled) return;
   btn.disabled = true;
-  btn.classList.add("calibrating");
-  const icon = $("wiz-btn-icon");
-  const txt = $("wiz-btn-text");
-  const kicker = $("wiz-hero-status");
-  const prog = $("wiz-init-progress");
-  const bar = $("wiz-init-bar");
-
-  const tierVal = parseFloat($("wiz-sel-kv-tier").value);
+  const tierVal = parseFloat(state.wizardKvTier);
   const kvEnabled = Number.isFinite(tierVal) && tierVal > 0;
   const payload = {
     cmd: "complete_setup",
@@ -168,37 +798,32 @@ $("btn-wiz-init").addEventListener("click", () => {
     mnemoKvRamFraction: kvEnabled ? tierVal : 0.20,
     autoE5: $("wiz-chk-e5").checked,
   };
-
   const reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   if (reduced) {
     post(payload);
     return;
   }
-
-  prog.classList.remove("hidden");
-  icon.textContent = "\u2713";
-  txt.textContent = "CALIBRATING...";
-  kicker.textContent = "VERIFYING NVMe DIRECT I/O & ZERO-LAG LOCK...";
-  bar.style.width = "45%";
+  $("wiz-init-progress").classList.remove("hidden");
+  $("wiz-btn-icon").textContent = "\u2713";
+  $("wiz-btn-text").textContent = "Calibrating...";
+  $("wiz-hero-status").textContent = "VERIFYING NVMe DIRECT I/O & ZERO-LAG LOCK...";
+  $("wiz-init-bar").style.width = "48%";
   setTimeout(() => {
-    kicker.textContent = "CALIBRATION COMPLETE · LAUNCHING PANEL";
-    bar.style.width = "100%";
+    $("wiz-hero-status").textContent = "CALIBRATION COMPLETE \u00b7 LAUNCHING PANEL";
+    $("wiz-init-bar").style.width = "100%";
   }, 240);
-  setTimeout(() => {
-    post(payload);
-  }, 480);
+  setTimeout(() => post(payload), 460);
 });
 
 $("chk-e5").addEventListener("change", () => {
   const on = $("chk-e5").checked;
   if (state.settings) state.settings.autoE5 = on;
-  const warn = $("cfg-e5-warn");
-  if (warn) warn.classList.toggle("hidden", on);
+  $("cfg-e5-warn").classList.toggle("hidden", on);
   post({ cmd: "save_settings", autoE5: on });
   if (!on) {
-    showToast("warn", "Not recommended: without E5/E6 optimization, speed drops 10–25% and RAM usage grows for virtually identical quality.");
+    showToast("warn", "Not recommended: without E5/E6 optimization, speed drops 10–25% and RAM usage grows.");
   }
-  renderModels();
+  renderHeroModel();
   renderEngineStatus();
 });
 
@@ -210,15 +835,60 @@ $("chk-gpu").addEventListener("change", () => {
   const on = $("chk-gpu").checked;
   if (state.settings) state.settings.gpuEnabled = on;
   post({ cmd: "save_settings", gpuEnabled: on });
-  if (on) showToast("ok", "GPU Assist on — pick a preset below (applies on the next engine start).");
+  if (on) showToast("ok", "GPU Assist on — pick a preset below (applies on next engine start).");
 });
 
 $("chk-gpu-idle").addEventListener("change", () => {
   post({ cmd: "save_settings", gpuIdleBoost: $("chk-gpu-idle").checked });
 });
 
+// Inline 1-Click Quant Switch (NO dropdown boxes!)
+$("quant-seg").addEventListener("click", (e) => {
+  const btn = e.target.closest(".quant-seg-btn");
+  if (!btn || btn.disabled) return;
+  const selId = state.settings?.selectedModelId;
+  if (!selId) return;
+  post({ cmd: "set_model_quant", id: selId, quant: btn.dataset.q });
+});
+
+// Inline 1-Click Context Track (Control + Chat synced!)
+function applyContextChoice(ctxSize) {
+  if (state.settings) state.settings.contextSize = ctxSize;
+  syncContextTracks(ctxSize);
+  post({ cmd: "save_settings", ctxSize });
+}
+
+function syncContextTracks(ctxSize) {
+  document.querySelectorAll("#ctx-track .ctx-btn").forEach((b) => {
+    b.classList.toggle("active", Number(b.dataset.ctx) === ctxSize);
+  });
+  document.querySelectorAll("#chat-ctx-pills .chat-ctx-btn").forEach((b) => {
+    b.classList.toggle("active", Number(b.dataset.ctx) === ctxSize);
+  });
+  requestAnimationFrame(() => syncThumb("#ctx-track", ".ctx-btn.active", "ctx-thumb"));
+}
+
+$("ctx-track").addEventListener("click", (e) => {
+  const b = e.target.closest(".ctx-btn");
+  if (!b) return;
+  applyContextChoice(Number(b.dataset.ctx) || 4096);
+});
+
+$("chat-ctx-pills").addEventListener("click", (e) => {
+  const b = e.target.closest(".chat-ctx-btn");
+  if (!b) return;
+  applyContextChoice(Number(b.dataset.ctx) || 4096);
+});
+
+$("hero-gpu-chip").addEventListener("click", () => {
+  const p = state.plan;
+  const selId = state.settings?.selectedModelId;
+  if (!selId || !p || !p.gpu || !p.gpu.available) return;
+  post({ cmd: "set_model_gpu", modelId: selId, gpuEnabled: !p.gpu.enabled });
+});
+
 const GPU_PRESET_TITLES = ["LITE", "PROMPT", "GENERATE", "MAX"];
-const KV_LABELS = { "f16": "KV 16-bit", "q8_0": "KV 8-bit", "q8_0/q4_0": "KV 8/4-bit", "k8v4": "GPU sparse KV" };
+const KV_LABELS = { f16: "KV 16-bit", q8_0: "KV 8-bit", "q8_0/q4_0": "KV 8/4-bit", k8v4: "GPU sparse KV" };
 
 function formatVram(mib) {
   return mib >= 1000 ? `~${(mib / 1024).toFixed(1)} GB` : `~${Math.round(mib)} MB`;
@@ -233,20 +903,15 @@ $("gpu-presets").addEventListener("click", (e) => {
   post({ cmd: "save_settings", gpuPreset: idx });
 });
 
-$("cfg-sel-kv-tier").addEventListener("change", () => {
-  const val = parseFloat($("cfg-sel-kv-tier").value);
+$("cfg-kv-seg").addEventListener("click", (e) => {
+  const btn = e.target.closest(".cfg-seg-btn");
+  if (!btn || btn.disabled) return;
+  const val = parseFloat(btn.dataset.kv);
   if (!Number.isFinite(val) || val <= 0) {
     post({ cmd: "save_settings", mnemoKvEnabled: false });
   } else {
     post({ cmd: "save_settings", mnemoKvEnabled: true, mnemoKvRamFraction: val });
   }
-});
-
-$("ctrl-sel-ctx").addEventListener("change", () => {
-  const ctxSize = Number($("ctrl-sel-ctx").value) || 4096;
-  $("sel-ctx").value = String(ctxSize);
-  if (state.settings) state.settings.contextSize = ctxSize;
-  post({ cmd: "save_settings", ctxSize });
 });
 
 $("btn-save-port").addEventListener("click", () => {
@@ -282,32 +947,6 @@ $("btn-open-release").addEventListener("click", () => {
   }
 });
 
-function syncSliderCss(slider) {
-  slider.style.setProperty("--attr-min", slider.min || "0");
-  slider.style.setProperty("--attr-max", slider.max || "100");
-  slider.style.setProperty("--control-value", slider.value);
-  slider.setAttribute("aria-valuetext", `${Number(slider.value).toFixed(1)} GiB RAM`);
-}
-
-$("ram-slider").addEventListener("input", (e) => {
-  const slider = e.target;
-  syncSliderCss(slider);
-  const val = parseFloat(slider.value);
-  if (state.hardware) {
-    $("ram-readout").textContent = `${val.toFixed(1)} / ${state.hardware.totalRamGib.toFixed(1)} GB`;
-  }
-  clearTimeout(state.sliderDebounce);
-  state.sliderDebounce = setTimeout(() => {
-    post({
-      cmd: "compute_plan",
-      modelId: state.settings?.selectedModelId,
-      ramTargetGib: val,
-      mode: state.settings?.mode || "lossless",
-      ctxSize: Number($("sel-ctx").value) || 4096,
-    });
-  }, 60);
-});
-
 document.querySelectorAll(".mode-pill").forEach((btn) => {
   btn.addEventListener("click", () => {
     if (btn.disabled) return;
@@ -317,42 +956,88 @@ document.querySelectorAll(".mode-pill").forEach((btn) => {
     post({
       cmd: "compute_plan",
       modelId: state.settings?.selectedModelId,
-      ramTargetGib: parseFloat($("ram-slider").value) || 0,
+      ramTargetGib: state.ramValue || 0,
       mode,
-      ctxSize: Number($("sel-ctx").value) || 4096,
+      ctxSize: state.settings?.contextSize || 4096,
     });
   });
 });
 
-$("btn-launch").addEventListener("click", () => {
-  const running = state.engine?.state === "ready" || state.engine?.state === "loading";
-  if (running) {
+// Hero Fixed-Circle FAB State Machine (STOP / DOWNLOAD / RESUME / BUILD Q3 / SWITCH / LAUNCH)
+$("hero-fab").addEventListener("click", () => {
+  const selId = state.settings?.selectedModelId;
+  const cat = (state.catalog || []).find((m) => m.id === selId);
+  const st = state.engine?.state || "stopped";
+  const isRunning = st === "ready" || st === "loading";
+  const isSameRunning = isRunning && (state.engine?.modelId || "").toLowerCase() === (selId || "").toLowerCase();
+
+  if (isSameRunning) {
     post({ cmd: "stop_engine" });
     return;
   }
-  const selId = state.settings?.selectedModelId;
-  const cat = (state.catalog || []).find((m) => m.id === selId);
   if (cat && !cat.isInstalled) {
     post({ cmd: "download_model", id: cat.id, optimizeE5: $("chk-e5").checked, quant: cat.quant || "q4" });
     return;
   }
-  post({
-    cmd: "start_engine",
+  const launchPayload = {
     modelId: selId,
-    ramTargetGib: parseFloat($("ram-slider").value) || 0,
+    ramTargetGib: state.ramValue || 0,
     mode: state.settings?.mode || "lossless",
-    ctxSize: Number($("sel-ctx").value) || 4096,
+    ctxSize: state.settings?.contextSize || 4096,
+  };
+  if (isRunning) {
+    post({ cmd: "switch_model", ...launchPayload });
+  } else {
+    post({ cmd: "start_engine", ...launchPayload });
+  }
+});
+
+$("hero-dl-pause").addEventListener("click", () => {
+  const selId = state.settings?.selectedModelId;
+  if (selId) post({ cmd: "cancel_download", id: selId, deletePartial: false });
+});
+
+function armOrConfirmDelete(key, onConfirm) {
+  if (state.confirmDeleteKey === key) {
+    clearTimeout(state.confirmDeleteTimer);
+    state.confirmDeleteKey = null;
+    onConfirm();
+    renderHeroModel();
+  } else {
+    state.confirmDeleteKey = key;
+    clearTimeout(state.confirmDeleteTimer);
+    state.confirmDeleteTimer = setTimeout(() => {
+      state.confirmDeleteKey = null;
+      renderHeroModel();
+    }, 3000);
+    renderHeroModel();
+  }
+}
+
+$("hero-dl-discard").addEventListener("click", () => {
+  const selId = state.settings?.selectedModelId;
+  if (!selId) return;
+  armOrConfirmDelete(`cancel:${selId}`, () => {
+    post({ cmd: "cancel_download", id: selId, deletePartial: true });
   });
 });
 
-// -------------------- Chat Wiring --------------------
-
-$("sel-ctx").addEventListener("change", () => {
-  const ctxSize = Number($("sel-ctx").value) || 4096;
-  $("ctrl-sel-ctx").value = String(ctxSize);
-  if (state.settings) state.settings.contextSize = ctxSize;
-  post({ cmd: "save_settings", ctxSize });
+$("hero-del-btn").addEventListener("click", () => {
+  const selId = state.settings?.selectedModelId;
+  const cat = (state.catalog || []).find((m) => m.id === selId);
+  if (!cat) return;
+  if (cat.isInstalled) {
+    armOrConfirmDelete(`del:${cat.id}:${cat.quant || "q4"}`, () => {
+      post({ cmd: "delete_model", id: cat.id, quant: cat.quant || "q4" });
+    });
+  } else if (cat.partialBytes > 0) {
+    armOrConfirmDelete(`part:${cat.id}`, () => {
+      post({ cmd: "discard_download", id: cat.id });
+    });
+  }
 });
+
+// ==================== CHAT & BENCH WIRING ====================
 
 $("btn-sys-toggle").addEventListener("click", () => $("sys-drawer").classList.toggle("hidden"));
 $("btn-chat-clear").addEventListener("click", () => post({ cmd: "chat_clear" }));
@@ -363,7 +1048,7 @@ function sendChat() {
   const text = input.value.trim();
   if (!text) return;
   if (state.engine?.state !== "ready") {
-    showToast("warn", "Launch a model on CTRL before sending a message.");
+    showToast("warn", "Launch a model on Control before sending a message.");
     return;
   }
   input.value = "";
@@ -378,16 +1063,15 @@ $("chat-input").addEventListener("keydown", (e) => {
   }
 });
 
-// -------------------- Bench Wiring --------------------
-
 $("btn-run-bench").addEventListener("click", () => {
   $("bench-log").textContent = "Launching standardized n=256 benchmark...\n";
   $("btn-run-bench").disabled = true;
   $("btn-cancel-bench").classList.remove("hidden");
+  $("bench-wavy").classList.remove("hidden");
   post({
     cmd: "run_benchmark",
     modelId: state.settings?.selectedModelId,
-    ramTargetGib: parseFloat($("ram-slider").value) || 0,
+    ramTargetGib: state.ramValue || 0,
     mode: state.settings?.mode || "lossless",
     tokens: 256,
   });
@@ -399,18 +1083,155 @@ $("btn-copy-md").addEventListener("click", () => {
 });
 $("btn-save-json").addEventListener("click", () => post({ cmd: "save_bench_json" }));
 
-// -------------------- Renderers --------------------
+// ==================== RENDERERS ====================
 
 function renderAll() {
+  applyThemeAndOverload(false);
   renderSetupWizard();
   renderHardware();
-  renderModels();
+  syncDiscToSelectedModel();
+  renderHeroModel();
   renderPlan();
+  renderRigTab();
   renderSettingsTab();
   renderEngineStatus();
   renderChatMessages();
   if (state.lastBench) renderBenchResult(state.lastBench);
   if (state.lastUpdate) renderUpdateStatus(state.lastUpdate);
+  requestAnimationFrame(updateNavIndicator);
+}
+
+function renderRigTab() {
+  const r = state.rig;
+  if (!r) return;
+
+  $("rig-tier-badge").textContent = r.rigTier || "SYSTEM";
+  $("rig-cpu-chip").textContent = `${(r.cpuShort || "CPU").replace(/\s+\d+-Core$/i, "")} \u00b7 ${r.physicalCores}C/${r.logicalCores}T`;
+  $("rig-ram-chip").textContent = `${r.availRamGib.toFixed(0)}/${r.totalRamGib.toFixed(0)}G ${r.ddrLabel || "DDR4"}`;
+  const shortGpu = (r.gpuName || "CPU Only").replace(/^NVIDIA\s+GeForce\s+/i, "").replace(/^AMD\s+Radeon\s+/i, "");
+  $("rig-gpu-chip").textContent = r.hasDiscreteGpu ? `${shortGpu} \u00b7 ${r.gpuVramGib.toFixed(0)}G` : "CPU Only";
+
+  const drives = Array.isArray(r.drives) ? r.drives : [];
+  $("rig-storage-sum").textContent = drives.length >= 2
+    ? `${drives.length} SSDs \u00b7 ${r.totalFreeGib.toFixed(0)} GB free`
+    : `${r.totalFreeGib.toFixed(0)} GB free`;
+
+  const drivesRow = $("rig-drives-row");
+  drivesRow.replaceChildren();
+  for (const d of drives) {
+    const chip = document.createElement("div");
+    chip.className = "rig-drive-chip" + (d.isPrimaryModels || d.isSecondaryModels ? " is-models" : "");
+    const top = document.createElement("div");
+    top.className = "rig-drive-top";
+    const nm = document.createElement("span");
+    nm.className = "rig-drive-name mono";
+    const roleTag = d.isPrimaryModels ? " \u00b7 Primary" : (d.isSecondaryModels ? " \u00b7 2nd Split" : "");
+    nm.textContent = `${d.root}${roleTag}`;
+    const med = document.createElement("span");
+    med.className = "rig-drive-media mono";
+    med.textContent = d.mediaType || "SSD";
+    top.append(nm, med);
+
+    const free = document.createElement("div");
+    free.className = "rig-drive-free mono";
+    free.textContent = `${d.freeGib.toFixed(0)} / ${d.totalGib.toFixed(0)} GB free`;
+
+    const bar = document.createElement("div");
+    bar.className = "rig-drive-bar";
+    const fill = document.createElement("div");
+    fill.className = "rig-drive-fill";
+    const usedPct = d.totalGib > 0 ? Math.max(4, Math.min(100, ((d.totalGib - d.freeGib) / d.totalGib) * 100)) : 50;
+    fill.style.width = `${usedPct.toFixed(0)}%`;
+    bar.append(fill);
+
+    chip.append(top, free, bar);
+    drivesRow.append(chip);
+  }
+
+  const grid = $("rig-models-grid");
+  grid.replaceChildren();
+  const models = Array.isArray(r.models) ? r.models : [];
+  const maxTps = Math.max(30, ...models.map((m) => Math.max(m.safeTps || 0, m.overloadTps || 0)));
+
+  for (const m of models) {
+    const card = document.createElement("button");
+    card.type = "button";
+    card.className = "rig-model-card";
+    card.title = `Select ${m.name} on Control`;
+    card.addEventListener("click", () => {
+      post({ cmd: "select_model", modelId: m.id });
+      switchTab("ctrl");
+    });
+
+    const head = document.createElement("div");
+    head.className = "rig-mc-head";
+    const ico = document.createElement("div");
+    ico.className = "rig-mc-icon";
+    ico.append(createLiquidGlassEmblem(m.id, 38, false));
+
+    const meta = document.createElement("div");
+    meta.className = "rig-mc-meta";
+    const trow = document.createElement("div");
+    trow.className = "rig-mc-title-row";
+    const nm = document.createElement("span");
+    nm.className = "rig-mc-name";
+    nm.textContent = m.name;
+    const badge = document.createElement("span");
+    const vCls = m.verdict === "IDEAL" ? "pill-green" : (m.verdict === "GREAT" ? "pill-cyan" : "pill-amber");
+    badge.className = `pill ${vCls} mono`;
+    badge.textContent = m.verdict;
+    trow.append(nm, badge);
+
+    const sub = document.createElement("div");
+    sub.className = "rig-mc-sub";
+    sub.textContent = m.note;
+    meta.append(trow, sub);
+    head.append(ico, meta);
+
+    const bars = document.createElement("div");
+    bars.className = "rig-bars mono";
+    const mkBar = (lbl, val, cls) => {
+      const row = document.createElement("div");
+      row.className = "rig-bar-row";
+      const l = document.createElement("span");
+      l.className = "rig-bar-lbl";
+      l.textContent = lbl;
+      const tr = document.createElement("div");
+      tr.className = "rig-bar-track";
+      const fl = document.createElement("div");
+      fl.className = `rig-bar-fill ${cls}`;
+      fl.style.width = `${Math.max(8, Math.min(100, (val / maxTps) * 100)).toFixed(0)}%`;
+      tr.append(fl);
+      const v = document.createElement("span");
+      v.className = "rig-bar-val";
+      v.textContent = `~${val.toFixed(1)} t/s`;
+      row.append(l, tr, v);
+      return row;
+    };
+    bars.append(mkBar("16GB Safe", m.safeTps, "rig-bar-safe"), mkBar("OVERLOAD", m.overloadTps, "rig-bar-ov"));
+
+    const foot = document.createElement("div");
+    foot.className = "rig-mc-foot mono";
+    const fLeft = document.createElement("span");
+    fLeft.textContent = `${m.recQuant} \u00b7 ${m.diskGib.toFixed(1)} GB disk${m.isInstalled ? " \u00b7 Ready" : ""}`;
+    const fRight = document.createElement("span");
+    fRight.textContent = m.overloadVramGib > 0 ? `VRAM ${m.overloadVramGib.toFixed(1)}G` : `RAM ${m.safeRamGib.toFixed(1)}G`;
+    foot.append(fLeft, fRight);
+
+    card.append(head, bars, foot);
+    grid.append(card);
+  }
+
+  const g = r.giantOverload;
+  if (g) {
+    $("rig-giant-title").textContent = g.title;
+    const gv = $("rig-giant-verdict");
+    gv.textContent = g.verdict;
+    gv.className = `pill ${g.dualNvmeConfigured ? "pill-green" : (g.multiSsd ? "pill-cyan" : "pill-amber")} mono`;
+    $("rig-giant-tps").textContent = `Est. ${g.estTps}`;
+    $("rig-giant-note").textContent = g.note;
+    $("btn-rig-pick-sec").textContent = g.dualNvmeConfigured ? "Change 2nd SSD" : "Set 2nd SSD";
+  }
 }
 
 function renderSetupWizard() {
@@ -423,17 +1244,18 @@ function renderSetupWizard() {
   if (s.setupCompleted) {
     if (!overlay.hidden && !state.wizardDismissing) {
       state.wizardDismissing = true;
-      hideOverlayAnimated(overlay, () => {
+      overlay.setAttribute("data-closing", "");
+      setTimeout(() => {
+        overlay.removeAttribute("data-closing");
+        overlay.hidden = true;
         shell.classList.remove("setup-active");
         state.wizardDismissing = false;
-        const btn = $("btn-wiz-init");
-        btn.disabled = false;
-        btn.classList.remove("calibrating");
+        $("btn-wiz-init").disabled = false;
         $("wiz-btn-icon").textContent = "\u25B6";
-        $("wiz-btn-text").textContent = "INITIALIZE mnemonic";
+        $("wiz-btn-text").textContent = "Initialize mnemonic";
         $("wiz-init-progress").classList.add("hidden");
         $("wiz-init-bar").style.width = "0%";
-      });
+      }, 280);
     } else if (!state.wizardDismissing) {
       overlay.hidden = true;
       shell.classList.remove("setup-active");
@@ -458,17 +1280,16 @@ function renderSetupWizard() {
 
     $("wiz-threads-pill").textContent = `${recThreads} ZERO-LAG`;
     $("wiz-cpu").textContent = hw.cpuName;
-    $("wiz-cores").textContent = `${hw.physicalCores}C / ${hw.logicalCores}T · ${recThreads} locked`;
+    $("wiz-cores").textContent = `${hw.physicalCores}C / ${hw.logicalCores}T \u00b7 ${recThreads} locked`;
     $("wiz-ram").textContent = `${hw.availRamGib.toFixed(1)} / ${hw.totalRamGib.toFixed(1)} GiB free`;
     $("wiz-ddr").textContent = `${ddrStr} (~${estBw.toFixed(0)} GB/s)`;
-    $("wiz-drive-free").textContent = `${hw.modelsDriveRoot} · ${hw.modelsDriveFreeGib.toFixed(1)} GiB free`;
+    $("wiz-drive-free").textContent = `${hw.modelsDriveRoot} \u00b7 ${hw.modelsDriveFreeGib.toFixed(1)} GiB free`;
     $("wiz-c-warn").classList.toggle("hidden", !hw.isSystemDriveLowSpace);
-    $("wiz-hero-status").textContent = `${ddrStr} · ${hw.physicalCores}C VERIFIED · READY TO INITIALIZE`;
+    $("wiz-hero-status").textContent = `${ddrStr} \u00b7 ${hw.physicalCores}C VERIFIED \u00b7 READY TO INITIALIZE`;
   }
 
   const curDir = s.modelsDir || state.defaultModelsDir;
   $("wiz-models-dir").textContent = curDir;
-  $("btn-wiz-default-dir").textContent = "DEFAULT";
   $("btn-wiz-default-dir").classList.toggle(
     "hidden",
     curDir.replace(/\\+$/, "").toLowerCase() === state.defaultModelsDir.replace(/\\+$/, "").toLowerCase()
@@ -476,7 +1297,10 @@ function renderSetupWizard() {
 
   if (!state.wizardHydrated) {
     const tierVal = normalizeKvTierValue(s.mnemoKvEnabled !== false, s.mnemoKvRamFraction);
-    $("wiz-sel-kv-tier").value = tierVal;
+    state.wizardKvTier = tierVal;
+    document.querySelectorAll("#wiz-kv-seg .cfg-seg-btn").forEach((b) => {
+      b.classList.toggle("selected", b.dataset.kv === tierVal);
+    });
     $("wiz-kv-hint").textContent = formatWizKvHint(tierVal);
     $("wiz-chk-e5").checked = s.autoE5 !== false;
     state.wizardHydrated = true;
@@ -486,11 +1310,121 @@ function renderSetupWizard() {
 function renderHardware() {
   const hw = state.hardware;
   if (!hw) return;
-  $("hw-cpu").textContent = `${hw.cpuName} (${hw.physicalCores}C/${hw.logicalCores}T)`;
-  const ddrStr = hw.ddrSpeedMhz > 0 ? `${hw.ddrGeneration}-${hw.ddrSpeedMhz}` : hw.ddrGeneration;
-  $("hw-ram").textContent = `${hw.availRamGib.toFixed(1)}/${hw.totalRamGib.toFixed(0)} GB free`;
+  const shortCpu = (hw.cpuName || "CPU").replace(/\s+Processor$/i, "").replace(/\s+\d+-Core$/i, "");
+  $("hw-cpu").textContent = `${shortCpu} (${hw.physicalCores}C)`;
+  $("hw-ram").textContent = `${hw.availRamGib.toFixed(0)}/${hw.totalRamGib.toFixed(0)}G free`;
   $("c-drive-warn").classList.toggle("hidden", !hw.isSystemDriveLowSpace);
-  $("host-ddr-key").textContent = `${ddrStr} (0 CTX)`;
+}
+
+function makeTrashSvg() {
+  const ic = svgEl("svg", { viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": "2", "stroke-linecap": "round", "stroke-linejoin": "round" });
+  ic.append(
+    svgEl("polyline", { points: "3 6 5 6 21 6" }),
+    svgEl("path", { d: "M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" })
+  );
+  return ic;
+}
+
+function renderHeroModel() {
+  const selId = state.settings?.selectedModelId || "minicpm5";
+  const cat = (state.catalog || []).find((m) => m.id.toLowerCase() === selId.toLowerCase());
+  const custom = !cat ? (state.customModels || []).find((c) => c.id.toLowerCase() === selId.toLowerCase()) : null;
+
+  $("hero-logo").replaceChildren(createLiquidGlassEmblem(selId, 74, true));
+  $("hero-title").textContent = cat ? cat.displayName : (custom ? custom.displayName : (state.plan?.modelName || "Select a model"));
+  $("hero-desc").textContent = cat
+    ? cat.subtitle
+    : (custom ? custom.path : "Drag the circular disc or add a local GGUF in Config");
+
+  const optTag = $("hero-opt-tag");
+  if (cat && cat.isOptimizedE5) {
+    optTag.textContent = cat.quant === "q3" ? "E6" : "E5";
+    optTag.classList.remove("hidden");
+  } else if (cat && cat.isDenseGpu && cat.hasDraft) {
+    optTag.textContent = "DFLASH2";
+    optTag.classList.remove("hidden");
+  } else {
+    optTag.classList.add("hidden");
+  }
+
+  // Inline 1-Click Quant Switch
+  const qSeg = $("quant-seg");
+  if (!cat) {
+    qSeg.classList.add("hidden");
+  } else {
+    qSeg.classList.remove("hidden");
+    const q0 = $("q-btn-0");
+    const q1 = $("q-btn-1");
+    if (cat.isDenseGpu) {
+      const gpuOn = cat.quant === "gpu" && cat.gpuReadyForDense;
+      q0.dataset.q = "gpu";
+      q0.textContent = cat.gpuReadyForDense ? "GPU \u00b7 DF2" : "GPU (4G+)";
+      q0.disabled = !cat.gpuReadyForDense;
+      q0.classList.toggle("active", gpuOn);
+      q1.dataset.q = "cpu";
+      q1.textContent = "CPU \u00b7 0G";
+      q1.disabled = false;
+      q1.classList.toggle("active", !gpuOn);
+    } else {
+      q0.dataset.q = "q4";
+      q0.textContent = (state.settings?.autoE5 !== false) ? "Q4 \u00b7 E5" : "Q4";
+      q0.disabled = false;
+      q0.classList.toggle("active", cat.quant !== "q3");
+      q1.dataset.q = "q3";
+      q1.textContent = (state.settings?.autoE5 !== false) ? "Q3 \u00b7 E6" : "Q3";
+      q1.disabled = false;
+      q1.classList.toggle("active", cat.quant === "q3");
+    }
+    requestAnimationFrame(() => syncThumb("#quant-seg", ".quant-seg-btn.active", "quant-thumb"));
+  }
+
+  // Active Download / Optimization Wavy Bar
+  const dl = cat ? state.downloads[cat.id] : null;
+  const dlActive = !!(dl && (dl.stage === "downloading" || dl.stage === "optimizing_e5"));
+  $("hero-dl-wrap").classList.toggle("hidden", !dlActive);
+  if (dlActive) {
+    const pct = dl.bytesTotal > 0 ? Math.min(100, (100 * dl.bytesDone) / dl.bytesTotal) : 0;
+    $("hero-dl-bar").style.width = `${dl.stage === "optimizing_e5" ? 100 : pct.toFixed(1)}%`;
+    $("hero-dl-text").textContent = dl.stage === "optimizing_e5"
+      ? (dl.message || "Optimizing E5/E6...")
+      : `File ${dl.fileIndex}/${dl.fileCount} \u00b7 ${pct.toFixed(1)}% \u00b7 ${dl.megabytesPerSec.toFixed(1)} MB/s`;
+    const armCancel = state.confirmDeleteKey === `cancel:${cat.id}`;
+    $("hero-dl-discard").textContent = armCancel ? "Sure?" : "Del";
+  }
+
+  // Circular Trash Button (2-click safety)
+  const delBtn = $("hero-del-btn");
+  if (cat && !dlActive && cat.isInstalled) {
+    delBtn.classList.remove("hidden");
+    const qLbl = (cat.quant || "q4").toUpperCase();
+    const otherExists = cat.quant === "q3" ? !!cat.hasQ4Base : !!cat.hasQ3;
+    const otherLbl = cat.quant === "q3" ? "Q4" : "Q3";
+    const armed = state.confirmDeleteKey === `del:${cat.id}:${cat.quant || "q4"}`;
+    delBtn.classList.toggle("armed", armed);
+    if (armed) {
+      delBtn.textContent = "Delete?";
+    } else {
+      delBtn.replaceChildren(makeTrashSvg());
+    }
+    delBtn.title = armed
+      ? `Click again to delete ${qLbl}`
+      : (otherExists ? `Delete ${qLbl} only (${otherLbl} stays intact)` : `Delete ${qLbl} model files`);
+  } else if (cat && !dlActive && cat.partialBytes > 0) {
+    delBtn.classList.remove("hidden");
+    const armed = state.confirmDeleteKey === `part:${cat.id}`;
+    delBtn.classList.toggle("armed", armed);
+    if (armed) {
+      delBtn.textContent = "Delete?";
+    } else {
+      delBtn.replaceChildren(makeTrashSvg());
+    }
+    delBtn.title = armed
+      ? "Click again to delete partial download"
+      : `Delete partial download (${(cat.partialBytes / 1073741824).toFixed(1)} GB)`;
+  } else {
+    delBtn.classList.add("hidden");
+    delBtn.classList.remove("armed");
+  }
 }
 
 function renderGpuToggle(s, p) {
@@ -503,16 +1437,18 @@ function renderGpuToggle(s, p) {
   else if (g && !g.available) lock = g.lockReason || "NO VULKAN GPU";
   else if (!g && !dev) lock = "NO VULKAN GPU";
   const locked = lock !== "";
+  const effectiveGpuOn = !locked && (g ? !!g.enabled : !!s.gpuEnabled);
   chk.disabled = locked;
-  chk.checked = !locked && !!s.gpuEnabled;
+  chk.checked = effectiveGpuOn;
   row.classList.toggle("cfg-hazard", locked);
-  const name = (g && g.deviceName) || (dev && dev.name) || "";
+  const rawName = (g && g.deviceName) || (dev && dev.name) || "";
+  const shortName = rawName.replace(/^NVIDIA\s+GeForce\s+/i, "").replace(/^AMD\s+Radeon\s+/i, "");
   const total = (g && g.totalMib) || (dev && dev.totalMib) || 0;
-  $("gpu-name").textContent = locked ? `LOCKED \u00b7 ${lock}` : (name ? `${name} \u00b7 ${(total / 1024).toFixed(0)} GB` : "");
+  $("gpu-name").textContent = locked ? `LOCKED \u00b7 ${lock}` : (shortName ? `${shortName} \u00b7 ${(total / 1024).toFixed(0)}G` : "");
   const idle = $("chk-gpu-idle");
   idle.checked = s.gpuIdleBoost !== false;
-  idle.disabled = locked || !s.gpuEnabled;
-  $("row-gpu-idle").classList.toggle("cfg-hazard", locked || !s.gpuEnabled);
+  idle.disabled = locked || !effectiveGpuOn;
+  $("row-gpu-idle").classList.toggle("cfg-hazard", idle.disabled);
 }
 
 function renderGpuBudget(p) {
@@ -522,7 +1458,21 @@ function renderGpuBudget(p) {
   const presets = (g && Array.isArray(g.presets)) ? g.presets : [];
   const sel = g && g.available ? (on ? g.preset : (s.gpuPreset ?? 1)) : -1;
 
-  // CFG: four preset buttons, each sized for the selected model and context
+  // Per-model GPU glass toggle on Hero Transport Dock (hidden for Nanbeige)
+  const heroGpuChip = $("hero-gpu-chip");
+  if (!p || p.arch === "nanbeige" || !g || !g.available) {
+    heroGpuChip.classList.add("hidden");
+  } else {
+    heroGpuChip.classList.remove("hidden");
+    heroGpuChip.classList.toggle("is-on", on);
+    $("hero-gpu-chip-lbl").textContent = on
+      ? (g.mode === "hybrid" && g.gpuExpertLayers > 0
+        ? `Hybrid ${g.gpuExpertLayers}L`
+        : `GPU \u00b7 ${formatVram(g.estVramMib)}`)
+      : "CPU Only";
+  }
+
+  // Config 4 GPU presets
   const box = $("gpu-presets");
   box.replaceChildren();
   box.classList.toggle("hidden", !(g && g.available));
@@ -539,36 +1489,26 @@ function renderGpuBudget(p) {
     b.disabled = !x.available;
     const size = document.createElement("span");
     size.className = "gp-size mono";
-    // a locked preset shows its ceiling, not what a plan that does not fit would need
     size.textContent = x.available ? formatVram(x.vramMib) : formatVram(x.vramMib).replace("~", "\u2264");
     const title = document.createElement("span");
     title.className = "gp-title";
     title.textContent = GPU_PRESET_TITLES[x.index] || x.key;
     const eff = document.createElement("span");
     eff.className = "gp-eff mono";
-    if (!x.available) {
-      eff.textContent = x.lockReason || "LOCKED";
-    } else if (x.mode === "stream") {
-      eff.textContent = `prompt ~${Math.round(x.promptTps)}`;
-    } else {
-      eff.textContent = `gen ~${x.decodeTps.toFixed(0)} t/s`;
-    }
+    if (!x.available) eff.textContent = x.lockReason || "LOCKED";
+    else if (x.mode === "stream") eff.textContent = `prompt ~${Math.round(x.promptTps)}`;
+    else if (x.mode === "hybrid" && x.expertLayers > 0) eff.textContent = `${x.expertLayers}L \u00b7 ~${x.decodeTps.toFixed(0)} t/s`;
+    else eff.textContent = `gen ~${x.decodeTps.toFixed(0)} t/s`;
     const kvLabel = KV_LABELS[x.kvType] || "KV";
     b.title = x.mode === "stream"
-      ? `Prompt read through the GPU (ub ${x.ubatch}); generation stays on the CPU`
-      : (x.kvOnGpu === false
-        ? (x.denseLayers > 0 && g.nLayer > 0
-          ? `Output head plus attention, router and shared expert weights of the last ${x.denseLayers} of ${g.nLayer} layers in VRAM; the KV cache and attention stay in RAM, so VRAM does not grow with the context; experts and the first layers stay in RAM`
-          : x.kvGpuSparse
-          ? `Attention, router, shared expert weights and mnemo-kv sparse attention on the GPU (512-page K8V4 hot cache in VRAM, full cache in RAM); experts stay in RAM`
-          : x.kvGpuLayers > 0 && g.nLayer > 0
-          ? `Attention, router and shared expert weights in VRAM, with the ${kvLabel} cache of the last ${x.kvGpuLayers} of ${g.nLayer} layers; mnemo-kv keeps the other layers' KV cache in RAM and on the NVMe; experts stay in RAM`
-          : `Attention, router and shared expert weights in VRAM; the KV cache and attention stay in RAM, so VRAM does not grow with the context; experts stay in RAM`)
-        : x.denseLayers > 0 && g.nLayer > 0
-        ? `Output head plus attention, router, shared expert and ${kvLabel} cache of the last ${x.denseLayers} of ${g.nLayer} layers in VRAM: faster generation; experts and the first layers stay in RAM`
-        : `Attention, router, shared expert and the ${kvLabel} cache in VRAM: faster generation; experts stay in RAM`);
+      ? `Prompt read through GPU (ub ${x.ubatch}); generation stays on CPU`
+      : (x.mode === "hybrid"
+        ? `OVERLOAD Hybrid: dense + ${kvLabel} + ${x.expertLayers} routed MoE layers in VRAM`
+        : (x.kvOnGpu === false
+          ? (x.kvGpuSparse ? "Dense weights + mnemo-kv C4 GPU sparse attention in VRAM" : "Dense weights in VRAM; KV served by mnemo-kv in RAM/NVMe")
+          : `Dense weights + ${kvLabel} cache in VRAM`));
     b.append(size, title, eff);
-    box.append(b);
+    box.appendChild(b);
   });
 
   const fc = $("gpu-forecast");
@@ -581,35 +1521,24 @@ function renderGpuBudget(p) {
     const cpuPrompt = Math.round(g.estCpuPrefillTps);
     const resident = cur && cur.mode !== "stream";
     const gen = resident
-      ? `GEN ~${decodeTps.toFixed(1)} tok/s (CPU ~${cpuDecode.toFixed(1)}) \u00b7 ${KV_LABELS[cur.kvType] || "KV"}` +
-        (cur.denseLayers > 0 && g.nLayer > 0 ? ` \u00b7 ${cur.denseLayers}/${g.nLayer} layers` : "") +
-        (cur.kvGpuLayers > 0 && g.nLayer > 0 ? ` \u00b7 KV ${cur.kvGpuLayers}/${g.nLayer} layers in VRAM` : "")
+      ? `GEN ~${decodeTps.toFixed(1)} tok/s (CPU ~${cpuDecode.toFixed(1)}) \u00b7 ${KV_LABELS[cur.kvType] || "KV"}`
       : "GEN on CPU";
-    const cap = g.capMib > 0 ? ` \u00b7 VRAM limit ~${(g.capMib / 1024).toFixed(1)} GB (measured)` : "";
-    fc.textContent = `${on ? "" : "OFF \u00b7 "}PROMPT ~${Math.round(promptTps)} tok/s (CPU ~${cpuPrompt}) \u00b7 ${gen}${cap}`;
+    const cap = g.capMib > 0 ? ` \u00b7 limit ~${(g.capMib / 1024).toFixed(1)} GB` : "";
+    fc.textContent = `${on ? "" : "OFF \u00b7 "}PROMPT ~${Math.round(promptTps)} t/s (CPU ~${cpuPrompt}) \u00b7 ${gen}${cap}`;
   }
 
-  // CTRL: preset pill + prompt speed instead of the UI-lag box while GPU Assist is on
-  const pill = $("gpu-pill");
-  pill.classList.toggle("hidden", !on);
+  // Right metric cell (Prompt GPU vs Desktop Smoothness — zero truncation!)
   const lagKey = $("ui-lag-key");
   const lagVal = $("ui-lag-val");
   if (on) {
     const cur = presets.find((x) => x.index === g.preset);
-    if (p.arch === "nanbeige") {
-      pill.textContent = `${p.hasDraft ? "GPU DFLASH2" : "GPU 22L"} \u00b7 ${formatVram(g.estVramMib)}`;
-    } else {
-      pill.textContent = `GPU ${GPU_PRESET_TITLES[g.preset] || ""} \u00b7 ${formatVram(g.estVramMib)}`;
-    }
-    lagKey.textContent = "PROMPT (GPU)";
+    lagKey.textContent = "Prompt (GPU) \u00b7 Zero-Lag";
     lagVal.textContent = `~${Math.round(cur ? cur.promptTps : g.estPrefillTps)} tok/s`;
-    lagVal.classList.remove("accent-green");
-    lagVal.classList.add("accent-amber");
+    lagVal.className = "metric-val good";
   } else {
-    lagKey.textContent = "UI LAG";
-    lagVal.textContent = "0 drops";
-    lagVal.classList.remove("accent-amber");
-    lagVal.classList.add("accent-green");
+    lagKey.textContent = "Desktop Smoothness";
+    lagVal.textContent = "Zero-Lag \u00b7 0 drops";
+    lagVal.className = "metric-val good";
   }
 }
 
@@ -621,314 +1550,72 @@ function renderSettingsTab() {
 
   $("cfg-models-dir").textContent = s.modelsDir || state.defaultModelsDir;
   $("btn-default-dir").title = `Use ${state.defaultModelsDir}`;
+  const secDir = s.secondaryModelsDir || "";
+  $("cfg-secondary-dir").textContent = secDir || "Not set (single NVMe)";
+  $("btn-clear-sec-dir").classList.toggle("hidden", !secDir);
+
   if (hw) {
-    $("cfg-drive-free").textContent = `${hw.modelsDriveRoot} · ${hw.modelsDriveFreeGib.toFixed(1)} GiB free`;
+    $("cfg-drive-free").textContent = `${hw.modelsDriveRoot} \u00b7 ${hw.modelsDriveFreeGib.toFixed(1)} GiB free`;
   }
   const autoE5On = s.autoE5 !== false;
   $("chk-e5").checked = autoE5On;
-  const e5Warn = $("cfg-e5-warn");
-  if (e5Warn) e5Warn.classList.toggle("hidden", autoE5On);
+  $("cfg-e5-warn").classList.toggle("hidden", autoE5On);
   $("chk-idle-boost").checked = s.idleBoost !== false;
   renderGpuToggle(s, p);
 
-  const ctxStr = String(s.contextSize || 4096);
-  $("ctrl-sel-ctx").value = ctxStr;
-  $("sel-ctx").value = ctxStr;
+  const ctx = s.contextSize || 4096;
+  syncContextTracks(ctx);
 
   const kvSupported = !p || p.mnemoKvSupported !== false;
   const tierVal = normalizeKvTierValue(s.mnemoKvEnabled !== false, s.mnemoKvRamFraction);
   const tierShort = formatKvTierShort(tierVal);
-  const ctx = s.contextSize || 4096;
   const ctxK = Math.round(ctx / 1024);
 
-  const kvSel = $("cfg-sel-kv-tier");
-  kvSel.disabled = !kvSupported;
-  kvSel.value = tierVal;
-  $("cfg-kv-tier-row").classList.toggle("cfg-hazard", !kvSupported);
+  document.querySelectorAll("#cfg-kv-seg .cfg-seg-btn").forEach((b) => {
+    b.disabled = !kvSupported;
+    b.classList.toggle("selected", b.dataset.kv === tierVal);
+  });
 
   const kvBadge = $("cfg-kv-badge");
   const isQsa = p && p.arch === "qwen4exp";
   if (!kvSupported) {
-    kvBadge.className = "pill pill-yellow";
+    kvBadge.className = "pill pill-amber mono";
     kvBadge.textContent = "NATIVE QSA";
     $("cfg-kv-savings").textContent = p
-      ? `${ctxK}K · NATIVE QSA active (${p.kvBytesGib.toFixed(2)} GiB KV) — Qwen4 uses trained sparse attention natively`
-      : "NATIVE QSA — Qwen4 uses trained sparse attention natively";
+      ? `${ctxK}K \u00b7 NATIVE QSA active (${p.kvBytesGib.toFixed(2)} GiB KV) — trained sparse attention`
+      : "NATIVE QSA — trained sparse attention natively";
   } else if (tierVal === "0.00") {
-    kvBadge.className = "pill pill-yellow";
+    kvBadge.className = "pill pill-amber mono";
     kvBadge.textContent = "STOCK KV";
     $("cfg-kv-savings").textContent = p
       ? `${ctxK}K Stock Q8_0 KV: ${p.stockKvBytesGib.toFixed(2)} GiB (mnemo-kv Off)`
       : `${ctxK}K Stock llama.cpp Q8_0 KV (mnemo-kv Off)`;
   } else if (ctx < 16384 && p && p.mnemoKvActive && (p.mnemoKvRamFraction || 0) >= 0.99) {
-    kvBadge.className = "pill pill-green";
+    kvBadge.className = "pill pill-green mono";
     kvBadge.textContent = "K8V4 RAM";
-    $("cfg-kv-savings").textContent = `${ctxK}K Pure-RAM K8V4 (v5.1): ${p.kvBytesGib.toFixed(2)} GiB · 0 SSD I/O · ${tierShort} NVMe auto-activates at >=16K`;
+    $("cfg-kv-savings").textContent = `${ctxK}K Pure-RAM K8V4 (v5.2): ${p.kvBytesGib.toFixed(2)} GiB \u00b7 0 SSD I/O`;
   } else if (ctx < 16384) {
-    kvBadge.className = "pill pill-cyan";
-    kvBadge.textContent = isQsa ? "QSA AUTO >=16K" : "AUTO >=16K";
-    $("cfg-kv-savings").textContent = `${ctxK}K uses compact RAM KV · mnemo-kv v5.1 K8V4 (${tierShort}) auto-activates at >=16K`;
+    kvBadge.className = "pill pill-cyan mono";
+    kvBadge.textContent = isQsa ? "QSA AUTO \u226516K" : "AUTO \u226516K";
+    $("cfg-kv-savings").textContent = `${ctxK}K compact RAM KV \u00b7 mnemo-kv v5.2 K8V4 (${tierShort}) auto-activates at \u226516K`;
   } else {
-    kvBadge.className = "pill pill-green";
+    kvBadge.className = "pill pill-green mono";
     kvBadge.textContent = isQsa ? `QSA K8V4 ${tierShort}` : (tierVal === "1.00" ? "K8V4 RAM" : `K8V4 ${tierShort}`);
     if (p && p.mnemoKvActive) {
       if (tierVal === "1.00") {
-        $("cfg-kv-savings").textContent = `${ctxK}K Pure-RAM K8V4 Sparse: ${p.kvBytesGib.toFixed(2)} GiB (stock Q8_0: ${p.stockKvBytesGib.toFixed(2)} GiB · 0 SSD I/O)`;
+        $("cfg-kv-savings").textContent = `${ctxK}K Pure-RAM K8V4: ${p.kvBytesGib.toFixed(2)} GiB (stock Q8_0: ${p.stockKvBytesGib.toFixed(2)} GiB \u00b7 0 SSD)`;
       } else {
         const saved = Math.max(0, p.stockKvBytesGib - p.kvBytesGib);
-        $("cfg-kv-savings").textContent = `${ctxK}K K8V4 KV RAM: ${p.kvBytesGib.toFixed(2)} GiB vs stock Q8_0 ${p.stockKvBytesGib.toFixed(2)} GiB (saved ${saved.toFixed(2)} GiB · ${tierShort} NVMe)`;
+        $("cfg-kv-savings").textContent = `${ctxK}K K8V4 KV RAM: ${p.kvBytesGib.toFixed(2)} GiB vs stock ${p.stockKvBytesGib.toFixed(2)} GiB (saved ${saved.toFixed(2)} GiB)`;
       }
     } else {
-      $("cfg-kv-savings").textContent = `${ctxK}K: mnemo-kv v5.1 K8V4 ${tierShort} active (sparse pages · constant RAM 32K–256K)`;
+      $("cfg-kv-savings").textContent = `${ctxK}K: mnemo-kv v5.2 K8V4 ${tierShort} active (constant RAM 32K–256K)`;
     }
   }
 
   const port = s.apiPort || 11435;
   $("cfg-port").value = String(port);
   $("cfg-api-url").textContent = `http://127.0.0.1:${port}/v1`;
-}
-
-function renderModels() {
-  const list = $("model-list");
-  list.replaceChildren();
-  const selectedId = state.settings?.selectedModelId || "minicpm5";
-  const customCount = (state.customModels || []).length;
-  const lblEl = $("models-section-label");
-  if (lblEl) {
-    lblEl.textContent = customCount > 0
-      ? `CURATED MODELS (${state.catalog.length}) + ${customCount} LOCAL`
-      : `CURATED MODELS (${state.catalog.length})`;
-  }
-
-  for (const m of state.catalog) {
-    const row = document.createElement("div");
-    row.className = `model-row${m.id === selectedId ? " selected" : ""}`;
-    row.addEventListener("click", (e) => {
-      if (e.target.closest("button")) return;
-      post({ cmd: "select_model", modelId: m.id });
-    });
-
-    const top = document.createElement("div");
-    top.className = "model-top";
-
-    const name = document.createElement("div");
-    name.className = "model-name";
-    name.textContent = m.displayName;
-    if (m.isOptimizedE5) {
-      const tag = document.createElement("span");
-      tag.className = "e5-tag";
-      tag.textContent = m.quant === "q3" ? "E6" : "E5";
-      name.appendChild(tag);
-    } else if (m.isDenseGpu && m.hasDraft) {
-      const tag = document.createElement("span");
-      tag.className = "e5-tag";
-      tag.textContent = "DFLASH2";
-      name.appendChild(tag);
-    }
-
-    const qSel = document.createElement("select");
-    if (m.isDenseGpu) {
-      const gpuOn = m.quant === "gpu" && m.gpuReadyForDense;
-      qSel.className = "quant-select mono" + (gpuOn ? " gpu-active" : "");
-      qSel.title = m.gpuReadyForDense
-        ? "Select target device: GPU (all 22 layers + DFlash2 in VRAM, KV in RAM) or CPU (0 VRAM + DFlash2)"
-        : "No >=4 GB discrete Vulkan GPU detected — running in pure CPU mode (0 VRAM + DFlash2)";
-      const optGpu = document.createElement("option");
-      optGpu.value = "gpu";
-      optGpu.textContent = m.gpuReadyForDense ? "GPU" : "GPU (NEED 4G+)";
-      optGpu.disabled = !m.gpuReadyForDense;
-      optGpu.selected = gpuOn;
-      const optCpu = document.createElement("option");
-      optCpu.value = "cpu";
-      optCpu.textContent = "CPU";
-      optCpu.selected = !gpuOn;
-      qSel.append(optGpu, optCpu);
-    } else {
-      qSel.className = "quant-select mono" + (m.quant === "q3" ? " q3-active" : "");
-      qSel.title = "Select quantization: Q4 (standard) or Q3 (fast Q3_K experts)";
-      for (const [val, lbl] of [["q4", "Q4"], ["q3", "Q3"]]) {
-        const opt = document.createElement("option");
-        opt.value = val;
-        opt.textContent = lbl;
-        opt.selected = (m.quant === "q3" ? val === "q3" : val === "q4");
-        qSel.appendChild(opt);
-      }
-    }
-    qSel.addEventListener("click", (e) => e.stopPropagation());
-    qSel.addEventListener("change", (e) => {
-      e.stopPropagation();
-      post({ cmd: "set_model_quant", id: m.id, quant: qSel.value });
-    });
-    name.appendChild(qSel);
-
-    const actions = document.createElement("div");
-    actions.className = "model-actions";
-    const dl = state.downloads[m.id];
-    const autoE5On = state.settings?.autoE5 !== false;
-    const targetDlGib = (m.quant === "q3" && m.hasDirectQ3 && m.q3DownloadGib > 0)
-      ? m.q3DownloadGib
-      : m.downloadGib;
-    const q3FinalGib = m.q3FinalDiskGib > 0 ? m.q3FinalDiskGib : targetDlGib;
-
-    const makeConfirmBtn = (key, label, armedLabel, title, armedTitle, onConfirm) => {
-      const btn = document.createElement("button");
-      btn.className = "btn-del";
-      const armed = state.confirmDeleteId === key;
-      btn.title = armed ? armedTitle : title;
-      btn.textContent = armed ? armedLabel : label;
-      btn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        if (state.confirmDeleteId === key) {
-          clearTimeout(state.confirmDeleteTimer);
-          state.confirmDeleteId = null;
-          onConfirm();
-        } else {
-          state.confirmDeleteId = key;
-          clearTimeout(state.confirmDeleteTimer);
-          state.confirmDeleteTimer = setTimeout(() => {
-            state.confirmDeleteId = null;
-            renderModels();
-          }, 3000);
-          renderModels();
-        }
-      });
-      return btn;
-    };
-
-    if (dl && (dl.stage === "downloading" || dl.stage === "optimizing_e5")) {
-      const btnPause = document.createElement("button");
-      btnPause.className = "btn-del";
-      btnPause.title = "Pause download (keeps partial files for resume)";
-      btnPause.textContent = "PAUSE";
-      btnPause.addEventListener("click", (e) => {
-        e.stopPropagation();
-        post({ cmd: "cancel_download", id: m.id, deletePartial: false });
-      });
-      actions.appendChild(btnPause);
-
-      const btnStopDel = makeConfirmBtn(
-        `cancel:${m.id}`,
-        "DEL",
-        "SURE?",
-        "Stop download and delete partial files",
-        "Click again to stop and delete partial files",
-        () => post({ cmd: "cancel_download", id: m.id, deletePartial: true })
-      );
-      actions.appendChild(btnStopDel);
-    } else if (m.isInstalled) {
-      const ready = document.createElement("span");
-      ready.className = "badge-ready";
-      ready.textContent = `READY · ${m.sizeGib.toFixed(2)} GB`;
-      actions.appendChild(ready);
-
-      const qLbl = (m.quant || "q4").toUpperCase();
-      const otherExists = m.quant === "q3" ? !!m.hasQ4Base : !!m.hasQ3;
-      const otherLbl = m.quant === "q3" ? "Q4" : "Q3";
-      const btnDel = makeConfirmBtn(
-        `del:${m.id}:${m.quant || "q4"}`,
-        "DEL",
-        "SURE?",
-        otherExists ? `Delete ${qLbl} only (${otherLbl} stays intact)` : `Delete ${qLbl} model files`,
-        `Click again to delete ${qLbl}`,
-        () => post({ cmd: "delete_model", id: m.id, quant: m.quant || "q4" })
-      );
-      actions.appendChild(btnDel);
-    } else {
-      const btnDl = document.createElement("button");
-      btnDl.className = "btn-dl";
-      const hasPart = m.partialBytes > 0;
-      if (m.quant === "q3" && m.hasQ4Base) {
-        btnDl.textContent = "BUILD Q3";
-        btnDl.title = "Convert local Q4 experts to fast E6 Q3_K (0 download, keeps Q4 intact)";
-      } else if (hasPart) {
-        btnDl.textContent = `RESUME (${(m.partialBytes / 1073741824).toFixed(1)}/${targetDlGib.toFixed(1)}G)`;
-        btnDl.title = "Resume paused download";
-      } else if (m.quant === "q3") {
-        btnDl.textContent = m.hasDirectQ3
-          ? `DOWNLOAD Q3 (${targetDlGib.toFixed(1)}G)`
-          : `DOWNLOAD Q3 (\u2192${q3FinalGib.toFixed(1)}G)`;
-        btnDl.title = m.hasDirectQ3
-          ? (autoE5On
-              ? `Downloads ${targetDlGib.toFixed(1)} GB HF Q3, optimizes to ~${q3FinalGib.toFixed(1)} GB E6 Q3_K, then removes raw Q3`
-              : `Downloads ${targetDlGib.toFixed(1)} GB raw HuggingFace Q3 directly (unoptimized)`)
-          : `Downloads ${targetDlGib.toFixed(1)} GB Q4 base (no HF Q3 exists), builds ~${q3FinalGib.toFixed(1)} GB E6 Q3_K, then removes temp Q4`;
-      } else {
-        btnDl.textContent = `DOWNLOAD ${targetDlGib.toFixed(1)} GB`;
-      }
-      btnDl.addEventListener("click", (e) => {
-        e.stopPropagation();
-        post({ cmd: "download_model", id: m.id, optimizeE5: $("chk-e5").checked, quant: m.quant || "q4" });
-      });
-      actions.appendChild(btnDl);
-
-      if (hasPart) {
-        const btnDiscard = makeConfirmBtn(
-          `part:${m.id}`,
-          "DEL",
-          "SURE?",
-          `Delete partial download (${(m.partialBytes / 1073741824).toFixed(1)} GB)`,
-          "Click again to delete partial download files",
-          () => post({ cmd: "discard_download", id: m.id })
-        );
-        actions.appendChild(btnDiscard);
-      }
-    }
-
-    top.append(name, actions);
-    row.appendChild(top);
-
-    const sub = document.createElement("div");
-    sub.className = "model-sub";
-    sub.textContent = m.subtitle;
-    row.appendChild(sub);
-
-    if (dl && (dl.stage === "downloading" || dl.stage === "optimizing_e5")) {
-      const pct = dl.bytesTotal > 0 ? Math.min(100, (100 * dl.bytesDone) / dl.bytesTotal) : 0;
-      const pWrap = document.createElement("div");
-      pWrap.className = "dl-progress-wrap";
-
-      const track = document.createElement("div");
-      track.className = "dl-bar-track";
-      const fill = document.createElement("div");
-      fill.className = "dl-bar-fill";
-      fill.style.width = `${dl.stage === "optimizing_e5" ? 100 : pct.toFixed(1)}%`;
-      track.appendChild(fill);
-
-      const meta = document.createElement("div");
-      meta.className = "dl-meta";
-      const left = document.createElement("span");
-      left.textContent = dl.stage === "optimizing_e5"
-        ? dl.message
-        : `File ${dl.fileIndex}/${dl.fileCount} · ${pct.toFixed(1)}%`;
-      const right = document.createElement("span");
-      right.textContent = dl.stage === "optimizing_e5"
-        ? "E5 QUANT"
-        : `${dl.megabytesPerSec.toFixed(1)} MB/s`;
-      meta.append(left, right);
-
-      pWrap.append(track, meta);
-      row.appendChild(pWrap);
-    }
-
-    list.appendChild(row);
-  }
-
-  for (const cm of state.customModels || []) {
-    const row = document.createElement("div");
-    row.className = `model-row${cm.id === selectedId ? " selected" : ""}`;
-    row.addEventListener("click", () => post({ cmd: "select_model", modelId: cm.id }));
-    const top = document.createElement("div");
-    top.className = "model-top";
-    const name = document.createElement("div");
-    name.className = "model-name";
-    name.textContent = cm.displayName;
-    const tag = document.createElement("span");
-    tag.className = "badge-ready";
-    tag.textContent = "LOCAL GGUF";
-    top.append(name, tag);
-    row.appendChild(top);
-    list.appendChild(row);
-  }
 }
 
 function updateModeButtons(mode, plan) {
@@ -940,45 +1627,36 @@ function updateModeButtons(mode, plan) {
   const turBtn = $("mode-turbo");
   const turSub = $("mode-turbo-sub");
 
-  const llTps = plan && plan.estimatedLosslessTokPerSec > 0 ? ` · ~${plan.estimatedLosslessTokPerSec.toFixed(1)}` : "";
-  const balTps = plan && plan.estimatedBalancedTokPerSec > 0 ? ` · ~${plan.estimatedBalancedTokPerSec.toFixed(1)}` : "";
-  const turTps = plan && plan.estimatedTurboTokPerSec > 0 ? ` · ~${plan.estimatedTurboTokPerSec.toFixed(1)}` : "";
+  const llTps = plan && plan.estimatedLosslessTokPerSec > 0 ? ` \u00b7 ~${plan.estimatedLosslessTokPerSec.toFixed(1)} t/s` : "";
+  const balTps = plan && plan.estimatedBalancedTokPerSec > 0 ? ` \u00b7 ~${plan.estimatedBalancedTokPerSec.toFixed(1)} t/s` : "";
+  const turTps = plan && plan.estimatedTurboTokPerSec > 0 ? ` \u00b7 ~${plan.estimatedTurboTokPerSec.toFixed(1)} t/s` : "";
 
-  llSub.textContent = `0% quality loss${llTps}`;
-
+  llSub.textContent = `0% loss${llTps}`;
   balBtn.disabled = !canBal;
-  balBtn.setAttribute("aria-disabled", String(!canBal));
-  balBtn.classList.toggle("mode-locked", !canBal);
-
   turBtn.disabled = !canTur;
-  turBtn.setAttribute("aria-disabled", String(!canTur));
-  turBtn.classList.toggle("mode-locked", !canTur);
 
   if (!canBal) {
     $("mode-lossless").classList.add("active");
     balBtn.classList.remove("active");
     turBtn.classList.remove("active");
-    balSub.textContent = "LOCKED · LOSSLESS ONLY";
-    turSub.textContent = "LOCKED · LOSSLESS ONLY";
+    balSub.textContent = "Lossless only";
+    turSub.textContent = "Lossless only";
   } else {
     const effMode = (mode === "turbo" && !canTur) ? "balanced" : mode;
     $("mode-lossless").classList.toggle("active", effMode !== "balanced" && effMode !== "turbo");
     balBtn.classList.toggle("active", effMode === "balanced");
     turBtn.classList.toggle("active", effMode === "turbo");
-    if (plan && plan.arch === "nanbeige") {
-      balSub.textContent = `C4 + safe cascades${balTps}`;
-    } else if (plan && plan.arch === "qwen4exp") {
-      balSub.textContent = `<1% quality loss${balTps || " · +16%"}`;
-    } else {
-      balSub.textContent = `~1% quality loss${balTps || " · +18%"}`;
-    }
+    if (plan && plan.arch === "nanbeige") balSub.textContent = `C4 + safe${balTps}`;
+    else if (plan && plan.arch === "qwen4exp") balSub.textContent = `<1% loss${balTps}`;
+    else balSub.textContent = `~1% loss${balTps}`;
+
     if (!canTur) {
       const minG = plan && plan.turboMinRamGib > 0 ? plan.turboMinRamGib.toFixed(1) : "4.5";
-      turSub.textContent = `LOCKED · NEED \u2265 ${minG}G RAM`;
+      turSub.textContent = `Need \u2265 ${minG}G RAM`;
     } else if (plan && plan.arch === "nanbeige") {
-      turSub.textContent = `fast cascades + C4${turTps}`;
+      turSub.textContent = `Fast C4${turTps}`;
     } else {
-      turSub.textContent = `Q4 fast (~3% loss)${turTps}`;
+      turSub.textContent = `Fast${turTps}`;
     }
   }
 }
@@ -986,99 +1664,82 @@ function updateModeButtons(mode, plan) {
 function renderPlan() {
   const p = state.plan;
   const hw = state.hardware;
-  const slider = $("ram-slider");
   if (!p || !hw) {
-    $("ram-readout").textContent = "Select a model";
-    $("base-tps").textContent = "--";
-    $("kv-cost-key").textContent = "KV (0 \u2192 max)";
-    $("kv-cost-tps").textContent = "--";
-    $("net-speed-key").textContent = "SPEED (0 \u2192 max)";
     $("host-tps").textContent = "--";
-    $("kv-active-pill").classList.add("hidden");
+    $("kv-mode-val").textContent = "--";
     $("plan-preview-pill").classList.add("hidden");
     updateModeButtons("lossless", null);
     renderGpuBudget(null);
     return;
   }
 
-  slider.min = p.ramMinGib.toFixed(2);
-  slider.max = p.ramMaxGib.toFixed(2);
-  slider.value = p.ramTargetGib.toFixed(2);
-  syncSliderCss(slider);
-
-  const ramLocked = !!p.ramLocked;
-  const sliderWrap = slider.closest(".slider-wrap");
-  if (sliderWrap) sliderWrap.classList.toggle("ram-locked", ramLocked);
-  slider.disabled = ramLocked;
-
+  state.ramMin = p.ramMinGib;
+  state.ramMax = p.ramMaxGib;
+  state.ramValue = p.ramTargetGib;
+  state.ramLocked = !!p.ramLocked || (p.ramMaxGib - p.ramMinGib < 0.05);
   $("plan-preview-pill").classList.toggle("hidden", p.isInstalled !== false);
-  $("ram-readout").textContent = ramLocked
-    ? `FIXED ${p.ramTargetGib.toFixed(2)} / ${hw.totalRamGib.toFixed(1)} GB`
-    : `${p.ramTargetGib.toFixed(2)} / ${hw.totalRamGib.toFixed(1)} GB`;
-  if (ramLocked) {
-    const inGpu = p.gpu && p.gpu.enabled && p.gpu.mode === "dense";
-    $("ram-min-lbl").textContent = inGpu ? "LOCKED \u00b7 ALL 22 LAYERS IN GPU" : "LOCKED \u00b7 DENSE 3B IN RAM";
-    $("ram-plateau-lbl").textContent = inGpu
-      ? (p.gpu.kvOnGpu ? "KV IN VRAM \u00b7 NO SSD" : (p.gpu.kvGpuSparse ? "C4 GPU KV \u00b7 NO SSD" : "KV IN RAM \u00b7 NO SSD"))
-      : "NO SSD STREAMING";
+
+  if (state.ramLocked) {
+    const inGpu = p.gpu && p.gpu.enabled && (p.gpu.mode === "dense" || p.gpu.mode === "hybrid");
+    if (p.gpu && p.gpu.mode === "hybrid" && p.gpu.gpuExpertLayers >= p.gpu.moeLayers) {
+      $("sl-locked-title").textContent = `OVERLOAD \u00b7 100% resident in VRAM (${p.ramTargetGib.toFixed(1)} GB fixed)`;
+      $("sl-locked-sub").textContent = "Zero SSD I/O";
+      $("ram-min-lbl").textContent = "100% in VRAM";
+      $("ram-break").textContent = "OVERLOAD Hybrid";
+      $("ram-plateau-lbl").textContent = "0 GB SSD I/O";
+    } else {
+      $("sl-locked-title").textContent = inGpu
+        ? `All 22 layers resident in GPU \u00b7 ${p.ramTargetGib.toFixed(1)} GB fixed`
+        : `Pure CPU dense \u00b7 ${p.ramTargetGib.toFixed(1)} GB fixed`;
+      $("sl-locked-sub").textContent = "No SSD streaming";
+      $("ram-min-lbl").textContent = inGpu ? "22\u00d72 Looped in VRAM" : "Pure CPU kq256";
+      $("ram-break").textContent = inGpu
+        ? (p.gpu.kvOnGpu ? "KV in VRAM" : (p.gpu.kvGpuSparse ? "C4 GPU KV active" : "KV in RAM"))
+        : "Dense 3B in RAM";
+      $("ram-plateau-lbl").textContent = "0 GB SSD I/O";
+    }
   } else {
-    $("ram-min-lbl").textContent = `${p.ramMinGib.toFixed(1)}G min`;
-    $("ram-plateau-lbl").textContent = `${p.ramMaxGib.toFixed(1)}G all-in-RAM`;
+    const denseG = Math.min(p.fixedBytesGib, p.ramTargetGib);
+    const cacheG = Math.max(0, p.ramTargetGib - denseG);
+    const pctStr = p.poolMb <= 0 ? "100%" : `${p.cachePct.toFixed(0)}%`;
+    $("ram-min-lbl").textContent = `${p.ramMinGib.toFixed(1)} GB min`;
+    $("ram-break").textContent = `Dense+KV ${denseG.toFixed(1)}G \u00b7 Hot MoE ${cacheG.toFixed(1)}G (${pctStr})`;
+    $("ram-plateau-lbl").textContent = `${p.ramMaxGib.toFixed(1)} GB all-in-RAM`;
   }
-  $("cpu-lock-pill").textContent = `ZERO-LAG -t ${p.threads}`;
-  $("cpu-lock-pill").title = `Zero-lag: EcoQoS, ${p.threads} decode threads`;
-
-  const kvPill = $("kv-active-pill");
-  kvPill.classList.toggle("hidden", !p.mnemoKvActive);
-  if (p.mnemoKvActive) {
-    const pct = Math.round((p.mnemoKvRamFraction || 0.20) * 100);
-    kvPill.textContent = (p.gpu && p.gpu.enabled && p.gpu.kvGpuSparse)
-      ? "mnemo-kv C4 GPU"
-      : (pct >= 99 ? "mnemo-kv RAM" : `mnemo-kv ${pct}/${100 - pct}`);
-  }
-
-  const total = Math.max(hw.totalRamGib, p.ramTargetGib);
-  const denseG = Math.min(p.fixedBytesGib, p.ramTargetGib);
-  const cacheG = ramLocked ? 0 : Math.max(0, p.ramTargetGib - denseG);
-  const freeG = Math.max(0, total - p.ramTargetGib);
-
-  $("seg-dense").style.width = `${((denseG / total) * 100).toFixed(1)}%`;
-  $("seg-cache").style.width = `${((cacheG / total) * 100).toFixed(1)}%`;
-  $("seg-free").style.width = `${((freeG / total) * 100).toFixed(1)}%`;
-
-  $("leg-dense").textContent = `${denseG.toFixed(1)}G`;
-  $("leg-cache").textContent = ramLocked
-    ? "0.0G (dense)"
-    : (p.poolMb <= 0 ? `${cacheG.toFixed(1)}G (100%)` : `${cacheG.toFixed(1)}G (${p.cachePct.toFixed(0)}%)`);
-  $("leg-free").textContent = `${freeG.toFixed(1)}G`;
 
   updateModeButtons(p.mode, p);
+
   const baseTps = p.estimatedBaseTokPerSec > 0 ? p.estimatedBaseTokPerSec : p.estimatedTokPerSec;
   const kvPen = Math.max(0, p.estimatedKvPenaltyTokPerSec || 0);
   const ctxK = Math.round((p.contextSize || 4096) / 1024);
-  const kvTag = !p.mnemoKvActive && ctxK >= 16 ? `${ctxK}K STK` : `${ctxK}K`;
-  const baseKeyEl = $("host-ddr-key");
-  if (baseKeyEl) {
-    if (p.arch === "nanbeige" && p.gpu && p.gpu.enabled) {
-      baseKeyEl.textContent = "GPU (0 CTX)";
-    } else {
-      const ddrLabel = hw ? `${hw.ddrGeneration || "DDR4"}-${hw.ddrSpeedMhz || 3200}` : "DDR4-3200";
-      baseKeyEl.textContent = `${ddrLabel} (0 CTX)`;
-    }
-  }
-  $("base-tps").textContent = `~${baseTps.toFixed(1)}`;
-  $("kv-cost-key").textContent = `KV (0 \u2192 ${kvTag})`;
-  const kvEl = $("kv-cost-tps");
-  kvEl.textContent = kvPen > 0.05 ? `0 \u2192 -${kvPen.toFixed(1)}` : "0.0";
-  kvEl.classList.remove("accent-amber", "accent-red");
-  kvEl.classList.add(!p.mnemoKvActive && ctxK >= 16 ? "accent-red" : "accent-amber");
-  $("net-speed-key").textContent = `SPEED (0 \u2192 ${ctxK}K)`;
+
+  $("net-speed-key").textContent = `Speed (0 \u2192 ${ctxK}K)`;
   $("host-tps").textContent = kvPen > 0.05
-    ? `${baseTps.toFixed(1)} \u2192 ${p.estimatedTokPerSec.toFixed(1)}`
+    ? `${baseTps.toFixed(1)} \u2192 ${p.estimatedTokPerSec.toFixed(1)} t/s`
     : `~${p.estimatedTokPerSec.toFixed(1)} tok/s`;
-  $("sel-ctx").value = String(state.settings?.contextSize || 4096);
-  $("ctrl-sel-ctx").value = String(state.settings?.contextSize || 4096);
+
+  $("kv-cost-key").textContent = kvPen > 0.05
+    ? `KV Cache \u00b7 -${kvPen.toFixed(1)} t/s`
+    : "KV Cache \u00b7 0.0 drop";
+
+  const kvVal = $("kv-mode-val");
+  if (p.mnemoKvActive) {
+    const pct = Math.round((p.mnemoKvRamFraction || 0.20) * 100);
+    kvVal.textContent = (p.gpu && p.gpu.enabled && p.gpu.kvGpuSparse)
+      ? "mnemo-kv C4 GPU"
+      : (pct >= 99 ? "mnemo-kv RAM" : `mnemo-kv ${pct}/${100 - pct}`);
+    kvVal.className = "metric-val";
+  } else if (ctxK >= 16) {
+    kvVal.textContent = "Stock Q8_0 KV";
+    kvVal.className = "metric-val danger";
+  } else {
+    kvVal.textContent = "Compact RAM KV";
+    kvVal.className = "metric-val";
+  }
+
+  syncContextTracks(state.settings?.contextSize || 4096);
   renderGpuBudget(p);
+  requestAnimationFrame(updateSplitSliderVisual);
 }
 
 function renderEngineStatus() {
@@ -1086,57 +1747,80 @@ function renderEngineStatus() {
   if (!e) return;
   const st = e.state || "stopped";
   const isRunning = st === "ready" || st === "loading";
-  const selId = state.settings?.selectedModelId;
-  const cat = (state.catalog || []).find((m) => m.id === selId);
-  const needsDownload = !isRunning && cat && !cat.isInstalled;
+  const selId = state.settings?.selectedModelId || "";
+  const isSameRunning = isRunning && (e.modelId || "").toLowerCase() === selId.toLowerCase();
+  const cat = (state.catalog || []).find((m) => m.id.toLowerCase() === selId.toLowerCase());
+  const needsDownload = !!(cat && !cat.isInstalled);
   const activeDl = needsDownload ? state.downloads[cat.id] : null;
+  const port = e.port || state.settings?.apiPort || 11435;
 
-  const btn = $("btn-launch");
-  btn.classList.toggle("running", isRunning);
-  btn.classList.toggle("download-cta", !!needsDownload && !activeDl);
-  btn.disabled = (!isRunning && !state.plan && !needsDownload) || !!activeDl;
+  // Dramatic full-stage living aura shift when Running!
+  document.documentElement.dataset.running = isRunning ? "true" : "false";
+  const runKey = ((isRunning ? e.modelId : selId) || "").toLowerCase();
+  const pal = MODEL_RUN_PALETTES[runKey] || MODEL_RUN_PALETTES.default;
+  document.documentElement.style.setProperty("--run-core", pal.core);
+  document.documentElement.style.setProperty("--run-mid", pal.mid);
+  document.documentElement.style.setProperty("--run-outer", pal.outer);
+  document.documentElement.style.setProperty("--run-ray", pal.ray);
 
-  if (isRunning) {
-    $("launch-icon").textContent = "\u25A0";
+  // Kicker line (live status OR zero-lag threads)
+  const tCount = state.plan?.threads || 4;
+  if (isSameRunning) {
     const warming = st === "loading" && /warming/i.test(e.lastLogLine || "");
-    $("launch-label").textContent = st === "loading"
-      ? (warming ? "WARMING GPU... (STOP)" : "LOADING... (STOP)")
-      : "STOP ENGINE";
-  } else if (activeDl) {
-    const pct = activeDl.bytesTotal > 0 ? Math.min(100, (100 * activeDl.bytesDone) / activeDl.bytesTotal) : 0;
-    $("launch-icon").textContent = "\u2193";
-    $("launch-label").textContent = activeDl.stage === "optimizing_e5"
-      ? "OPTIMIZING E5..."
-      : `DOWNLOADING ${pct.toFixed(0)}%...`;
-  } else if (needsDownload) {
-    const dlGib = (cat.quant === "q3" && cat.hasDirectQ3 && cat.q3DownloadGib > 0)
-      ? cat.q3DownloadGib
-      : cat.downloadGib;
-    const q3Final = cat.q3FinalDiskGib > 0 ? cat.q3FinalDiskGib : dlGib;
-    $("launch-icon").textContent = "\u2193";
-    if (cat.quant === "q3" && cat.hasQ4Base) {
-      $("launch-label").textContent = `BUILD ${cat.displayName} Q3 (FROM LOCAL Q4)`;
-    } else if (cat.partialBytes > 0) {
-      $("launch-label").textContent = `RESUME ${cat.displayName} (${(cat.partialBytes / 1073741824).toFixed(1)}/${dlGib.toFixed(1)} GB)`;
-    } else if (cat.quant === "q3") {
-      $("launch-label").textContent = cat.hasDirectQ3
-        ? `DOWNLOAD ${cat.displayName} Q3 (${dlGib.toFixed(1)} GB)`
-        : `DOWNLOAD ${cat.displayName} Q3 (\u2192${q3Final.toFixed(1)} GB)`;
-    } else {
-      $("launch-label").textContent = `DOWNLOAD ${cat.displayName} (${dlGib.toFixed(1)} GB)`;
-    }
+    $("hero-kicker").textContent = st === "loading"
+      ? (warming ? `Warming GPU \u00b7 :${port}` : `Loading engine \u00b7 :${port}`)
+      : `Live on :${port} \u00b7 Zero-Lag -t ${tCount}`;
+  } else if (state.settings?.overloadMode) {
+    $("hero-kicker").textContent = `OVERLOAD \u00b7 Zero-Lag -t ${tCount}`;
   } else {
-    $("launch-icon").textContent = "\u25B6";
-    $("launch-label").textContent = "LAUNCH ENGINE";
+    $("hero-kicker").textContent = `Zero-Lag -t ${tCount}`;
   }
 
-  $("status-dot").className = `status-dot ${st}`;
+  // Fixed 62x62 Circular Hero FAB State Machine (NEVER stretches or pushes neighbors!)
+  const fab = $("hero-fab");
+  const fSvg = $("fab-svg");
+  const fCap = $("fab-cap");
+  fab.classList.remove("is-running-this", "is-switch");
+  fab.disabled = (!isRunning && !state.plan && !needsDownload) || !!activeDl;
+
+  if (isSameRunning) {
+    fab.classList.add("is-running-this");
+    fSvg.replaceChildren(
+      svgEl("rect", { x: 6.5, y: 5.5, width: 4, height: 13, rx: 1.6 }),
+      svgEl("rect", { x: 13.5, y: 5.5, width: 4, height: 13, rx: 1.6 })
+    );
+    const warming = st === "loading" && /warming/i.test(e.lastLogLine || "");
+    fCap.textContent = st === "loading"
+      ? (warming ? "WARMING GPU..." : "LOADING...")
+      : `Running \u00b7 :${port}`;
+    fab.title = "Stop engine";
+  } else if (activeDl) {
+    const pct = activeDl.bytesTotal > 0 ? Math.min(100, (100 * activeDl.bytesDone) / activeDl.bytesTotal) : 0;
+    fSvg.replaceChildren(svgEl("path", { d: "M12 4v11m0 0l-4.5-4.5M12 15l4.5-4.5M5 19h14", fill: "none", stroke: "currentColor", "stroke-width": "2.4", "stroke-linecap": "round", "stroke-linejoin": "round" }));
+    fCap.textContent = activeDl.stage === "optimizing_e5" ? "Optimizing..." : `${pct.toFixed(0)}%`;
+    fab.title = "Downloading...";
+  } else if (needsDownload) {
+    const dlGib = (cat.quant === "q3" && cat.hasDirectQ3 && cat.q3DownloadGib > 0) ? cat.q3DownloadGib : cat.downloadGib;
+    fSvg.replaceChildren(svgEl("path", { d: "M12 4v11m0 0l-4.5-4.5M12 15l4.5-4.5M5 19h14", fill: "none", stroke: "currentColor", "stroke-width": "2.4", "stroke-linecap": "round", "stroke-linejoin": "round" }));
+    if (cat.quant === "q3" && cat.hasQ4Base) fCap.textContent = "Build Q3";
+    else if (cat.partialBytes > 0) fCap.textContent = `Resume ${(cat.partialBytes / 1073741824).toFixed(1)}/${dlGib.toFixed(1)}G`;
+    else fCap.textContent = `Download \u00b7 ${dlGib.toFixed(1)} GB`;
+    fab.title = fCap.textContent;
+  } else if (isRunning) {
+    fab.classList.add("is-switch");
+    fSvg.replaceChildren(svgEl("path", { d: "M7 16V4m0 0L3 8m4-4l4 4M17 8v12m0 0l4-4m-4 4l-4-4", fill: "none", stroke: "currentColor", "stroke-width": "2.2", "stroke-linecap": "round", "stroke-linejoin": "round" }));
+    fCap.textContent = `Switch from ${e.modelName || e.modelId || "active"}`;
+    fab.title = "Switch running model";
+  } else {
+    fSvg.replaceChildren(svgEl("path", { d: "M8 5.14v14l11-7-11-7z" }));
+    fCap.textContent = cat && cat.isInstalled ? `Ready \u00b7 ${cat.sizeGib.toFixed(1)} GB` : "Ready to launch";
+    fab.title = "Launch engine";
+  }
+
   $("chat-dot").className = `status-dot ${st}`;
-  $("status-text").textContent = st.toUpperCase();
-  $("api-badge").textContent = `:${e.port || state.settings?.apiPort || 11435}`;
   $("chat-model-name").textContent = st === "ready"
-    ? `${e.modelName} · WS ${e.peakWsGib.toFixed(2)} GiB`
-    : (st === "loading" ? `Loading ${e.modelName}...` : "Engine stopped — launch on CTRL");
+    ? `${e.modelName} \u00b7 WS ${e.peakWsGib.toFixed(2)} GiB`
+    : (st === "loading" ? `Loading ${e.modelName}...` : "Engine stopped — launch on Control");
 
   const live = $("live-strip");
   live.classList.toggle("hidden", !isRunning);
@@ -1144,18 +1828,20 @@ function renderEngineStatus() {
     $("live-ws").textContent = `WS: ${e.currentWsGib.toFixed(2)}G (peak ${e.peakWsGib.toFixed(2)}G)`;
     $("live-hit").textContent = e.liveHitPfPct > 0 ? `hit+pf: ${e.liveHitPfPct.toFixed(1)}%` : "hit+pf: warm...";
     $("live-wait").textContent = e.liveWaitMs > 0 ? `wait: ${e.liveWaitMs.toFixed(1)} ms` : "wait: --";
+    $("live-status-text").textContent = `${st.toUpperCase()} :${port}`;
   }
+
+  renderDiscFrame();
 }
 
+// ==================== UPDATER RELEASE NOTES RENDERER (SAFE DOM) ====================
+
 function appendReleaseInline(parent, text) {
-  // Safe inline renderer for **bold**, `code`, and [label](url) — strictly safe DOM APIs
   const tokenRe = /(\*\*[^*]+\*\*|`[^`]+`|\[[^\]]+\]\([^)]+\))/g;
   let last = 0;
   let m;
   while ((m = tokenRe.exec(text)) !== null) {
-    if (m.index > last) {
-      parent.appendChild(document.createTextNode(text.slice(last, m.index)));
-    }
+    if (m.index > last) parent.appendChild(document.createTextNode(text.slice(last, m.index)));
     const tok = m[0];
     if (tok.startsWith("**") && tok.endsWith("**")) {
       const strong = document.createElement("strong");
@@ -1174,9 +1860,7 @@ function appendReleaseInline(parent, text) {
     }
     last = m.index + tok.length;
   }
-  if (last < text.length) {
-    parent.appendChild(document.createTextNode(text.slice(last)));
-  }
+  if (last < text.length) parent.appendChild(document.createTextNode(text.slice(last)));
 }
 
 function renderReleaseNotesCard(box, titleText, notes) {
@@ -1190,33 +1874,17 @@ function renderReleaseNotesCard(box, titleText, notes) {
   let inCode = false;
   let ul = null;
   const flushList = () => {
-    if (ul) {
-      box.appendChild(ul);
-      ul = null;
-    }
+    if (ul) { box.appendChild(ul); ul = null; }
   };
 
   for (const raw of lines) {
     const line = raw.trim();
-    if (line.startsWith("```")) {
-      inCode = !inCode;
-      continue;
-    }
-    if (inCode || !line) {
-      flushList();
-      continue;
-    }
-    // Skip raw markdown tables & top H1 duplicate title & SHA checksum header in compact card
-    if (line.startsWith("|") || /^#\s+/.test(line)) {
-      flushList();
-      continue;
-    }
+    if (line.startsWith("```")) { inCode = !inCode; continue; }
+    if (inCode || !line) { flushList(); continue; }
+    if (line.startsWith("|") || /^#\s+/.test(line)) { flushList(); continue; }
     if (/^#{2,3}\s+/.test(line)) {
       const heading = line.replace(/^#{2,3}\s+/, "").replace(/`/g, "");
-      if (/which file|sha-?256|checksum/i.test(heading)) {
-        flushList();
-        continue;
-      }
+      if (/which file|sha-?256|checksum/i.test(heading)) { flushList(); continue; }
       flushList();
       const sec = document.createElement("div");
       sec.className = "upd-sec";
@@ -1225,10 +1893,7 @@ function renderReleaseNotesCard(box, titleText, notes) {
       continue;
     }
     if (/^[-*]\s+/.test(line)) {
-      if (!ul) {
-        ul = document.createElement("ul");
-        ul.className = "upd-list";
-      }
+      if (!ul) { ul = document.createElement("ul"); ul.className = "upd-list"; }
       const li = document.createElement("li");
       li.className = "upd-li";
       appendReleaseInline(li, line.replace(/^[-*]\s+/, ""));
@@ -1269,7 +1934,7 @@ function renderUpdateStatus(u) {
   }
 }
 
-// -------------------- Safe Markdown/Code DOM Builder (strictly safe DOM APIs) --------------------
+// ==================== SAFE MARKDOWN/CODE DOM BUILDER & CHAT ====================
 
 function buildSafeRichContent(container, text) {
   container.replaceChildren();
@@ -1279,8 +1944,6 @@ function buildSafeRichContent(container, text) {
 
   while (i < lines.length) {
     const line = lines[i];
-
-    // 1. Fenced code block (also handles unclosed fence while streaming)
     const fence = line.match(/^```([a-zA-Z0-9_+-]*)\s*$/);
     if (fence) {
       const lang = fence[1] || "code";
@@ -1300,8 +1963,8 @@ function buildSafeRichContent(container, text) {
       const lbl = document.createElement("span");
       lbl.textContent = lang.toUpperCase();
       const copyBtn = document.createElement("button");
-      copyBtn.className = "btn-micro";
-      copyBtn.textContent = "COPY";
+      copyBtn.className = "m3-btn m3-tonal-pill btn-xs";
+      copyBtn.textContent = "Copy";
       copyBtn.addEventListener("click", () => post({ cmd: "copy_text", text: codeText }));
       head.append(lbl, copyBtn);
 
@@ -1313,13 +1976,8 @@ function buildSafeRichContent(container, text) {
       continue;
     }
 
-    // 2. Blank line
-    if (!line.trim()) {
-      i++;
-      continue;
-    }
+    if (!line.trim()) { i++; continue; }
 
-    // 3. Horizontal rule
     if (/^\s*([-*_])\1{2,}\s*$/.test(line)) {
       const hr = document.createElement("hr");
       hr.className = "md-hr";
@@ -1328,7 +1986,6 @@ function buildSafeRichContent(container, text) {
       continue;
     }
 
-    // 4. Headings (# .. ######)
     const hMatch = line.match(/^\s*(#{1,6})\s+(.*)$/);
     if (hMatch) {
       const lvl = Math.min(4, hMatch[1].length);
@@ -1340,7 +1997,6 @@ function buildSafeRichContent(container, text) {
       continue;
     }
 
-    // 5. Blockquote
     if (/^\s*>\s?/.test(line)) {
       const bq = document.createElement("blockquote");
       bq.className = "md-quote";
@@ -1354,7 +2010,6 @@ function buildSafeRichContent(container, text) {
       continue;
     }
 
-    // 6. Markdown table (header | separator | rows)
     if (line.includes("|") && i + 1 < lines.length && /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)+\|?\s*$/.test(lines[i + 1])) {
       const splitRow = (r) => r.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => c.trim());
       const tbl = document.createElement("table");
@@ -1388,7 +2043,6 @@ function buildSafeRichContent(container, text) {
       continue;
     }
 
-    // 7. Unordered list (- / * / +)
     if (/^\s*[-*+]\s+/.test(line)) {
       const ul = document.createElement("ul");
       ul.className = "md-list";
@@ -1402,7 +2056,6 @@ function buildSafeRichContent(container, text) {
       continue;
     }
 
-    // 8. Ordered list (1. / 2) )
     if (/^\s*\d+[.)]\s+/.test(line)) {
       const ol = document.createElement("ol");
       ol.className = "md-list";
@@ -1416,7 +2069,6 @@ function buildSafeRichContent(container, text) {
       continue;
     }
 
-    // 9. Paragraph (collect consecutive plain lines)
     const pLines = [];
     while (
       i < lines.length &&
@@ -1444,9 +2096,7 @@ function appendInlineText(container, chunk) {
   let last = 0;
   let m;
   while ((m = tokenRe.exec(chunk)) !== null) {
-    if (m.index > last) {
-      container.appendChild(document.createTextNode(chunk.slice(last, m.index)));
-    }
+    if (m.index > last) container.appendChild(document.createTextNode(chunk.slice(last, m.index)));
     const tok = m[0];
     if (tok.startsWith("`") && tok.endsWith("`")) {
       const code = document.createElement("code");
@@ -1482,9 +2132,7 @@ function appendInlineText(container, chunk) {
     }
     last = m.index + tok.length;
   }
-  if (last < chunk.length) {
-    container.appendChild(document.createTextNode(chunk.slice(last)));
-  }
+  if (last < chunk.length) container.appendChild(document.createTextNode(chunk.slice(last)));
 }
 
 function renderChatMessages() {
@@ -1496,9 +2144,7 @@ function renderChatMessages() {
     return;
   }
   box.replaceChildren();
-  for (const m of msgs) {
-    box.appendChild(createMessageNode(m));
-  }
+  for (const m of msgs) box.appendChild(createMessageNode(m));
   $("btn-chat-stop").classList.toggle("hidden", !state.isGenerating);
   scrollChatToBottom();
 }
@@ -1509,9 +2155,9 @@ function createEmptyPlaceholder() {
   d.id = "chat-empty";
   const t = document.createElement("div");
   t.className = "empty-title";
-  t.textContent = "mnemonic LOCAL TERMINAL";
+  t.textContent = "mnemonic Local Chat";
   const p = document.createElement("p");
-  p.textContent = "Launch a model on CTRL, then chat directly here. Replies keep streaming even if you hide the panel to tray.";
+  p.textContent = "Launch a model on Control, then chat directly here. Replies keep streaming even if you hide the window to tray.";
   d.append(t, p);
   return d;
 }
@@ -1567,7 +2213,6 @@ function updateMessageNodeInPlace(el, m) {
   if (speedLbl) {
     speedLbl.textContent = m.tokPerSec > 0 ? `${m.tokPerSec.toFixed(1)} tok/s` : (m.isStreaming ? "streaming..." : "");
   }
-
   const body = el.querySelector(".msg-body");
   if (m.reasoning) {
     let det = el.querySelector("details.msg-reasoning");
@@ -1587,16 +2232,12 @@ function updateMessageNodeInPlace(el, m) {
       el.insertBefore(det, body || null);
     }
     const rBody = det.querySelector(".msg-reasoning-body");
-    if (rBody && rBody.textContent !== m.reasoning) {
-      rBody.textContent = m.reasoning;
-    }
+    if (rBody && rBody.textContent !== m.reasoning) rBody.textContent = m.reasoning;
   }
-
   if (body) {
     body.replaceChildren();
     buildSafeRichContent(body, m.content);
   }
-
   let err = el.querySelector(".msg-err");
   if (m.error) {
     if (!err) {
@@ -1627,21 +2268,15 @@ function applyChatDelta(d) {
   state.isGenerating = !d.done;
 
   const existing = document.querySelector(`.msg[data-id="${d.messageId}"]`);
-  if (existing) {
-    // Update in place so <details class="msg-reasoning"> stays smoothly open while streaming!
-    updateMessageNodeInPlace(existing, msg);
-  } else {
-    renderChatMessages();
-  }
+  if (existing) updateMessageNodeInPlace(existing, msg);
+  else renderChatMessages();
 
   $("btn-chat-stop").classList.toggle("hidden", !state.isGenerating);
-  const ws = state.engine?.peakWsGib ? ` · WS ${state.engine.peakWsGib.toFixed(2)} GiB` : "";
+  const ws = state.engine?.peakWsGib ? ` \u00b7 WS ${state.engine.peakWsGib.toFixed(2)} GiB` : "";
   $("chat-metrics").textContent = d.done
-    ? `Done · ${msg.tokPerSec.toFixed(1)} tok/s${ws}`
-    : `Streaming · ${msg.tokPerSec.toFixed(1)} tok/s${ws}`;
-  if (nearBottom) {
-    scrollChatToBottom();
-  }
+    ? `Done \u00b7 ${msg.tokPerSec.toFixed(1)} tok/s${ws}`
+    : `Streaming \u00b7 ${msg.tokPerSec.toFixed(1)} tok/s${ws}`;
+  if (nearBottom) scrollChatToBottom();
 }
 
 function scrollChatToBottom() {
@@ -1653,6 +2288,7 @@ function renderBenchResult(r) {
   $("bench-results-card").classList.remove("hidden");
   $("btn-run-bench").disabled = false;
   $("btn-cancel-bench").classList.add("hidden");
+  $("bench-wavy").classList.add("hidden");
   $("b-gen").textContent = `${r.genTps.toFixed(2)} tok/s`;
   $("b-prompt").textContent = `${r.promptTps.toFixed(1)} tok/s`;
   $("b-ws").textContent = `${r.peakWsGib.toFixed(2)} GiB`;
@@ -1660,7 +2296,11 @@ function renderBenchResult(r) {
   $("b-moe-raw").textContent = (r.moeLines || []).join("\n") + `\n\n${r.markdownRow}`;
 }
 
-// -------------------- Bridge Listener --------------------
+// ==================== BRIDGE LISTENER & BOOT ====================
+
+renderBrandEmblem(false, false);
+initDisc();
+updateNavIndicator();
 
 if (window.chrome?.webview) {
   window.chrome.webview.addEventListener("message", (ev) => {
@@ -1669,6 +2309,7 @@ if (window.chrome?.webview) {
       switch (msg.event) {
         case "state":
           state.hardware = msg.hardware;
+          state.rig = msg.rig || null;
           state.settings = msg.settings;
           if (msg.defaultModelsDir) state.defaultModelsDir = msg.defaultModelsDir;
           state.catalog = msg.catalog || [];
@@ -1683,11 +2324,11 @@ if (window.chrome?.webview) {
           state.lastBench = msg.lastBench || null;
           state.lastUpdate = msg.lastUpdateCheck || null;
           if (msg.version) {
-            $("app-ver").textContent = msg.version;
             $("cfg-cur-ver").textContent = msg.version;
           }
           $("btn-run-bench").disabled = !!msg.isBenchmarking;
           $("btn-cancel-bench").classList.toggle("hidden", !msg.isBenchmarking);
+          $("bench-wavy").classList.toggle("hidden", !msg.isBenchmarking);
           if (Array.isArray(msg.benchLog) && msg.benchLog.length > 0) {
             $("bench-log").textContent = msg.benchLog.join("\n") + "\n";
           }
@@ -1703,7 +2344,9 @@ if (window.chrome?.webview) {
           state.gpuProbed = !!msg.gpuProbed;
           state.gpuDevice = msg.gpuDevice || null;
           if (msg.plan) state.plan = msg.plan;
+          if (msg.rig) state.rig = msg.rig;
           renderPlan();
+          renderRigTab();
           renderSettingsTab();
           break;
         case "plan":
@@ -1717,7 +2360,8 @@ if (window.chrome?.webview) {
           if (msg.data.stage === "done" || msg.data.stage === "cancelled" || msg.data.stage === "error") {
             delete state.downloads[msg.data.modelId];
           }
-          renderModels();
+          renderDiscFrame();
+          renderHeroModel();
           renderEngineStatus();
           break;
         case "engine_status":
@@ -1730,6 +2374,7 @@ if (window.chrome?.webview) {
         case "bench_progress":
           $("btn-run-bench").disabled = !!msg.running;
           $("btn-cancel-bench").classList.toggle("hidden", !msg.running);
+          $("bench-wavy").classList.toggle("hidden", !msg.running);
           $("bench-log").textContent += `${msg.line}\n`;
           $("bench-log").scrollTop = $("bench-log").scrollHeight;
           break;
@@ -1758,9 +2403,8 @@ if (window.chrome?.webview) {
             const wizBtn = $("btn-wiz-init");
             if (wizBtn) {
               wizBtn.disabled = false;
-              wizBtn.classList.remove("calibrating");
               $("wiz-btn-icon").textContent = "\u25B6";
-              $("wiz-btn-text").textContent = "INITIALIZE mnemonic";
+              $("wiz-btn-text").textContent = "Initialize mnemonic";
               $("wiz-init-progress").classList.add("hidden");
               $("wiz-init-bar").style.width = "0%";
             }

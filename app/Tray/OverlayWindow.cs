@@ -6,10 +6,8 @@ namespace Mnemonic.App.Tray;
 
 public sealed class OverlayWindow : Form
 {
-    private const int CompactWidth = 472;
-    private const int CompactHeight = 684;
-    private const int ChatWidth = 780;
-    private const int ChatHeight = 684;
+    private const int DefaultWidth = 900;
+    private const int DefaultHeight = 590;
 
     private readonly string _wwwrootDir;
     private readonly string _userDataDir;
@@ -38,8 +36,8 @@ public sealed class OverlayWindow : Form
         _windowIcon = TrayIconFactory.CreateArcIcon();
         Icon = _windowIcon;
         StartPosition = FormStartPosition.Manual;
-        BackColor = Color.FromArgb(0x11, 0x10, 0x15);
-        Size = new Size(CompactWidth, CompactHeight);
+        BackColor = Color.FromArgb(0x07, 0x07, 0x0B);
+        Size = new Size(DefaultWidth, DefaultHeight);
         Padding = new Padding(1); // Crisp 1px ARC border painted in OnPaint
         DoubleBuffered = true;
         KeyPreview = true;
@@ -61,6 +59,13 @@ public sealed class OverlayWindow : Form
     {
         _disposeTimer.Stop();
 
+        // Restore minimized state BEFORE sizing/clamping so Windows' (-32000,-32000) minimized bounds never jump the window!
+        if (!Visible) Show();
+        if (WindowState == FormWindowState.Minimized)
+        {
+            WindowState = FormWindowState.Normal;
+        }
+
         bool wantChat = string.Equals(tab, "chat", StringComparison.OrdinalIgnoreCase);
         ApplySizeMode(!wantChat);
 
@@ -74,11 +79,6 @@ public sealed class OverlayWindow : Form
             ClampToScreen();
         }
 
-        if (!Visible) Show();
-        if (WindowState == FormWindowState.Minimized)
-        {
-            WindowState = FormWindowState.Normal;
-        }
         BringToFront();
         Activate();
 
@@ -103,9 +103,10 @@ public sealed class OverlayWindow : Form
 
     public static Size ComputeScaledSize(bool compact, int dpi, Rectangle workingArea)
     {
+        _ = compact; // v8.0: unified 900x590 flagship desktop size across all 4 tabs (zero width jumping!)
         double scale = Math.Max(1.0, dpi / 96.0);
-        int targetW = (int)Math.Round((compact ? CompactWidth : ChatWidth) * scale);
-        int targetH = (int)Math.Round((compact ? CompactHeight : ChatHeight) * scale);
+        int targetW = (int)Math.Round(DefaultWidth * scale);
+        int targetH = (int)Math.Round(DefaultHeight * scale);
         return new Size(
             Math.Min(targetW, Math.Max(360, workingArea.Width - 24)),
             Math.Min(targetH, Math.Max(420, workingArea.Height - 24)));
@@ -191,7 +192,7 @@ public sealed class OverlayWindow : Form
         var wv = new WebView2
         {
             Dock = DockStyle.Fill,
-            DefaultBackgroundColor = Color.FromArgb(0x11, 0x10, 0x15),
+            DefaultBackgroundColor = Color.FromArgb(0x07, 0x07, 0x0B),
         };
         Controls.Add(wv);
         _webView = wv;
@@ -223,7 +224,8 @@ public sealed class OverlayWindow : Form
             };
 
             _webViewReady = true;
-            wv.CoreWebView2.Navigate("https://mnemonic.local/index.html");
+            // Cache-busting query string guarantees WebView2 never serves stale HTML/CSS/JS after an in-place upgrade
+            wv.CoreWebView2.Navigate($"https://mnemonic.local/index.html?v={Uri.EscapeDataString(Core.AppSettings.AppVersion)}-r3");
         }
         catch (Exception ex)
         {
@@ -263,6 +265,28 @@ public sealed class OverlayWindow : Form
         int x = Math.Clamp(Location.X, wa.Left + 8, Math.Max(wa.Left + 8, wa.Right - Width - 8));
         int y = Math.Clamp(Location.Y, wa.Top + 8, Math.Max(wa.Top + 8, wa.Bottom - Height - 8));
         Location = new Point(x, y);
+    }
+
+    protected override CreateParams CreateParams
+    {
+        get
+        {
+            var cp = base.CreateParams;
+            // Native Windows taskbar click-to-minimize / restore toggle on a frameless window
+            cp.Style |= WS_MINIMIZEBOX | WS_SYSMENU;
+            return cp;
+        }
+    }
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        try
+        {
+            int pref = DWMWCP_ROUND;
+            _ = DwmSetWindowAttribute(Handle, DWMWA_WINDOW_CORNER_PREFERENCE, ref pref, sizeof(int));
+        }
+        catch { }
     }
 
     protected override void OnPaint(PaintEventArgs e)
@@ -307,10 +331,17 @@ public sealed class OverlayWindow : Form
 
     private const int WM_NCLBUTTONDOWN = 0xA1;
     private const int HTCAPTION = 0x2;
+    private const int WS_MINIMIZEBOX = 0x00020000;
+    private const int WS_SYSMENU = 0x00080000;
+    private const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
+    private const int DWMWCP_ROUND = 2;
 
     [DllImport("user32.dll")]
     private static extern bool ReleaseCapture();
 
     [DllImport("user32.dll")]
     private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
 }

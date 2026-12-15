@@ -81,13 +81,34 @@ public static class GpuPlanner
     /// </summary>
     public const int Qwen4MaxCapMib = 2560;
 
-    /// <summary>The ceiling of preset `index` for this model.</summary>
-    public static int PresetCap(GgufModelInfo info, int index) =>
-        index == 3 && info.Arch == "qwen4exp" ? Qwen4MaxCapMib : PresetCapMib[Math.Clamp(index, 0, PresetCapMib.Length - 1)];
+    /// <summary>Usable VRAM ceiling in OVERLOAD mode: leaves ~8% (at least 896 MiB) for Windows/DWM (~11.3 GiB on 12 GB GPUs).</summary>
+    public static int OverloadMaxVramMib(int totalGpuMib)
+    {
+        int reserve = Math.Max(896, totalGpuMib / 12);
+        return Math.Max(512, (totalGpuMib - reserve) / 32 * 32);
+    }
+
+    /// <summary>The ceiling of preset `index` for this model (uncapped up to ~92% VRAM in OVERLOAD).</summary>
+    public static int PresetCap(GgufModelInfo info, int index, bool overload = false, int maxMib = 0)
+    {
+        int idx = Math.Clamp(index, 0, PresetCapMib.Length - 1);
+        if (!overload)
+            return idx == 3 && info.Arch == "qwen4exp" ? Qwen4MaxCapMib : PresetCapMib[idx];
+        int ceiling = maxMib > 0 ? maxMib : HardCapMib;
+        return idx switch
+        {
+            0 => PresetCapMib[0],
+            1 => PresetCapMib[1],
+            2 => Math.Min(4096, ceiling),
+            _ => ceiling,
+        };
+    }
 
     /// <summary>The most GPU Assist takes for this model, on any card.</summary>
-    public static int HardCap(GgufModelInfo info) =>
-        info.Arch == "nanbeige" ? 4608 : (info.Arch == "qwen4exp" ? Qwen4MaxCapMib : HardCapMib);
+    public static int HardCap(GgufModelInfo info, bool overload = false, int totalGpuMib = 0) =>
+        overload && totalGpuMib > 0
+            ? OverloadMaxVramMib(totalGpuMib)
+            : (info.Arch == "nanbeige" ? 4608 : (info.Arch == "qwen4exp" ? Qwen4MaxCapMib : HardCapMib));
     public const double SafetyFraction = 0.92;     // plan within 92% of the budget (sampled peaks can miss short spikes)
     // dense mode: two CPU<->GPU splits per layer (measured, Windows/Vulkan). 0.74 before v6.8.3, when the CPU split read its
     // three inputs from the GPU one synchronous round trip at a time; with one batched read a dense-mode token is 10.7 ms
@@ -210,7 +231,7 @@ public static class GpuPlanner
     /// MiniCPM5 all weights 23.5 tok/s at 1054 MiB vs 18.3 on the CPU (prompt 411 vs 128); Qwen4 head + last 30 blocks
     /// 17.2 tok/s at 1953 MiB vs 11.4 (prompt 455 vs 79).
     /// </summary>
-    public static bool KvInRamDenseAllowed(GgufModelInfo info, bool mnemoKv) => mnemoKv || info.Arch == "qwen4exp";
+    public static bool KvInRamDenseAllowed(GgufModelInfo info, bool mnemoKv) => mnemoKv || info.Arch is "qwen4exp" or "qwen3next";
 
     /// <summary>
     /// VRAM that Qwen4's built-in MTP adds when the KV cache is in RAM (-nkvo): MTP's own KV cache stays in RAM too, so VRAM
@@ -218,8 +239,8 @@ public static class GpuPlanner
     /// </summary>
     public const int SelfMtpKvInRamGpuMib = 96;
 
-    /// <summary>Linear-attention / recurrent state of one GPU block, kept with it (Qwen4: 63 MiB for 40 layers).</summary>
-    public static double RecurrentStateMib(GgufModelInfo info) => info.Arch == "qwen4exp" ? 2.0 : 0.0;
+    /// <summary>Linear-attention / recurrent state of one GPU block, kept with it (Qwen4/Qwen3-Next: ~2 MiB/layer).</summary>
+    public static double RecurrentStateMib(GgufModelInfo info) => info.Arch is "qwen4exp" or "qwen3next" ? 2.0 : 0.0;
 
     /// <summary>
     /// KV-in-RAM plan: the streaming budget at this ubatch + all dense weights (layers 0), or the head + the dense weights and
@@ -432,7 +453,7 @@ public static class GpuPlanner
     /// </summary>
     public static GpuPlan Plan(GgufModelInfo info, GpuInfo? gpu, bool enabled, int preset, int ctxSize, int prefillThreads,
         bool vulkanEngineFound, bool mnemoKv = false, int capMib = 0, bool selfMtp = false, bool engineKvSplit = false,
-        bool engineKvGpu = false, bool kvGpuModeOk = true)
+        bool engineKvGpu = false, bool kvGpuModeOk = true, bool overload = false, bool allowHybrid = true)
     {
         if (!vulkanEngineFound) return GpuPlan.Locked("ENGINE WITHOUT VULKAN");
         if (gpu == null) return GpuPlan.Locked("NO VULKAN GPU");
@@ -444,12 +465,15 @@ public static class GpuPlanner
         if (!info.IsMoe) return GpuPlan.Locked("MoE MODELS ONLY", gpu);
 
         int minMib = (int)Math.Ceiling(StreamVramMib(info, 128) / SafetyFraction / 32.0) * 32;
-        // leave the desktop / a game at least 1 GiB (or a quarter of a small card), and never more than the ceiling
-        int maxMib = Math.Min(HardCap(info), Math.Max(minMib, (gpu.TotalMib - Math.Max(1024, gpu.TotalMib / 4)) / 32 * 32));
+        // 16GB SAFE leaves >=1 GiB (or 25% of a small card) and respects the 2–2.5 GB ceiling;
+        // OVERLOAD lifts the artificial ceiling up to ~92% of GPU VRAM (leaving >=896 MiB for DWM).
+        int maxMib = overload
+            ? Math.Max(minMib, OverloadMaxVramMib(gpu.TotalMib))
+            : Math.Min(HardCap(info), Math.Max(minMib, (gpu.TotalMib - Math.Max(1024, gpu.TotalMib / 4)) / 32 * 32));
         if (gpu.TotalMib < minMib + 256) return GpuPlan.Locked("NOT ENOUGH VRAM", gpu);
         // what Windows really gave the engine on this PC (Vulkan and DXGI can report far more than a process gets)
         if (capMib > 0) maxMib = Math.Max(minMib, Math.Min(maxMib, capMib));
-        double Room(int i) => Math.Min(PresetCap(info, i), maxMib) * SafetyFraction;
+        double Room(int i) => Math.Min(PresetCap(info, i, overload, maxMib), maxMib) * SafetyFraction;
 
         double tflops = EstimateTflops(gpu.Name, gpu.TotalMib);
         double cpuTps = EstimateCpuPrefillTps(info, prefillThreads);
@@ -539,13 +563,34 @@ public static class GpuPlanner
             // locked: say what would unlock it (a shorter context) instead of how much a full-size plan would need, which read
             // as if GPU Assist wanted 4 GB; the button shows the preset's own ceiling
             int fitsAt = new[] { 65536, 32768, 16384, 8192, 4096 }.FirstOrDefault(c => c < ctxSize && Resident(index, key, c, order, 512, kvInRamUbs) != null);
-            int cap = (int)Math.Min(PresetCap(info, index), maxMib);
+            int cap = (int)Math.Min(PresetCap(info, index, overload, maxMib), maxMib);
             return new(index, key, "dense", order.Last().Ub, cap, 0, false,
                 fitsAt > 0 ? $"CONTEXT ≤{fitsAt / 1024}K" : $"NOT IN {cap / 1024.0:0.#} GB");
         }
+        GpuPresetInfo? TryOverloadHybridMax()
+        {
+            if (!overload || !allowHybrid || !info.IsMoe || moeLayers <= 0) return null;
+            double room = Room(3);
+            double layerMib = Math.Max(1.0, ExpertLayerMib(info));
+            GpuPresetInfo? best = null;
+            foreach (var (kv, ub) in maxOrder)
+            {
+                int denseV = DenseVramMib(info, ctxSize, ub, kv) + mtpMib;
+                double spare = room - denseV;
+                if (spare < layerMib) continue;
+                int layers = Math.Min(moeLayers, (int)Math.Floor(spare / layerMib));
+                if (layers < 1) continue;
+                int totalV = (int)Math.Ceiling(denseV + layers * layerMib);
+                if (best == null || layers > best.ExpertLayers)
+                {
+                    best = new(3, "max", "hybrid", ub, totalV, layers, true, "", KvType: kv, HeadOnGpu: true, KvOnGpu: true);
+                }
+            }
+            return best;
+        }
         var gen = ResidentOrLocked(2, "gen", genOrder, new[] { 512 });   // KV in RAM: ub 1024 measured no faster (418 vs 411)
         presets.Add(gen);
-        presets.Add(ResidentOrLocked(3, "max", maxOrder, new[] { 512 }));
+        presets.Add(TryOverloadHybridMax() ?? ResidentOrLocked(3, "max", maxOrder, new[] { 512 }));
 
         int want = Math.Clamp(preset, 0, 3);
         var chosen = presets.Take(want + 1).LastOrDefault(x => x.Available) ?? presets.FirstOrDefault(x => x.Available);
@@ -553,7 +598,7 @@ public static class GpuPlanner
 
         double gpuTps = PinnedHostPrefillUplift * (chosen.Mode == "stream"
             ? EstimateStreamPrefillTps(info, chosen.Ubatch, tflops)
-            : EstimateResidentPrefillTps(info, chosen.Ubatch, tflops, 0.0));
+            : EstimateResidentPrefillTps(info, chosen.Ubatch, tflops, chosen.ExpertLayers / (double)Math.Max(1, moeLayers)));
         int genNeed = DenseVramMib(info, ctxSize, 512, "q8_0");
 
         return new GpuPlan(true, "", gpu.Name, gpu.Index, gpu.TotalMib, enabled, enabled ? chosen.Mode : "off", chosen.VramMib, minMib, maxMib,

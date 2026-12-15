@@ -81,7 +81,7 @@ public sealed class ModelDownloader
             await DownloadFileSetAsync(spec.Id, spec.Files, modelDir, requiredGib, progress, ct).ConfigureAwait(false);
 
             // For Q4 target: run E5 post-optimization now (replaces raw Q4_K_M atomically).
-            // For Q3 target (models without HF Q3 like MiniCPM5/Flint): BuildQ3VariantAsync converts Q4 -> E6 Q3_K in one pass and deletes temp Q4.
+            // For Q3 target (models without HF Q3 like MiniCPM5): BuildQ3VariantAsync converts Q4 -> E6 Q3_K in one pass and deletes temp Q4.
             if (!wantQ3 && optimizeE5 && spec.SupportsE5)
             {
                 await RunPostOptimizationAsync(spec, modelDir, quantizeExePath, threads, progress, ct).ConfigureAwait(false);
@@ -234,8 +234,6 @@ public sealed class ModelDownloader
             ("minicpm5", true) => new[] { "MiniCPM5-15B-A2.5B-Q3_K_exps.gguf", "MiniCPM5-15B-A2.5B-Q3_K_M.gguf", Path.Combine("E5_work", "MiniCPM5-15B-A2.5B-Q3_K_exps.gguf") },
             ("mneme1", false) => new[] { "mneme-1-15B-A2.5B-preview-Q4_K_exps.gguf", "mneme-1-15B-A2.5B-preview-Q4_K_M.gguf", Path.Combine("E5_work", "mneme-1-15B-A2.5B-preview-Q4_K_exps.gguf") },
             ("mneme1", true) => new[] { "mneme-1-15B-A2.5B-preview-Q3_K_exps.gguf", "mneme-1-15B-A2.5B-preview-Q3_K_M.gguf", Path.Combine("E5_work", "mneme-1-15B-A2.5B-preview-Q3_K_exps.gguf") },
-            ("flint11", false) => new[] { "Flint-v1.1-Q4_K_M.gguf" },
-            ("flint11", true) => new[] { "Flint-v1.1-Q3_K_exps.gguf" },
             ("nanbeige43", _) => new[]
             {
                 "Nanbeige4.3-3B-Q4_K_M.gguf",
@@ -277,7 +275,6 @@ public sealed class ModelDownloader
         {
             "minicpm5" => new[] { "MiniCPM5-15B-A2.5B-Q4_K_exps.gguf", "MiniCPM5-15B-A2.5B-Q4_K_M.gguf" },
             "mneme1" => new[] { "mneme-1-15B-A2.5B-preview-Q4_K_exps.gguf", "mneme-1-15B-A2.5B-preview-Q4_K_M.gguf" },
-            "flint11" => new[] { "Flint-v1.1-Q4_K_M.gguf" },
             "qwen4" => new[] { "qwen4_e5_v2a-00001-of-00002.gguf", "qwen4_e5-00001-of-00002.gguf", "Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf" },
             _ => Array.Empty<string>(),
         };
@@ -363,7 +360,6 @@ public sealed class ModelDownloader
         {
             "minicpm5" => "MiniCPM5-15B-A2.5B-Q3_K_exps.gguf",
             "mneme1" => "mneme-1-15B-A2.5B-preview-Q3_K_exps.gguf",
-            "flint11" => "Flint-v1.1-Q3_K_exps.gguf",
             _ => Path.GetFileNameWithoutExtension(src) + "-Q3_K_exps.gguf",
         };
         string dst = Path.Combine(modelDir, dstName);

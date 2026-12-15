@@ -44,7 +44,8 @@ public sealed record EngineRunPlan(
     double TurboMinRamGib = 0.0,
     GpuPlan? Gpu = null,
     bool SelfMtp = false,      // draft-mtp against the model's own MTP block (no -md): shares its embeddings and LM head
-    int MtpUbatch = 0          // physical batch of the MTP context (its compute buffer scales with it)
+    int MtpUbatch = 0,         // physical batch of the MTP context (its compute buffer scales with it)
+    bool Overload = false      // v8.0 OVERLOAD: uncapped VRAM/RAM ceilings with all mnemonic optimizations active
 )
 {
     /// <summary>"off" | "stream" (prompt weights streamed through a small VRAM budget) | "dense" (non-expert layers + KV on the GPU).</summary>
@@ -236,12 +237,16 @@ public sealed record EngineRunPlan(
                 }
             }
         }
-        else if (GpuMode == "hybrid" && Gpu != null && Gpu.GpuExpertLayers < Gpu.MoeLayers)
+        else if (GpuMode == "hybrid" && Gpu != null)
         {
             // max: routed experts of the last GpuExpertLayers MoE layers in VRAM, the earlier ones in plain RAM (not
-            // --n-cpu-moe, which pins them as Vulkan host memory: Qwen4 tg 25.0 vs 29.6 tok/s with ordinary RAM)
-            args.Add("-ot");
-            args.Add(HybridCpuExpertsPattern(Info.NLayer, Gpu.GpuExpertLayers));
+            // --n-cpu-moe, which pins them as Vulkan host memory: Qwen4 tg 25.0 vs 29.6 tok/s with ordinary RAM).
+            // When GpuExpertLayers == MoeLayers (100% of MoE fits in VRAM in OVERLOAD), omit -ot but keep -ctk/-ctv!
+            if (Gpu.GpuExpertLayers < Gpu.MoeLayers)
+            {
+                args.Add("-ot");
+                args.Add(HybridCpuExpertsPattern(Info.NLayer, Gpu.GpuExpertLayers));
+            }
             AddKvCacheType(args);
         }
         if (!MnemoKvActive)
@@ -382,7 +387,9 @@ public static class RunPlanCalculator
         int gpuPreset = 1,
         int gpuCapMib = 0,
         bool presetForecasts = true,
-        int lockedPresets = 0)   // presets (bit = index) whose partial generate was found no faster than the CPU path
+        int lockedPresets = 0,   // presets (bit = index) whose partial generate was found no faster than the CPU path
+        bool overload = false,
+        string? secondaryModelsDir = null)
     {
         mode = AppSettings.ValidateMode(mode);
         ctxSize = AppSettings.ValidateContextSize(ctxSize);
@@ -409,7 +416,8 @@ public static class RunPlanCalculator
             mnemoKvActive, gpuCapMib, selfMtp: SelfMtpSupported(info),
             engineKvSplit: File.Exists(vulkanSrv) && EngineCapabilities.HasAsciiFlag(vulkanSrv, "LLAMA_KV_GPU_LAYERS"),
             engineKvGpu: File.Exists(vulkanSrv) && EngineCapabilities.HasAsciiFlag(vulkanSrv, GpuSparseKvVar),
-            kvGpuModeOk: mode != "lossless" || info.Arch == "nanbeige");
+            kvGpuModeOk: mode != "lossless" || info.Arch == "nanbeige",
+            overload: overload, allowHybrid: true);
         gpuPlan = GpuPlanner.WithLockedPresets(gpuPlan, info, gpuPreset, lockedPresets, PartialDenseNoGainLock);
         // the chosen resident preset had no room for the built-in MTP next to its layers: it runs without it
         bool mtpOffByGpu = gpuPlan.Enabled && gpuPlan.ResidentLayers && gpuPlan.MtpOff;
@@ -456,7 +464,8 @@ public static class RunPlanCalculator
                              resolvedDraft.Contains("dflash", StringComparison.OrdinalIgnoreCase);
             draftType = isDflash2 ? "draft-dflash2"
                 : (info.Arch == "qwen4exp" ? "draft-mtp"
-                : (info.Arch == "lfm2moe" ? "draft-dspark" : "draft-simple"));
+                : (info.Arch is "lfm2moe" or "deepseek41" || resolvedDraft.Contains("dspark", StringComparison.OrdinalIgnoreCase)
+                    ? "draft-dspark" : "draft-simple"));
             (draftN, draftP) = draftType == "draft-dflash2"
                 ? (gpuPlan.Enabled && gpuPlan.ResidentLayers ? (7, 0.0) : (5, 0.0)) // Measured: n=7 GPU (141 t/s), n=5 CPU (12.4 vs 10.4 t/s)
                 : (draftType == "draft-mtp" ? (1, 0.0) : (4, 0.5));
@@ -512,16 +521,21 @@ public static class RunPlanCalculator
         {
             // GPU Assist max: routed experts of the last layers live in VRAM, so RAM only has to hold the rest
             long gpuRoutedBytes = gpuPlan.Mode == "hybrid"
-                ? Math.Min(info.RoutedBytes, (long)(gpuPlan.GpuExpertLayers * GpuPlanner.ExpertLayerMib(info) * 1024 * 1024)) : 0L;
+                ? (gpuPlan.GpuExpertLayers >= gpuPlan.MoeLayers
+                    ? info.RoutedBytes
+                    : Math.Min(info.RoutedBytes, (long)(gpuPlan.GpuExpertLayers * GpuPlanner.ExpertLayerMib(info) * 1024 * 1024)))
+                : 0L;
             long routedRamBytes = info.RoutedBytes - gpuRoutedBytes;
-            ramMinGib = info.IsMoe
+            ramMinGib = info.IsMoe && routedRamBytes > 0
                 ? Math.Round((fixedBytes + 750.0 * 1024 * 1024) / (1024.0 * 1024 * 1024), 2)
                 : Math.Round(fixedBytes / (1024.0 * 1024 * 1024), 2);
             ramMaxGib = Math.Round((fixedBytes + routedRamBytes) / (1024.0 * 1024 * 1024), 2);
             if (ramMaxGib < ramMinGib) ramMaxGib = ramMinGib;
 
             targetGib = ramTargetGib <= 0.0
-                ? HardwareProbe.ComputeRecommendedRamGib(host.TotalRamGib, host.AvailRamGib, ramMinGib, ramMaxGib)
+                ? (overload
+                    ? Math.Round(Math.Clamp(Math.Max(ramMinGib, host.AvailRamGib - 1.5), ramMinGib, ramMaxGib), 2)
+                    : HardwareProbe.ComputeRecommendedRamGib(host.TotalRamGib, host.AvailRamGib, ramMinGib, ramMaxGib))
                 : Math.Round(Math.Clamp(ramTargetGib, ramMinGib, ramMaxGib), 2);
 
             // v6.5.4: Turbo (Cache-Aware Cold Tail-Skip) requires a real hot RAM expert pool (otherwise 80-90% of experts
@@ -538,7 +552,7 @@ public static class RunPlanCalculator
 
             poolMb = 0;
             cachePct = 100.0;
-            if (info.IsMoe)
+            if (info.IsMoe && routedRamBytes > 0)
             {
                 long availPoolBytes = (long)(targetGib * 1024.0 * 1024 * 1024) - fixedBytes;
                 if (availPoolBytes < (long)(routedRamBytes * 0.96))
@@ -549,8 +563,29 @@ public static class RunPlanCalculator
             }
             if (poolMb > 0 && gpuPlan.Mode == "hybrid" && pass == 0)
             {
-                // the NVMe expert pool and VRAM-resident experts are not combined: max needs the rest of the model in RAM
-                gpuPlan = GpuPlanner.WithPreset(gpuPlan, info, 2, "MODEL NOT IN RAM");
+                if (overload)
+                {
+                    // In OVERLOAD, degrade MAX gracefully to uncapped dense / dense+C4 when routed experts stream from NVMe
+                    // instead of locking MAX down to GENERATE.
+                    bool baseMnemoKv = mnemoKvEnabled && mnemoKvSupported && (ctxSize >= MnemoKvAutoThreshold || mnemoKvPureRamShort);
+                    gpuPlan = GpuPlanner.Plan(info, gpu, gpuEnabled, gpuPreset, ctxSize, Math.Max(2, host.LogicalCores / 2), File.Exists(vulkanSrv),
+                        baseMnemoKv, gpuCapMib, selfMtp: SelfMtpSupported(info),
+                        engineKvSplit: File.Exists(vulkanSrv) && EngineCapabilities.HasAsciiFlag(vulkanSrv, "LLAMA_KV_GPU_LAYERS"),
+                        engineKvGpu: File.Exists(vulkanSrv) && EngineCapabilities.HasAsciiFlag(vulkanSrv, GpuSparseKvVar),
+                        kvGpuModeOk: mode != "lossless" || info.Arch == "nanbeige",
+                        overload: true, allowHybrid: false);
+                    gpuPlan = GpuPlanner.WithLockedPresets(gpuPlan, info, gpuPreset, lockedPresets, PartialDenseNoGainLock);
+                    mnemoKvActive = gpuPlan.KvInVram ? false : baseMnemoKv;
+                    kvBytes = gpuPlan.KvInVram
+                        ? stockKvBytes * cpuDenseBlocks / Math.Max(1, info.NLayer)
+                        : info.ComputeKvBytes(ctxSize, useMnemoKv: mnemoKvActive, effectiveKvRamFrac, maxRamPages: kvMaxRamPages);
+                    fixedBytes = residentDense + draftBytes + kvBytes + computeOverhead;
+                }
+                else
+                {
+                    // the NVMe expert pool and VRAM-resident experts are not combined: max needs the rest of the model in RAM
+                    gpuPlan = GpuPlanner.WithPreset(gpuPlan, info, 2, "MODEL NOT IN RAM");
+                }
                 continue;
             }
             break;
@@ -679,6 +714,14 @@ public static class RunPlanCalculator
             // v7.2 DFlash2 bounded sliding+sink KV (sink=64, max=4096): saves ~632 MiB VRAM at 128K with 0 acceptance loss
             env["LLAMA_DFLASH_MAX_KV"] = "4096";
         }
+        if (!string.IsNullOrWhiteSpace(secondaryModelsDir))
+        {
+            // Phase 0 Dual-NVMe Role-Split hook (DEEPSEEK_V41_FLASH_PLAN.md): pass primary;secondary dirs to split loader
+            string primaryDir = !string.IsNullOrWhiteSpace(mnemoKvDir)
+                ? mnemoKvDir.Trim()
+                : (Path.GetDirectoryName(info.Path) ?? ".");
+            env["LLAMA_SPLIT_PATH_MAP"] = $"{primaryDir};{secondaryModelsDir.Trim()}";
+        }
         if (EngineCapabilities.HasAsciiFlag(srvBin, "LLAMA_N_OUTPUTS_MAX"))
         {
             // a batch needs at most n_draft + 1 = 65 rows of logits (ngram-mod drafts <= 64), not n_batch: the worst-case reserve
@@ -738,6 +781,11 @@ public static class RunPlanCalculator
             env["LLAMA_MOE_SSD_PF_K"] = "4";
             env["LLAMA_MOE_SSD_PF_MAX"] = "2";
             env["LLAMA_MOE_SSD_BG_QD"] = "6";
+        }
+        else if (info.Arch == "deepseek41")
+        {
+            // hc_mult=4 residual rotation makes Naive1L inaccurate: keep prefetch off for zero read amplification
+            prefetchMode = "off";
         }
         else if (info.Arch == "flint")
         {
@@ -1238,7 +1286,8 @@ public static class RunPlanCalculator
             TurboMinRamGib: turboMinRamGib,
             Gpu: gpuPlan,
             SelfMtp: selfMtp,
-            MtpUbatch: selfMtp ? QwenMtpUbatch : 0
+            MtpUbatch: selfMtp ? QwenMtpUbatch : 0,
+            Overload: overload
         );
 
         if (gpuPlan.PartialDense && gpuPlan.Enabled)
@@ -1247,12 +1296,12 @@ public static class RunPlanCalculator
             // generate only where it beats the CPU path clearly
             var cpuPath = Compute(info, host, ramTargetGib, mode, ctxSize, draftPath, engineDir, threadsOverride, mnemoKvEnabled,
                 mnemoKvRamFrac, mnemoKvDir, isInstalled, gpu, gpuEnabled: false, gpuPreset: gpuPreset, gpuCapMib: gpuCapMib,
-                presetForecasts: false);
+                presetForecasts: false, overload: overload, secondaryModelsDir: secondaryModelsDir);
             if (result.EstimatedTokPerSec < cpuPath.EstimatedTokPerSec * PartialDenseMinGain)
             {
                 return Compute(info, host, ramTargetGib, mode, ctxSize, draftPath, engineDir, threadsOverride, mnemoKvEnabled,
                     mnemoKvRamFrac, mnemoKvDir, isInstalled, gpu, gpuEnabled, gpuPreset, gpuCapMib, presetForecasts,
-                    lockedPresets | (1 << gpuPlan.Preset));
+                    lockedPresets | (1 << gpuPlan.Preset), overload: overload, secondaryModelsDir: secondaryModelsDir);
             }
         }
 
@@ -1269,7 +1318,7 @@ public static class RunPlanCalculator
                     if (c >= ctxSize) continue;
                     var shorter = Compute(info, host, ramTargetGib, mode, c, draftPath, engineDir, threadsOverride, mnemoKvEnabled,
                         mnemoKvRamFrac, mnemoKvDir, isInstalled, gpu, gpuEnabled: true, gpuPreset: locked.Index, gpuCapMib: gpuCapMib,
-                        presetForecasts: false);
+                        presetForecasts: false, overload: overload, secondaryModelsDir: secondaryModelsDir);
                     if (shorter.Gpu?.Preset == locked.Index) return locked with { Lock = $"CONTEXT ≤{c / 1024}K" };
                 }
                 return locked.Lock.StartsWith("CONTEXT", StringComparison.Ordinal)
@@ -1285,7 +1334,8 @@ public static class RunPlanCalculator
                 var alt = gpuPlan.Enabled && pr.Index == gpuPlan.Preset
                     ? result
                     : Compute(info, host, ramTargetGib, mode, ctxSize, draftPath, engineDir, threadsOverride, mnemoKvEnabled, mnemoKvRamFrac,
-                        mnemoKvDir, isInstalled, gpu, gpuEnabled: true, gpuPreset: pr.Index, gpuCapMib: gpuCapMib, presetForecasts: false);
+                        mnemoKvDir, isInstalled, gpu, gpuEnabled: true, gpuPreset: pr.Index, gpuCapMib: gpuCapMib, presetForecasts: false,
+                        overload: overload, secondaryModelsDir: secondaryModelsDir);
                 var g = alt.Gpu;
                 if (g == null || g.Preset != pr.Index)
                 {
@@ -1293,7 +1343,8 @@ public static class RunPlanCalculator
                     list.Add(WithContextHint(pr with { Available = false, Lock = lockFrom?.Lock is { Length: > 0 } l ? l : "NOT AVAILABLE" }));
                     continue;
                 }
-                list.Add(pr with { PromptTps = g.EstPrefillTps, DecodeTps = alt.EstimatedTokPerSec });
+                var resolvedPr = g.Presets?.FirstOrDefault(x => x.Index == pr.Index) ?? pr;
+                list.Add(resolvedPr with { PromptTps = g.EstPrefillTps, DecodeTps = alt.EstimatedTokPerSec });
             }
             result = result with { Gpu = gpuPlan with { Presets = list } };
         }

@@ -3,6 +3,24 @@
 What changed in each version of `mnemonic`, newest first. Installers and checksums for every version are on the
 [Releases](https://github.com/TheRofli/mnemonic/releases) page; the app updates itself from there (CFG → *Updates*).
 
+## v8.0.0 — Seamless Liquid Glass UI, Multi-SSD Rig Advisor & Mnemonic OVERLOAD
+
+*2026-12-15*
+
+- **Complete Desktop UI Overhaul (`900×590` Native Taskbar Window, `0%` idle CPU/GPU):**
+  - **Seamless Liquid Glass × Google Material 3 Expressive design:** borderless floating pill navigation (`Control · Chat · Bench · Rig · Config`), subtle specular glass glint on mode switches, living ambient running aura, smooth M3 pointer ripples, split-track RAM slider, and two curated themes (**`Classic Mnemonic`** and **`Summer Vibe`**).
+  - **Infinite Rotary Model Disc & Sculpted 3D Glass Icons:** continuous drag/wheel circular model selector with bespoke thick blown-glass icons (`Qwen4`, `mneme-1 Preview`, `MiniCPM5`, `Nanbeige4.3-3B`, and Safe teal / OVERLOAD crimson `mnemonic` emblems + refreshed `.exe` & tray icon).
+  - **Scoped Per-Model Profiles:** automatically remembers your last selected model, quant, RAM budget, context window, quality mode, and GPU preference independently for `16GB Safe` and `OVERLOAD` modes.
+  - **Compact Zero-Scroll `Config` Tab:** streamlined layout with OpenAI API port editing, GPU Assist presets, `mnemo-kv v5.2` tier selector, Dual-NVMe split drive picker, and OTA updater — all visible with zero vertical scrolling.
+  - **Native Windows Taskbar Behavior:** clicking the taskbar icon minimizes and restores cleanly while preserving frameless rounded corners.
+- **New `Rig` (System & Multi-SSD Compatibility Advisor) Tab:**
+  - Automatically probes CPU cores, DDR speed, RAM, Vulkan GPU VRAM, and **every fixed local NVMe/SSD/HDD drive** with free space bars.
+  - Displays a 2×2 compatibility matrix comparing live **`16GB Safe` vs `OVERLOAD`** speed forecasts for all 4 curated models, plus a **120B–240B Giant MoE (`DeepSeek-V4.1 / Qwen 120B`) Multi-NVMe** readiness card with 1-click secondary SSD assignment.
+- **Mnemonic OVERLOAD Mode & Multi-NVMe Split GGUF Support:**
+  - Click the top-left `mnemonic` glass emblem (or toggle in `Config`) to lift the `2 GB VRAM` and `16 GB RAM` safety ceilings on high-RAM / big-GPU rigs while keeping every mnemonic optimization active (`Direct I/O`, `mnemo-kv v5.2`, `C4` GPU sparse KV, `kq256`, `Tail-Skip`, `Zero-Lag + IdleBoost`).
+  - Full 100% VRAM hybrid offload when a MoE fits in VRAM (`-ctk`/`-ctv` preserved without `-ot`), graceful uncapped-dense fallback in SSD streaming mode, and **Dual-NVMe split GGUF shard discovery** (`LLAMA_SPLIT_PATH_MAP`) ready for 120B–240B models.
+- **Curated Catalog Cleanup:** removed `Flint v1.1` (legacy settings automatically migrate to `MiniCPM5`), keeping the 4 flagship verified models (`Qwen4`, `mneme-1 Preview`, `MiniCPM5`, `Nanbeige4.3-3B`).
+
 ## v7.2.0 — Generalized `C4 v5.2` Vulkan GPU Sparse KV (3–4.2× faster 32K–128K), `kq256 Q6_K`, `DFlash2` CMR & Speculative Cascades
 
 *2026-12-15*

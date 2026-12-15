@@ -3,7 +3,7 @@
 # bundled .prof hot-expert profiles, and all 4 verified VC++/OpenMP runtime DLLs (checked via llvm-objdump -p!).
 $ErrorActionPreference = "Stop"
 
-$Version         = "v7.2.0"
+$Version         = "v8.0.0"
 $RepoRoot        = Resolve-Path (Join-Path $PSScriptRoot "..\..")
 $OutDir          = Join-Path $RepoRoot "dist\mnemonic-win64"
 $ZipPath         = Join-Path $RepoRoot "dist\mnemonic-win64-$Version.zip"
@@ -90,7 +90,7 @@ mnemonic $Version — Portable Pure-CPU + NVMe Direct I/O MoE + mnemo-kv Launche
    - Detects your CPU, RAM, DDR4/DDR5 clock speed, and recommended zero-lag threads.
    - Confirms your NVMe Models & Cache folder (defaults to D:\mnemonic-models when D: exists).
    - Enables 20/80 NVMe mnemo-kv automatically at >=16K context (compact RAM KV at 4K) and Auto E5 compression.
-3. Click INITIALIZE mnemonic, pick one of the 3 curated MoE models (MiniCPM5-15B, Flint v1.1 40B or Qwen4 57B),
+3. Click INITIALIZE mnemonic, pick one of the 4 curated models (Qwen4 57B, mneme-1 Preview, MiniCPM5-15B, or Nanbeige4.3-3B),
    adjust the RAM slider, and click LAUNCH ENGINE.
 4. After first-run setup, mnemonic starts cleanly in the system tray at low idle RAM (0 background WebView2 processes).
    Double-click the 'm' tray icon to open CTRL, CHAT, BENCH (1-click hardware report), or CFG (KV Cache Tier, API port, GitHub Auto-Updates).
