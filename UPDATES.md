@@ -3,6 +3,17 @@
 What changed in each version of `mnemonic`, newest first. Installers and checksums for every version are on the
 [Releases](https://github.com/TheRofli/mnemonic/releases) page; the app updates itself from there (CFG → *Updates*).
 
+## v8.0.8 — Code-Safe Chat Sampling (`rep=1.00`, Code-Safe DRY) & Opt-In Think Cap
+
+*2026-12-16*
+
+- **Code-Safe Sampling Defaults (Fixes CJK Bleed & Phantom Tool Tags on Long Code):**
+  - Lowered default `Repeat Penalty` from `1.05` to **`1.00`** (with clean one-time migration for existing `settings.json` files still on the legacy `1.05` default) and removed `presence_penalty=0.10`, which penalized recurring Python/Russian tokens and pushed bilingual vocabularies (`MiniCPM5` / `mneme-1`) into CJK characters or hallucinated `<function>` tags.
+  - Tuned `Anti-Loop Guard` (`DRY`) to code-safe thresholds: **`dry_allowed_length = 5`** (only penalizes **6+ consecutive repeated tokens** like verbatim line loops, never touching `pygame.draw.` or `self.x =`), **`dry_multiplier = 0.40`**, **`dry_penalty_last_n = 256`**, alongside the client-side degenerate-loop circuit breaker.
+  - Updated `Code` / `Balanced` / `Creative` sampling presets to `rep = 1.00 / 1.00 / 1.02`.
+- **Optional `Think Cap` Control (`Off` by Default):**
+  - Added a per-request `Think Cap` selector (`Off` by default, or `1K / 2K / 4K / 8K` tokens via `llama-server` `reasoning_budget_tokens`) in `Chat → System` for capping runaway `<think>` traces when desired.
+
 ## v8.0.7 — True Auto-Hardware `OVERLOAD` (No RAM Slider, No 16 tok/s WDDM Relaunch Collapse), Unified Hybrid Physics & Clean Chat
 
 *2026-12-15*

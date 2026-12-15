@@ -48,7 +48,7 @@ public sealed class ModelProfile
 
 public sealed class AppSettings
 {
-    public const string AppVersion = "v8.0.7";
+    public const string AppVersion = "v8.0.8";
     public const string GitHubRepo = "TheRofli/mnemonic";
     public const int DefaultApiPort = 11435;
     public const int DefaultContextSize = 4096;
@@ -80,12 +80,13 @@ public sealed class AppSettings
     public string SecondaryModelsDir { get; set; } = ""; // Phase 0 Dual-NVMe LLAMA_SPLIT_PATH_MAP secondary drive root
     public Dictionary<string, ModelProfile> ModelProfiles { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 
-    // v8.0.2: Chat sampling & anti-repetition controls (persisted across sessions)
+    // v8.0.8: Code-safe chat sampling defaults (rep=1.00, code-safe DRY, optional reasoning budget OFF by default)
     public double ChatTemperature { get; set; } = 0.60;
     public double ChatTopP { get; set; } = 0.95;
     public double ChatMinP { get; set; } = 0.05;
-    public double ChatRepeatPenalty { get; set; } = 1.05;
+    public double ChatRepeatPenalty { get; set; } = 1.00;
     public bool ChatAntiLoop { get; set; } = true;
+    public int ChatReasoningBudget { get; set; } = 0; // 0 = Off / unlimited (opt-in cap for <think> tokens)
     public string ChatSystemPrompt { get; set; } = "You are a concise, technically accurate assistant.";
 
     private static readonly JsonSerializerOptions JsonOpts = new()
@@ -126,7 +127,10 @@ public sealed class AppSettings
         (double.IsNaN(p) || double.IsInfinity(p)) ? 0.05 : Math.Round(Math.Clamp(p, 0.0, 0.50), 2);
 
     public static double ValidateChatRepeatPenalty(double r) =>
-        (double.IsNaN(r) || double.IsInfinity(r)) ? 1.05 : Math.Round(Math.Clamp(r, 1.0, 1.50), 2);
+        (double.IsNaN(r) || double.IsInfinity(r)) ? 1.00 : Math.Round(Math.Clamp(r, 1.0, 1.50), 2);
+
+    public static int ValidateChatReasoningBudget(int b) =>
+        b <= 0 ? 0 : Math.Clamp(b, 256, 32768);
 
     public static string SuggestedDefaultModelsDir()
     {
@@ -204,6 +208,7 @@ public sealed class AppSettings
         ChatTopP = ValidateChatTopP(ChatTopP);
         ChatMinP = ValidateChatMinP(ChatMinP);
         ChatRepeatPenalty = ValidateChatRepeatPenalty(ChatRepeatPenalty);
+        ChatReasoningBudget = ValidateChatReasoningBudget(ChatReasoningBudget);
         ChatSystemPrompt ??= "You are a concise, technically accurate assistant.";
         SecondaryModelsDir = string.IsNullOrWhiteSpace(SecondaryModelsDir) ? "" : SecondaryModelsDir.Trim();
         SelectedModelId = string.IsNullOrWhiteSpace(SelectedModelId) ? "minicpm5" : SelectedModelId.Trim();
@@ -291,6 +296,12 @@ public sealed class AppSettings
                 && fr.ValueKind == JsonValueKind.Number)
             {
                 MnemoKvRamFraction = fr.GetDouble();
+            }
+            // v8.0.8 migration: upgrade the old v8.0.2-v8.0.7 default ChatRepeatPenalty=1.05 (which caused CJK/tool drift
+            // on long Python code in bilingual models) cleanly to 1.00 while preserving any custom user override.
+            if (!props.ContainsKey(nameof(ChatReasoningBudget)) && Math.Abs(ChatRepeatPenalty - 1.05) < 0.001)
+            {
+                ChatRepeatPenalty = 1.00;
             }
         }
         catch (JsonException) { }

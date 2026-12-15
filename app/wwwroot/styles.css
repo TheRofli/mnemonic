@@ -1,4 +1,4 @@
-/* mnemonic v8.0.7 — Seamless Liquid Glass × Summer Vibe × Google Material 3 Expressive
+/* mnemonic v8.0.8 — Seamless Liquid Glass × Summer Vibe × Google Material 3 Expressive
    Strictly two themes: Classic Mnemonic + Summer Vibe. Zero external dependencies. */
 
 :root,
@@ -1299,9 +1299,23 @@ html, body {
 .samp-range {
   width: 100%; height: 4px; accent-color: var(--primary); cursor: pointer;
 }
+.samp-footer-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 14px;
+  padding-top: 6px; border-top: 1px solid rgba(255, 255, 255, 0.07);
+}
 .samp-switch {
-  padding: 4px 0 0 !important;
-  border-top: 1px solid rgba(255, 255, 255, 0.07);
+  flex: 1; min-width: 0;
+  padding: 0 !important;
+  border-top: none !important;
+}
+.samp-think-box {
+  display: inline-flex; align-items: center; gap: 7px; flex-shrink: 0;
+}
+.samp-think-lbl {
+  font-size: 11px; font-weight: 600; color: var(--on-surf-var); white-space: nowrap;
+}
+.samp-think-sel {
+  min-width: 82px; padding: 4px 8px; font-size: 11px; border-radius: 10px;
 }
 .composer-left { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .samp-badge {

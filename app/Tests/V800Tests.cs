@@ -21,7 +21,7 @@ public sealed class V800Tests
         Directory.CreateDirectory(dir);
         try
         {
-            Assert.Equal("v8.0.7", AppSettings.AppVersion);
+            Assert.Equal("v8.0.8", AppSettings.AppVersion);
 
             string path = Path.Combine(dir, "settings.json");
             File.WriteAllText(path, """
@@ -421,8 +421,8 @@ public sealed class V800Tests
         string js = File.ReadAllText(Path.Combine(appDir, "wwwroot", "app.js"));
 
         // 1. Version & zero-innerHTML security invariant
-        Assert.Contains("v8.0.7", html);
-        Assert.Contains("v8.0.7", js);
+        Assert.Contains("v8.0.8", html);
+        Assert.Contains("v8.0.8", js);
         Assert.Contains("id=\"btn-reset-gpu-cap\"", html);
         Assert.Contains("clear_gpu_cap", js);
         Assert.Contains("GPU_PILL_SHORT", js);
@@ -634,8 +634,8 @@ public sealed class V800Tests
 
         // Seamless layout & cache-busting invariants: scrollable hero column + versioned assets + DPI/auto-fit hooks
         Assert.Contains("hero-column scroller", html);
-        Assert.Contains("styles.css?v=8.0.7", html);
-        Assert.Contains("app.js?v=8.0.7", html);
+        Assert.Contains("styles.css?v=8.0.8", html);
+        Assert.Contains("app.js?v=8.0.8", html);
         Assert.Contains("index.html?v=", winCs);
         Assert.Contains("GetDpiForWindow", winCs);
         Assert.Contains("MonitorFromWindow", winCs);
@@ -659,9 +659,37 @@ public sealed class V800Tests
             Assert.Equal(0.90, d.RootElement.GetProperty("top_p").GetDouble(), 2);
             Assert.Equal(0.08, d.RootElement.GetProperty("min_p").GetDouble(), 2);
             Assert.Equal(1.07, d.RootElement.GetProperty("repeat_penalty").GetDouble(), 2);
-            Assert.Equal(0.80, d.RootElement.GetProperty("dry_multiplier").GetDouble(), 2);
-            Assert.Equal(0.10, d.RootElement.GetProperty("presence_penalty").GetDouble(), 2);
+            // v8.0.8 code-safe DRY: gentle 0.40 multiplier, allowed_length=5 (6+ token repeats), 256w, no presence_penalty
+            Assert.Equal(0.40, d.RootElement.GetProperty("dry_multiplier").GetDouble(), 2);
+            Assert.Equal(5, d.RootElement.GetProperty("dry_allowed_length").GetInt32());
+            Assert.Equal(256, d.RootElement.GetProperty("dry_penalty_last_n").GetInt32());
+            Assert.False(d.RootElement.TryGetProperty("presence_penalty", out _));
+            Assert.False(d.RootElement.TryGetProperty("reasoning_budget_tokens", out _));
         }
+
+        // Opt-in reasoning_budget_tokens is OFF (omitted) by default, and emitted only when > 0
+        string jsonThink = JsonSerializer.Serialize(ChatSessionService.BuildRequestPayload(
+            "mneme1", msgs, new ChatSamplingOptions(ReasoningBudget: 2048)));
+        using (var d = JsonDocument.Parse(jsonThink))
+        {
+            Assert.Equal(1.00, d.RootElement.GetProperty("repeat_penalty").GetDouble(), 2);
+            Assert.Equal(2048, d.RootElement.GetProperty("reasoning_budget_tokens").GetInt32());
+        }
+
+        // Legacy v8.0.2-v8.0.7 settings.json with default ChatRepeatPenalty=1.05 migrates cleanly to 1.00, while custom 1.12 stays!
+        var tmpMig = Path.Combine(Path.GetTempPath(), $"mnemo_v808_mig_{Guid.NewGuid():N}.json");
+        try
+        {
+            File.WriteAllText(tmpMig, """{"ChatRepeatPenalty": 1.05, "ChatAntiLoop": true}""");
+            var migrated = AppSettings.Load(tmpMig);
+            Assert.Equal(1.00, migrated.ChatRepeatPenalty, 2);
+            Assert.Equal(0, migrated.ChatReasoningBudget);
+
+            File.WriteAllText(tmpMig, """{"ChatRepeatPenalty": 1.12, "ChatAntiLoop": true}""");
+            var custom = AppSettings.Load(tmpMig);
+            Assert.Equal(1.12, custom.ChatRepeatPenalty, 2);
+        }
+        finally { if (File.Exists(tmpMig)) File.Delete(tmpMig); }
 
         string jsonOff = JsonSerializer.Serialize(ChatSessionService.BuildRequestPayload(
             "mneme1", msgs, new ChatSamplingOptions(0.60, 0.95, 0.05, 1.05, AntiLoop: false)));

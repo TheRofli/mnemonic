@@ -1,4 +1,4 @@
-// mnemonic v8.0.7 — Seamless Liquid Glass × Summer Vibe × Google Material 3 Expressive
+// mnemonic v8.0.8 — Seamless Liquid Glass × Summer Vibe × Google Material 3 Expressive
 // Zero external dependencies, safe DOM APIs only, full C# WebView2 bridge integration.
 
 const post = (payload) => {
@@ -136,11 +136,11 @@ function makeGlassGlowFilter(id, stdDev = 2.3) {
 }
 
 const GLASS_PNG_ICONS = {
-  mneme1: "icons/mneme1.png?v=8.0.7",
-  minicpm5: "icons/minicpm5.png?v=8.0.7",
-  nanbeige43: "icons/nanbeige43.png?v=8.0.7",
-  "mnemonic-safe": "icons/mnemonic-safe.png?v=8.0.7",
-  "mnemonic-overload": "icons/mnemonic-overload.png?v=8.0.7",
+  mneme1: "icons/mneme1.png?v=8.0.8",
+  minicpm5: "icons/minicpm5.png?v=8.0.8",
+  nanbeige43: "icons/nanbeige43.png?v=8.0.8",
+  "mnemonic-safe": "icons/mnemonic-safe.png?v=8.0.8",
+  "mnemonic-overload": "icons/mnemonic-overload.png?v=8.0.8",
 };
 
 // Preload all sculpted glass PNGs so OVERLOAD toggle and disc scrolling never flash a blank frame.
@@ -1087,12 +1087,14 @@ $("hero-del-btn").addEventListener("click", () => {
 // ==================== CHAT & BENCH WIRING ====================
 
 function readSamplingUi() {
+  const thinkEl = $("chat-think-cap");
   return {
     temperature: parseFloat($("chat-temp").value) || 0,
     topP: parseFloat($("chat-topp").value) || 0.95,
     minP: parseFloat($("chat-minp").value) || 0.05,
-    repeatPenalty: parseFloat($("chat-rep").value) || 1.05,
+    repeatPenalty: parseFloat($("chat-rep").value) || 1.00,
     antiLoop: !!$("chk-chat-antiloop").checked,
+    reasoningBudget: thinkEl ? (parseInt(thinkEl.value, 10) || 0) : 0,
   };
 }
 
@@ -1102,7 +1104,8 @@ function updateSamplingBadges() {
   $("chat-topp-val").textContent = s.topP.toFixed(2);
   $("chat-minp-val").textContent = s.minP.toFixed(2);
   $("chat-rep-val").textContent = s.repeatPenalty.toFixed(2);
-  $("chat-samp-pill").textContent = `T ${s.temperature.toFixed(2)} \u00b7 minP ${s.minP.toFixed(2)} \u00b7 rep ${s.repeatPenalty.toFixed(2)} \u00b7 ${s.antiLoop ? "DRY ON" : "DRY OFF"}`;
+  const thinkTag = s.reasoningBudget > 0 ? ` \u00b7 think ${Math.round(s.reasoningBudget / 1024)}K` : "";
+  $("chat-samp-pill").textContent = `T ${s.temperature.toFixed(2)} \u00b7 minP ${s.minP.toFixed(2)} \u00b7 rep ${s.repeatPenalty.toFixed(2)} \u00b7 ${s.antiLoop ? "DRY ON" : "DRY OFF"}${thinkTag}`;
 }
 
 let sampSaveTimer = null;
@@ -1118,6 +1121,7 @@ function scheduleSaveSampling() {
       chatMinP: s.minP,
       chatRepeatPenalty: s.repeatPenalty,
       chatAntiLoop: s.antiLoop,
+      chatReasoningBudget: s.reasoningBudget,
       chatSystemPrompt: $("sys-prompt").value || "",
     });
   }, 220);
@@ -1140,6 +1144,9 @@ function hydrateChatSamplingFromSettings() {
   if (typeof cfg.chatMinP === "number") $("chat-minp").value = String(cfg.chatMinP);
   if (typeof cfg.chatRepeatPenalty === "number") $("chat-rep").value = String(cfg.chatRepeatPenalty);
   if (typeof cfg.chatAntiLoop === "boolean") $("chk-chat-antiloop").checked = cfg.chatAntiLoop;
+  if (typeof cfg.chatReasoningBudget === "number" && $("chat-think-cap")) {
+    $("chat-think-cap").value = String(cfg.chatReasoningBudget);
+  }
   if (typeof cfg.chatSystemPrompt === "string" && document.activeElement !== $("sys-prompt")) {
     $("sys-prompt").value = cfg.chatSystemPrompt;
   }
@@ -1148,13 +1155,14 @@ function hydrateChatSamplingFromSettings() {
 
 $("btn-sys-toggle").addEventListener("click", () => $("sys-drawer").classList.toggle("hidden"));
 $("chat-samp-pill").addEventListener("click", () => $("sys-drawer").classList.toggle("hidden"));
-$("btn-samp-code").addEventListener("click", () => applySamplingPreset(0.25, 0.90, 0.08, 1.05, true));
-$("btn-samp-balanced").addEventListener("click", () => applySamplingPreset(0.60, 0.95, 0.05, 1.05, true));
-$("btn-samp-creative").addEventListener("click", () => applySamplingPreset(0.85, 0.95, 0.04, 1.08, true));
+$("btn-samp-code").addEventListener("click", () => applySamplingPreset(0.25, 0.90, 0.08, 1.00, true));
+$("btn-samp-balanced").addEventListener("click", () => applySamplingPreset(0.60, 0.95, 0.05, 1.00, true));
+$("btn-samp-creative").addEventListener("click", () => applySamplingPreset(0.85, 0.95, 0.04, 1.02, true));
 for (const id of ["chat-temp", "chat-topp", "chat-minp", "chat-rep"]) {
   $(id).addEventListener("input", scheduleSaveSampling);
 }
 $("chk-chat-antiloop").addEventListener("change", scheduleSaveSampling);
+if ($("chat-think-cap")) $("chat-think-cap").addEventListener("change", scheduleSaveSampling);
 $("sys-prompt").addEventListener("change", scheduleSaveSampling);
 
 $("btn-chat-clear").addEventListener("click", () => post({ cmd: "chat_clear" }));
@@ -1179,6 +1187,7 @@ function sendChat() {
     minP: s.minP,
     repeatPenalty: s.repeatPenalty,
     antiLoop: s.antiLoop,
+    reasoningBudget: s.reasoningBudget,
   });
 }
 
