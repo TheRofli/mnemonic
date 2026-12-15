@@ -224,7 +224,8 @@ public sealed class OverlayWindow : Form
             };
 
             _webViewReady = true;
-            wv.CoreWebView2.Navigate("https://mnemonic.local/index.html");
+            // Cache-busting query string guarantees WebView2 never serves stale v7.x HTML after an in-place upgrade
+            wv.CoreWebView2.Navigate($"https://mnemonic.local/index.html?v={Uri.EscapeDataString(Core.AppSettings.AppVersion)}");
         }
         catch (Exception ex)
         {

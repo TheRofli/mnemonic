@@ -623,7 +623,11 @@ public sealed class V800Tests
         int actStart = html.IndexOf("class=\"hero-action-row\"", StringComparison.Ordinal);
         int actEnd = html.IndexOf("id=\"hero-dl-wrap\"", actStart, StringComparison.Ordinal);
         string actHtml = html[actStart..actEnd];
+        Assert.Contains("id=\"gpu-pill\"", html);
         Assert.DoesNotContain("id=\"gpu-pill\"", actHtml);
         Assert.Contains("hero-stage scroller", html);
+        Assert.Contains("styles.css?v=8.0.0", html);
+        Assert.Contains("app.js?v=8.0.0", html);
+        Assert.Contains("index.html?v=", winCs);
     }
 }
