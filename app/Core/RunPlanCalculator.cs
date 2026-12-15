@@ -647,10 +647,13 @@ public static class RunPlanCalculator
         {
             long gpuRouted = gpuPlan.Mode == "hybrid"
                 ? Math.Min(info.RoutedBytes, (long)(gpuPlan.GpuExpertLayers * GpuPlanner.ExpertLayerMib(info) * 1024 * 1024)) : 0L;
+            // Include host KV store (e.g. mnemo-kv C4 HostStore) in HostWeightsMib so Windows Shared GPU memory counters
+            // never mistake legitimate host-mapped KV pages for a VRAM spill!
+            long hostKvMib = !gpuPlan.KvOnGpu && mnemoKvActive ? kvBytes / (1024L * 1024L) : 0L;
             gpuPlan = gpuPlan with
             {
                 HostWeightsMib = (int)((info.RoutedBytes - gpuRouted + info.DenseBytes * 0.15) / (1024.0 * 1024)
-                    + cpuDenseBlocks * GpuPlanner.LayerDenseMib(info)),
+                    + cpuDenseBlocks * GpuPlanner.LayerDenseMib(info) + hostKvMib),
             };
         }
 
@@ -698,6 +701,11 @@ public static class RunPlanCalculator
                     {
                         // 4 GB card: 128 slots fits all 22 layers + C4 v5.2 in ~2.58 GiB VRAM (51.2 tok/s @ 32K)
                         env["LLAMA_MNEMO_KV_GPU_SLOTS"] = "128";
+                    }
+                    else if (overload && gpuPlan.TotalMib >= 8000)
+                    {
+                        // OVERLOAD on >=8 GB GPU @ 128K+: double C4 GPU hot-page cache to 512 slots (~4.7 GiB VRAM)
+                        env["LLAMA_MNEMO_KV_GPU_SLOTS"] = "512";
                     }
                     else if (gpuPlan.TotalMib < 7000 && ctxSize >= 65536)
                     {
@@ -1128,20 +1136,25 @@ public static class RunPlanCalculator
                 }
                 else if (gpuPlan.KvOnGpu)
                 {
-                    double drop8k = ctxSize <= 4096 ? 1.0 : 0.85;
-                    predLossless = MakeGpuPred(140.8 * gpuScale, 140.8 * drop8k * gpuScale);
-                    predBalanced = MakeGpuPred(146.0 * gpuScale, 146.0 * drop8k * gpuScale);
-                    predTurbo = MakeGpuPred(156.5 * gpuScale, 156.5 * drop8k * gpuScale);
+                    double dropCtx = ctxSize <= 4096 ? 1.0
+                        : (ctxSize <= 8192 ? 0.85
+                        : (ctxSize <= 16384 ? 0.78
+                        : (ctxSize <= 32768 ? 0.68
+                        : (ctxSize <= 65536 ? 0.58 : 0.48))));
+                    predLossless = MakeGpuPred(140.8 * gpuScale, 140.8 * dropCtx * gpuScale);
+                    predBalanced = MakeGpuPred(146.0 * gpuScale, 146.0 * dropCtx * gpuScale);
+                    predTurbo = MakeGpuPred(156.5 * gpuScale, 156.5 * dropCtx * gpuScale);
                 }
                 else if (kvGpuSparseActive)
                 {
                     double sBase = Math.Clamp(gpuScale, 0.55, 1.45);
                     double sNet = Math.Clamp(gpuScale, 0.60, 1.35);
+                    double ovBoost = (overload && gpuPlan.TotalMib >= 8000) ? 1.08 : 1.0;
                     bool is128k = ctxSize >= 65536;
                     bool is16k = ctxSize <= 16384;
-                    double nL = (is128k ? 63.0 : (is16k ? 74.0 : 68.5)) * sNet;
-                    double nB = (is128k ? 71.5 : (is16k ? 84.0 : 79.5)) * sNet;
-                    double nT = (is128k ? 81.5 : (is16k ? 93.0 : 88.8)) * sNet;
+                    double nL = (is128k ? 63.0 : (is16k ? 74.0 : 68.5)) * sNet * ovBoost;
+                    double nB = (is128k ? 71.5 : (is16k ? 84.0 : 79.5)) * sNet * ovBoost;
+                    double nT = (is128k ? 81.5 : (is16k ? 93.0 : 88.8)) * sNet * ovBoost;
                     predLossless = MakeGpuPred(140.8 * sBase, nL);
                     predBalanced = MakeGpuPred(146.0 * sBase, nB);
                     predTurbo = MakeGpuPred(156.5 * sBase, nT);

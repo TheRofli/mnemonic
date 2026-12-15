@@ -88,6 +88,14 @@ public static class GpuPlanner
         return Math.Max(512, (totalGpuMib - reserve) / 32 * 32);
     }
 
+    /// <summary>
+    /// Detects a stale VRAM spill cap left over from when a game or heavy 3D app was open:
+    /// a cap under 40% of total VRAM while >=75% of VRAM is now free (Windows baseline WDDM per-process budget on an idle
+    /// desktop is ~50-85%, never &lt;40%, so clearing this heals gaming-time caps without fighting WDDM).
+    /// </summary>
+    public static bool IsStaleGamingCap(int capMib, int totalMib, int freeMib) =>
+        capMib > 0 && totalMib > 0 && capMib < (int)(totalMib * 0.40) && freeMib >= (int)(totalMib * 0.75);
+
     /// <summary>The ceiling of preset `index` for this model (uncapped up to ~92% VRAM in OVERLOAD).</summary>
     public static int PresetCap(GgufModelInfo info, int index, bool overload = false, int maxMib = 0)
     {
@@ -460,7 +468,7 @@ public static class GpuPlanner
         if (gpu.IsIntegrated) return GpuPlan.Locked("INTEGRATED GPU", gpu);
         if (info.Arch == "nanbeige")
         {
-            return PlanNanbeige(info, gpu, enabled, ctxSize, prefillThreads, capMib, mnemoKv, engineKvGpu, kvGpuModeOk);
+            return PlanNanbeige(info, gpu, enabled, ctxSize, prefillThreads, capMib, mnemoKv, engineKvGpu, kvGpuModeOk, overload);
         }
         if (!info.IsMoe) return GpuPlan.Locked("MoE MODELS ONLY", gpu);
 
@@ -652,33 +660,66 @@ public static class GpuPlanner
     ///   - 4 GB GPU (no DFlash2, C4 v5.2 slots=128): 52.9 (4K) / 51.2 tok/s @ 32K (+2,647 MiB VRAM)
     /// </summary>
     private static GpuPlan PlanNanbeige(GgufModelInfo info, GpuInfo gpu, bool enabled, int ctxSize, int prefillThreads, int capMib,
-        bool mnemoKv = false, bool engineKvGpu = false, bool kvGpuModeOk = true)
+        bool mnemoKv = false, bool engineKvGpu = false, bool kvGpuModeOk = true, bool overload = false)
     {
-        int availMib = capMib > 0 ? Math.Min(gpu.TotalMib, capMib) : gpu.TotalMib;
-        if (availMib < 3800) return GpuPlan.Locked("NEEDS >= 4 GB VRAM", gpu);
+        if (gpu.TotalMib < 3800) return GpuPlan.Locked("NEEDS >= 4 GB VRAM", gpu);
+        int effCap = overload ? 0 : capMib;
+        int availMib = effCap > 0
+            ? Math.Min(gpu.TotalMib, effCap)
+            : (overload ? OverloadMaxVramMib(gpu.TotalMib) : gpu.TotalMib);
+        if (availMib < 2500) return GpuPlan.Locked("VRAM CAP TOO LOW", gpu);
 
         double tflops = EstimateTflops(gpu.Name, gpu.TotalMib);
         double cpuTps = EstimateCpuPrefillTps(info, prefillThreads);
         bool fitsDflash2 = availMib >= 5500; // 6+ GB cards hold all 22 layers + 5-layer DFlash2 + KV comfortably
+
         bool kvInVram = fitsDflash2 && ctxSize <= 8192;
+        string kvType = kvInVram ? "q8_0" : "k8v4";
+        int overloadKvVramMib = 0;
+        if (overload && fitsDflash2 && ctxSize > 8192)
+        {
+            // OVERLOAD lifts the 4 GB cap: keep all 44 logical layers' KV in VRAM (q8_0 up to 32K, q8_0/q4_0 up to 64K on 12 GB)
+            // for zero CPU/RAM round-trips; above VRAM capacity, use C4 v5.2 with 512 GPU hot-page slots!
+            double room = availMib * SafetyFraction;
+            int fullQ8 = (int)Math.Ceiling(3250.0 + KvMib(info, ctxSize, "q8_0") * 1.15 + 0.008 * ctxSize);
+            int fullQ8Q4 = (int)Math.Ceiling(3250.0 + KvMib(info, ctxSize, "q8_0/q4_0") * 1.10 + 0.006 * ctxSize);
+            if (fullQ8 <= room)
+            {
+                kvInVram = true;
+                kvType = "q8_0";
+                overloadKvVramMib = fullQ8;
+            }
+            else if (fullQ8Q4 <= room)
+            {
+                kvInVram = true;
+                kvType = "q8_0/q4_0";
+                overloadKvVramMib = fullQ8Q4;
+            }
+        }
+
         bool kvGpuSparse = !kvInVram && KvGpuSparseAllowed(info, mnemoKv, ctxSize, engineKvGpu, kvGpuModeOk);
-        bool compactSlots = fitsDflash2 && availMib < 7000 && ctxSize >= 65536;
+        bool compactSlots = fitsDflash2 && !overload && availMib < 7000 && ctxSize >= 65536;
+        bool overloadC4Boost = overload && fitsDflash2 && kvGpuSparse && gpu.TotalMib >= 8000;
 
         int estVramMib;
         if (!fitsDflash2)
         {
-            // 4 GB card (all 22 layers, token_embd=CPU, no DFlash2): 2,366 MiB CPU-KV or 2,650 MiB C4 v5.2 (slots=128) @ 32K
+            // 4 GB card or tight ~3 GB VRAM cap (all 22 layers, token_embd=CPU, no DFlash2): 2,400-2,940 MiB VRAM (~51 t/s)
             estVramMib = kvGpuSparse ? (ctxSize <= 32768 ? 2650 : 2940) : 2400;
         }
         else if (kvInVram)
         {
-            // 6+ GB card, 4K-8K VRAM KV + DFlash2 + token_embd=CPU (measured +3,670 MiB @ 4K)
-            estVramMib = ctxSize <= 4096 ? 3670 : 4160;
+            // 6+ GB card, 4K-8K VRAM KV (or 16K-64K+ in OVERLOAD) + DFlash2 + token_embd=CPU
+            estVramMib = overloadKvVramMib > 0
+                ? overloadKvVramMib
+                : (ctxSize <= 4096 ? 3670 : 4160);
         }
         else if (kvGpuSparse)
         {
-            // 6+ GB card, C4 v5.2 + DFlash2 CMR 4096 + token_embd=CPU (measured 3,840-4,070 @ 32K, 4,140 @ 128K, 3,803 Compact-96)
-            estVramMib = ctxSize <= 16384 ? 3780 : (ctxSize <= 32768 ? 3960 : (compactSlots ? 3810 : 4150));
+            // 6+ GB card, C4 v5.2 + DFlash2 CMR 4096 + token_embd=CPU (256 slots Safe / 512 slots OVERLOAD)
+            estVramMib = overloadC4Boost
+                ? (ctxSize <= 32768 ? 4530 : 4720)
+                : (ctxSize <= 16384 ? 3780 : (ctxSize <= 32768 ? 3960 : (compactSlots ? 3810 : 4150)));
         }
         else
         {
@@ -686,9 +727,8 @@ public static class GpuPlanner
             estVramMib = ctxSize <= 16384 ? 3350 : (ctxSize <= 32768 ? 3450 : 3620);
         }
 
-        string kvType = kvInVram ? "q8_0" : "k8v4";
         double ppTps = kvInVram
-            ? Math.Round(1648.0 * Math.Clamp(tflops / 35.5, 0.35, 1.8), 0)
+            ? Math.Round((ctxSize <= 8192 ? 1648.0 : ctxSize <= 32768 ? 1180.0 : 860.0) * Math.Clamp(tflops / 35.5, 0.35, 1.8), 0)
             : Math.Round((ctxSize <= 4096 ? 320.0 : ctxSize <= 32768 ? 195.0 : 140.0) * Math.Clamp(tflops / 35.5, 0.65, 1.35), 0);
 
         var pMax = new GpuPresetInfo(3, "max", "dense", 512, estVramMib, 0, true, "",
@@ -703,9 +743,10 @@ public static class GpuPlanner
         };
         return new GpuPlan(
             Available: true, LockReason: "", DeviceName: gpu.Name, DeviceIndex: gpu.Index, TotalMib: gpu.TotalMib,
-            Enabled: enabled, Mode: enabled ? "dense" : "off", BudgetMib: estVramMib, MinMib: 2400, MaxMib: 4608,
+            Enabled: enabled, Mode: enabled ? "dense" : "off", BudgetMib: estVramMib, MinMib: 2400,
+            MaxMib: overload ? OverloadMaxVramMib(gpu.TotalMib) : 4608,
             DenseNeedMib: 2400, Ubatch: 512, EstVramMib: estVramMib, EstPrefillTps: ppTps, EstCpuPrefillTps: Math.Round(cpuTps, 0),
-            DecodeTpsGpu: 0.0, Preset: 3, GpuExpertLayers: 0, MoeLayers: 0, Presets: presets, CapMib: capMib,
+            DecodeTpsGpu: 0.0, Preset: 3, GpuExpertLayers: 0, MoeLayers: 0, Presets: presets, CapMib: effCap,
             HostWeightsMib: 0, KvType: kvType, DenseLayers: 0, HeadOnGpu: true, KvOnGpu: kvInVram, KvGpuLayers: 0,
             MtpOff: !fitsDflash2, KvGpuSparse: kvGpuSparse);
     }

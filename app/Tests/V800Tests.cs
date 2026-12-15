@@ -21,7 +21,7 @@ public sealed class V800Tests
         Directory.CreateDirectory(dir);
         try
         {
-            Assert.Equal("v8.0.2", AppSettings.AppVersion);
+            Assert.Equal("v8.0.3", AppSettings.AppVersion);
 
             string path = Path.Combine(dir, "settings.json");
             File.WriteAllText(path, """
@@ -421,8 +421,11 @@ public sealed class V800Tests
         string js = File.ReadAllText(Path.Combine(appDir, "wwwroot", "app.js"));
 
         // 1. Version & zero-innerHTML security invariant
-        Assert.Contains("v8.0.2", html);
-        Assert.Contains("v8.0.2", js);
+        Assert.Contains("v8.0.3", html);
+        Assert.Contains("v8.0.3", js);
+        Assert.Contains("id=\"btn-reset-gpu-cap\"", html);
+        Assert.Contains("clear_gpu_cap", js);
+        Assert.Contains("GPU_PILL_SHORT", js);
         Assert.DoesNotContain("innerHTML", js);
 
         // 2. Dual curated themes (Classic Mnemonic + Yandex Vibe ONLY — no Cyber Hybrid!)
@@ -634,8 +637,8 @@ public sealed class V800Tests
 
         // Seamless layout & cache-busting invariants: scrollable hero column + versioned assets + DPI/auto-fit hooks
         Assert.Contains("hero-column scroller", html);
-        Assert.Contains("styles.css?v=8.0.2", html);
-        Assert.Contains("app.js?v=8.0.2", html);
+        Assert.Contains("styles.css?v=8.0.3", html);
+        Assert.Contains("app.js?v=8.0.3", html);
         Assert.Contains("index.html?v=", winCs);
         Assert.Contains("GetDpiForWindow", winCs);
         Assert.Contains("MonitorFromWindow", winCs);
@@ -788,6 +791,114 @@ public sealed class V800Tests
         finally
         {
             if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true);
+        }
+    }
+
+    [Fact]
+    public async Task V803_Qwen4Q4PreviewMax_NanbeigeCapAndOverload_AndStaleVramCapHealing()
+    {
+        string eng = FakeV8EngineDir();
+        try
+        {
+            // 1. Regression (Screenshot #1): Qwen4 Q4 E5 preview @ 128K with MAX preset MUST NOT drop to PROMPT (~638 MB)!
+            var q4Spec = ModelCatalog.FindSpec("qwen4")!;
+            var (q4Preview, _) = ModelCatalog.BuildPreviewGgufInfo(q4Spec, assumeE5: true, quant: "q4");
+            Assert.True(q4Preview.OutputBytes > 300_000_000L, "Qwen4 preview must carry real OutputBytes (~398 MiB)");
+
+            var q4SafeMax = RunPlanCalculator.Compute(q4Preview, Host80G, 0.0, "turbo", 131072, null, eng,
+                mnemoKvEnabled: true, mnemoKvRamFrac: 0.20, isInstalled: false, gpu: Rtx4070S, gpuEnabled: true, gpuPreset: 3, overload: false);
+            Assert.Equal("dense", q4SafeMax.GpuMode);
+            Assert.Equal(3, q4SafeMax.Gpu!.Preset);
+            Assert.InRange(q4SafeMax.Gpu.EstVramMib, 1800, GpuPlanner.Qwen4MaxCapMib);
+            Assert.True(q4SafeMax.EstimatedTokPerSec >= 18.0, $"Expected >=18 t/s for Qwen4 Q4 MAX, got {q4SafeMax.EstimatedTokPerSec}");
+
+            var q4OvMax = RunPlanCalculator.Compute(q4Preview, Host80G, 0.0, "turbo", 131072, null, eng,
+                mnemoKvEnabled: true, mnemoKvRamFrac: 0.20, isInstalled: false, gpu: Rtx4070S, gpuEnabled: true, gpuPreset: 3, overload: true);
+            Assert.Equal("hybrid", q4OvMax.GpuMode);
+            Assert.True(q4OvMax.Gpu!.GpuExpertLayers >= 10);
+            Assert.True(q4OvMax.EstimatedTokPerSec > q4SafeMax.EstimatedTokPerSec);
+
+            // 2. Regression (Screenshot #2): Nanbeige4.3-3B on RTX 4070 SUPER with stale 3353 MiB cap MUST NOT fall back to CPU!
+            var nbSpec = ModelCatalog.FindSpec("nanbeige43")!;
+            var (nbInfo, nbDraft) = ModelCatalog.BuildPreviewGgufInfo(nbSpec, assumeE5: false, quant: "gpu");
+
+            var nbCapped = RunPlanCalculator.Compute(nbInfo, Host80G, 0.0, "turbo", 32768, nbDraft, eng,
+                mnemoKvEnabled: true, mnemoKvRamFrac: 0.20, isInstalled: true, gpu: Rtx4070S, gpuEnabled: true, gpuPreset: 3,
+                gpuCapMib: 3353, overload: false);
+            Assert.True(nbCapped.Gpu!.Available, "3353 MiB cap must degrade Nanbeige to 2.6 GB 22L GPU mode, not lock to CPU!");
+            Assert.Equal("dense", nbCapped.GpuMode);
+            Assert.True(nbCapped.EstimatedTokPerSec >= 45.0, $"Expected >=45 t/s in capped GPU mode, got {nbCapped.EstimatedTokPerSec}");
+
+            // Clean RTX 4070 SUPER @ 32K Turbo: CPU (~20.3) < 16GB SAFE C4 (~88.8) < OVERLOAD Full-VRAM KV (>100 t/s)!
+            var nbCpu = RunPlanCalculator.Compute(nbInfo, Host80G, 0.0, "turbo", 32768, nbDraft, eng,
+                mnemoKvEnabled: true, mnemoKvRamFrac: 0.20, isInstalled: true, gpu: Rtx4070S, gpuEnabled: false, gpuPreset: 3, overload: false);
+            var nbSafe = RunPlanCalculator.Compute(nbInfo, Host80G, 0.0, "turbo", 32768, nbDraft, eng,
+                mnemoKvEnabled: true, mnemoKvRamFrac: 0.20, isInstalled: true, gpu: Rtx4070S, gpuEnabled: true, gpuPreset: 3, overload: false);
+            var nbOv32 = RunPlanCalculator.Compute(nbInfo, Host80G, 0.0, "turbo", 32768, nbDraft, eng,
+                mnemoKvEnabled: true, mnemoKvRamFrac: 0.20, isInstalled: true, gpu: Rtx4070S, gpuEnabled: true, gpuPreset: 3, overload: true);
+            var nbOv128 = RunPlanCalculator.Compute(nbInfo, Host80G, 0.0, "turbo", 131072, nbDraft, eng,
+                mnemoKvEnabled: true, mnemoKvRamFrac: 0.20, isInstalled: true, gpu: Rtx4070S, gpuEnabled: true, gpuPreset: 3, overload: true);
+            var nbSafe128 = RunPlanCalculator.Compute(nbInfo, Host80G, 0.0, "turbo", 131072, nbDraft, eng,
+                mnemoKvEnabled: true, mnemoKvRamFrac: 0.20, isInstalled: true, gpu: Rtx4070S, gpuEnabled: true, gpuPreset: 3, overload: false);
+
+            Assert.Equal("off", nbCpu.GpuMode);
+            Assert.Equal("dense", nbSafe.GpuMode);
+            Assert.True(nbSafe.Gpu!.KvGpuSparse);
+            Assert.True(nbSafe.EstimatedTokPerSec > nbCpu.EstimatedTokPerSec * 3.0);
+            Assert.True(nbOv32.Gpu!.KvOnGpu, "OVERLOAD on 12 GB GPU @ 32K must fit full Q8_0 KV in VRAM");
+            Assert.True(nbOv32.EstimatedTokPerSec > nbSafe.EstimatedTokPerSec, $"OVERLOAD 32K ({nbOv32.EstimatedTokPerSec}) must beat 16GB SAFE ({nbSafe.EstimatedTokPerSec})");
+            Assert.True(nbOv128.Gpu!.KvGpuSparse);
+            Assert.Equal("512", nbOv128.EnvVars["LLAMA_MNEMO_KV_GPU_SLOTS"]);
+            Assert.True(nbOv128.EstimatedTokPerSec > nbSafe128.EstimatedTokPerSec);
+
+            // C4 HostStore KV bytes must be counted in HostWeightsMib so GpuMemoryProbe never false-positives on Nanbeige!
+            Assert.True(nbSafe.Gpu.HostWeightsMib >= 1500, $"Expected Nanbeige C4 HostWeightsMib >= 1500 MiB, got {nbSafe.Gpu.HostWeightsMib}");
+
+            // 3. Stale gaming VRAM cap auto-healing & Bridge clear_gpu_cap / set_overload
+            Assert.True(GpuPlanner.IsStaleGamingCap(capMib: 3353, totalMib: 12288, freeMib: 11229));
+            Assert.False(GpuPlanner.IsStaleGamingCap(capMib: 5800, totalMib: 12288, freeMib: 11229));
+            Assert.False(GpuPlanner.IsStaleGamingCap(capMib: 3353, totalMib: 12288, freeMib: 4000));
+
+            var tmpDir = Path.Combine(Path.GetTempPath(), $"mnemo_v803_br_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tmpDir);
+            try
+            {
+                var settingsPath = Path.Combine(tmpDir, "settings.json");
+                var settings = AppSettings.Load(settingsPath);
+                settings.ModelsDir = Path.Combine(tmpDir, "models");
+                settings.GpuVramCapMib = 3353;
+                settings.GpuVramCapUtc = DateTime.UtcNow;
+
+                using var engine = new EngineManager();
+                using var chat = new ChatSessionService();
+                var dl = new ModelDownloader();
+                var sent = new List<string>();
+                using var bridge = new BridgeController(
+                    settings, settingsPath, tmpDir, Array.Empty<string>(),
+                    engine, chat, dl,
+                    postToUi: json => sent.Add(json),
+                    requestWindowAction: (_, _) => { },
+                    pickFolderDialog: () => null,
+                    pickGgufDialog: () => null,
+                    saveJsonDialog: (_, _) => { },
+                    copyClipboard: _ => { });
+
+                await bridge.HandleMessageAsync("{\"cmd\":\"clear_gpu_cap\"}");
+                Assert.Equal(0, settings.GpuVramCapMib);
+
+                settings.GpuVramCapMib = 3353;
+                settings.GpuVramCapUtc = DateTime.UtcNow;
+                await bridge.HandleMessageAsync("{\"cmd\":\"set_overload\",\"overload\":true}");
+                Assert.Equal(0, settings.GpuVramCapMib);
+            }
+            finally
+            {
+                if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true);
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(eng)) Directory.Delete(eng, true);
         }
     }
 }
