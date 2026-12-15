@@ -142,28 +142,6 @@ public static class ModelCatalog
             Q3FinalDiskGib: 6.3
         ),
         new CatalogModelSpec(
-            Id: "flint11",
-            DisplayName: "Flint v1.1 (40B-A2.5B)",
-            Badge: "256K CODING MoE · 6–8 GB RAM",
-            Subtitle: "Recursive 40B/2.5B · 35 SWA + 14 NoPE · 256K native · Apache 2.0",
-            Arch: "flint",
-            DownloadGib: 21.78,
-            FinalDiskGib: 21.78,
-            PeakDiskGib: 21.8,
-            SupportsE5: false,
-            E5Description: "AMAX_SKIP + Naive1L built-in (+19% free lossless speedup, dense Q8_0 preserved)",
-            Files: new[]
-            {
-                new CatalogModelFile(
-                    Role: "main",
-                    FileName: "Flint-v1.1-Q4_K_M.gguf",
-                    Url: "https://huggingface.co/ggml-org/Flint-v1.1-GGUF/resolve/main/Flint-v1.1-Q4_K_M.gguf",
-                    ExpectedBytes: 23_386_000_000L
-                ),
-            },
-            Q3FinalDiskGib: 16.0
-        ),
-        new CatalogModelSpec(
             Id: "nanbeige43",
             DisplayName: "Nanbeige4.3-3B (4B Looped)",
             Badge: "DENSE 3B + DFLASH2 · UP TO 203 TOK/S",
@@ -269,32 +247,6 @@ public static class ModelCatalog
                     NAttnLayers: 28,
                     MaxContext: 524288,
                     OutputBytes: 284_098_560L),
-                null
-            ),
-            "flint11" => (
-                new GgufModelInfo(
-                    Path: "",
-                    SplitFiles: Array.Empty<string>(),
-                    Arch: "flint",
-                    Name: spec.DisplayName,
-                    NLayer: 49,
-                    NEmbd: 2048,
-                    NExperts: 256,
-                    KTrain: 6,
-                    FfnExpDim: 512,
-                    NKvHeads: 4,
-                    HeadDim: 128,
-                    TotalBytes: 23_386_000_000L,
-                    RoutedBytes: 21_292_000_000L,
-                    DenseBytes: 2_094_000_000L,
-                    LazyBytes: 0L,
-                    BlkNextnBytes: 0L,
-                    ActiveBytesPerTok: 2_250_000_000L,
-                    HasRouterBias: false,
-                    HasAttnNorm: true,
-                    KvQ84kBytes: 64_000_000L,
-                    NAttnLayers: 14,
-                    MaxContext: 262144),
                 null
             ),
             "qwen4" => (
@@ -466,15 +418,6 @@ public static class ModelCatalog
                     if (c2 != null) { q4Main = c2; q4IsE5 = true; }
                     else q4Main = FirstExisting(Path.Combine(sub, "mneme-1-15B-A2.5B-preview-Q4_K_M.gguf"));
                 }
-            }
-            else if (spec.Id == "flint11")
-            {
-                if (q3Main == null)
-                {
-                    var e6 = FirstExisting(Path.Combine(sub, "Flint-v1.1-Q3_K_exps.gguf"));
-                    if (e6 != null) { q3Main = e6; q3IsE6 = true; }
-                }
-                q4Main ??= FirstExisting(Path.Combine(sub, "Flint-v1.1-Q4_K_M.gguf"));
             }
             else if (spec.Id == "nanbeige43")
             {

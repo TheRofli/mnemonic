@@ -105,4 +105,14 @@ public sealed class V800Tests
             if (Directory.Exists(dir)) Directory.Delete(dir, true);
         }
     }
+
+    [Fact]
+    public void ModelCatalog_RemovesFlint11_AndKeepsExactlyFourCuratedModels()
+    {
+        Assert.Null(ModelCatalog.FindSpec("flint11"));
+        Assert.Null(ModelCatalog.FindSpec("qwen3_80b"));
+        Assert.Equal(
+            new[] { "qwen4", "mneme1", "minicpm5", "nanbeige43" },
+            ModelCatalog.CuratedModels.Select(m => m.Id).ToArray());
+    }
 }
