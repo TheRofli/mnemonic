@@ -21,7 +21,7 @@ public sealed class V800Tests
         Directory.CreateDirectory(dir);
         try
         {
-            Assert.Equal("v8.0.0", AppSettings.AppVersion);
+            Assert.Equal("v8.0.1", AppSettings.AppVersion);
 
             string path = Path.Combine(dir, "settings.json");
             File.WriteAllText(path, """
@@ -298,22 +298,28 @@ public sealed class V800Tests
     }
 
     [Fact]
-    public void OverlayWindow_HasMinimizeBoxAndSysMenu_AndUnified900x590Size()
+    public void OverlayWindow_HasMinimizeBoxAndSysMenu_AndUnified980x630DpiScaledSize()
     {
         var wa = new Rectangle(0, 0, 1920, 1040);
         var szCtrl96 = OverlayWindow.ComputeScaledSize(compact: true, dpi: 96, workingArea: wa);
         var szChat96 = OverlayWindow.ComputeScaledSize(compact: false, dpi: 96, workingArea: wa);
-        Assert.Equal(new Size(900, 590), szCtrl96);
+        Assert.Equal(new Size(980, 630), szCtrl96);
         Assert.Equal(szCtrl96, szChat96); // Zero tab-switch jump!
 
+        // 125% DPI (120 DPI) on 2560x1440 monitor -> exact 1225x788 physical pixels = 980x630 CSS pixels!
+        var wa1440 = new Rectangle(0, 0, 2560, 1380);
+        var sz125 = OverlayWindow.ComputeScaledSize(compact: true, dpi: 120, workingArea: wa1440);
+        Assert.Equal(new Size(1225, 788), sz125);
+
+        // 150% DPI on 1920x1040 fits cleanly without horizontal/vertical overflow
         var sz150 = OverlayWindow.ComputeScaledSize(compact: true, dpi: 144, workingArea: wa);
-        Assert.Equal(1350, sz150.Width);
-        Assert.Equal(885, sz150.Height);
+        Assert.Equal(1470, sz150.Width);
+        Assert.Equal(945, sz150.Height);
         Assert.True(sz150.Height <= wa.Height - 24);
 
-        // Clamp cleanly on small 1366x728 displays at 150% DPI
+        // Auto-fit expansion clamps cleanly on small 1366x728 displays at 150% DPI
         var smallWa = new Rectangle(0, 0, 1366, 728);
-        var szSmall = OverlayWindow.ComputeScaledSize(compact: true, dpi: 144, workingArea: smallWa);
+        var szSmall = OverlayWindow.ComputeScaledSize(compact: true, dpi: 144, workingArea: smallWa, cssWidth: 1120, cssHeight: 700);
         Assert.True(szSmall.Width <= smallWa.Width - 24);
         Assert.True(szSmall.Height <= smallWa.Height - 24);
 
@@ -415,8 +421,8 @@ public sealed class V800Tests
         string js = File.ReadAllText(Path.Combine(appDir, "wwwroot", "app.js"));
 
         // 1. Version & zero-innerHTML security invariant
-        Assert.Contains("v8.0.0", html);
-        Assert.Contains("v8.0.0", js);
+        Assert.Contains("v8.0.1", html);
+        Assert.Contains("v8.0.1", js);
         Assert.DoesNotContain("innerHTML", js);
 
         // 2. Dual curated themes (Classic Mnemonic + Yandex Vibe ONLY — no Cyber Hybrid!)
@@ -626,11 +632,14 @@ public sealed class V800Tests
         string slBody = js[slStart..slEnd];
         Assert.Contains("const targetModelId =", slBody);
 
-        // Seamless layout & cache-busting invariants: scrollable hero column + versioned assets + no top-bar clutter
+        // Seamless layout & cache-busting invariants: scrollable hero column + versioned assets + DPI/auto-fit hooks
         Assert.Contains("hero-column scroller", html);
-        Assert.Contains("styles.css?v=8.0.0-r3", html);
-        Assert.Contains("app.js?v=8.0.0-r3", html);
+        Assert.Contains("styles.css?v=8.0.1", html);
+        Assert.Contains("app.js?v=8.0.1", html);
         Assert.Contains("index.html?v=", winCs);
+        Assert.Contains("GetDpiForWindow", winCs);
+        Assert.Contains("WM_SETICON", winCs);
+        Assert.Contains("ensure_fit", js);
     }
 
     [Fact]

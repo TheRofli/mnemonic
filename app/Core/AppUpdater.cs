@@ -320,6 +320,7 @@ public sealed class AppUpdater
             "  goto waitloop",
             ")",
             $"robocopy \"{src}\" \"{dst}\" /E /IS /IT /R:6 /W:1 /NFL /NDL /NJH /NJS /NP >nul",
+            "ie4uinit.exe -show >nul 2>&1",
             $"start \"\" \"{exe}\" --show",
             $"rmdir /s /q \"{Path.GetDirectoryName(src) ?? src}\" >nul 2>&1",
             "del \"%~f0\" >nul 2>&1",
