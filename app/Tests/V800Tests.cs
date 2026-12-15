@@ -21,7 +21,7 @@ public sealed class V800Tests
         Directory.CreateDirectory(dir);
         try
         {
-            Assert.Equal("v8.0.6", AppSettings.AppVersion);
+            Assert.Equal("v8.0.7", AppSettings.AppVersion);
 
             string path = Path.Combine(dir, "settings.json");
             File.WriteAllText(path, """
@@ -421,8 +421,8 @@ public sealed class V800Tests
         string js = File.ReadAllText(Path.Combine(appDir, "wwwroot", "app.js"));
 
         // 1. Version & zero-innerHTML security invariant
-        Assert.Contains("v8.0.6", html);
-        Assert.Contains("v8.0.6", js);
+        Assert.Contains("v8.0.7", html);
+        Assert.Contains("v8.0.7", js);
         Assert.Contains("id=\"btn-reset-gpu-cap\"", html);
         Assert.Contains("clear_gpu_cap", js);
         Assert.Contains("GPU_PILL_SHORT", js);
@@ -634,8 +634,8 @@ public sealed class V800Tests
 
         // Seamless layout & cache-busting invariants: scrollable hero column + versioned assets + DPI/auto-fit hooks
         Assert.Contains("hero-column scroller", html);
-        Assert.Contains("styles.css?v=8.0.6", html);
-        Assert.Contains("app.js?v=8.0.6", html);
+        Assert.Contains("styles.css?v=8.0.7", html);
+        Assert.Contains("app.js?v=8.0.7", html);
         Assert.Contains("index.html?v=", winCs);
         Assert.Contains("GetDpiForWindow", winCs);
         Assert.Contains("MonitorFromWindow", winCs);
@@ -971,7 +971,7 @@ public sealed class V800Tests
             //    does NOT plan a 9.7 GiB 100%-VRAM allocation that overflows and triggers a WDDM 4 GiB slab eviction!
             Assert.Equal(10976, GpuPlanner.OverloadMaxVramMib(11997));
             int liveCeil = GpuPlanner.OverloadMaxVramMib(11997, 9287);
-            Assert.InRange(liveCeil, 8500, 8800); // 9287 - 580 = ~8704 MiB
+            Assert.InRange(liveCeil, 7900, 8400); // 9287 - 12.5% = ~8128 MiB
 
             var mnemeSpec = ModelCatalog.FindSpec("mneme1")!;
             var (mnemeQ3, _) = ModelCatalog.BuildPreviewGgufInfo(mnemeSpec, assumeE5: true, quant: "q3");
@@ -979,12 +979,34 @@ public sealed class V800Tests
             var p128k = RunPlanCalculator.Compute(mnemeQ3, Host80G, 1.0, "turbo", 131072, null, eng,
                 mnemoKvEnabled: true, mnemoKvRamFrac: 0.20, isInstalled: true, gpu: rtxBusyDesktop, gpuEnabled: true, gpuPreset: 3, overload: true);
             Assert.Equal("hybrid", p128k.GpuMode);
-            Assert.True(p128k.Gpu!.EstVramMib <= 8200,
-                $"Expected mneme-1 Q3 128K OVERLOAD with 9287 MiB free to stay <= 8200 MiB (leaving WDDM headroom), got {p128k.Gpu.EstVramMib} MiB");
-            Assert.True(p128k.Gpu.GpuExpertLayers >= 18 && p128k.Gpu.GpuExpertLayers < p128k.Gpu.MoeLayers,
-                $"Expected ~20-23/27 expert layers in VRAM (not overflowing 27/27), got {p128k.Gpu.GpuExpertLayers}/{p128k.Gpu.MoeLayers}");
+            Assert.Equal(0, p128k.PoolMb);
+            Assert.True(p128k.Gpu!.EstVramMib <= 7600,
+                $"Expected mneme-1 Q3 128K OVERLOAD with 9287 MiB free to stay <= 7600 MiB (leaving WDDM headroom), got {p128k.Gpu.EstVramMib} MiB");
+            Assert.True(p128k.Gpu.GpuExpertLayers >= 14 && p128k.Gpu.GpuExpertLayers < p128k.Gpu.MoeLayers,
+                $"Expected ~16-20/27 expert layers in VRAM (not overflowing 27/27), got {p128k.Gpu.GpuExpertLayers}/{p128k.Gpu.MoeLayers}");
 
-            // With an empty desktop (11229 MiB free), 32K still fits 100% resident in VRAM cleanly.
+            // Regression for the WDDM 6.2 GB relaunch disaster: even when caller passes a stale ramTargetGib=2.8 GB
+            // alongside a 6100 MiB WDDM cap in OVERLOAD, OVERLOAD MUST auto-allocate RAM (zero SSD streaming!),
+            // keep hybrid GPU layers (NOT collapse to dense 0L + 16 tok/s SSD!), and report honest physical speed!
+            var pWddm6g = RunPlanCalculator.Compute(mnemeQ3, Host80G, 2.8, "turbo", 131072, null, eng,
+                mnemoKvEnabled: true, mnemoKvRamFrac: 0.20, isInstalled: true, gpu: rtxBusyDesktop, gpuEnabled: true, gpuPreset: 3, gpuCapMib: 6100, overload: true);
+            Assert.Equal("hybrid", pWddm6g.GpuMode);
+            Assert.Equal(0, pWddm6g.PoolMb);
+            Assert.True(pWddm6g.Gpu!.GpuExpertLayers >= 9, $"Expected >=9 GPU expert layers under 6.1 GB WDDM cap, got {pWddm6g.Gpu.GpuExpertLayers}");
+            Assert.True(pWddm6g.RamTargetGib >= 4.0, $"Expected OVERLOAD auto-RAM >= 4.0 GiB to fit remaining layers, got {pWddm6g.RamTargetGib}");
+            Assert.InRange(pWddm6g.EstimatedTokPerSec, 32.0, 60.0);
+            Assert.True(pWddm6g.EstimatedKvPenaltyTokPerSec > 1.0, "128K VRAM KV must report honest GPU KV scan penalty");
+
+            // Frontend invariants: OVERLOAD removes manual RAM slider, and Chat removes the empty welcome box!
+            string appDir = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", ".."));
+            string html = File.ReadAllText(Path.Combine(appDir, "wwwroot", "index.html"));
+            string js = File.ReadAllText(Path.Combine(appDir, "wwwroot", "app.js"));
+            Assert.DoesNotContain("mnemonic Local Chat", html);
+            Assert.DoesNotContain("chat-empty", html);
+            Assert.DoesNotContain("createEmptyPlaceholder", js);
+            Assert.Contains("Auto Allocation (OVERLOAD)", js);
+
+            // With an empty desktop (11400 MiB free), 32K still fits 100% resident in VRAM cleanly.
             var p32kIdle = RunPlanCalculator.Compute(mnemeQ3, Host80G, 1.0, "turbo", 32768, null, eng,
                 mnemoKvEnabled: true, mnemoKvRamFrac: 0.20, isInstalled: true, gpu: Rtx4070S, gpuEnabled: true, gpuPreset: 3, overload: true);
             Assert.Equal("hybrid", p32kIdle.GpuMode);

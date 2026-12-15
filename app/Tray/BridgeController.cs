@@ -1079,7 +1079,8 @@ public sealed class BridgeController : IDisposable
             _sessionGpuVramCapMib = recovery.RetryCapMib;
         }
 
-        var fitted = BuildPlanFor(modelId, ramTarget, mode, ctx, capOverrideMib: recovery.RetryCapMib);
+        double effRamTarget = _settings.OverloadMode ? 0.0 : ramTarget;
+        var fitted = BuildPlanFor(modelId, effRamTarget, mode, ctx, capOverrideMib: recovery.RetryCapMib);
         if (fitted == null || (fitted.GpuMode == plan.GpuMode && fitted.Gpu?.GpuExpertLayers == plan.Gpu.GpuExpertLayers
                                 && fitted.Gpu?.DenseLayers == plan.Gpu.DenseLayers && fitted.Gpu?.KvOnGpu == plan.Gpu.KvOnGpu
                                 && fitted.Gpu?.KvGpuLayers == plan.Gpu.KvGpuLayers && fitted.Gpu?.KvGpuSparse == plan.Gpu.KvGpuSparse))
@@ -1107,7 +1108,7 @@ public sealed class BridgeController : IDisposable
                     _settings.Save(_settingsPath);
                     _sessionGpuVramCapMib = 0;
                 }
-                var fitted2 = BuildPlanFor(modelId, ramTarget, mode, ctx, capOverrideMib: hardCap);
+                var fitted2 = BuildPlanFor(modelId, effRamTarget, mode, ctx, capOverrideMib: hardCap);
                 if (fitted2 != null && !(fitted2.GpuMode == fitted.GpuMode && fitted2.Gpu?.GpuExpertLayers == fitted.Gpu.GpuExpertLayers
                                          && fitted2.Gpu?.DenseLayers == fitted.Gpu.DenseLayers && fitted2.Gpu?.KvOnGpu == fitted.Gpu.KvOnGpu))
                 {
@@ -1457,7 +1458,7 @@ public sealed class BridgeController : IDisposable
             modelName = p.Info.Name,
             arch = p.Info.Arch,
             isMoe = p.Info.IsMoe,
-            ramLocked = !p.Info.IsMoe,
+            ramLocked = !p.Info.IsMoe || p.Overload,
             nLayer = p.Info.NLayer,
             nExperts = p.Info.NExperts,
             kTrain = p.Info.KTrain,
