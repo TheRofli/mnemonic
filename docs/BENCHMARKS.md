@@ -654,3 +654,51 @@ What the runs show:
   `GENERATE ≤ 1,536`, `MAX ≤ 2,048`, Qwen4 `MAX ≤ 2,560 MiB`), including `mneme-1 MAX` at 32K (`1,684 MiB` with
   `q8_0/q4_0` KV). One short-context run (`M_gen@short`, `f16` KV at 4K `ub 1024`) measured `1,541 MiB` (`+5 MiB` /
   `0.3%` above `1,536 MiB`, unchanged plan from `v6.9.0` where it measured `1,453 MiB`).
+
+---
+
+## 13. v7.2.0: Nanbeige4.3-3B (`44L × 8KV`), Generalized `C4 v5.2` Vulkan GPU Sparse KV (`32K–128K`), `kq256 Q6_K`, `DFlash2` CMR & Quality Audit
+
+*Measured on Ryzen 7 5800XT (8C/16T, DDR4-3200) + RTX 4070 SUPER (12 GB, Vulkan) + Samsung 970 EVO Plus (`-lm dio`).*
+
+### 13.1 Throughput & VRAM matrix (`Nanbeige4.3-3B` 22×2 Looped + 5-layer `DFlash2`)
+
+| Scenario (`Q4_K_M` unless noted) | Depth | Mode | `tok/s` | `pp` (tok/s) | VRAM (MiB) | Live WS (GiB) | Notes |
+| --- | ---: | --- | ---: | ---: | ---: | ---: | --- |
+| GPU 4K (`token_embd=CPU`, `ngram-mod+DFlash2`) | 4K | Lossless | **140.82** | 709.1 | 3,671 | 3.16 | `acc 55.9%`, 0% loss |
+| GPU 4K (`token_embd=CPU`, `ngram-mod+DFlash2`) | 4K | Balanced | **147.21** | 689.6 | 3,689 | 3.16 | `acc 60.5%` |
+| GPU 4K (`token_embd=CPU`, `ngram-mod+DFlash2`) | 4K | Turbo | **156.48** | 698.9 | 3,671 | 3.16 | `acc 63.9%` |
+| GPU 4K Code-Edit (`ngram-mod+DFlash2`) | 4K | Lossless | **202.90** | 2,557.6 | 3,710 | 3.16 | `acc 75.0%` |
+| GPU 32K `C4 v5.2` + `CMR 4096` (`E5-Q4K`) | 24,023 | Lossless | **71.33** | 82.3 | 3,848 | 7.20 | `NOVA-4821-APEX` PASS (vs 23.2 v7.1.1) |
+| GPU 32K `C4 v5.2` + `CMR 4096` (`E5-Q4K`) | 24,023 | Balanced | **84.33** | 110.9 | 3,836 | 7.21 | `NOVA-4821-APEX` PASS (`3.63×`) |
+| GPU 32K `C4 v5.2` + `CMR 4096` (`E5-Q4K`) | 24,023 | Turbo | **98.04** | 126.3 | 3,836 | 7.21 | `NOVA-4821-APEX` PASS (`4.23×`) |
+| GPU 32K `C4 v5.2` + `CMR 4096` (`Q4_K_M`) | 24,023 | Turbo | **88.80** | 117.5 | 4,067 | 5.71 | Official `Q4_K_M`, `NOVA-4821-APEX` PASS |
+| GPU 128K `C4 v5.2` + `CMR 4096` (`E5-Q4K`) | 96,200 | Lossless | **65.87** | 57.3 | 4,156 | 20.31* | `ORION-7749-OMEGA` PASS (vs 21.6 v7.1.1) |
+| GPU 128K `C4 v5.2` + `CMR 4096` (`E5-Q4K`) | 96,200 | Balanced | **73.82** | 78.6 | 4,112 | 20.33* | `ORION-7749-OMEGA` PASS (`3.42×`) |
+| GPU 128K `C4 v5.2` + `CMR 4096` (`E5-Q4K`) | 96,200 | Turbo | **85.00** | 61.3 | 4,139 | 20.33* | `ORION-7749-OMEGA` PASS (`3.94×`) |
+| 6 GB GPU 128K `Compact-96` (`slots=96`) | 96,200 | Turbo | **81.64** | 64.6 | **3,803** | 20.33* | **`3.71 GiB` VRAM**, `ORION-7749-OMEGA` PASS |
+| 4 GB GPU 32K (`slots=128`, no `DFlash2`) | 24,023 | Turbo | **51.15** | 113.6 | **2,647** | 6.67 | **`2.58 GiB` VRAM**, `NOVA-4821-APEX` PASS |
+| Half-Loop 4K (`11/22` layers + `DFlash2`) | 4K | Lossless / Turbo | **34.37 / 36.36** | 96.7 | **2,305** | 2.33 | **`2.25 GiB` VRAM** |
+| Pure CPU 4K (`-t 5 -lm dio`, `kq256 Q6_K`) | 4K | Lossless / Bal / Turbo | **20.62 / 21.06 / 22.64** | 68–72 | **0** | 3.37 | `+66%…+83%` vs `v7.1.0` (`12.4 tok/s`) |
+| Pure CPU 12K (`-t 5 -lm dio`, `kq256 Q6_K`) | 11,998 | Turbo | **20.59** | 55.6 | **0** | 4.58 | `VEGA-3109-PULSE` PASS |
+| MoE Regression: `mneme-1` `32K` (`C4 v5.2 p32_2`) | 14,100 | Balanced | **31.46** | 188.0 | 1,216 | 6.51 | `HELIOS-9042-SIGMA` PASS (0 regression) |
+| MoE Regression: `mneme-1` Pure CPU `4K` | 4K | Balanced | **27.58** | 117.7 | 0 | 6.35 | `-t 4 -nr noomp` (0 regression) |
+
+<sub>\* `128K_Seed` live RAM peak after lazy `direct_ram_` allocation is `12.75 GiB` (down from `21.79 GiB` before); `20.3 GiB` occurs only during benchmark slot-restore (`--slot-save-path`) which transiently holds a second 9.0 GiB snapshot buffer.</sub>
+
+### 13.2 Scientific quality, RULER & UI-jitter audit
+
+- **Bit-exactness (`SHA-256`):**
+  - `kq256 Q6_K` (`nt=2..8` AVX2): `OFF == ON` bit-exact `52cc77c3b4463310`.
+  - `C4 v5.2` (`p48_8`, `90.76 tok/s`, `1.28 ms/step` 44L) == `CPU K8V4` (`57.26 tok/s`) == `Stock FA` (`95.74 tok/s`): bit-exact `d51c937c8e8f2db3` across 160 tokens / 5 page boundaries; `DFlash2 nt=8` (`130.01 tok/s`) == `nt=1`: bit-exact `641c9070fa003b8e`.
+- **Executable Python unit tests on `Speculative Cascades` (8 algorithmic tasks, GPU 4K):**
+  - `Lossless` (`GAP=0.0`): **`8/8 = 100% PASS`**, avg **`181.5 tok/s`** (`acc 76.7%`, up to `206.9 tok/s` on `topo_sort`).
+  - `Balanced (0.50/0.15)` & `Turbo (0.90/0.10)`: **`7/8 = 87.5% PASS`**, avg `181.7–181.8 tok/s` (`calc_expr` assertion failed). In `v7.2.0` shipping defaults, `Lossless` keeps `GAP=0.0` strictly bit-exact, `Balanced` tightens to `0.35 / 0.20`, and `Turbo` uses `0.90 / 0.10`.
+- **Multi-task `32K` RULER (`23.2K` depth, 8 tasks / 16 items, `Q4_K_M + C4 v5.2 + DFlash2 + CMR 4096`):**
+  - `Lossless`: `S-NIAH 10/50/90%` **3/3**, `VT-4hop` **2/2** (`57.1–68.6 tok/s`), `CWE-top3` **3/3** (`77.9 tok/s`), `MK-NIAH-4` `3/4` & `3/4` → **`14/16 = 87.5%`** (6/8 exact tasks).
+  - `Turbo`: `S-NIAH` **3/3**, `VT-4hop` **2/2** (`74.6–95.8 tok/s`), `CWE-top3` **3/3** (`94.1 tok/s`), `MK-NIAH-4` `3/4` & `2/4` → **`13/16 = 81.2%`** (6/8 exact tasks).
+- **Real `128K` RULER (`82.3K` depth, 4 hard tasks / 7 items, `E5-Q4K + C4 v5.2 Balanced + DFlash2 + CMR 4096`):**
+  - `S-NIAH-10%` **1/1**, `S-NIAH-50%` **1/1**, **`VT-4hop#1` 1/1 @ `69.72 tok/s`**, `MK-NIAH-4#1` `3/4 @ 58.16 tok/s` → **`6/7 = 85.7%`**.
+- **Zero-Lag CPU affinity jitter (`Pure CPU -t 5`, Core 0 excluded `0xFFFC`):** **`UI p99 = 4.8 ms, max = 7.0 ms, drops (>16.6 ms) = 0 / 4,995 (0.00%)`**.
+- **Quantization KLD / PPL (`2,048` tokens):** `Q4_K_M` = `6.4165`, `E5-Q4K` = `6.5338` (`+1.83%`, `Same top-1 = 89.37%`), `E6-Q3KM` = `6.7881` (`+5.79%`, `81.35%`).
+- **Rejected NO-GOs:** Loop-1 Early-Exit (`PPL 5992.60`, `26.27%` top-1); `E6-Q3KM` on Nanbeige (slower than `Q4_K_M` on both Vulkan and `kq256 Q6_K` CPU); `TB=4` default on `p48_8` (`1.2–2.0 ms/step` slower than `TB=2`).

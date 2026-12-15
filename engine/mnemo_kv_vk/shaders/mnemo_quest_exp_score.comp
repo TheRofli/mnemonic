@@ -1,9 +1,12 @@
 #version 450
+#extension GL_EXT_control_flow_attributes : enable
 #extension GL_KHR_shader_subgroup_arithmetic : enable
-// C4 v4 Shader 3b: 64-WG parallel Twilight Step D starved-head scorer across ALL 56 SMs!
-// Early-exits in <0.5 us if do_quest != 1 or sc.need_exp == 0. (~0.04 ms when active across 28L!)
+// C4 v5 Shader 3b: 64-WG parallel Twilight Step D starved-head scorer across NQ <= 64.
 
+#ifndef NQ
 #define NQ 32u
+#endif
+#define N_PASS ((NQ + 31u) >> 5u)
 #define N_WARPS 8u
 #define PAGES_PER_WG 64u
 
@@ -30,9 +33,9 @@ struct SelectScratch {
     uint  pad0;
     uint  pad1;
     uint  picked[128];
-    float head_cov[32];
-    uint  focused[32];
-    float starved_w[32];
+    float head_cov[64];
+    uint  focused[64];
+    float starved_w[64];
     uint  sel[256];
 };
 
@@ -58,7 +61,6 @@ void main() {
     if (tid < NQ) s_sw[tid] = sc.starved_w[tid];
     barrier();
 
-    const float sw = s_sw[lane];
     const uint sink_end     = sc.sink_end;
     const uint recent_start = sc.recent_start;
     const uint p_start = wg * PAGES_PER_WG;
@@ -69,7 +71,12 @@ void main() {
         bool pk = ((sc.picked[p >> 5u] >> (p & 31u)) & 1u) != 0u;
         float acc = 0.0;
         if (!pk) {
-            acc = subgroupAdd(sw * qlogits[p * NQ + lane]);
+            float lsum = 0.0;
+            [[unroll]] for (uint pass = 0u; pass < N_PASS; ++pass) {
+                uint qh = pass * 32u + lane;
+                if (qh < NQ) lsum += s_sw[qh] * qlogits[p * NQ + qh];
+            }
+            acc = subgroupAdd(lsum);
         }
         if (lane == 0u) gs_buf[p] = acc;
     }

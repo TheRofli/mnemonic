@@ -1,9 +1,11 @@
 #version 450
 #extension GL_EXT_control_flow_attributes : enable
-// C4 v3 Shader 2b: 64-WG parallel coalesced Quest Softmax Pass 1 (exp(logit - max) & per-WG sums).
-// Saturates all SMs on the GPU (~0.05 ms across 28 layers!). Early-exits in <0.5 us if do_quest != 1.
+// C4 v5 Shader 2b: 64-WG parallel coalesced Quest Softmax Pass 1 across NQ <= 64.
 
+#ifndef NQ
 #define NQ 32u
+#endif
+#define N_PASS ((NQ + 31u) >> 5u)
 #define N_WARPS 8u
 #define PAGES_PER_WG 64u
 
@@ -43,29 +45,39 @@ void main() {
 
     const uint tid  = gl_LocalInvocationID.x;
     const uint wid  = tid >> 5u; // 0..7
-    const uint lane = tid & 31u; // 0..31 == qh
+    const uint lane = tid & 31u; // 0..31
     const uint wg   = gl_WorkGroupID.x;
 
     if (tid < NQ) s_ml[tid] = ordered_to_float(qmax_ord[tid]);
     barrier();
 
-    const float ml = s_ml[lane];
     const uint p_start = wg * PAGES_PER_WG;
     const uint p_end   = min(pc.num_complete, p_start + PAGES_PER_WG);
 
-    float w_sum = 0.0;
-    for (uint p = p_start + wid; p < p_end; p += N_WARPS) {
-        float d = qlogits[p * NQ + lane] - ml;
-        float e = (d > -20.0) ? exp(d) : 0.0;
-        qlogits[p * NQ + lane] = e;
-        w_sum += e;
+    [[unroll]] for (uint pass = 0u; pass < N_PASS; ++pass) {
+        const uint qh = pass * 32u + lane;
+        if (qh < NQ) {
+            const float ml = s_ml[qh];
+            float w_sum = 0.0;
+            for (uint p = p_start + wid; p < p_end; p += N_WARPS) {
+                float d = qlogits[p * NQ + qh] - ml;
+                float e = (d > -20.0) ? exp(d) : 0.0;
+                qlogits[p * NQ + qh] = e;
+                w_sum += e;
+            }
+            s_wsum[wid * NQ + qh] = w_sum;
+        }
     }
-    s_wsum[wid * NQ + lane] = w_sum;
     barrier();
 
     if (wid == 0u) {
-        float tot = 0.0;
-        [[unroll]] for (uint w = 0u; w < N_WARPS; ++w) tot += s_wsum[w * NQ + lane];
-        wg_sum[wg * NQ + lane] = tot;
+        [[unroll]] for (uint pass = 0u; pass < N_PASS; ++pass) {
+            const uint qh = pass * 32u + lane;
+            if (qh < NQ) {
+                float tot = 0.0;
+                [[unroll]] for (uint w = 0u; w < N_WARPS; ++w) tot += s_wsum[w * NQ + qh];
+                wg_sum[wg * NQ + qh] = tot;
+            }
+        }
     }
 }

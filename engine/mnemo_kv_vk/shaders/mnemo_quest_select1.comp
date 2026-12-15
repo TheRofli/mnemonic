@@ -4,10 +4,12 @@
 #extension GL_KHR_shader_subgroup_arithmetic : enable
 #extension GL_KHR_shader_subgroup_ballot : enable
 #extension GL_KHR_shader_subgroup_shuffle : enable
-// C4 v4 Shader 3a: Quest Select Part 1 (Steps A + B + C + Twilight starved-head check).
-// Writes SelectScratch so Step D scoring runs in parallel across 64 WGs (all 56 SMs!) instead of 1 SM!
+// C4 v5 Shader 3a: Quest Select Part 1 (Steps A + B + C + Twilight starved-head check) across NQ <= 64.
 
+#ifndef NQ
 #define NQ 32u
+#endif
+#define N_PASS ((NQ + 31u) >> 5u)
 #define MAX_P_SH 4096u
 #define N_WARPS 8u
 
@@ -34,9 +36,9 @@ struct SelectScratch {
     uint  pad0;
     uint  pad1;
     uint  picked[128];
-    float head_cov[32];
-    uint  focused[32];
-    float starved_w[32];
+    float head_cov[64];
+    uint  focused[64];
+    float starved_w[64];
     uint  sel[256];
 };
 
@@ -124,8 +126,6 @@ void top_k_bsearch_bitonic(uint tid, uint wid, uint lane, uint sink_end, uint re
     if (s_ncand > 256u && s_hi > s_lo) {
         uint lo = s_lo, hi = s_hi;
         bool exact = false;
-        // Invariant: count(>= lo) > 256 >= target_lo > count(>= hi).
-        // 28 iters spans full positive IEEE-754 exponent/mantissa range (typically exits in 6-10 iters).
         for (uint it = 0u; it < 28u; ++it) {
             if (lo + 1u >= hi) break;
             uint mid = lo + ((hi - lo) >> 1u);
@@ -141,7 +141,6 @@ void top_k_bsearch_bitonic(uint tid, uint wid, uint lane, uint sink_end, uint re
             if (tot > 256u) lo = mid; else hi = mid;
         }
         if (!exact) {
-            // count(>= hi) < target_lo <= 256 and count(>= lo) > 256: take all >= hi, then fill ties == lo!
             thr_bits = hi;
             tie_bits = lo;
             has_ties = true;
@@ -199,10 +198,8 @@ void top_k_bsearch_bitonic(uint tid, uint wid, uint lane, uint sink_end, uint re
     }
     barrier();
 
-    // 6-barrier warp-shuffle 256-element bitonic sort (0 barriers for j < 32, only 6 barriers for j >= 32!)
     float rv = s_wsum[tid];
     uint  ri = s_widx[tid];
-    // Phase 1: k = 2, 4, 8, 16, 32 entirely in warp registers (0 barriers!)
     [[unroll]] for (uint k = 2u; k <= 32u; k <<= 1u) {
         const bool desc = (tid & k) == 0u;
         [[unroll]] for (uint j = k >> 1u; j > 0u; j >>= 1u) {
@@ -216,7 +213,6 @@ void top_k_bsearch_bitonic(uint tid, uint wid, uint lane, uint sink_end, uint re
     }
     s_wsum[tid] = rv; s_widx[tid] = ri;
     barrier();
-    // Phase 2: k = 64, 128, 256 (j >= 32 via shared mem, j < 32 via warp shuffle!)
     [[unroll]] for (uint k = 64u; k <= 256u; k <<= 1u) {
         const bool desc = (tid & k) == 0u;
         for (uint j = k >> 1u; j >= 32u; j >>= 1u) {
@@ -280,16 +276,21 @@ void main() {
     for (uint p = tid; p < N; p += 256u) s_gs[p] = gs_buf[p];
     if (tid < 128u) s_picked[tid] = 0u;
     if (wid == 0u) {
-        float bv = -1.0;
-        uint  bi = 0xffffffffu;
-        for (uint w = 0u; w < pc.n_wgs; ++w) {
-            float v = wg_t1v[w * NQ + lane];
-            uint  i = wg_t1i[w * NQ + lane];
-            if (i != 0xffffffffu && (v > bv || (v == bv && i < bi))) { bv = v; bi = i; }
+        [[unroll]] for (uint pass = 0u; pass < N_PASS; ++pass) {
+            const uint qh = pass * 32u + lane;
+            if (qh < NQ) {
+                float bv = -1.0;
+                uint  bi = 0xffffffffu;
+                for (uint w = 0u; w < pc.n_wgs; ++w) {
+                    float v = wg_t1v[w * NQ + qh];
+                    uint  i = wg_t1i[w * NQ + qh];
+                    if (i != 0xffffffffu && (v > bv || (v == bv && i < bi))) { bv = v; bi = i; }
+                }
+                s_top1_idx[qh]  = bi;
+                s_top1_prob[qh] = max(0.0, bv);
+                s_focused[qh]   = (bv >= 0.08) ? 1u : 0u;
+            }
         }
-        s_top1_idx[lane]  = bi;
-        s_top1_prob[lane] = max(0.0, bv);
-        s_focused[lane]   = (bv >= 0.08) ? 1u : 0u;
     }
     barrier();
 
@@ -320,29 +321,36 @@ void main() {
     barrier();
 
     if (base_dyn_k > 0u) {
-        // Step B: Per-Head Top-1 Anchor Protection
+        // Step B: Per-Head Top-1 Anchor Protection (64-bit head bitmask)
         const uint anchor_cap = max(1u, base_dyn_k >> 1u);
         if (wid == 0u) {
-            uint used_h = 0u;
+            uint used_h0 = 0u, used_h1 = 0u;
             for (uint iter = 0u; iter < NQ && s_added < anchor_cap; ++iter) {
                 float bv = 0.059999;
                 int bh = -1;
                 for (uint q = 0u; q < NQ; ++q) {
-                    if (((used_h >> q) & 1u) == 0u && s_top1_prob[q] > bv) { bv = s_top1_prob[q]; bh = int(q); }
+                    bool used = (q < 32u) ? (((used_h0 >> q) & 1u) != 0u) : (((used_h1 >> (q - 32u)) & 1u) != 0u);
+                    if (!used && s_top1_prob[q] > bv) { bv = s_top1_prob[q]; bh = int(q); }
                 }
                 if (bh < 0) break;
-                used_h |= (1u << uint(bh));
+                if (uint(bh) < 32u) used_h0 |= (1u << uint(bh)); else used_h1 |= (1u << (uint(bh) - 32u));
                 uint p = s_top1_idx[bh];
                 if (p >= sink_end && p < recent_start && !is_picked(p)) {
                     if (lane == 0u) { mark_picked(p); s_sel[s_n_sel++] = p; s_added += 1u; }
-                    s_head_cov[lane] += qlogits[p * NQ + lane];
+                    [[unroll]] for (uint pass = 0u; pass < N_PASS; ++pass) {
+                        uint qh = pass * 32u + lane;
+                        if (qh < NQ) s_head_cov[qh] += qlogits[p * NQ + qh];
+                    }
                     memoryBarrierShared();
                     subgroupBarrier();
                     if (pc.cofetch != 0u && s_added < anchor_cap) {
                         uint succ = p + 1u;
                         if (succ < recent_start && !is_picked(succ)) {
                             if (lane == 0u) { mark_picked(succ); s_sel[s_n_sel++] = succ; s_added += 1u; }
-                            s_head_cov[lane] += qlogits[succ * NQ + lane];
+                            [[unroll]] for (uint pass = 0u; pass < N_PASS; ++pass) {
+                                uint qh = pass * 32u + lane;
+                                if (qh < NQ) s_head_cov[qh] += qlogits[succ * NQ + qh];
+                            }
                             memoryBarrierShared();
                             subgroupBarrier();
                         }
@@ -365,25 +373,40 @@ void main() {
                     uint p = s_widx[ci];
                     if (p == 0xffffffffu || is_picked(p)) continue;
                     if (use_adapt && s_added >= min_dyn_k) {
-                        float ec = min(1.0, s_head_cov[lane]);
-                        bool foc = (s_focused[lane] != 0u);
-                        float mc  = subgroupAdd(ec) * (1.0 / 32.0);
-                        float sf  = subgroupAdd(foc ? ec : 0.0);
-                        float mf  = subgroupMin(foc ? ec : 1.0);
-                        uint  cf  = subgroupAdd(foc ? 1u : 0u);
+                        float sum_ec = 0.0, sum_foc = 0.0, min_foc = 1.0;
+                        uint cnt_foc = 0u;
+                        [[unroll]] for (uint pass = 0u; pass < N_PASS; ++pass) {
+                            uint qh = pass * 32u + lane;
+                            if (qh < NQ) {
+                                float ec = min(1.0, s_head_cov[qh]);
+                                bool foc = (s_focused[qh] != 0u);
+                                sum_ec += ec;
+                                if (foc) { sum_foc += ec; min_foc = min(min_foc, ec); cnt_foc += 1u; }
+                            }
+                        }
+                        float mc  = subgroupAdd(sum_ec) * (1.0 / float(NQ));
+                        float sf  = subgroupAdd(sum_foc);
+                        float mf  = subgroupMin(min_foc);
+                        uint  cf  = subgroupAdd(cnt_foc);
                         float fmc = (cf > 0u) ? (sf / float(cf)) : mc;
                         float fwc = (cf > 0u) ? mf : mc;
                         if (mc >= pc.adapt_top_p && fmc >= pc.adapt_top_p && fwc >= min_head_stop) break;
                     }
                     if (lane == 0u) { mark_picked(p); s_sel[s_n_sel++] = p; s_added += 1u; }
-                    s_head_cov[lane] += qlogits[p * NQ + lane];
+                    [[unroll]] for (uint pass = 0u; pass < N_PASS; ++pass) {
+                        uint qh = pass * 32u + lane;
+                        if (qh < NQ) s_head_cov[qh] += qlogits[p * NQ + qh];
+                    }
                     memoryBarrierShared();
                     subgroupBarrier();
                     if (picked_cnt < cofetch_anchors && s_added < base_dyn_k) {
                         uint succ = p + 1u;
                         if (succ < recent_start && !is_picked(succ)) {
                             if (lane == 0u) { mark_picked(succ); s_sel[s_n_sel++] = succ; s_added += 1u; }
-                            s_head_cov[lane] += qlogits[succ * NQ + lane];
+                            [[unroll]] for (uint pass = 0u; pass < N_PASS; ++pass) {
+                                uint qh = pass * 32u + lane;
+                                if (qh < NQ) s_head_cov[qh] += qlogits[succ * NQ + qh];
+                            }
                             memoryBarrierShared();
                             subgroupBarrier();
                         }
@@ -395,37 +418,55 @@ void main() {
         }
     }
 
-    // Decide whether Twilight Step D expansion is needed & compute per-head starved_w[0..31] in warp 0!
+    // Decide whether Twilight Step D expansion is needed & compute per-head starved_w[0..NQ-1] in warp 0
     if (wid == 0u) {
         const float sharp_floor = max(0.55, pc.cov_target - 0.14);
-        float sw = 0.0;
-        uint need = 0u;
-        if (pc.cov_target > 0.0 && max_dyn_k > s_added) {
-            float ec = min(1.0, s_head_cov[lane]);
-            bool foc = (s_focused[lane] != 0u);
-            float mc  = subgroupAdd(ec) * (1.0 / 32.0);
-            float sf  = subgroupAdd(foc ? ec : 0.0);
-            float mf  = subgroupMin(foc ? ec : 1.0);
-            uint  cf  = subgroupAdd(foc ? 1u : 0u);
-            float fmc = (cf > 0u) ? (sf / float(cf)) : mc;
-            float fwc = (cf > 0u) ? mf : mc;
-            float gf  = (cf > 0u) ? (pc.cov_target * 0.82) : pc.cov_target;
-            if (fwc < sharp_floor || fmc < pc.cov_target || mc < gf) {
-                if (foc) {
-                    float q_tgt = (fwc < sharp_floor) ? sharp_floor : pc.cov_target;
-                    if (ec < max(sharp_floor, pc.cov_target)) {
-                        float boost = (ec < sharp_floor) ? 2.0 : 1.0;
-                        sw = boost * max(0.05, q_tgt - ec);
-                    }
-                } else if (mc < gf && ec < gf) {
-                    sw = max(0.05, gf - ec);
-                }
-                need = (subgroupAdd(sw > 0.0 ? 1u : 0u) > 0u) ? 1u : 0u;
+        float sum_ec = 0.0, sum_foc = 0.0, min_foc = 1.0;
+        uint cnt_foc = 0u;
+        [[unroll]] for (uint pass = 0u; pass < N_PASS; ++pass) {
+            uint qh = pass * 32u + lane;
+            if (qh < NQ) {
+                float ec = min(1.0, s_head_cov[qh]);
+                bool foc = (s_focused[qh] != 0u);
+                sum_ec += ec;
+                if (foc) { sum_foc += ec; min_foc = min(min_foc, ec); cnt_foc += 1u; }
             }
         }
-        sc.starved_w[lane] = sw;
-        sc.head_cov[lane]  = s_head_cov[lane];
-        sc.focused[lane]   = s_focused[lane];
+        float mc  = subgroupAdd(sum_ec) * (1.0 / float(NQ));
+        float sf  = subgroupAdd(sum_foc);
+        float mf  = subgroupMin(min_foc);
+        uint  cf  = subgroupAdd(cnt_foc);
+        float fmc = (cf > 0u) ? (sf / float(cf)) : mc;
+        float fwc = (cf > 0u) ? mf : mc;
+        float gf  = (cf > 0u) ? (pc.cov_target * 0.82) : pc.cov_target;
+        bool trigger = (pc.cov_target > 0.0 && max_dyn_k > s_added) &&
+                       (fwc < sharp_floor || fmc < pc.cov_target || mc < gf);
+
+        uint any_sw = 0u;
+        [[unroll]] for (uint pass = 0u; pass < N_PASS; ++pass) {
+            const uint qh = pass * 32u + lane;
+            if (qh < NQ) {
+                float sw = 0.0;
+                if (trigger) {
+                    float ec = min(1.0, s_head_cov[qh]);
+                    bool foc = (s_focused[qh] != 0u);
+                    if (foc) {
+                        float q_tgt = (fwc < sharp_floor) ? sharp_floor : pc.cov_target;
+                        if (ec < max(sharp_floor, pc.cov_target)) {
+                            float boost = (ec < sharp_floor) ? 2.0 : 1.0;
+                            sw = boost * max(0.05, q_tgt - ec);
+                        }
+                    } else if (mc < gf && ec < gf) {
+                        sw = max(0.05, gf - ec);
+                    }
+                }
+                if (sw > 0.0) any_sw = 1u;
+                sc.starved_w[qh] = sw;
+                sc.head_cov[qh]  = s_head_cov[qh];
+                sc.focused[qh]   = s_focused[qh];
+            }
+        }
+        uint need = (subgroupAdd(any_sw) > 0u) ? 1u : 0u;
         if (lane == 0u) {
             sc.need_exp     = need;
             sc.n_sel        = s_n_sel;

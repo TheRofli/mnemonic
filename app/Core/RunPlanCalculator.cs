@@ -211,9 +211,9 @@ public sealed record EngineRunPlan(
                 args.Add("-ot");
                 args.Add(Gpu!.PartialDense ? "exps=CPU," + HeadOnGpuPattern : "exps=CPU");
             }
-            else if (Info.Arch == "nanbeige" && Gpu is { MtpOff: true })
+            else if (Info.Arch == "nanbeige")
             {
-                // 4 GB card budget (~2.37 GiB VRAM): keep token_embd on CPU (0 speed loss) and skip DFlash2 in VRAM
+                // Keep token_embd (399 MiB) on CPU: 0% speed loss, saves 399 MiB VRAM on both 4 GB and 6+ GB cards
                 args.Add("-ot");
                 args.Add(@"^token_embd\.weight=CPU");
             }
@@ -291,14 +291,14 @@ public sealed record EngineRunPlan(
             bool gpuDflash2 = DraftSpecType == "draft-dflash2" && GpuMode == "dense" && Gpu is { Enabled: true, MtpOff: false };
             if (gpuDflash2)
             {
-                // Nanbeige4.3-3B GPU mode: keep the tiny 5-layer DFlash2 drafter + its compact quantized KV on GPU
-                // (40 MiB @ 4K, 260 MiB @ 32K, ~1.0 GiB @ 128K) while target's 44-layer KV runs in mnemo-kv RAM/NVMe.
+                // Nanbeige4.3-3B GPU mode: keep the tiny 5-layer DFlash2 drafter + bounded Q8_0 KV (LLAMA_DFLASH_MAX_KV=4096 ->
+                // ~100 MiB VRAM at 32K-128K, zero acceptance drop) on GPU while target's 44-layer KV runs in mnemo-kv C4 v5.2.
                 args.Add("-ngld");
                 args.Add("99");
                 args.Add("-ctkd");
                 args.Add("q8_0");
                 args.Add("-ctvd");
-                args.Add(ContextSize >= 16384 ? "q4_0" : "q8_0");
+                args.Add("q8_0");
                 args.Add("-fit");
                 args.Add("off");
             }
@@ -315,8 +315,15 @@ public sealed record EngineRunPlan(
                 args.Add("-td");
                 args.Add(Threads.ToString());
             }
+            bool chainNgram = gpuDflash2 && EngineCapabilities.HasAsciiFlag(BinaryServerPath, "ngram-mod");
             args.Add("--spec-type");
-            args.Add(DraftSpecType);
+            args.Add(chainNgram ? "ngram-mod," + DraftSpecType : DraftSpecType);
+            if (chainNgram)
+            {
+                // Free +23..+44% lossless code-edit speedup (202.9 tok/s @ 4K) with zero overhead on free-form text
+                args.Add("--spec-ngram-mod-n-max");
+                args.Add("15");
+            }
             args.Add("--spec-draft-n-max");
             args.Add(DraftNMax.ToString());
             args.Add("--spec-draft-p-min");
@@ -402,7 +409,7 @@ public static class RunPlanCalculator
             mnemoKvActive, gpuCapMib, selfMtp: SelfMtpSupported(info),
             engineKvSplit: File.Exists(vulkanSrv) && EngineCapabilities.HasAsciiFlag(vulkanSrv, "LLAMA_KV_GPU_LAYERS"),
             engineKvGpu: File.Exists(vulkanSrv) && EngineCapabilities.HasAsciiFlag(vulkanSrv, GpuSparseKvVar),
-            kvGpuModeOk: mode != "lossless");
+            kvGpuModeOk: mode != "lossless" || info.Arch == "nanbeige");
         gpuPlan = GpuPlanner.WithLockedPresets(gpuPlan, info, gpuPreset, lockedPresets, PartialDenseNoGainLock);
         // the chosen resident preset had no room for the built-in MTP next to its layers: it runs without it
         bool mtpOffByGpu = gpuPlan.Enabled && gpuPlan.ResidentLayers && gpuPlan.MtpOff;
@@ -555,7 +562,7 @@ public static class RunPlanCalculator
         //   routed experts; expert pool shrinks by the extra KV bytes so total RAM stays identical (MiniCPM5 6 GiB @ 128K:
         //   pool 4730 -> 2990 MiB, 11.1 -> 13.6+ tok/s, zero KV NVMe wait).
         double kvRamFracRun = effectiveKvRamFrac;
-        if (mnemoKvActive && effectiveKvRamFrac < 0.999 && poolMb == 0 && info.IsMoe)
+        if (mnemoKvActive && effectiveKvRamFrac < 0.999 && poolMb == 0 && (info.IsMoe || info.Arch == "nanbeige"))
         {
             long kvAll = info.ComputeKvBytes(ctxSize, useMnemoKv: true, 1.0, maxRamPages: 0);
             double extraGib = Math.Max(0L, kvAll - kvBytes) / (1024.0 * 1024 * 1024);
@@ -589,10 +596,14 @@ public static class RunPlanCalculator
             }
         }
         // C4 GPU sparse attention requires pure-RAM K8V4 mnemo-kv; if KV stayed on NVMe, disable C4 cleanly
-        bool kvGpuSparseActive = gpuPlan.Enabled && gpuPlan.KvGpuSparse && mnemoKvActive && kvRamFracRun >= 0.999 && mode != "lossless";
+        bool kvGpuSparseActive = gpuPlan.Enabled && gpuPlan.KvGpuSparse && mnemoKvActive && kvRamFracRun >= 0.999 &&
+            (mode != "lossless" || info.Arch == "nanbeige");
         if (gpuPlan.KvGpuSparse && !kvGpuSparseActive)
         {
-            gpuPlan = gpuPlan with { KvGpuSparse = false };
+            int fallbackVram = info.Arch == "nanbeige"
+                ? (gpuPlan.MtpOff ? 2400 : (ctxSize <= 16384 ? 3350 : (ctxSize <= 32768 ? 3450 : 3620)))
+                : gpuPlan.EstVramMib;
+            gpuPlan = gpuPlan with { KvGpuSparse = false, EstVramMib = fallbackVram, BudgetMib = fallbackVram };
         }
         if (gpuPlan.ResidentLayers)
         {
@@ -643,12 +654,30 @@ public static class RunPlanCalculator
             if (kvGpuSparseActive)
             {
                 env[GpuSparseKvVar] = "1";
+                if (info.Arch == "nanbeige")
+                {
+                    if (gpuPlan.MtpOff)
+                    {
+                        // 4 GB card: 128 slots fits all 22 layers + C4 v5.2 in ~2.58 GiB VRAM (51.2 tok/s @ 32K)
+                        env["LLAMA_MNEMO_KV_GPU_SLOTS"] = "128";
+                    }
+                    else if (gpuPlan.TotalMib < 7000 && ctxSize >= 65536)
+                    {
+                        // 6 GB card @ 128K: Compact-96 keeps full DFlash2 + C4 v5.2 in 3.71 GiB VRAM (81.6 tok/s!)
+                        env["LLAMA_MNEMO_KV_GPU_SLOTS"] = "96";
+                    }
+                }
             }
             else if (gpuPlan.KvGpuLayers > 0)
             {
                 env["LLAMA_KV_GPU_LAYERS"] = gpuPlan.KvGpuLayers.ToString(CultureInfo.InvariantCulture);
                 env["LLAMA_MNEMO_KV_SPLIT"] = "1";
             }
+        }
+        if (info.Arch == "nanbeige" && resolvedDraft != null && ctxSize >= 16384)
+        {
+            // v7.2 DFlash2 bounded sliding+sink KV (sink=64, max=4096): saves ~632 MiB VRAM at 128K with 0 acceptance loss
+            env["LLAMA_DFLASH_MAX_KV"] = "4096";
         }
         if (EngineCapabilities.HasAsciiFlag(srvBin, "LLAMA_N_OUTPUTS_MAX"))
         {
@@ -724,7 +753,7 @@ public static class RunPlanCalculator
         int k2Norm = 0;
         // GPU Assist max keeps routed experts in VRAM: their GPU kernels need exact routing (no tail-skip ids), and exact routing
         // measured faster there anyway (MiniCPM5 tg 47.5 exact vs 38.9 tail-skip, Qwen4 25.0 vs 19.9, 4070 SUPER)
-        if ((mode == "balanced" || mode == "turbo") && balancedSupported && gpuPlan.Mode != "hybrid")
+        if ((mode == "balanced" || mode == "turbo") && balancedSupported && info.IsMoe && gpuPlan.Mode != "hybrid")
         {
             kActive = Math.Max(4, (int)Math.Round(info.KTrain * 0.75));
             k2Norm = info.KTrain;
@@ -800,6 +829,21 @@ public static class RunPlanCalculator
                 }
             }
         }
+        else if ((mode == "balanced" || mode == "turbo") && info.Arch == "nanbeige" && resolvedDraft != null)
+        {
+            // v7.2 Speculative Cascades (ICLR 2025): controlled deferral for Balanced / Turbo on Nanbeige4.3-3B + DFlash2.
+            // Lossless leaves LLAMA_SPEC_CASCADE_GAP unset (0.0 = 100% bit-exact, 8/8 unit-test pass).
+            if (mode == "balanced")
+            {
+                env["LLAMA_SPEC_CASCADE_GAP"] = "0.35";
+                env["LLAMA_SPEC_CASCADE_PMIN"] = "0.20";
+            }
+            else // "turbo"
+            {
+                env["LLAMA_SPEC_CASCADE_GAP"] = "0.90";
+                env["LLAMA_SPEC_CASCADE_PMIN"] = "0.10";
+            }
+        }
 
         if (mnemoKvActive)
         {
@@ -827,17 +871,42 @@ public static class RunPlanCalculator
             bool pureRamLosslessDense = mode == "lossless" && effectiveKvRamFrac >= 0.999 && ctxSize <= 32768 && info.Arch != "qwen4exp" && info.Arch != "nanbeige";
             if (info.Arch == "nanbeige")
             {
-                // Nanbeige4.3-3B (44 logical layers, 48Q/8KV, QAT-trained quantized KV): sparse K8V4 with 8-token DFlash2 verify
+                // Nanbeige4.3-3B (44 logical layers, 48Q/8KV, QAT-trained quantized KV): C4 v5.2 GPU sparse / CPU K8V4
+                // with 8-token DFlash2 verify. Lower reuse_cos in Balanced/Turbo matches DFlash2's 4-8 token jumps!
                 env["LLAMA_MNEMO_KV_BUDGET"] = "0.125";
                 env["LLAMA_MNEMO_KV_DENSE_THRESH"] = "2048";
-                env["LLAMA_MNEMO_KV_STEP_REUSE"] = "4";
-                env["LLAMA_MNEMO_KV_REUSE_COS"] = "0.85";
-                env["LLAMA_MNEMO_KV_REUSE_MIN_COS"] = "0.65";
-                env["LLAMA_MNEMO_KV_MAX_PAGES"] = "128";
-                env["LLAMA_MNEMO_KV_MIN_PAGES"] = "32";
-                env["LLAMA_MNEMO_KV_ADAPTIVE_TOPP"] = "0.0";
-                env["LLAMA_MNEMO_KV_COV_TARGET"] = "0.0";
-                env["LLAMA_MNEMO_KV_EXPAND_MAX"] = "0";
+                env["LLAMA_MNEMO_KV_MIN_BUDGET"] = "0.04";
+                env["LLAMA_MNEMO_KV_COV_TARGET"] = "0.90";
+                if (mode == "turbo")
+                {
+                    env["LLAMA_MNEMO_KV_STEP_REUSE"] = "6";
+                    env["LLAMA_MNEMO_KV_REUSE_COS"] = "0.55";
+                    env["LLAMA_MNEMO_KV_REUSE_MIN_COS"] = "0.40";
+                    env["LLAMA_MNEMO_KV_MAX_PAGES"] = "48";
+                    env["LLAMA_MNEMO_KV_MIN_PAGES"] = "24";
+                    env["LLAMA_MNEMO_KV_ADAPTIVE_TOPP"] = "0.75";
+                    env["LLAMA_MNEMO_KV_EXPAND_MAX"] = "72";
+                }
+                else if (mode == "balanced")
+                {
+                    env["LLAMA_MNEMO_KV_STEP_REUSE"] = "4";
+                    env["LLAMA_MNEMO_KV_REUSE_COS"] = "0.70";
+                    env["LLAMA_MNEMO_KV_REUSE_MIN_COS"] = "0.55";
+                    env["LLAMA_MNEMO_KV_MAX_PAGES"] = "56";
+                    env["LLAMA_MNEMO_KV_MIN_PAGES"] = "24";
+                    env["LLAMA_MNEMO_KV_ADAPTIVE_TOPP"] = "0.80";
+                    env["LLAMA_MNEMO_KV_EXPAND_MAX"] = "96";
+                }
+                else // lossless
+                {
+                    env["LLAMA_MNEMO_KV_STEP_REUSE"] = "4";
+                    env["LLAMA_MNEMO_KV_REUSE_COS"] = "0.85";
+                    env["LLAMA_MNEMO_KV_REUSE_MIN_COS"] = "0.65";
+                    env["LLAMA_MNEMO_KV_MAX_PAGES"] = "64";
+                    env["LLAMA_MNEMO_KV_MIN_PAGES"] = "24";
+                    env["LLAMA_MNEMO_KV_ADAPTIVE_TOPP"] = "0.85";
+                    env["LLAMA_MNEMO_KV_EXPAND_MAX"] = "112";
+                }
             }
             else if (pureRamLosslessDense)
             {
@@ -952,44 +1021,98 @@ public static class RunPlanCalculator
 
         if (info.Arch == "nanbeige")
         {
-            // Calibrated to live RTX 4070 SUPER / Ryzen 7 5800XT DDR4-3200 measurements (Step 36):
-            // GPU + DFlash2: 141.3 (4K VRAM KV), 77.9 (4K mnemo), 36.3 (12K), 20.4 (32K), 21.6 (128K 20/80);
-            // 4 GB GPU (no DFlash2): 52.9 (4K) / 31.3 (12K); Pure CPU -t 5 + DFlash2 n=5: 12.4 (4K).
+            // Calibrated to live RTX 4070 SUPER / Ryzen 7 5800XT DDR4-3200 measurements (Step 37, v7.2.0):
+            //   GPU 4K VRAM KV (+DFlash2 + ngram-mod): 140.8 Lossless / 146.0 Balanced / 156.5 Turbo (up to 202.9 code-edit)
+            //   GPU 32K C4 v5.2 (+CMR 4096): 68.0-71.3 Lossless / 79.0-84.3 Balanced / 88.8-98.0 Turbo
+            //   GPU 128K C4 v5.2 (+CMR 4096): 63.0-65.9 Lossless / 71.0-73.8 Balanced / 81.5-85.0 Turbo
+            //   4 GB GPU (no DFlash2, C4 v5.2 slots=128): 52.9 (4K) / 46.0-51.2 @ 32K (vs 31.3 NVMe fallback)
+            //   Pure CPU -t 5 -lm dio (kq256 Q6_K + DFlash2 n=5 + Cascades): 20.6 Lossless / 21.1 Balanced / 22.6 Turbo @ 4K
             if (gpuPlan.ResidentLayers)
             {
                 double tf = GpuPlanner.EstimateTflops(gpuPlan.DeviceName, gpuPlan.TotalMib);
                 double gpuScale = Math.Clamp(tf / 35.5, 0.35, 1.8);
                 bool hasDf2 = resolvedDraft != null && !gpuPlan.MtpOff;
-                double baseTps, netTps;
+                static (double Base, double Net, double Pen, double Turbo) MakeGpuPred(double b, double n)
+                {
+                    double br = Math.Round(b, 1);
+                    double nr = Math.Round(Math.Min(br, n), 1);
+                    return (br, nr, Math.Max(0.0, Math.Round(br - nr, 1)), nr);
+                }
+
                 if (!hasDf2)
                 {
-                    baseTps = Math.Round(52.9 * Math.Clamp(gpuScale, 0.45, 1.3), 1);
-                    netTps = ctxSize <= 8192 ? baseTps : Math.Round(31.3 * Math.Clamp(gpuScale, 0.55, 1.25), 1);
+                    double sBase = Math.Clamp(gpuScale, 0.45, 1.3);
+                    double sNet = Math.Clamp(gpuScale, 0.45, 1.25);
+                    double b = 52.9 * sBase;
+                    if (ctxSize <= 8192)
+                    {
+                        predLossless = predBalanced = predTurbo = MakeGpuPred(b, b);
+                    }
+                    else if (kvGpuSparseActive)
+                    {
+                        double longDrop = ctxSize >= 65536 ? 0.90 : 1.0;
+                        predLossless = MakeGpuPred(b, 46.0 * longDrop * sNet);
+                        predBalanced = MakeGpuPred(b, 48.8 * longDrop * sNet);
+                        predTurbo = MakeGpuPred(b, 51.2 * longDrop * sNet);
+                    }
+                    else
+                    {
+                        double nvme = 31.3 * sNet;
+                        predLossless = predBalanced = predTurbo = MakeGpuPred(b, nvme);
+                    }
                 }
                 else if (gpuPlan.KvOnGpu)
                 {
-                    baseTps = Math.Round(141.3 * gpuScale, 1);
-                    netTps = ctxSize <= 4096 ? baseTps : Math.Round(118.0 * gpuScale, 1);
+                    double drop8k = ctxSize <= 4096 ? 1.0 : 0.85;
+                    predLossless = MakeGpuPred(140.8 * gpuScale, 140.8 * drop8k * gpuScale);
+                    predBalanced = MakeGpuPred(146.0 * gpuScale, 146.0 * drop8k * gpuScale);
+                    predTurbo = MakeGpuPred(156.5 * gpuScale, 156.5 * drop8k * gpuScale);
+                }
+                else if (kvGpuSparseActive)
+                {
+                    double sBase = Math.Clamp(gpuScale, 0.55, 1.45);
+                    double sNet = Math.Clamp(gpuScale, 0.60, 1.35);
+                    bool is128k = ctxSize >= 65536;
+                    bool is16k = ctxSize <= 16384;
+                    double nL = (is128k ? 63.0 : (is16k ? 74.0 : 68.5)) * sNet;
+                    double nB = (is128k ? 71.5 : (is16k ? 84.0 : 79.5)) * sNet;
+                    double nT = (is128k ? 81.5 : (is16k ? 93.0 : 88.8)) * sNet;
+                    predLossless = MakeGpuPred(140.8 * sBase, nL);
+                    predBalanced = MakeGpuPred(146.0 * sBase, nB);
+                    predTurbo = MakeGpuPred(156.5 * sBase, nT);
                 }
                 else
                 {
-                    baseTps = Math.Round(77.9 * Math.Clamp(gpuScale, 0.65, 1.25), 1);
-                    double depthTps = ctxSize <= 16384 ? 36.3 : 21.0;
-                    netTps = Math.Round(depthTps * Math.Clamp(gpuScale, 0.70, 1.20), 1);
+                    // Tight-RAM NVMe mnemo-kv fallback (20/80): GPU weights + CPU sparse KV over NVMe
+                    double sBase = Math.Clamp(gpuScale, 0.65, 1.25);
+                    double sNet = Math.Clamp(gpuScale, 0.70, 1.20);
+                    double depthL = ctxSize <= 16384 ? 36.3 : 21.0;
+                    predLossless = MakeGpuPred(77.9 * sBase, depthL * sNet);
+                    predBalanced = MakeGpuPred(81.0 * sBase, depthL * 1.05 * sNet);
+                    predTurbo = MakeGpuPred(86.0 * sBase, depthL * 1.12 * sNet);
                 }
-                double kvPen = Math.Max(0.0, Math.Round(baseTps - netTps, 1));
-                predLossless = predBalanced = predTurbo = (baseTps, netTps, kvPen, netTps);
-                gpuPlan = gpuPlan with { DecodeTpsGpu = netTps };
+                var activeGpu = mode == "turbo" ? predTurbo : (mode == "balanced" ? predBalanced : predLossless);
+                gpuPlan = gpuPlan with { DecodeTpsGpu = activeGpu.NetHostTps };
             }
             else
             {
-                double cpuScale = hostBwGbs / 38.0;
-                double baseCpu = Math.Round((resolvedDraft != null ? 12.4 : 7.3) * cpuScale, 1);
-                double depthFactor = ctxSize <= 4096 ? 1.0 : (ctxSize <= 8192 ? 0.90 : (ctxSize <= 32768 ? 0.72 : 0.62));
-                double netCpu = Math.Round(baseCpu * depthFactor, 1);
-                double turboCpu = Math.Round(netCpu * (turboBwGbs / Math.Max(1.0, hostBwGbs)), 1);
-                double kvPen = Math.Max(0.0, Math.Round(baseCpu - netCpu, 1));
-                predLossless = predBalanced = predTurbo = (baseCpu, netCpu, kvPen, turboCpu);
+                // Pure CPU (0 VRAM, -t 5 -lm dio, kq256 Q6_K + DFlash2 n=5 + Cascades)
+                double cpuScale = hostBwGbs / 30.5;
+                double ddr5Scale = turboBwGbs / Math.Max(1.0, hostBwGbs);
+                double baseL = (resolvedDraft != null ? 20.6 : 11.2) * cpuScale;
+                double baseB = (resolvedDraft != null ? 21.1 : 11.2) * cpuScale;
+                double baseT = (resolvedDraft != null ? 22.6 : 11.2) * cpuScale;
+                double depthFactor = ctxSize <= 4096 ? 1.0 : (ctxSize <= 8192 ? 0.96 : (ctxSize <= 32768 ? 0.90 : 0.78));
+                (double Base, double Net, double Pen, double Turbo) MakeCpuPred(double b)
+                {
+                    double br = Math.Round(b, 1);
+                    double nr = Math.Round(b * depthFactor, 1);
+                    double tr = Math.Round(nr * ddr5Scale, 1);
+                    return (br, nr, Math.Max(0.0, Math.Round(br - nr, 1)), tr);
+                }
+                predLossless = MakeCpuPred(baseL);
+                predBalanced = MakeCpuPred(baseB);
+                predTurbo = MakeCpuPred(baseT);
             }
         }
         else if (gpuPlan.ResidentLayers)

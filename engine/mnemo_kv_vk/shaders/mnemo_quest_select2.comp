@@ -4,12 +4,12 @@
 #extension GL_KHR_shader_subgroup_arithmetic : enable
 #extension GL_KHR_shader_subgroup_ballot : enable
 #extension GL_KHR_shader_subgroup_shuffle : enable
-// C4 v4 Shader 3c: Quest Select Part 2:
-// - If sc.need_exp == 1, pick Twilight expansion pages from parallel-scored gs_buf via zero-atomic Top-K
-// - Append recent pages
-// - 100% shared-memory VRAM slot resolver (zero serial global reads!) + parallel scatter of sel_slots/p2v/vowner/prom!
+// C4 v5 Shader 3c: Quest Select Part 2 across NQ <= 64 + shared-mem VRAM slot resolver.
 
+#ifndef NQ
 #define NQ 32u
+#endif
+#define N_PASS ((NQ + 31u) >> 5u)
 #define MAX_P_SH 4096u
 #define N_WARPS 8u
 
@@ -36,9 +36,9 @@ struct SelectScratch {
     uint  pad0;
     uint  pad1;
     uint  picked[128];
-    float head_cov[32];
-    uint  focused[32];
-    float starved_w[32];
+    float head_cov[64];
+    uint  focused[64];
+    float starved_w[64];
     uint  sel[256];
 };
 
@@ -200,7 +200,6 @@ void top_k_exp_bitonic(uint tid, uint wid, uint lane, uint sink_end, uint recent
     }
     barrier();
 
-    // 6-barrier warp-shuffle 256-element bitonic sort
     float rv = s_wsum[tid];
     uint  ri = s_widx[tid];
     [[unroll]] for (uint k = 2u; k <= 32u; k <<= 1u) {
@@ -279,26 +278,41 @@ void main() {
                 uint p = s_widx[ci];
                 if (p == 0xffffffffu || is_picked(p)) continue;
                 if (lane == 0u) { mark_picked(p); s_sel[s_n_sel++] = p; s_added += 1u; }
-                s_head_cov[lane] += qlogits[p * NQ + lane];
+                [[unroll]] for (uint pass = 0u; pass < N_PASS; ++pass) {
+                    uint qh = pass * 32u + lane;
+                    if (qh < NQ) s_head_cov[qh] += qlogits[p * NQ + qh];
+                }
                 memoryBarrierShared();
                 subgroupBarrier();
                 if (pc.cofetch != 0u && picked_cnt < 16u && s_added < max_dyn_k) {
                     uint succ = p + 1u;
                     if (succ < recent_start && !is_picked(succ)) {
                         if (lane == 0u) { mark_picked(succ); s_sel[s_n_sel++] = succ; s_added += 1u; }
-                        s_head_cov[lane] += qlogits[succ * NQ + lane];
+                        [[unroll]] for (uint pass = 0u; pass < N_PASS; ++pass) {
+                            uint qh = pass * 32u + lane;
+                            if (qh < NQ) s_head_cov[qh] += qlogits[succ * NQ + qh];
+                        }
                         memoryBarrierShared();
                         subgroupBarrier();
                     }
                 }
                 picked_cnt += 1u;
                 if ((picked_cnt & 3u) == 0u) {
-                    float ec = min(1.0, s_head_cov[lane]);
-                    bool foc = (s_focused[lane] != 0u);
-                    float mc  = subgroupAdd(ec) * (1.0 / 32.0);
-                    float sf  = subgroupAdd(foc ? ec : 0.0);
-                    float mf  = subgroupMin(foc ? ec : 1.0);
-                    uint  cf  = subgroupAdd(foc ? 1u : 0u);
+                    float sum_ec = 0.0, sum_foc = 0.0, min_foc = 1.0;
+                    uint cnt_foc = 0u;
+                    [[unroll]] for (uint pass = 0u; pass < N_PASS; ++pass) {
+                        uint qh = pass * 32u + lane;
+                        if (qh < NQ) {
+                            float ec = min(1.0, s_head_cov[qh]);
+                            bool foc = (s_focused[qh] != 0u);
+                            sum_ec += ec;
+                            if (foc) { sum_foc += ec; min_foc = min(min_foc, ec); cnt_foc += 1u; }
+                        }
+                    }
+                    float mc  = subgroupAdd(sum_ec) * (1.0 / float(NQ));
+                    float sf  = subgroupAdd(sum_foc);
+                    float mf  = subgroupMin(min_foc);
+                    uint  cf  = subgroupAdd(cnt_foc);
                     float fmc = (cf > 0u) ? (sf / float(cf)) : mc;
                     float fwc = (cf > 0u) ? mf : mc;
                     float gf  = (cf > 0u) ? (pc.cov_target * 0.82) : pc.cov_target;
@@ -321,8 +335,8 @@ void main() {
         barrier();
     }
 
-    // ---- 100% PARALLEL-READ, SHARED-MEM VRAM SLOT RESOLVER (ZERO serial global reads!) ----
-    const uint n_sel = min(s_n_sel, pc.max_sel);
+    // ---- Shared-mem VRAM slot resolver ----
+    const uint n_sel = min(s_n_sel, min(pc.max_sel, pc.n_vram_slots));
     const uint p2v_base = pc.layer * pc.max_pages;
     const uint vo_base  = pc.layer * pc.n_vram_slots;
     if (tid < 16u) s_prot[tid] = 0u;
@@ -366,7 +380,6 @@ void main() {
     }
     barrier();
 
-    // Parallel scatter writes!
     const uint sel_base = pc.layer * pc.max_sel;
     if (tid < n_sel) sel_slots[sel_base + tid] = s_out_sl[tid];
     const uint np = s_n_prom;

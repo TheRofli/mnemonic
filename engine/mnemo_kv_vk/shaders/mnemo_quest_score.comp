@@ -1,13 +1,21 @@
 #version 450
 #extension GL_EXT_control_flow_attributes : enable
-// C4 v2 Shader 2: Parallel Q8 Quest page scorer in VRAM with COALESCED [page][32 Q-head] qlogits layout!
-// Early-exits in <0.5 us when do_quest != 1 (reuse or dense).
+// C4 v5 Shader 2: Parallel Q8 Quest page scorer in VRAM with coalesced [page][NQ] qlogits layout.
+// Parameterized over NQ, NKV, GQA (= NQ / NKV). Always scores anchor token t=0 in QHad[0..NQ*32-1].
 
+#ifndef D
 #define D 128u
+#endif
 #define NB 4u
-#define GQA 16u
-#define NKV 2u
+#ifndef NQ
 #define NQ 32u
+#endif
+#ifndef NKV
+#define NKV 2u
+#endif
+#ifndef GQA
+#define GQA (NQ / NKV)
+#endif
 #define K_WORDS 34u
 
 layout(local_size_x = 64) in;
@@ -26,7 +34,6 @@ struct LayerState {
 layout(std430, binding = 0) readonly  buffer QHad        { vec4  q4[]; };
 layout(std430, binding = 1) readonly  buffer VramQMid    { uint  qmid[]; };
 layout(std430, binding = 2) readonly  buffer VramQRad    { uint  qrad[]; };
-// Transposed layout: qlogits[p * 32 + qh] -> 100% coalesced 128B warp reads in mnemo_quest_select!
 layout(std430, binding = 3) writeonly buffer QuestLogits { float qlogits[]; };
 layout(std430, binding = 4) buffer           QuestMaxOrd { uint  qmax_ord[]; };
 layout(std430, binding = 5) readonly  buffer StateBuf    { LayerState st[]; };

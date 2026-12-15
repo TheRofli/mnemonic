@@ -108,7 +108,11 @@ MnemoKVEngine::MnemoKVEngine(const EngineConfig& cfg) : cfg_(cfg) {
                 valid_ = false;
                 return;
             }
-            std::memset(gp.slab_ram, 0, static_cast<size_t>(ram_slots) * chunk_disk_bytes_);
+            // Skip eager memset on direct_ram_ slabs so lazy-commit OS pages aren't double-faulted
+            // (up to 9 GiB @ 128K!) before Vulkan C4 replaces slab_ram via bind_external_slab().
+            if (!direct_ram_) {
+                std::memset(gp.slab_ram, 0, static_cast<size_t>(ram_slots) * chunk_disk_bytes_);
+            }
             gp.on_disk.assign(max_p, 0);
 
             tail_pages_[L][g] = static_cast<uint8_t*>(NvmeAsyncStore::aligned_alloc_4k(chunk_disk_bytes_));

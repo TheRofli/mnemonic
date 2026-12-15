@@ -1,4 +1,4 @@
-// mnemonic v7.1.1 — WebView2 Frontend Controller (zero external deps, safe DOM rendering)
+// mnemonic v7.2.0 — WebView2 Frontend Controller (zero external deps, safe DOM rendering)
 
 const post = (payload) => {
   if (window.chrome?.webview) {
@@ -965,7 +965,9 @@ function updateModeButtons(mode, plan) {
     $("mode-lossless").classList.toggle("active", effMode !== "balanced" && effMode !== "turbo");
     balBtn.classList.toggle("active", effMode === "balanced");
     turBtn.classList.toggle("active", effMode === "turbo");
-    if (plan && plan.arch === "qwen4exp") {
+    if (plan && plan.arch === "nanbeige") {
+      balSub.textContent = `C4 + safe cascades${balTps}`;
+    } else if (plan && plan.arch === "qwen4exp") {
       balSub.textContent = `<1% quality loss${balTps || " · +16%"}`;
     } else {
       balSub.textContent = `~1% quality loss${balTps || " · +18%"}`;
@@ -973,6 +975,8 @@ function updateModeButtons(mode, plan) {
     if (!canTur) {
       const minG = plan && plan.turboMinRamGib > 0 ? plan.turboMinRamGib.toFixed(1) : "4.5";
       turSub.textContent = `LOCKED · NEED \u2265 ${minG}G RAM`;
+    } else if (plan && plan.arch === "nanbeige") {
+      turSub.textContent = `fast cascades + C4${turTps}`;
     } else {
       turSub.textContent = `Q4 fast (~3% loss)${turTps}`;
     }
@@ -1015,7 +1019,7 @@ function renderPlan() {
     const inGpu = p.gpu && p.gpu.enabled && p.gpu.mode === "dense";
     $("ram-min-lbl").textContent = inGpu ? "LOCKED \u00b7 ALL 22 LAYERS IN GPU" : "LOCKED \u00b7 DENSE 3B IN RAM";
     $("ram-plateau-lbl").textContent = inGpu
-      ? (p.gpu.kvOnGpu ? "KV IN VRAM \u00b7 NO SSD" : "KV IN RAM \u00b7 NO SSD")
+      ? (p.gpu.kvOnGpu ? "KV IN VRAM \u00b7 NO SSD" : (p.gpu.kvGpuSparse ? "C4 GPU KV \u00b7 NO SSD" : "KV IN RAM \u00b7 NO SSD"))
       : "NO SSD STREAMING";
   } else {
     $("ram-min-lbl").textContent = `${p.ramMinGib.toFixed(1)}G min`;
@@ -1028,7 +1032,9 @@ function renderPlan() {
   kvPill.classList.toggle("hidden", !p.mnemoKvActive);
   if (p.mnemoKvActive) {
     const pct = Math.round((p.mnemoKvRamFraction || 0.20) * 100);
-    kvPill.textContent = pct >= 99 ? "mnemo-kv RAM" : `mnemo-kv ${pct}/${100 - pct}`;
+    kvPill.textContent = (p.gpu && p.gpu.enabled && p.gpu.kvGpuSparse)
+      ? "mnemo-kv C4 GPU"
+      : (pct >= 99 ? "mnemo-kv RAM" : `mnemo-kv ${pct}/${100 - pct}`);
   }
 
   const total = Math.max(hw.totalRamGib, p.ramTargetGib);

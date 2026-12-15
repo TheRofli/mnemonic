@@ -3,6 +3,38 @@
 What changed in each version of `mnemonic`, newest first. Installers and checksums for every version are on the
 [Releases](https://github.com/TheRofli/mnemonic/releases) page; the app updates itself from there (CFG → *Updates*).
 
+## v7.2.0 — Generalized `C4 v5.2` Vulkan GPU Sparse KV (3–4.2× faster 32K–128K), `kq256 Q6_K`, `DFlash2` CMR & Speculative Cascades
+
+*2026-12-15*
+
+- **Generalized `C4 v5.2` Vulkan GPU Sparse Attention (`mnemo-kv v5.2`, `3.1×–4.2×` faster 32K–128K on `Nanbeige4.3-3B`):**
+  - Expanded the native Vulkan sparse KV compute pipeline from a single MoE profile (`32Q/2KV`) to **5 compiled SPIR-V
+    profiles** (`p32_2`, `p48_8`, `p32_4`, `p32_8`, `p64_8` — ready for upcoming 64Q/8KV models such as `Qwen 4 27B`),
+    with native **multi-token speculative verification (`n = 1..8`)**, zero-wipe speculative rollback, and **per-layer
+    `HostStore` descriptor slices** that eliminate Vulkan's 4 GiB `maxStorageBufferRange` limit up to `256K` context.
+  - **`Nanbeige4.3-3B` filled `32K` (`24K` depth):** jumps from `20.4–23.2` → **`71.3 tok/s` (`Lossless`) / `84.3 tok/s`
+    (`Balanced`) / `88.8–98.0 tok/s` (`Turbo`)** inside `3.75–3.97 GiB` VRAM (`3.07×–4.23×` speedup).
+  - **`Nanbeige4.3-3B` filled `128K` (`96K` depth):** jumps from `21.6` → **`65.9 tok/s` (`Lossless`) / `73.8 tok/s`
+    (`Balanced`) / `85.0 tok/s` (`Turbo`)** inside `4.04 GiB` VRAM (**`Compact-96`** on 6 GB GPUs: **`81.6 tok/s`** in
+    `3.71 GiB` VRAM). Tight-RAM 16 GB PCs automatically fall back to `20/80` NVMe `mnemo-kv` without OOM.
+  - **4 GB GPU tier (`slots=128`, all 22 layers, `token_embd=CPU`, no `DFlash2`):** **`51.2 tok/s`** at filled `24K` in
+    `2.58 GiB` VRAM (`NOVA-4821-APEX` PASS).
+  - **Lazy `direct_ram_` allocation in `mnemo-kv`:** cuts `128K` startup Working Set peak from `21.79 → 12.75 GiB`.
+  - **MoE zero-regression verified:** `mneme-1 Preview` `32K` (`C4 v5.2 p32_2`) runs **`31.46 tok/s`** (`+1.19 GiB` VRAM)
+    and Pure CPU `4K` runs **`27.58 tok/s`**.
+- **Bounded `DFlash2` KV Compression (`LLAMA_DFLASH_MAX_KV=4096`, `sink=64`):** caps block-diffusion draft KV to a
+  sliding+sink window at `>=16K`, saving **`~632 MiB` VRAM** at `128K` with zero acceptance loss while keeping `-ctkd
+  q8_0 -ctvd q8_0`. Combined with `^token_embd\.weight=CPU` (`-399 MiB` VRAM, 0% speed loss) and lossless
+  `ngram-mod,draft-dflash2` chaining (**`202.9 tok/s`** on code edits @ `4K`).
+- **Bit-exact `kq256 Q6_K` AVX2 multi-token kernel (+66%…+83% Pure CPU):** extends fused `nt = 2..8` dot products from
+  `Q4_K`/`Q3_K` to `Q6_K` (SHA-256 bit-exact `52cc77c3b4463310`), lifting `Nanbeige4.3-3B` Pure CPU (`0 VRAM`, `-t 5 -lm
+  dio`, `0 / 4,995` UI drops `>16.6 ms`) from `12.4` → **`20.6 tok/s` (`Lossless`) / `21.1 tok/s` (`Balanced`) /
+  `22.6 tok/s` (`Turbo`)** (`20.6 tok/s` @ `12K` Turbo).
+- **Speculative Cascades (`Balanced` & `Turbo` unlocked for `Nanbeige4.3-3B`):** controlled deferral
+  (`LLAMA_SPEC_CASCADE_GAP` / `LLAMA_SPEC_CASCADE_PMIN`, strictly `0.0` in `Lossless` — **`8/8` Python unit tests PASS**
+  at `181.5 tok/s` avg). Verified on multi-task **`32K` RULER** (`14/16 = 87.5%` Lossless, `13/16 = 81.2%` Turbo, `2/2`
+  `VT-4hop` and `3/3` `CWE-top3`) and real **`82K` RULER** (`6/7 = 85.7%`, including `VT-4hop` PASS at `69.7 tok/s`).
+
 ## v7.1.1 — fix Nanbeige4.3-3B launch button, GPU VRAM pill, and speed order
 
 *2026-12-14*

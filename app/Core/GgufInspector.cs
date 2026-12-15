@@ -35,7 +35,7 @@ public sealed record GgufModelInfo(
     public double RoutedPct => 100.0 * RoutedBytes / Math.Max(1L, RoutedBytes + DenseBytes);
     public bool IsMoe => NExperts > 0 && RoutedBytes > 0;
     public bool IsNarrowExperts => FfnExpDim > 0 && FfnExpDim <= 512;
-    public bool SupportsBalanced => IsMoe && KTrain >= 6;
+    public bool SupportsBalanced => (IsMoe && KTrain >= 6) || Arch == "nanbeige";
     public int EffectiveAttnLayers => NAttnLayers > 0 ? NAttnLayers : Math.Max(1, NLayer);
     public bool SupportsMnemoKv => EffectiveAttnLayers >= 6;
 
