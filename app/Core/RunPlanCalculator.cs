@@ -413,7 +413,7 @@ public static class RunPlanCalculator
 
         // v6.7 GPU Assist (Vulkan): plan it before the RAM budget, because dense mode moves the non-expert weights and the KV
         // cache into VRAM (stock F16 KV + flash attention on the GPU, so mnemo-kv, a CPU kernel, is off in that mode).
-        bool preferNoompEarly = info.Arch == "flint" || (info.IsNarrowExperts && (info.DenseBytes < 1300L * 1024 * 1024));
+        bool preferNoompEarly = info.Arch is "flint" or "minicpm5_moe" || (info.IsNarrowExperts && (info.DenseBytes < 1300L * 1024 * 1024));
         string vulkanSrv = ResolveVulkanServer(engineDir, preferNoompEarly);
         var gpuPlan = GpuPlanner.Plan(info, gpu, gpuEnabled, gpuPreset, ctxSize, Math.Max(2, host.LogicalCores / 2), File.Exists(vulkanSrv),
             mnemoKvActive, gpuCapMib, selfMtp: SelfMtpSupported(info),
@@ -666,8 +666,8 @@ public static class RunPlanCalculator
             };
         }
 
-        // Golden Rule #3: narrow <=512-row experts with small dense (<1.2 GiB) OR Flint v1.1 (512-row + AMAX_SKIP + Naive1L) win with noomp + -nr
-        bool preferNoomp = info.Arch == "flint" || (info.IsNarrowExperts && (info.DenseBytes < 1300L * 1024 * 1024));
+        // Golden Rule #3: narrow <=512-row experts (MiniCPM5/mneme-1, Flint v1.1) win with noomp + -nr even with Q6_K protected dense
+        bool preferNoomp = info.Arch is "flint" or "minicpm5_moe" || (info.IsNarrowExperts && (info.DenseBytes < 1300L * 1024 * 1024));
         bool useNr = preferNoomp;
         bool narrowThreadCap = preferNoomp && info.Arch != "flint";
         int threads = threadsOverride is > 0

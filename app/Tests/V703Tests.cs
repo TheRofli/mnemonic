@@ -36,7 +36,7 @@ public sealed class V703Tests
         try
         {
             // WriteSyntheticGguf sets general.name = "SyntheticMiniCPM5" (different from mneme-1 DisplayName)
-            string path = Path.Combine(dir, "mneme-1-15B-A2.5B-preview-Q3_K_exps.gguf");
+            string path = Path.Combine(dir, "mneme-1-15B-A2.5B-preview-Q3_K_M-imatrix-prot.gguf");
             ModelPlanningTests.WriteSyntheticGguf(path);
 
             var scanned = ModelCatalog.Scan(root, null, new Dictionary<string, string> { ["mneme1"] = "q3" });

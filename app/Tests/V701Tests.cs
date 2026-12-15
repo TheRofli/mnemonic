@@ -53,7 +53,7 @@ public sealed class V701Tests
             var spec = ModelCatalog.FindSpec("mneme1")!;
             byte[] gguf = MakeSyntheticGgufBytes();
             string q4 = Path.Combine(dir, "mneme-1-15B-A2.5B-preview-Q4_K_exps.gguf");
-            string q3 = Path.Combine(dir, "mneme-1-15B-A2.5B-preview-Q3_K_exps.gguf");
+            string q3 = Path.Combine(dir, "mneme-1-15B-A2.5B-preview-Q3_K_M-imatrix-prot.gguf");
             File.WriteAllBytes(q4, gguf);
             File.WriteAllBytes(q3, gguf);
 
@@ -119,16 +119,22 @@ public sealed class V701Tests
         Directory.CreateDirectory(root);
         try
         {
-            // 1. mneme-1: downloads Q3_K_M directly (6.8 GB), optimizes to Q3_K_exps, deletes temp Q3_K_M
+            // 1. mneme-1: downloads official Q3_K_M-imatrix-prot.gguf directly (7.17 GiB), NEVER requantizes it (would destroy
+            //    imatrix + Q4_K ffn_down_exps + Q6_K dense protection!), and cleans up any legacy broken pre-imatrix Q3 files.
             var mnemeSpec = ModelCatalog.FindSpec("mneme1")!;
+            string mDir = Path.Combine(root, "mneme1");
+            Directory.CreateDirectory(mDir);
+            string legacyBroken = Path.Combine(mDir, "mneme-1-15B-A2.5B-preview-Q3_K_exps.gguf");
+            File.WriteAllBytes(legacyBroken, new byte[] { 1, 2, 3, 4 });
             var h1 = new DummyGgufHandler();
             using var http1 = new HttpClient(h1);
+            bool mnemeQ3Quantized = false;
             var dl1 = new ModelDownloader(
                 http: http1,
                 freeSpaceProvider: _ => 100L * 1024 * 1024 * 1024,
-                quantizeRunner: (_, args, _, _) =>
+                quantizeRunner: (_, _, _, _) =>
                 {
-                    ModelPlanningTests.WriteSyntheticGguf(args[^3]);
+                    mnemeQ3Quantized = true;
                     return Task.FromResult(0);
                 });
 
@@ -137,10 +143,10 @@ public sealed class V701Tests
                 new Progress<DownloadProgress>(), CancellationToken.None, targetQuant: "q3");
 
             Assert.Single(h1.RequestedUrls);
-            Assert.Contains("Q3_K_M.gguf", h1.RequestedUrls[0]);
-            string mDir = Path.Combine(root, "mneme1");
-            Assert.True(File.Exists(Path.Combine(mDir, "mneme-1-15B-A2.5B-preview-Q3_K_exps.gguf")));
-            Assert.False(File.Exists(Path.Combine(mDir, "mneme-1-15B-A2.5B-preview-Q3_K_M.gguf")));
+            Assert.Contains("Q3_K_M-imatrix-prot.gguf", h1.RequestedUrls[0]);
+            Assert.False(mnemeQ3Quantized, "Pre-calibrated imatrix-prot Q3 must NEVER be re-quantized locally!");
+            Assert.True(File.Exists(Path.Combine(mDir, "mneme-1-15B-A2.5B-preview-Q3_K_M-imatrix-prot.gguf")));
+            Assert.False(File.Exists(legacyBroken), "Legacy broken pre-imatrix Q3_K_exps.gguf must be cleaned up after upgrade.");
             Assert.False(File.Exists(Path.Combine(mDir, "mneme-1-15B-A2.5B-preview-Q4_K_M.gguf")));
 
             // 2. Qwen4: downloads UD-Q3_K_XL splits directly (28.8 GB), runs single-pass V2a+E6, deletes temp UD-Q3_K_XL
@@ -225,8 +231,8 @@ public sealed class V701Tests
 
             Assert.False(quantizeCalled);
             Assert.Single(handler.RequestedUrls);
-            Assert.Contains("Q3_K_M.gguf", handler.RequestedUrls[0]);
-            Assert.True(File.Exists(Path.Combine(root, "mneme1", "mneme-1-15B-A2.5B-preview-Q3_K_M.gguf")));
+            Assert.Contains("Q3_K_M-imatrix-prot.gguf", handler.RequestedUrls[0]);
+            Assert.True(File.Exists(Path.Combine(root, "mneme1", "mneme-1-15B-A2.5B-preview-Q3_K_M-imatrix-prot.gguf")));
             Assert.False(File.Exists(Path.Combine(root, "mneme1", "mneme-1-15B-A2.5B-preview-Q4_K_M.gguf")));
         }
         finally
@@ -239,12 +245,12 @@ public sealed class V701Tests
     public async Task BuildQ3_WhenQ4AlreadyExists_SkipsDownloadAndKeepsQ4Intact()
     {
         string root = Path.Combine(Path.GetTempPath(), "mnemo_v701_keepq4_" + Guid.NewGuid().ToString("N"));
-        string dir = Path.Combine(root, "mneme1");
+        string dir = Path.Combine(root, "minicpm5");
         Directory.CreateDirectory(dir);
         try
         {
-            var spec = ModelCatalog.FindSpec("mneme1")!;
-            string q4 = Path.Combine(dir, "mneme-1-15B-A2.5B-preview-Q4_K_exps.gguf");
+            var spec = ModelCatalog.FindSpec("minicpm5")!;
+            string q4 = Path.Combine(dir, "MiniCPM5-15B-A2.5B-Q4_K_exps.gguf");
             ModelPlanningTests.WriteSyntheticGguf(q4);
 
             var handler = new DummyGgufHandler();
@@ -264,7 +270,7 @@ public sealed class V701Tests
 
             Assert.Empty(handler.RequestedUrls);
             Assert.True(File.Exists(q4));
-            Assert.True(File.Exists(Path.Combine(dir, "mneme-1-15B-A2.5B-preview-Q3_K_exps.gguf")));
+            Assert.True(File.Exists(Path.Combine(dir, "MiniCPM5-15B-A2.5B-Q3_K_exps.gguf")));
         }
         finally
         {

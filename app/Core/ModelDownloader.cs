@@ -48,8 +48,37 @@ public sealed class ModelDownloader
 
         bool wantQ3 = string.Equals(targetQuant, "q3", StringComparison.OrdinalIgnoreCase);
         bool hasDirectHfQ3 = spec.Q3Files is { Count: > 0 };
+        bool isPrecalibratedQ3 = hasDirectHfQ3 && spec.Q3Files![0].FileName.Contains("imatrix", StringComparison.OrdinalIgnoreCase);
         string? existingQ4 = FindLocalQ4Base(spec, modelDir);
         bool hadQ4Before = existingQ4 != null;
+
+        if (wantQ3 && isPrecalibratedQ3)
+        {
+            // Pre-calibrated imatrix-protected Q3 (e.g. mneme-1 Q3_K_M-imatrix-prot: Q6_K always-active + Q4_K ffn_down_exps + Q3_K gate/up):
+            // NEVER requantize locally (would destroy imatrix calibration and protected Q4_K down_exps!).
+            double q3DlGib = spec.Q3DownloadGib > 0 ? spec.Q3DownloadGib : spec.DownloadGib;
+            await DownloadFileSetAsync(spec.Id, spec.Q3Files!, modelDir, q3DlGib, progress, ct).ConfigureAwait(false);
+            string imxPath = Path.Combine(modelDir, spec.Q3Files![0].FileName);
+            if (File.Exists(imxPath))
+            {
+                _ = GgufInspector.Inspect(imxPath);
+                // Clean up obsolete broken pre-imatrix Q3 files if present in the same folder
+                foreach (string legacy in new[]
+                {
+                    "mneme-1-15B-A2.5B-preview-Q3_K_exps.gguf",
+                    "mneme-1-15B-A2.5B-preview-Q3_K_exps.prof",
+                    "mneme-1-15B-A2.5B-preview-Q3_K_M.gguf",
+                    "mneme-1-15B-A2.5B-preview-Q3_K_M.prof",
+                    Path.Combine("E5_work", "mneme-1-15B-A2.5B-preview-Q3_K_exps.gguf"),
+                })
+                {
+                    string lp = Path.Combine(modelDir, legacy);
+                    if (!string.Equals(lp, imxPath, StringComparison.OrdinalIgnoreCase)) TryDelete(lp);
+                }
+            }
+            progress.Report(new DownloadProgress(spec.Id, spec.Q3Files!.Count, spec.Q3Files.Count, spec.DisplayName, 1, 1, 0, "done", "Ready"));
+            return;
+        }
 
         if (wantQ3 && hadQ4Before && optimizeE5)
         {
@@ -233,7 +262,7 @@ public sealed class ModelDownloader
             ("minicpm5", false) => new[] { "MiniCPM5-15B-A2.5B-Q4_K_exps.gguf", "MiniCPM5-15B-A2.5B-Q4_K_M.gguf", Path.Combine("E5_work", "MiniCPM5-15B-A2.5B-Q4_K_exps.gguf") },
             ("minicpm5", true) => new[] { "MiniCPM5-15B-A2.5B-Q3_K_exps.gguf", "MiniCPM5-15B-A2.5B-Q3_K_M.gguf", Path.Combine("E5_work", "MiniCPM5-15B-A2.5B-Q3_K_exps.gguf") },
             ("mneme1", false) => new[] { "mneme-1-15B-A2.5B-preview-Q4_K_exps.gguf", "mneme-1-15B-A2.5B-preview-Q4_K_M.gguf", Path.Combine("E5_work", "mneme-1-15B-A2.5B-preview-Q4_K_exps.gguf") },
-            ("mneme1", true) => new[] { "mneme-1-15B-A2.5B-preview-Q3_K_exps.gguf", "mneme-1-15B-A2.5B-preview-Q3_K_M.gguf", Path.Combine("E5_work", "mneme-1-15B-A2.5B-preview-Q3_K_exps.gguf") },
+            ("mneme1", true) => new[] { "mneme-1-15B-A2.5B-preview-Q3_K_M-imatrix-prot.gguf", "mneme-1-15B-A2.5B-preview-Q3_K_exps.gguf", "mneme-1-15B-A2.5B-preview-Q3_K_M.gguf", Path.Combine("E5_work", "mneme-1-15B-A2.5B-preview-Q3_K_exps.gguf") },
             ("nanbeige43", _) => new[]
             {
                 "Nanbeige4.3-3B-Q4_K_M.gguf",
