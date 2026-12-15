@@ -713,6 +713,7 @@ public sealed class BridgeController : IDisposable
         if (root.TryGetProperty("chatMinP", out var cmp)) _settings.ChatMinP = AppSettings.ValidateChatMinP(cmp.GetDouble());
         if (root.TryGetProperty("chatRepeatPenalty", out var crp)) _settings.ChatRepeatPenalty = AppSettings.ValidateChatRepeatPenalty(crp.GetDouble());
         if (root.TryGetProperty("chatAntiLoop", out var cal)) _settings.ChatAntiLoop = cal.GetBoolean();
+        if (root.TryGetProperty("chatReasoningBudget", out var crb)) _settings.ChatReasoningBudget = AppSettings.ValidateChatReasoningBudget(crb.GetInt32());
         if (root.TryGetProperty("chatSystemPrompt", out var csp) && csp.ValueKind == JsonValueKind.String) _settings.ChatSystemPrompt = csp.GetString() ?? "";
         if (root.TryGetProperty("mnemoKvEnabled", out var mk)) _settings.MnemoKvEnabled = mk.GetBoolean();
         if (root.TryGetProperty("mnemoKvRamFraction", out var mf))
@@ -1143,6 +1144,8 @@ public sealed class BridgeController : IDisposable
         { _settings.ChatRepeatPenalty = AppSettings.ValidateChatRepeatPenalty(rpEl.GetDouble()); changed = true; }
         if (root.TryGetProperty("antiLoop", out var alEl) && alEl.ValueKind is JsonValueKind.True or JsonValueKind.False)
         { _settings.ChatAntiLoop = alEl.GetBoolean(); changed = true; }
+        if (root.TryGetProperty("reasoningBudget", out var rbEl) && rbEl.ValueKind == JsonValueKind.Number)
+        { _settings.ChatReasoningBudget = AppSettings.ValidateChatReasoningBudget(rbEl.GetInt32()); changed = true; }
         if (!string.Equals(_settings.ChatSystemPrompt, sys, StringComparison.Ordinal))
         { _settings.ChatSystemPrompt = sys; changed = true; }
         if (changed) _settings.Save(_settingsPath);
@@ -1152,7 +1155,8 @@ public sealed class BridgeController : IDisposable
             _settings.ChatTopP,
             _settings.ChatMinP,
             _settings.ChatRepeatPenalty,
-            _settings.ChatAntiLoop);
+            _settings.ChatAntiLoop,
+            _settings.ChatReasoningBudget);
 
         // Immediately sync user message to UI then stream in C#
         var task = _chat.SendAsync(text, sys, _engine.Current.Port, _engine.Current.ModelName, sampling);

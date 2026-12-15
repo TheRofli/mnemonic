@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>mnemonic v8.0.7</title>
-  <link rel="stylesheet" href="styles.css?v=8.0.7" />
+  <title>mnemonic v8.0.8</title>
+  <link rel="stylesheet" href="styles.css?v=8.0.8" />
 </head>
 <body>
   <div class="app-shell" id="app-shell">
@@ -373,9 +373,9 @@
         <div class="sys-drawer-head">
           <label class="t-key" for="sys-prompt">SYSTEM PROMPT &amp; SAMPLING</label>
           <div class="sys-presets">
-            <button type="button" class="m3-btn m3-tonal-pill btn-xs" id="btn-samp-code" title="Low temperature for clean code (T=0.25, Min-P=0.08, Rep=1.05, DRY ON)">Code</button>
-            <button type="button" class="m3-btn m3-tonal-pill btn-xs" id="btn-samp-balanced" title="Balanced everyday chat (T=0.60, Min-P=0.05, Rep=1.05, DRY ON)">Balanced</button>
-            <button type="button" class="m3-btn m3-tonal-pill btn-xs" id="btn-samp-creative" title="Expressive writing (T=0.85, Min-P=0.04, Rep=1.08, DRY ON)">Creative</button>
+            <button type="button" class="m3-btn m3-tonal-pill btn-xs" id="btn-samp-code" title="Low temperature for clean code (T=0.25, Min-P=0.08, Rep=1.00, Code-Safe DRY)">Code</button>
+            <button type="button" class="m3-btn m3-tonal-pill btn-xs" id="btn-samp-balanced" title="Balanced everyday chat &amp; code (T=0.60, Min-P=0.05, Rep=1.00, Code-Safe DRY)">Balanced</button>
+            <button type="button" class="m3-btn m3-tonal-pill btn-xs" id="btn-samp-creative" title="Expressive writing (T=0.85, Min-P=0.04, Rep=1.02, Code-Safe DRY)">Creative</button>
           </div>
         </div>
         <textarea id="sys-prompt" rows="2" placeholder="Optional system instruction...">You are a concise, technically accurate assistant.</textarea>
@@ -393,17 +393,29 @@
             <input type="range" class="samp-range" id="chat-minp" min="0.00" max="0.30" step="0.01" value="0.05" />
           </div>
           <div class="samp-item">
-            <div class="samp-lbl"><span>Repeat Penalty</span><span class="mono samp-val" id="chat-rep-val">1.05</span></div>
-            <input type="range" class="samp-range" id="chat-rep" min="1.00" max="1.30" step="0.01" value="1.05" />
+            <div class="samp-lbl"><span>Repeat Penalty</span><span class="mono samp-val" id="chat-rep-val">1.00</span></div>
+            <input type="range" class="samp-range" id="chat-rep" min="1.00" max="1.30" step="0.01" value="1.00" />
           </div>
         </div>
-        <label class="m3-switch-item samp-switch" title="Enables llama.cpp DRY repetition penalty + automatic circuit breaker against verbatim loops">
-          <div class="m3-switch-text">
-            <span class="m3-switch-title">Anti-Loop Guard (DRY + Auto-Stop)</span>
-            <span class="m3-switch-sub">Prevents repeating lines &amp; gibberish tails</span>
+        <div class="samp-footer-row">
+          <label class="m3-switch-item samp-switch" title="Code-safe llama.cpp DRY (only penalizes 6+ consecutive repeated tokens in 256w) + automatic circuit breaker against verbatim loops">
+            <div class="m3-switch-text">
+              <span class="m3-switch-title">Anti-Loop Guard (Code-Safe DRY)</span>
+              <span class="m3-switch-sub">Catches 6+ token loops without breaking Python/RU syntax</span>
+            </div>
+            <input type="checkbox" class="m3-switch-input" id="chk-chat-antiloop" checked />
+          </label>
+          <div class="samp-think-box" title="Optional cap on &lt;think&gt; reasoning tokens (Off by default)">
+            <label class="samp-think-lbl" for="chat-think-cap">Think Cap</label>
+            <select class="m3-select samp-think-sel" id="chat-think-cap">
+              <option value="0" selected>Off</option>
+              <option value="1024">1K tok</option>
+              <option value="2048">2K tok</option>
+              <option value="4096">4K tok</option>
+              <option value="8192">8K tok</option>
+            </select>
           </div>
-          <input type="checkbox" class="m3-switch-input" id="chk-chat-antiloop" checked />
-        </label>
+        </div>
       </div>
 
       <div class="chat-messages scroller" id="chat-messages"></div>
@@ -640,7 +652,7 @@
 
             <div class="card-head" style="margin-bottom:5px">
               <span class="m3-card-title" style="margin:0">Updates</span>
-              <span class="mono cfg-free" id="cfg-cur-ver">v8.0.7</span>
+              <span class="mono cfg-free" id="cfg-cur-ver">v8.0.8</span>
             </div>
             <div class="cfg-update-status mono scroller" id="cfg-update-status">
               Ready to check github.com/TheRofli/mnemonic/releases
@@ -660,6 +672,6 @@
     </section>
   </div>
 
-  <script type="module" src="app.js?v=8.0.7"></script>
+  <script type="module" src="app.js?v=8.0.8"></script>
 </body>
 </html>

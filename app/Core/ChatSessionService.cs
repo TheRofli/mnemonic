@@ -8,8 +8,9 @@ public sealed record ChatSamplingOptions(
     double Temperature = 0.60,
     double TopP = 0.95,
     double MinP = 0.05,
-    double RepeatPenalty = 1.05,
-    bool AntiLoop = true
+    double RepeatPenalty = 1.00,
+    bool AntiLoop = true,
+    int ReasoningBudget = 0
 );
 
 public sealed record ChatMessage(
@@ -65,6 +66,7 @@ public sealed class ChatSessionService : IDisposable
         double topP = AppSettings.ValidateChatTopP(opt.TopP);
         double minP = AppSettings.ValidateChatMinP(opt.MinP);
         double rep = AppSettings.ValidateChatRepeatPenalty(opt.RepeatPenalty);
+        int thinkCap = AppSettings.ValidateChatReasoningBudget(opt.ReasoningBudget);
 
         var dict = new Dictionary<string, object>
         {
@@ -80,12 +82,16 @@ public sealed class ChatSessionService : IDisposable
         };
         if (opt.AntiLoop)
         {
-            // llama.cpp native DRY (Don't Repeat Yourself) anti-repetition + mild presence penalty
-            dict["presence_penalty"] = 0.10;
-            dict["dry_multiplier"] = 0.80;
+            // Code-safe llama.cpp DRY anti-repetition: only fires on 6+ consecutive repeated tokens (allowed_length=5)
+            // within a local 256-token window, with zero presence_penalty so Python/Russian syntax never triggers CJK/tool drift.
+            dict["dry_multiplier"] = 0.40;
             dict["dry_base"] = 1.75;
-            dict["dry_allowed_length"] = 2;
-            dict["dry_penalty_last_n"] = 1024;
+            dict["dry_allowed_length"] = 5;
+            dict["dry_penalty_last_n"] = 256;
+        }
+        if (thinkCap > 0)
+        {
+            dict["reasoning_budget_tokens"] = thinkCap;
         }
         return dict;
     }
