@@ -23,7 +23,7 @@ public sealed class V56FeaturesTests
     [Fact]
     public void AppSettings_V56Defaults_VersionMnemoKvOnAndSetupIncomplete()
     {
-        Assert.Equal("v7.2.0", AppSettings.AppVersion);
+        Assert.Equal("v8.0.0", AppSettings.AppVersion);
 
         var cfg = new AppSettings();
         Assert.True(cfg.MnemoKvEnabled);
@@ -254,7 +254,7 @@ public sealed class V56FeaturesTests
             await bridge.HandleMessageAsync("{\"cmd\":\"get_state\"}");
             using (var before = JsonDocument.Parse(sent[^1]))
             {
-                Assert.Equal("v7.2.0", before.RootElement.GetProperty("version").GetString());
+                Assert.Equal("v8.0.0", before.RootElement.GetProperty("version").GetString());
                 var sEl = before.RootElement.GetProperty("settings");
                 Assert.False(sEl.GetProperty("setupCompleted").GetBoolean());
                 Assert.True(sEl.GetProperty("mnemoKvEnabled").GetBoolean());
@@ -434,7 +434,7 @@ public sealed class V56FeaturesTests
                 saveJsonDialog: (_, _) => { },
                 copyClipboard: _ => { });
 
-            foreach (string modelId in new[] { "minicpm5", "flint11", "qwen4" })
+            foreach (string modelId in new[] { "minicpm5", "mneme1", "qwen4" })
             {
                 await bridge.HandleMessageAsync($"{{\"cmd\":\"select_model\",\"modelId\":\"{modelId}\"}}");
                 using var doc = JsonDocument.Parse(sent[^1]);

@@ -296,4 +296,113 @@ public sealed class V800Tests
             if (Directory.Exists(eng)) Directory.Delete(eng, true);
         }
     }
+
+    [Fact]
+    public void OverlayWindow_HasMinimizeBoxAndSysMenu_AndUnified820x560Size()
+    {
+        var wa = new Rectangle(0, 0, 1920, 1040);
+        var szCtrl96 = OverlayWindow.ComputeScaledSize(compact: true, dpi: 96, workingArea: wa);
+        var szChat96 = OverlayWindow.ComputeScaledSize(compact: false, dpi: 96, workingArea: wa);
+        Assert.Equal(new Size(820, 560), szCtrl96);
+        Assert.Equal(szCtrl96, szChat96); // Zero tab-switch jump!
+
+        var sz150 = OverlayWindow.ComputeScaledSize(compact: true, dpi: 144, workingArea: wa);
+        Assert.Equal(1230, sz150.Width);
+        Assert.Equal(840, sz150.Height);
+        Assert.True(sz150.Height <= wa.Height - 24);
+
+        // Clamp cleanly on small 1366x728 displays at 150% DPI
+        var smallWa = new Rectangle(0, 0, 1366, 728);
+        var szSmall = OverlayWindow.ComputeScaledSize(compact: true, dpi: 144, workingArea: smallWa);
+        Assert.True(szSmall.Width <= smallWa.Width - 24);
+        Assert.True(szSmall.Height <= smallWa.Height - 24);
+
+        using var win = new OverlayWindow(Path.GetTempPath(), 0);
+        var cp = (CreateParams)typeof(OverlayWindow)
+            .GetProperty("CreateParams", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+            .GetValue(win)!;
+        const int WS_MINIMIZEBOX = 0x00020000;
+        const int WS_SYSMENU = 0x00080000;
+        Assert.Equal(WS_MINIMIZEBOX, cp.Style & WS_MINIMIZEBOX);
+        Assert.Equal(WS_SYSMENU, cp.Style & WS_SYSMENU);
+        Assert.Equal(FormBorderStyle.None, win.FormBorderStyle);
+    }
+
+    [Fact]
+    public async Task ModelProfiles_ScopeIsolatesSafeAndOverload_AndRestoresLastSelectedModel()
+    {
+        var tmpDir = Path.Combine(Path.GetTempPath(), $"mnemo_v800_br_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tmpDir);
+        try
+        {
+            var settingsPath = Path.Combine(tmpDir, "settings.json");
+            var settings = AppSettings.Load(settingsPath);
+            settings.ModelsDir = Path.Combine(tmpDir, "models");
+
+            using var engine = new EngineManager();
+            using var chat = new ChatSessionService();
+            var dl = new ModelDownloader();
+            var sent = new List<string>();
+
+            using var bridge = new BridgeController(
+                settings, settingsPath, tmpDir, Array.Empty<string>(),
+                engine, chat, dl,
+                postToUi: json => sent.Add(json),
+                requestWindowAction: (_, _) => { },
+                pickFolderDialog: () => @"C:\mnemo_nvme2",
+                pickGgufDialog: () => null,
+                saveJsonDialog: (_, _) => { },
+                copyClipboard: _ => { });
+
+            await bridge.HandleMessageAsync("{\"cmd\":\"get_state\"}");
+
+            // Configure qwen4 in 16GB SAFE mode
+            await bridge.HandleMessageAsync("{\"cmd\":\"select_model\",\"modelId\":\"qwen4\"}");
+            await bridge.HandleMessageAsync("{\"cmd\":\"compute_plan\",\"modelId\":\"qwen4\",\"ramTargetGib\":7.9,\"mode\":\"turbo\",\"ctxSize\":32768}");
+            await bridge.HandleMessageAsync("{\"cmd\":\"set_model_gpu\",\"modelId\":\"qwen4\",\"gpuEnabled\":false}");
+
+            // Switch to minicpm5 and configure separately
+            await bridge.HandleMessageAsync("{\"cmd\":\"select_model\",\"modelId\":\"minicpm5\"}");
+            await bridge.HandleMessageAsync("{\"cmd\":\"compute_plan\",\"modelId\":\"minicpm5\",\"ramTargetGib\":5.2,\"mode\":\"balanced\",\"ctxSize\":16384}");
+
+            // Switch back to qwen4 -> MUST restore 7.9 GiB / turbo / 32768 (NOT reset RamTargetGib to 0!)
+            await bridge.HandleMessageAsync("{\"cmd\":\"select_model\",\"modelId\":\"qwen4\"}");
+            Assert.Equal(7.9, settings.RamTargetGib, 2);
+            Assert.Equal("turbo", settings.Mode);
+            Assert.Equal(32768, settings.ContextSize);
+
+            // Toggle Theme to Yandex Vibe
+            await bridge.HandleMessageAsync("{\"cmd\":\"set_theme\",\"theme\":\"vibe\"}");
+            Assert.Equal("vibe", settings.Theme);
+
+            // Toggle OVERLOAD ON -> configure qwen4 with 32 GiB in OVERLOAD -> SAFE profile stays untouched!
+            await bridge.HandleMessageAsync("{\"cmd\":\"set_overload\",\"overload\":true}");
+            Assert.True(settings.OverloadMode);
+            await bridge.HandleMessageAsync("{\"cmd\":\"compute_plan\",\"modelId\":\"qwen4\",\"ramTargetGib\":32.0,\"mode\":\"balanced\",\"ctxSize\":131072}");
+            Assert.Equal(32.0, settings.RamTargetGib, 2);
+
+            // Toggle OVERLOAD OFF -> MUST restore SAFE profile (7.9 GiB / turbo / 32768), NOT 32 GiB!
+            await bridge.HandleMessageAsync("{\"cmd\":\"set_overload\",\"overload\":false}");
+            Assert.False(settings.OverloadMode);
+            Assert.Equal(7.9, settings.RamTargetGib, 2);
+            Assert.Equal("turbo", settings.Mode);
+            Assert.Equal(32768, settings.ContextSize);
+
+            // Secondary NVMe dir picker & clear
+            await bridge.HandleMessageAsync("{\"cmd\":\"pick_secondary_models_dir\"}");
+            Assert.Equal(@"C:\mnemo_nvme2", settings.SecondaryModelsDir);
+            await bridge.HandleMessageAsync("{\"cmd\":\"clear_secondary_models_dir\"}");
+            Assert.Equal("", settings.SecondaryModelsDir);
+
+            // Curated catalog stays strictly 4 models in both modes (no qwen3_80b, no flint11)
+            string lastState = sent.Last(s => s.Contains("\"event\":\"state\"", StringComparison.Ordinal));
+            using var doc = JsonDocument.Parse(lastState);
+            Assert.Equal(4, doc.RootElement.GetProperty("catalog").GetArrayLength());
+            Assert.Equal("vibe", doc.RootElement.GetProperty("settings").GetProperty("theme").GetString());
+        }
+        finally
+        {
+            if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true);
+        }
+    }
 }

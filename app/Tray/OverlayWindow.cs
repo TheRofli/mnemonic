@@ -6,10 +6,8 @@ namespace Mnemonic.App.Tray;
 
 public sealed class OverlayWindow : Form
 {
-    private const int CompactWidth = 472;
-    private const int CompactHeight = 684;
-    private const int ChatWidth = 780;
-    private const int ChatHeight = 684;
+    private const int DefaultWidth = 820;
+    private const int DefaultHeight = 560;
 
     private readonly string _wwwrootDir;
     private readonly string _userDataDir;
@@ -39,7 +37,7 @@ public sealed class OverlayWindow : Form
         Icon = _windowIcon;
         StartPosition = FormStartPosition.Manual;
         BackColor = Color.FromArgb(0x11, 0x10, 0x15);
-        Size = new Size(CompactWidth, CompactHeight);
+        Size = new Size(DefaultWidth, DefaultHeight);
         Padding = new Padding(1); // Crisp 1px ARC border painted in OnPaint
         DoubleBuffered = true;
         KeyPreview = true;
@@ -103,9 +101,10 @@ public sealed class OverlayWindow : Form
 
     public static Size ComputeScaledSize(bool compact, int dpi, Rectangle workingArea)
     {
+        _ = compact; // v8.0: unified 820x560 desktop size across all 4 tabs (zero width jumping!)
         double scale = Math.Max(1.0, dpi / 96.0);
-        int targetW = (int)Math.Round((compact ? CompactWidth : ChatWidth) * scale);
-        int targetH = (int)Math.Round((compact ? CompactHeight : ChatHeight) * scale);
+        int targetW = (int)Math.Round(DefaultWidth * scale);
+        int targetH = (int)Math.Round(DefaultHeight * scale);
         return new Size(
             Math.Min(targetW, Math.Max(360, workingArea.Width - 24)),
             Math.Min(targetH, Math.Max(420, workingArea.Height - 24)));
@@ -265,6 +264,28 @@ public sealed class OverlayWindow : Form
         Location = new Point(x, y);
     }
 
+    protected override CreateParams CreateParams
+    {
+        get
+        {
+            var cp = base.CreateParams;
+            // Native Windows taskbar click-to-minimize / restore toggle on a frameless window
+            cp.Style |= WS_MINIMIZEBOX | WS_SYSMENU;
+            return cp;
+        }
+    }
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        try
+        {
+            int pref = DWMWCP_ROUND;
+            _ = DwmSetWindowAttribute(Handle, DWMWA_WINDOW_CORNER_PREFERENCE, ref pref, sizeof(int));
+        }
+        catch { }
+    }
+
     protected override void OnPaint(PaintEventArgs e)
     {
         base.OnPaint(e);
@@ -307,10 +328,17 @@ public sealed class OverlayWindow : Form
 
     private const int WM_NCLBUTTONDOWN = 0xA1;
     private const int HTCAPTION = 0x2;
+    private const int WS_MINIMIZEBOX = 0x00020000;
+    private const int WS_SYSMENU = 0x00080000;
+    private const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
+    private const int DWMWCP_ROUND = 2;
 
     [DllImport("user32.dll")]
     private static extern bool ReleaseCapture();
 
     [DllImport("user32.dll")]
     private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
 }
