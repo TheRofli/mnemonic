@@ -115,4 +115,34 @@ public sealed class V800Tests
             new[] { "qwen4", "mneme1", "minicpm5", "nanbeige43" },
             ModelCatalog.CuratedModels.Select(m => m.Id).ToArray());
     }
+
+    [Fact]
+    public void GgufInspector_Inspect_FindsSplitShardsAcrossSecondaryDirectory()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "mnemo_v800_split_" + Guid.NewGuid().ToString("N"));
+        string drive1 = Path.Combine(root, "nvme1");
+        string drive2 = Path.Combine(root, "nvme2");
+        Directory.CreateDirectory(drive1);
+        Directory.CreateDirectory(drive2);
+        try
+        {
+            string s1 = Path.Combine(drive1, "deepseek41-00001-of-00002.gguf");
+            string s2 = Path.Combine(drive2, "deepseek41-00002-of-00002.gguf");
+            ModelPlanningTests.WriteSyntheticGguf(s1);
+            ModelPlanningTests.WriteSyntheticGguf(s2);
+
+            var singleDir = GgufInspector.Inspect(s1);
+            Assert.Single(singleDir.SplitFiles);
+
+            var dualDir = GgufInspector.Inspect(s1, new[] { drive2 });
+            Assert.Equal(2, dualDir.SplitFiles.Count);
+            Assert.Contains(s1, dualDir.SplitFiles);
+            Assert.Contains(s2, dualDir.SplitFiles);
+            Assert.Equal(singleDir.TotalBytes * 2, dualDir.TotalBytes);
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, true);
+        }
+    }
 }

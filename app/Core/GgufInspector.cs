@@ -122,7 +122,7 @@ public static class GgufInspector
         [39] = (32, 17),   // MXFP4
     };
 
-    public static GgufModelInfo Inspect(string modelPath)
+    public static GgufModelInfo Inspect(string modelPath, IEnumerable<string>? extraSplitDirs = null)
     {
         string fullPath = System.IO.Path.GetFullPath(modelPath);
         if (!File.Exists(fullPath))
@@ -130,7 +130,7 @@ public static class GgufInspector
             throw new FileNotFoundException($"Model file not found: {fullPath}", fullPath);
         }
 
-        // Discover split parts if named *-00001-of-0000N.gguf
+        // Discover split parts if named *-00001-of-0000N.gguf (supports Dual-NVMe split folders via extraSplitDirs)
         var splitFiles = new List<string> { fullPath };
         string fileName = System.IO.Path.GetFileName(fullPath);
         string parentDir = System.IO.Path.GetDirectoryName(fullPath) ?? "";
@@ -139,11 +139,48 @@ public static class GgufInspector
         {
             string prefix = mSplit.Groups[1].Value;
             int totalSplits = int.Parse(mSplit.Groups[3].Value);
+            var searchDirs = new List<string>();
+            if (!string.IsNullOrWhiteSpace(parentDir)) searchDirs.Add(parentDir);
+            string leafDir = string.IsNullOrWhiteSpace(parentDir)
+                ? ""
+                : System.IO.Path.GetFileName(parentDir.TrimEnd('\\', '/'));
+            if (extraSplitDirs != null)
+            {
+                foreach (string d in extraSplitDirs)
+                {
+                    if (string.IsNullOrWhiteSpace(d)) continue;
+                    try
+                    {
+                        string fullD = System.IO.Path.GetFullPath(d.Trim());
+                        if (Directory.Exists(fullD) && !searchDirs.Contains(fullD, StringComparer.OrdinalIgnoreCase))
+                        {
+                            searchDirs.Add(fullD);
+                        }
+                        if (!string.IsNullOrEmpty(leafDir))
+                        {
+                            string sub = System.IO.Path.Combine(fullD, leafDir);
+                            if (Directory.Exists(sub) && !searchDirs.Contains(sub, StringComparer.OrdinalIgnoreCase))
+                            {
+                                searchDirs.Add(sub);
+                            }
+                        }
+                    }
+                    catch { }
+                }
+            }
             var discovered = new List<string>();
             for (int idx = 1; idx <= totalSplits; idx++)
             {
-                string cand = System.IO.Path.Combine(parentDir, $"{prefix}-{idx:D5}-of-{totalSplits:D5}.gguf");
-                if (File.Exists(cand)) discovered.Add(cand);
+                string shardName = $"{prefix}-{idx:D5}-of-{totalSplits:D5}.gguf";
+                foreach (string dir in searchDirs)
+                {
+                    string cand = System.IO.Path.Combine(dir, shardName);
+                    if (File.Exists(cand))
+                    {
+                        discovered.Add(cand);
+                        break;
+                    }
+                }
             }
             if (discovered.Count > 0) splitFiles = discovered;
         }
