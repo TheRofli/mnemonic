@@ -24,6 +24,7 @@ public sealed class OverlayWindow : Form
     private int _minCssHeight = DefaultHeight;
     private uint _wakeMessageId;
     private bool _isDraggingWindow;
+    private long _dpiSuppressUntilTick;
     private readonly List<string> _dragDeferredMessages = new();
 
     public OverlayWindow(string wwwrootDir, uint wakeMessageId)
@@ -135,10 +136,16 @@ public sealed class OverlayWindow : Form
         {
             if (IsHandleCreated)
             {
+                // Prefer the monitor that owns the majority of the window (handles mixed-DPI multi-monitor drags accurately!)
+                IntPtr hmonWin = MonitorFromWindow(Handle, MONITOR_DEFAULTTONEAREST);
+                if (hmonWin != IntPtr.Zero && GetDpiForMonitor(hmonWin, MDT_EFFECTIVE_DPI, out uint mdx, out _) == 0 && mdx >= 96 && mdx <= 480)
+                {
+                    return (int)mdx;
+                }
                 uint wdpi = GetDpiForWindow(Handle);
                 if (wdpi >= 96 && wdpi <= 480) return (int)wdpi;
             }
-            var pt = Location.IsEmpty ? Cursor.Position : Location;
+            var pt = Location.IsEmpty ? Cursor.Position : new Point(Location.X + Width / 2, Location.Y + Height / 2);
             IntPtr hmon = MonitorFromPoint(new POINT { X = pt.X, Y = pt.Y }, MONITOR_DEFAULTTONEAREST);
             if (hmon != IntPtr.Zero && GetDpiForMonitor(hmon, MDT_EFFECTIVE_DPI, out uint dx, out _) == 0 && dx >= 96 && dx <= 480)
             {
@@ -151,7 +158,7 @@ public sealed class OverlayWindow : Form
 
     public static Size ComputeScaledSize(bool compact, int dpi, Rectangle workingArea, int cssWidth = DefaultWidth, int cssHeight = DefaultHeight)
     {
-        _ = compact; // v8.0.1: unified DPI-accurate size across all 5 tabs (zero tab-switch jump!)
+        _ = compact; // v8.0.2: unified DPI-accurate size across all 5 tabs (zero tab-switch jump!)
         double scale = Math.Max(1.0, dpi / 96.0);
         int baseW = Math.Clamp(cssWidth, DefaultWidth, 1360);
         int baseH = Math.Clamp(cssHeight, DefaultHeight, 860);
@@ -169,8 +176,9 @@ public sealed class OverlayWindow : Form
             try { BeginInvoke(() => EnsureMinimumCssSize(requiredCssW, requiredCssH)); } catch { }
             return;
         }
-        int nextW = Math.Clamp(Math.Max(_minCssWidth, requiredCssW), DefaultWidth, 1280);
-        int nextH = Math.Clamp(Math.Max(_minCssHeight, requiredCssH), DefaultHeight, 820);
+        if (_isDraggingWindow || Environment.TickCount64 < _dpiSuppressUntilTick) return;
+        int nextW = Math.Clamp(Math.Max(_minCssWidth, requiredCssW), DefaultWidth, 1180);
+        int nextH = Math.Clamp(Math.Max(_minCssHeight, requiredCssH), DefaultHeight, 760);
         if (nextW == _minCssWidth && nextH == _minCssHeight) return;
         _minCssWidth = nextW;
         _minCssHeight = nextH;
@@ -179,7 +187,8 @@ public sealed class OverlayWindow : Form
 
     public void ApplySizeMode(bool compact, bool force = false)
     {
-        var wa = Screen.FromPoint(Location.IsEmpty ? Cursor.Position : Location).WorkingArea;
+        var screen = IsHandleCreated ? Screen.FromControl(this) : Screen.FromPoint(Location.IsEmpty ? Cursor.Position : Location);
+        var wa = screen.WorkingArea;
         int dpi = GetEffectiveDpi();
         var scaled = ComputeScaledSize(compact, dpi, wa, _minCssWidth, _minCssHeight);
         if (!force && _isCompact == compact && Size == scaled) return;
@@ -190,6 +199,20 @@ public sealed class OverlayWindow : Form
         int newY = Math.Clamp(bottomEdge - scaled.Height, wa.Top + 8, Math.Max(wa.Top + 8, wa.Bottom - scaled.Height - 8));
         // Single atomic SetWindowPos prevents double-move right-then-left jump!
         Bounds = new Rectangle(newX, newY, scaled.Width, scaled.Height);
+    }
+
+    private void SyncSizeToCurrentMonitor()
+    {
+        if (IsDisposed || !Visible || WindowState == FormWindowState.Minimized) return;
+        var wa = Screen.FromControl(this).WorkingArea;
+        int dpi = GetEffectiveDpi();
+        var scaled = ComputeScaledSize(_isCompact, dpi, wa, _minCssWidth, _minCssHeight);
+        if (Size == scaled) return;
+        // Keep current top-left anchor while clamping cleanly inside the destination monitor's working area
+        int x = Math.Clamp(Location.X, wa.Left + 8, Math.Max(wa.Left + 8, wa.Right - scaled.Width - 8));
+        int y = Math.Clamp(Location.Y, wa.Top + 8, Math.Max(wa.Top + 8, wa.Bottom - scaled.Height - 8));
+        _dpiSuppressUntilTick = Environment.TickCount64 + 350;
+        SetWindowPos(Handle, IntPtr.Zero, x, y, scaled.Width, scaled.Height, SWP_NOZORDER | SWP_NOACTIVATE);
     }
 
     public void BeginWindowDrag()
@@ -208,6 +231,8 @@ public sealed class OverlayWindow : Form
         finally
         {
             _isDraggingWindow = false;
+            // After dropping across mixed-DPI monitors (e.g. 125% 1440p <-> 100% 1080p), snap cleanly to exact DPI size!
+            SyncSizeToCurrentMonitor();
             FlushDragDeferredMessages();
         }
     }
@@ -338,7 +363,7 @@ public sealed class OverlayWindow : Form
 
     private void ClampToScreen()
     {
-        var wa = Screen.FromPoint(Location).WorkingArea;
+        var wa = (IsHandleCreated ? Screen.FromControl(this) : Screen.FromPoint(Location)).WorkingArea;
         int x = Math.Clamp(Location.X, wa.Left + 8, Math.Max(wa.Left + 8, wa.Right - Width - 8));
         int y = Math.Clamp(Location.Y, wa.Top + 8, Math.Max(wa.Top + 8, wa.Bottom - Height - 8));
         Location = new Point(x, y);
@@ -371,14 +396,15 @@ public sealed class OverlayWindow : Form
     {
         base.OnDpiChanged(e);
         if (!Visible || WindowState == FormWindowState.Minimized) return;
-        // Rescale cleanly when dragged across mixed-DPI monitors (e.g. 125% 1440p <-> 100% 1080p)
-        BeginInvoke(() =>
-        {
-            if (!IsDisposed && Visible && WindowState != FormWindowState.Minimized)
-            {
-                ApplySizeMode(_isCompact, force: true);
-            }
-        });
+        // Apply exact DPI-scaled bounds synchronously using Windows' authoritative e.DeviceDpiNew & SuggestedRectangle!
+        _dpiSuppressUntilTick = Environment.TickCount64 + 350;
+        var wa = Screen.FromRectangle(e.SuggestedRectangle).WorkingArea;
+        var target = ComputeScaledSize(_isCompact, e.DeviceDpiNew, wa, _minCssWidth, _minCssHeight);
+        SetWindowPos(
+            Handle, IntPtr.Zero,
+            e.SuggestedRectangle.Left, e.SuggestedRectangle.Top,
+            target.Width, target.Height,
+            SWP_NOZORDER | SWP_NOACTIVATE);
     }
 
     protected override void OnPaint(PaintEventArgs e)
@@ -433,6 +459,8 @@ public sealed class OverlayWindow : Form
     private const int DWMWCP_ROUND = 2;
     private const uint MONITOR_DEFAULTTONEAREST = 2;
     private const int MDT_EFFECTIVE_DPI = 0;
+    private const uint SWP_NOZORDER = 0x0004;
+    private const uint SWP_NOACTIVATE = 0x0010;
 
     [StructLayout(LayoutKind.Sequential)]
     private struct POINT { public int X; public int Y; }
@@ -444,7 +472,13 @@ public sealed class OverlayWindow : Form
     private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
 
     [DllImport("user32.dll")]
+    private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+
+    [DllImport("user32.dll")]
     private static extern uint GetDpiForWindow(IntPtr hwnd);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint dwFlags);
 
     [DllImport("user32.dll")]
     private static extern IntPtr MonitorFromPoint(POINT pt, uint dwFlags);

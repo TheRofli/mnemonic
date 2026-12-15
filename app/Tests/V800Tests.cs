@@ -21,7 +21,7 @@ public sealed class V800Tests
         Directory.CreateDirectory(dir);
         try
         {
-            Assert.Equal("v8.0.1", AppSettings.AppVersion);
+            Assert.Equal("v8.0.2", AppSettings.AppVersion);
 
             string path = Path.Combine(dir, "settings.json");
             File.WriteAllText(path, """
@@ -421,8 +421,8 @@ public sealed class V800Tests
         string js = File.ReadAllText(Path.Combine(appDir, "wwwroot", "app.js"));
 
         // 1. Version & zero-innerHTML security invariant
-        Assert.Contains("v8.0.1", html);
-        Assert.Contains("v8.0.1", js);
+        Assert.Contains("v8.0.2", html);
+        Assert.Contains("v8.0.2", js);
         Assert.DoesNotContain("innerHTML", js);
 
         // 2. Dual curated themes (Classic Mnemonic + Yandex Vibe ONLY — no Cyber Hybrid!)
@@ -634,12 +634,84 @@ public sealed class V800Tests
 
         // Seamless layout & cache-busting invariants: scrollable hero column + versioned assets + DPI/auto-fit hooks
         Assert.Contains("hero-column scroller", html);
-        Assert.Contains("styles.css?v=8.0.1", html);
-        Assert.Contains("app.js?v=8.0.1", html);
+        Assert.Contains("styles.css?v=8.0.2", html);
+        Assert.Contains("app.js?v=8.0.2", html);
         Assert.Contains("index.html?v=", winCs);
         Assert.Contains("GetDpiForWindow", winCs);
+        Assert.Contains("MonitorFromWindow", winCs);
+        Assert.Contains("SetWindowPos", winCs);
+        Assert.Contains("SyncSizeToCurrentMonitor", winCs);
         Assert.Contains("WM_SETICON", winCs);
         Assert.Contains("ensure_fit", js);
+        Assert.Contains("[data-mode=\"turbo\"].active", css);
+    }
+
+    [Fact]
+    public void V802_ChatSampling_DryPayload_AntiLoopDetector_AndQ3SsdTurboGuard()
+    {
+        // 1. Sampling payload includes temperature, top_p, min_p, repeat_penalty, and DRY when AntiLoop=true
+        var msgs = new List<object> { new { role = "user", content = "hi" } };
+        string jsonOn = JsonSerializer.Serialize(ChatSessionService.BuildRequestPayload(
+            "mneme1", msgs, new ChatSamplingOptions(0.25, 0.90, 0.08, 1.07, AntiLoop: true)));
+        using (var d = JsonDocument.Parse(jsonOn))
+        {
+            Assert.Equal(0.25, d.RootElement.GetProperty("temperature").GetDouble(), 2);
+            Assert.Equal(0.90, d.RootElement.GetProperty("top_p").GetDouble(), 2);
+            Assert.Equal(0.08, d.RootElement.GetProperty("min_p").GetDouble(), 2);
+            Assert.Equal(1.07, d.RootElement.GetProperty("repeat_penalty").GetDouble(), 2);
+            Assert.Equal(0.80, d.RootElement.GetProperty("dry_multiplier").GetDouble(), 2);
+            Assert.Equal(0.10, d.RootElement.GetProperty("presence_penalty").GetDouble(), 2);
+        }
+
+        string jsonOff = JsonSerializer.Serialize(ChatSessionService.BuildRequestPayload(
+            "mneme1", msgs, new ChatSamplingOptions(0.60, 0.95, 0.05, 1.05, AntiLoop: false)));
+        using (var d = JsonDocument.Parse(jsonOff))
+        {
+            Assert.False(d.RootElement.TryGetProperty("dry_multiplier", out _));
+        }
+
+        // 2. Degenerate verbatim line-loop detection (exact Screenshot #4 pattern) vs normal Python code
+        string loopText = "def update():\n" + string.Concat(Enumerable.Repeat("    throwSpeed = 0;\n", 10));
+        Assert.True(ChatSessionService.DetectDegenerateLoop(loopText));
+
+        string phraseLoop = "intro text here " + string.Concat(Enumerable.Repeat("let me write the full game carefully. ", 7));
+        Assert.True(ChatSessionService.DetectDegenerateLoop(phraseLoop));
+
+        string cleanCode = """
+            import tkinter as tk
+            def draw_sky():
+                for i in range(0, 600, 10):
+                    canvas.create_line(0, i, 420, i, fill="#5bc0eb")
+            def draw_bird(x, y):
+                canvas.create_oval(x - 16, y - 16, x + 16, y + 16, fill="#ffd166")
+            def draw_pipes(pipes):
+                for p in pipes:
+                    canvas.create_rectangle(p["x"], 0, p["x"] + 50, p["top"], fill="#06d6a0")
+            """;
+        Assert.False(ChatSessionService.DetectDegenerateLoop(cleanCode));
+
+        // 3. Q3_K tight SSD Turbo guard uses gentler min_k=10 & cold_topp=0.82 + caps ngram-mod n-max at 16
+        string eng = FakeV8EngineDir();
+        try
+        {
+            var mnemeSpec = ModelCatalog.FindSpec("mneme1")!;
+            var (q3Info, _) = ModelCatalog.BuildPreviewGgufInfo(mnemeSpec, assumeE5: true, quant: "q3");
+            q3Info = q3Info with { Path = @"D:\models\mneme1\mneme-1-15B-A2.5B-preview-Q3_K_exps.gguf" };
+
+            var ssdPlan = RunPlanCalculator.Compute(q3Info, Host16G, 4.5, "turbo", 32768, null, eng,
+                mnemoKvEnabled: true, mnemoKvRamFrac: 0.20, isInstalled: true, gpu: Rtx4070S, gpuEnabled: true, gpuPreset: 2, overload: false);
+            Assert.True(ssdPlan.PoolMb > 0);
+            Assert.Equal("10", ssdPlan.EnvVars["LLAMA_MOE_TAIL_MIN_K"]);
+            Assert.Equal("0.82", ssdPlan.EnvVars["LLAMA_MOE_TAIL_COLD_TOPP"]);
+            Assert.Equal("10", ssdPlan.EnvVars["LLAMA_MOE_TAIL_COLD_MIN_K"]);
+
+            var args = ssdPlan.BuildServerArgs("127.0.0.1", 11435);
+            Assert.Contains("--spec-ngram-mod-n-max", args);
+        }
+        finally
+        {
+            if (Directory.Exists(eng)) Directory.Delete(eng, true);
+        }
     }
 
     [Fact]

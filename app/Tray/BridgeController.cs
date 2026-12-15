@@ -648,6 +648,12 @@ public sealed class BridgeController : IDisposable
             }
         }
         if (root.TryGetProperty("gpuIdleBoost", out var gib)) { _settings.GpuIdleBoost = gib.GetBoolean(); _engine.GpuIdleBoostEnabled = _settings.GpuIdleBoost; }
+        if (root.TryGetProperty("chatTemperature", out var ct)) _settings.ChatTemperature = AppSettings.ValidateChatTemperature(ct.GetDouble());
+        if (root.TryGetProperty("chatTopP", out var ctp)) _settings.ChatTopP = AppSettings.ValidateChatTopP(ctp.GetDouble());
+        if (root.TryGetProperty("chatMinP", out var cmp)) _settings.ChatMinP = AppSettings.ValidateChatMinP(cmp.GetDouble());
+        if (root.TryGetProperty("chatRepeatPenalty", out var crp)) _settings.ChatRepeatPenalty = AppSettings.ValidateChatRepeatPenalty(crp.GetDouble());
+        if (root.TryGetProperty("chatAntiLoop", out var cal)) _settings.ChatAntiLoop = cal.GetBoolean();
+        if (root.TryGetProperty("chatSystemPrompt", out var csp) && csp.ValueKind == JsonValueKind.String) _settings.ChatSystemPrompt = csp.GetString() ?? "";
         if (root.TryGetProperty("mnemoKvEnabled", out var mk)) _settings.MnemoKvEnabled = mk.GetBoolean();
         if (root.TryGetProperty("mnemoKvRamFraction", out var mf))
         {
@@ -1011,17 +1017,39 @@ public sealed class BridgeController : IDisposable
     private async Task HandleChatSendAsync(JsonElement root)
     {
         string text = root.TryGetProperty("text", out var t) ? (t.GetString() ?? "") : "";
-        string sys = root.TryGetProperty("systemPrompt", out var s) ? (s.GetString() ?? "") : "";
+        string sys = root.TryGetProperty("systemPrompt", out var s) ? (s.GetString() ?? _settings.ChatSystemPrompt) : _settings.ChatSystemPrompt;
         if (string.IsNullOrWhiteSpace(text)) return;
 
         if (_engine.Current.State != "ready")
         {
-            PushToast("warn", "Launch a model on the CTRL tab first.");
+            PushToast("warn", "Launch a model on the Control tab first.");
             return;
         }
 
+        bool changed = false;
+        if (root.TryGetProperty("temperature", out var tEl) && tEl.ValueKind == JsonValueKind.Number)
+        { _settings.ChatTemperature = AppSettings.ValidateChatTemperature(tEl.GetDouble()); changed = true; }
+        if (root.TryGetProperty("topP", out var tpEl) && tpEl.ValueKind == JsonValueKind.Number)
+        { _settings.ChatTopP = AppSettings.ValidateChatTopP(tpEl.GetDouble()); changed = true; }
+        if (root.TryGetProperty("minP", out var mpEl) && mpEl.ValueKind == JsonValueKind.Number)
+        { _settings.ChatMinP = AppSettings.ValidateChatMinP(mpEl.GetDouble()); changed = true; }
+        if (root.TryGetProperty("repeatPenalty", out var rpEl) && rpEl.ValueKind == JsonValueKind.Number)
+        { _settings.ChatRepeatPenalty = AppSettings.ValidateChatRepeatPenalty(rpEl.GetDouble()); changed = true; }
+        if (root.TryGetProperty("antiLoop", out var alEl) && alEl.ValueKind is JsonValueKind.True or JsonValueKind.False)
+        { _settings.ChatAntiLoop = alEl.GetBoolean(); changed = true; }
+        if (!string.Equals(_settings.ChatSystemPrompt, sys, StringComparison.Ordinal))
+        { _settings.ChatSystemPrompt = sys; changed = true; }
+        if (changed) _settings.Save(_settingsPath);
+
+        var sampling = new ChatSamplingOptions(
+            _settings.ChatTemperature,
+            _settings.ChatTopP,
+            _settings.ChatMinP,
+            _settings.ChatRepeatPenalty,
+            _settings.ChatAntiLoop);
+
         // Immediately sync user message to UI then stream in C#
-        var task = _chat.SendAsync(text, sys, _engine.Current.Port, _engine.Current.ModelName);
+        var task = _chat.SendAsync(text, sys, _engine.Current.Port, _engine.Current.ModelName, sampling);
         PushFullState();
         await task.ConfigureAwait(false);
     }

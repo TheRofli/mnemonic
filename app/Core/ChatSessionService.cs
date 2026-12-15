@@ -4,6 +4,14 @@ using System.Text.Json;
 
 namespace Mnemonic.App.Core;
 
+public sealed record ChatSamplingOptions(
+    double Temperature = 0.60,
+    double TopP = 0.95,
+    double MinP = 0.05,
+    double RepeatPenalty = 1.05,
+    bool AntiLoop = true
+);
+
 public sealed record ChatMessage(
     string Id,
     string Role,       // "user" | "assistant"
@@ -46,6 +54,101 @@ public sealed class ChatSessionService : IDisposable
     }
 
     public event Action<ChatDeltaEvent>? DeltaReceived;
+
+    public static object BuildRequestPayload(
+        string modelName,
+        List<object> apiMessages,
+        ChatSamplingOptions? sampling = null)
+    {
+        var opt = sampling ?? new ChatSamplingOptions();
+        double temp = AppSettings.ValidateChatTemperature(opt.Temperature);
+        double topP = AppSettings.ValidateChatTopP(opt.TopP);
+        double minP = AppSettings.ValidateChatMinP(opt.MinP);
+        double rep = AppSettings.ValidateChatRepeatPenalty(opt.RepeatPenalty);
+
+        var dict = new Dictionary<string, object>
+        {
+            ["model"] = string.IsNullOrWhiteSpace(modelName) ? "mnemonic" : modelName,
+            ["messages"] = apiMessages,
+            ["stream"] = true,
+            ["temperature"] = temp,
+            ["top_p"] = topP,
+            ["min_p"] = minP,
+            ["repeat_penalty"] = rep,
+            ["repeat_last_n"] = 128,
+            ["timings_per_token"] = true,
+        };
+        if (opt.AntiLoop)
+        {
+            // llama.cpp native DRY (Don't Repeat Yourself) anti-repetition + mild presence penalty
+            dict["presence_penalty"] = 0.10;
+            dict["dry_multiplier"] = 0.80;
+            dict["dry_base"] = 1.75;
+            dict["dry_allowed_length"] = 2;
+            dict["dry_penalty_last_n"] = 1024;
+        }
+        return dict;
+    }
+
+    /// <summary>
+    /// Detects runaway degenerate repetition loops (e.g. `throwSpeed = 0;` repeated 8+ times consecutively
+    /// or a 24..200-char span repeated 6+ times consecutively) so the chat auto-stops cleanly.
+    /// </summary>
+    public static bool DetectDegenerateLoop(string text)
+    {
+        if (string.IsNullOrEmpty(text) || text.Length < 120) return false;
+
+        // 1. Identical consecutive non-trivial lines (e.g., 8+ lines of "throwSpeed = 0;")
+        int scanStart = Math.Max(0, text.Length - 2400);
+        string tail = text[scanStart..];
+        var lines = tail.Split('\n');
+        if (lines.Length >= 9)
+        {
+            int consec = 1;
+            string prev = "";
+            for (int i = lines.Length - 2; i >= 0; i--)
+            {
+                string cur = lines[i].Trim();
+                if (cur.Length < 5)
+                {
+                    if (cur.Length == 0) continue; // ignore blank separators inside line loops
+                    break;
+                }
+                if (prev.Length == 0)
+                {
+                    prev = cur;
+                    consec = 1;
+                }
+                else if (string.Equals(cur, prev, StringComparison.Ordinal))
+                {
+                    consec++;
+                    if (consec >= 8) return true;
+                }
+                else
+                {
+                    break;
+                }
+            }
+        }
+
+        // 2. Contiguous suffix period check: same substring of length 24..200 repeated >= 6 times back-to-back
+        int len = tail.Length;
+        int maxPeriod = Math.Min(200, len / 6);
+        for (int p = 24; p <= maxPeriod; p++)
+        {
+            bool match = true;
+            for (int k = 1; k < 6 && match; k++)
+            {
+                if (!tail.AsSpan(len - p, p).SequenceEqual(tail.AsSpan(len - (k + 1) * p, p)))
+                {
+                    match = false;
+                }
+            }
+            if (match) return true;
+        }
+
+        return false;
+    }
 
     public static IEnumerable<(string? Content, string? Reasoning, double? ServerTps, bool Done)> ParseSseLines(IEnumerable<string> lines)
     {
@@ -107,11 +210,15 @@ public sealed class ChatSessionService : IDisposable
         }
     }
 
-    public async Task SendAsync(string userText, string systemPrompt, int port, string modelName)
+    public Task SendAsync(string userText, string systemPrompt, int port, string modelName) =>
+        SendAsync(userText, systemPrompt, port, modelName, sampling: null);
+
+    public async Task SendAsync(string userText, string systemPrompt, int port, string modelName, ChatSamplingOptions? sampling)
     {
         if (string.IsNullOrWhiteSpace(userText)) return;
         Stop();
 
+        var opt = sampling ?? new ChatSamplingOptions();
         var cts = new CancellationTokenSource();
         string assistantId = Guid.NewGuid().ToString("N")[..10];
         List<object> apiMessages;
@@ -148,14 +255,7 @@ public sealed class ChatSessionService : IDisposable
 
         try
         {
-            var payload = new
-            {
-                model = string.IsNullOrWhiteSpace(modelName) ? "mnemonic" : modelName,
-                messages = apiMessages,
-                stream = true,
-                temperature = 0.6,
-                timings_per_token = true,
-            };
+            var payload = BuildRequestPayload(modelName, apiMessages, opt);
             using var req = new HttpRequestMessage(HttpMethod.Post, $"http://127.0.0.1:{port}/v1/chat/completions")
             {
                 Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json"),
@@ -190,6 +290,19 @@ public sealed class ChatSessionService : IDisposable
                         ? Math.Round((chunks - 1) / decodeSw.Elapsed.TotalSeconds, 1)
                         : 0.0;
                     double tps = lastServerTps > 0.0 ? lastServerTps : fallbackTps;
+
+                    // Client-side anti-loop circuit breaker (checked every 16 chunks when AntiLoop is enabled)
+                    if (opt.AntiLoop && chunks >= 64 && (chunks & 15) == 0)
+                    {
+                        bool looped = (contentSb.Length >= 160 && DetectDegenerateLoop(contentSb.ToString()))
+                                   || (contentSb.Length == 0 && reasoningSb.Length >= 320 && DetectDegenerateLoop(reasoningSb.ToString()));
+                        if (looped)
+                        {
+                            errMsg = "Auto-stopped: repetition loop detected (adjust Temperature / Repeat Penalty or Anti-Loop in System).";
+                            try { cts.Cancel(); } catch { }
+                            goto finished;
+                        }
+                    }
 
                     // Batch UI IPC to ~20-25 Hz (45 ms) so rapid streaming never floods WinForms/WebView2 during window drag!
                     if (firstToken || flushSw.ElapsedMilliseconds >= 45)

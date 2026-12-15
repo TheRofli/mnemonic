@@ -3,6 +3,17 @@
 What changed in each version of `mnemonic`, newest first. Installers and checksums for every version are on the
 [Releases](https://github.com/TheRofli/mnemonic/releases) page; the app updates itself from there (CFG → *Updates*).
 
+## v8.0.2 — Chat Sampling & DRY Anti-Loop Guard, Multi-Monitor DPI Fix, Q3 Turbo Guard & Amber Turbo Accent
+
+*2026-12-15*
+
+- **Chat Sampling Controls & Anti-Loop Protection (`Chat → System`):**
+  - Added interactive **Temperature**, **Top-P**, **Min-P**, **Repeat Penalty**, and **Anti-Loop Guard (`DRY + Auto-Stop`)** controls with 1-click **`Code` / `Balanced` / `Creative`** presets, persisted in `settings.json`, plus a live clickable sampling badge in the chat footer.
+  - Sends full sampling parameters (`temperature`, `top_p`, `min_p`, `repeat_penalty`, `repeat_last_n`, plus native llama.cpp `dry_multiplier=0.80` / `presence_penalty=0.10`) and includes a client-side repetition circuit breaker that stops verbatim loops (such as repeated lines) cleanly.
+- **Fixed Mixed-DPI Multi-Monitor Drag Sizing:** `OnDpiChanged` now applies `e.DeviceDpiNew` synchronously via `SetWindowPos`, and `BeginWindowDrag()` re-syncs to the destination monitor's center (`MonitorFromWindow` / `Screen.FromControl`) on drop — dragging between 125% 1440p and 100% 1080p monitors never shrinks or corrupts window dimensions.
+- **Q3_K Tight-SSD Turbo Safety Guard:** gentler cold expert pruning (`min_k = 10`, `cold_topp = 0.82`) for 16-expert `Q3_K` models in tight SSD streaming pools + capped `--spec-ngram-mod-n-max 16` to prevent runaway speculative bursts.
+- **Distinct Amber-Gold `Turbo` Accent Color:** `Turbo` mode now highlights in a bold amber-orange gradient distinct from `Lossless` and `Balanced`.
+
 ## v8.0.1 — True High-DPI Window Scaling (125%/150%), Content Auto-Fit & Instant Taskbar Icon Refresh
 
 *2026-12-15*

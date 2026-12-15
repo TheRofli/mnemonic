@@ -1,4 +1,4 @@
-// mnemonic v8.0.1 — Seamless Liquid Glass × Summer Vibe × Google Material 3 Expressive
+// mnemonic v8.0.2 — Seamless Liquid Glass × Summer Vibe × Google Material 3 Expressive
 // Zero external dependencies, safe DOM APIs only, full C# WebView2 bridge integration.
 
 const post = (payload) => {
@@ -136,11 +136,11 @@ function makeGlassGlowFilter(id, stdDev = 2.3) {
 }
 
 const GLASS_PNG_ICONS = {
-  mneme1: "icons/mneme1.png?v=8.0.1",
-  minicpm5: "icons/minicpm5.png?v=8.0.1",
-  nanbeige43: "icons/nanbeige43.png?v=8.0.1",
-  "mnemonic-safe": "icons/mnemonic-safe.png?v=8.0.1",
-  "mnemonic-overload": "icons/mnemonic-overload.png?v=8.0.1",
+  mneme1: "icons/mneme1.png?v=8.0.2",
+  minicpm5: "icons/minicpm5.png?v=8.0.2",
+  nanbeige43: "icons/nanbeige43.png?v=8.0.2",
+  "mnemonic-safe": "icons/mnemonic-safe.png?v=8.0.2",
+  "mnemonic-overload": "icons/mnemonic-overload.png?v=8.0.2",
 };
 
 // Preload all sculpted glass PNGs so OVERLOAD toggle and disc scrolling never flash a blank frame.
@@ -302,6 +302,8 @@ function requestWindowAutoFit() {
   clearTimeout(autoFitTimer);
   autoFitTimer = setTimeout(() => {
     if (!["ctrl", "rig", "cfg"].includes(state.activeTab)) return;
+    // Ignore transient DPI transition frames where viewport hasn't settled to >=940x590 yet
+    if (window.innerWidth < 940 || window.innerHeight < 590) return;
     const panel = document.querySelector(".tab-panel.active");
     if (!panel) return;
     const target = state.activeTab === "ctrl" ? document.querySelector(".hero-column") : panel;
@@ -313,7 +315,7 @@ function requestWindowAutoFit() {
       const needH = Math.ceil(window.innerHeight + extraH + 14);
       post({ cmd: "window_action", action: "ensure_fit", tab: `${needW},${needH}` });
     }
-  }, 90);
+  }, 110);
 }
 
 function updateNavIndicator() {
@@ -1069,7 +1071,77 @@ $("hero-del-btn").addEventListener("click", () => {
 
 // ==================== CHAT & BENCH WIRING ====================
 
+function readSamplingUi() {
+  return {
+    temperature: parseFloat($("chat-temp").value) || 0,
+    topP: parseFloat($("chat-topp").value) || 0.95,
+    minP: parseFloat($("chat-minp").value) || 0.05,
+    repeatPenalty: parseFloat($("chat-rep").value) || 1.05,
+    antiLoop: !!$("chk-chat-antiloop").checked,
+  };
+}
+
+function updateSamplingBadges() {
+  const s = readSamplingUi();
+  $("chat-temp-val").textContent = s.temperature.toFixed(2);
+  $("chat-topp-val").textContent = s.topP.toFixed(2);
+  $("chat-minp-val").textContent = s.minP.toFixed(2);
+  $("chat-rep-val").textContent = s.repeatPenalty.toFixed(2);
+  $("chat-samp-pill").textContent = `T ${s.temperature.toFixed(2)} \u00b7 minP ${s.minP.toFixed(2)} \u00b7 rep ${s.repeatPenalty.toFixed(2)} \u00b7 ${s.antiLoop ? "DRY ON" : "DRY OFF"}`;
+}
+
+let sampSaveTimer = null;
+function scheduleSaveSampling() {
+  updateSamplingBadges();
+  clearTimeout(sampSaveTimer);
+  sampSaveTimer = setTimeout(() => {
+    const s = readSamplingUi();
+    post({
+      cmd: "save_settings",
+      chatTemperature: s.temperature,
+      chatTopP: s.topP,
+      chatMinP: s.minP,
+      chatRepeatPenalty: s.repeatPenalty,
+      chatAntiLoop: s.antiLoop,
+      chatSystemPrompt: $("sys-prompt").value || "",
+    });
+  }, 220);
+}
+
+function applySamplingPreset(temp, topP, minP, rep, antiLoop) {
+  $("chat-temp").value = String(temp);
+  $("chat-topp").value = String(topP);
+  $("chat-minp").value = String(minP);
+  $("chat-rep").value = String(rep);
+  $("chk-chat-antiloop").checked = !!antiLoop;
+  scheduleSaveSampling();
+}
+
+function hydrateChatSamplingFromSettings() {
+  const cfg = state.settings;
+  if (!cfg) return;
+  if (typeof cfg.chatTemperature === "number") $("chat-temp").value = String(cfg.chatTemperature);
+  if (typeof cfg.chatTopP === "number") $("chat-topp").value = String(cfg.chatTopP);
+  if (typeof cfg.chatMinP === "number") $("chat-minp").value = String(cfg.chatMinP);
+  if (typeof cfg.chatRepeatPenalty === "number") $("chat-rep").value = String(cfg.chatRepeatPenalty);
+  if (typeof cfg.chatAntiLoop === "boolean") $("chk-chat-antiloop").checked = cfg.chatAntiLoop;
+  if (typeof cfg.chatSystemPrompt === "string" && document.activeElement !== $("sys-prompt")) {
+    $("sys-prompt").value = cfg.chatSystemPrompt;
+  }
+  updateSamplingBadges();
+}
+
 $("btn-sys-toggle").addEventListener("click", () => $("sys-drawer").classList.toggle("hidden"));
+$("chat-samp-pill").addEventListener("click", () => $("sys-drawer").classList.toggle("hidden"));
+$("btn-samp-code").addEventListener("click", () => applySamplingPreset(0.25, 0.90, 0.08, 1.05, true));
+$("btn-samp-balanced").addEventListener("click", () => applySamplingPreset(0.60, 0.95, 0.05, 1.05, true));
+$("btn-samp-creative").addEventListener("click", () => applySamplingPreset(0.85, 0.95, 0.04, 1.08, true));
+for (const id of ["chat-temp", "chat-topp", "chat-minp", "chat-rep"]) {
+  $(id).addEventListener("input", scheduleSaveSampling);
+}
+$("chk-chat-antiloop").addEventListener("change", scheduleSaveSampling);
+$("sys-prompt").addEventListener("change", scheduleSaveSampling);
+
 $("btn-chat-clear").addEventListener("click", () => post({ cmd: "chat_clear" }));
 $("btn-chat-stop").addEventListener("click", () => post({ cmd: "chat_stop" }));
 
@@ -1082,7 +1154,17 @@ function sendChat() {
     return;
   }
   input.value = "";
-  post({ cmd: "chat_send", text, systemPrompt: $("sys-prompt").value || "" });
+  const s = readSamplingUi();
+  post({
+    cmd: "chat_send",
+    text,
+    systemPrompt: $("sys-prompt").value || "",
+    temperature: s.temperature,
+    topP: s.topP,
+    minP: s.minP,
+    repeatPenalty: s.repeatPenalty,
+    antiLoop: s.antiLoop,
+  });
 }
 
 $("btn-chat-send").addEventListener("click", sendChat);
@@ -1124,6 +1206,7 @@ function renderAll() {
   renderPlan();
   renderRigTab();
   renderSettingsTab();
+  hydrateChatSamplingFromSettings();
   renderEngineStatus();
   renderChatMessages();
   if (state.lastBench) renderBenchResult(state.lastBench);
