@@ -93,8 +93,14 @@ public static class GpuPlanner
     /// <summary>v8.1.2: the KV scan in VRAM over its bandwidth-only estimate (see RunPlanCalculator.HybridKvScanCalib).</summary>
     public const double KvScanCalib = 2.5;
 
-    /// <summary>OVERLOAD hybrid MAX is offered only with at least this share of the MoE layers' experts in VRAM.</summary>
-    public const double OverloadHybridMinFrac = 0.5;
+    /// <summary>
+    /// Models with a built-in MTP block (Qwen4): OVERLOAD hybrid MAX only with at least this share of the MoE layers' experts in
+    /// VRAM, and only up to OverloadHybridMaxCtxMtp. v8.1.3, Qwen4 Q3, RTX 4070 SUPER with 9.5 GB free (17 of 41 layers), Turbo:
+    /// hybrid 40.5 tok/s at 2-8K / 44.6 at 15K vs dense 34.9 / 36.0 at 16K; 42.3 vs 32.8 at 30K of 32K. At 128K the hybrid
+    /// (13 of 41 next to the q8_0/q4_0 cache) collapsed: 25.3 at 2-8K, 7.8 at 120K, while dense held 26.0 at 120K.
+    /// </summary>
+    public const double OverloadHybridMinFrac = 0.35;
+    public const int OverloadHybridMaxCtxMtp = 32768;
 
     /// <summary>
     /// Usable VRAM ceiling in OVERLOAD mode: leaves ~8% (at least 896 MiB) of total VRAM for Windows/DWM (~11.0 GiB on 12 GB GPUs)
@@ -701,11 +707,12 @@ public static class GpuPlanner
         var gen = ResidentOrLocked(2, "gen", genOrder, new[] { 512 });   // KV in RAM: ub 1024 measured no faster (418 vs 411)
         presets.Add(gen);
         var hybridMax = TryOverloadHybridMax();
-        // v8.1.2: hybrid routes every expert exactly (no tail-skip), and a built-in MTP draft is verified against the experts
-        // left on the CPU too, so with most expert layers on the CPU Qwen4 lost to the dense plan: Q3 at 128K, 13 of 41 layers in
-        // VRAM 25.3 tok/s vs 29.4 dense; at 4K, 23 of 41 layers 47-48 vs 29.8. mneme-1 (no MTP) gained at 20-23 of 27 layers
-        // (88-109 vs 29). Below half of the layers such a model gets the dense MAX instead (GENERATE when that does not fit).
-        if (hybridMax != null && info.MtpLayers > 0 && hybridMax.ExpertLayers < moeLayers * OverloadHybridMinFrac)
+        // v8.1.2/v8.1.3: hybrid routes every expert exactly (no tail-skip), and a built-in MTP draft is verified against the
+        // experts left on the CPU too. Qwen4 gained from it up to 32K (17 of 41 layers: +16-29% over dense) but collapsed at
+        // 128K (7.8 tok/s at 120K); with too few layers, or above 32K, such a model gets the dense MAX (GENERATE when that
+        // does not fit). mneme-1 / MiniCPM5 (no MTP) keep the hybrid at every context (20-27 of 27 layers: 88-158 tok/s).
+        if (hybridMax != null && info.MtpLayers > 0
+            && (ctxSize > OverloadHybridMaxCtxMtp || hybridMax.ExpertLayers < moeLayers * OverloadHybridMinFrac))
         {
             hybridMax = null;
         }

@@ -3,6 +3,27 @@
 What changed in each version of `mnemonic`, newest first. Installers and checksums for every version are on the
 [Releases](https://github.com/TheRofli/mnemonic/releases) page; the app updates itself from there (CFG → *Updates*).
 
+## v8.1.3 — Qwen4 OVERLOAD Uses the GPU Again up to 32K
+
+*2026-12-16*
+
+v8.1.2 sent Qwen4 OVERLOAD to the dense plan whenever fewer than half of its 41 expert layers fit in VRAM. With 9.5 GB of
+VRAM free (12 GB card, desktop apps holding the rest) that left ~3 GB in use at 16K and 32K. Re-measured on the dev PC
+(Ryzen 7 5800XT, RTX 4070 SUPER, Turbo; 17 of 41 expert layers in VRAM):
+
+| Qwen4 Q3 OVERLOAD, tok/s | dense (v8.1.2) | hybrid 17/41 (v8.1.3) |
+|---|---|---|
+| 16K, 2-8K turns | 34.9 | **40.5** |
+| 16K, 15K filled | 36.0 | **44.6** |
+| 32K, 30K filled | 32.8 | **42.3** |
+
+- Qwen4 OVERLOAD takes the hybrid again up to 32K when at least 35% of its expert layers fit in VRAM (forecast 44.4 → 42.6 at
+  16K). Above 32K it keeps the dense plan: at 128K the hybrid fell to 7.8 tok/s at 120K, where dense holds 26.0.
+- Note on mneme-1 Q3 vs MiniCPM5 Q3 at 128K (not a bug): mneme-1's Q3 is the imatrix-protected file (dense part Q6_K, down
+  experts Q4_K, 7.2 GB); MiniCPM5's E6 Q3 is built locally with every expert in Q3_K (6.3 GB). Next to a 128K KV cache,
+  8.3 GB of VRAM holds all 27 expert layers of MiniCPM5 and 23 of mneme-1 (100.8 → 57.1 tok/s; MiniCPM5 178.7 → 75.8 is a
+  forecast). Up to 64K both fit whole, and with ~11 GB of VRAM free mneme-1 fits whole at 128K too (157.6 → 71.8).
+
 ## v8.1.2 — Honest Speeds: Benchmark on the Chat Engine, Forecasts Re-measured, Qwen4 OVERLOAD Fixed
 
 *2026-12-16*

@@ -21,7 +21,7 @@ public sealed class V800Tests
         Directory.CreateDirectory(dir);
         try
         {
-            Assert.Equal("v8.1.2", AppSettings.AppVersion);
+            Assert.Equal("v8.1.3", AppSettings.AppVersion);
 
             string path = Path.Combine(dir, "settings.json");
             File.WriteAllText(path, """
@@ -421,8 +421,8 @@ public sealed class V800Tests
         string js = File.ReadAllText(Path.Combine(appDir, "wwwroot", "app.js"));
 
         // 1. Version & zero-innerHTML security invariant
-        Assert.Contains("v8.1.2", html);
-        Assert.Contains("v8.1.2", js);
+        Assert.Contains("v8.1.3", html);
+        Assert.Contains("v8.1.3", js);
         Assert.Contains("id=\"btn-reset-gpu-cap\"", html);
         Assert.Contains("clear_gpu_cap", js);
         Assert.Contains("GPU_PILL_SHORT", js);
@@ -634,8 +634,8 @@ public sealed class V800Tests
 
         // Seamless layout & cache-busting invariants: scrollable hero column + versioned assets + DPI/auto-fit hooks
         Assert.Contains("hero-column scroller", html);
-        Assert.Contains("styles.css?v=8.1.2", html);
-        Assert.Contains("app.js?v=8.1.2", html);
+        Assert.Contains("styles.css?v=8.1.3", html);
+        Assert.Contains("app.js?v=8.1.3", html);
         Assert.Contains("index.html?v=", winCs);
         Assert.Contains("GetDpiForWindow", winCs);
         Assert.Contains("MonitorFromWindow", winCs);
@@ -1084,6 +1084,37 @@ public sealed class V800Tests
             // 5. Effective free VRAM helper prefers PDH live free over Vulkan static budget.
             Assert.Equal(9287, GpuMemoryProbe.ComputeEffectiveFreeMib(11997, 9287, 11229));
             Assert.Equal(11229, GpuMemoryProbe.ComputeEffectiveFreeMib(11997, null, 11229));
+        }
+        finally
+        {
+            if (Directory.Exists(eng)) Directory.Delete(eng, true);
+        }
+    }
+
+    [Fact]
+    public void V813_Qwen4OverloadHybridUpTo32K_DenseAbove()
+    {
+        // v8.1.3 measured (Qwen4 Q3, 9.5 GB free, 17 of 41 layers): hybrid 40.5 / 44.6 tok/s vs dense 34.9 / 36.0 at 16K,
+        // 42.3 vs 32.8 at 30K of 32K; at 128K the hybrid fell to 7.8 at 120K (dense 26.0)
+        string eng = FakeV8EngineDir();
+        try
+        {
+            var q4Spec = ModelCatalog.FindSpec("qwen4")!;
+            var (q3, _) = ModelCatalog.BuildPreviewGgufInfo(q4Spec, assumeE5: true, quant: "q3");
+            var busyDesktop = new GpuInfo(0, "NVIDIA GeForce RTX 4070 SUPER", 11997, 9300, false);
+            foreach (int ctx in new[] { 16384, 32768 })
+            {
+                var p = RunPlanCalculator.Compute(q3, Host80G, 0.0, "turbo", ctx, null, eng,
+                    mnemoKvEnabled: true, mnemoKvRamFrac: 0.20, isInstalled: true, gpu: busyDesktop, gpuEnabled: true, gpuPreset: 3, overload: true);
+                Assert.Equal("hybrid", p.GpuMode);
+                Assert.True(p.Gpu!.GpuExpertLayers >= p.Gpu.MoeLayers * GpuPlanner.OverloadHybridMinFrac);
+            }
+            foreach (int ctx in new[] { 65536, 131072 })
+            {
+                var p = RunPlanCalculator.Compute(q3, Host80G, 0.0, "turbo", ctx, null, eng,
+                    mnemoKvEnabled: true, mnemoKvRamFrac: 0.20, isInstalled: true, gpu: busyDesktop, gpuEnabled: true, gpuPreset: 3, overload: true);
+                Assert.NotEqual("hybrid", p.GpuMode);
+            }
         }
         finally
         {
