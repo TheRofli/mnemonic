@@ -10,7 +10,8 @@ public sealed record ChatSamplingOptions(
     double MinP = 0.05,
     double RepeatPenalty = 1.00,
     bool AntiLoop = true,
-    int ReasoningBudget = 0
+    int ReasoningBudget = 0,
+    bool BlockCjk = true
 );
 
 public sealed record ChatMessage(
@@ -56,10 +57,29 @@ public sealed class ChatSessionService : IDisposable
 
     public event Action<ChatDeltaEvent>? DeltaReceived;
 
+    /// <summary>
+    /// True when the text contains CJK ideographs, kana, Hangul or fullwidth forms.
+    /// When the conversation has none, the engine is asked to ban those tokens (mnemonic_ban_cjk),
+    /// so Chinese-heavy base models (MiniCPM, Qwen, Nanbeige) never drift into Chinese mid-answer.
+    /// </summary>
+    public static bool ContainsCjk(string? text)
+    {
+        if (string.IsNullOrEmpty(text)) return false;
+        foreach (char ch in text)
+        {
+            if ((ch >= (char)0x3000 && ch <= (char)0x9FFF) ||   // CJK punctuation, kana, ideographs
+                (ch >= (char)0xAC00 && ch <= (char)0xD7AF) ||   // Hangul syllables
+                (ch >= (char)0xFF00 && ch <= (char)0xFFBF))     // fullwidth / halfwidth forms
+                return true;
+        }
+        return false;
+    }
+
     public static object BuildRequestPayload(
         string modelName,
         List<object> apiMessages,
-        ChatSamplingOptions? sampling = null)
+        ChatSamplingOptions? sampling = null,
+        bool conversationHasCjk = false)
     {
         var opt = sampling ?? new ChatSamplingOptions();
         double temp = AppSettings.ValidateChatTemperature(opt.Temperature);
@@ -92,6 +112,10 @@ public sealed class ChatSessionService : IDisposable
         if (thinkCap > 0)
         {
             dict["reasoning_budget_tokens"] = thinkCap;
+        }
+        if (opt.BlockCjk && !conversationHasCjk)
+        {
+            dict["mnemonic_ban_cjk"] = true;
         }
         return dict;
     }
@@ -228,12 +252,15 @@ public sealed class ChatSessionService : IDisposable
         var cts = new CancellationTokenSource();
         string assistantId = Guid.NewGuid().ToString("N")[..10];
         List<object> apiMessages;
+        bool conversationHasCjk;
 
         lock (_lock)
         {
             _activeCts = cts;
             _messages.Add(new ChatMessage(Guid.NewGuid().ToString("N")[..10], "user", userText.Trim(), "", 0, false, null));
             apiMessages = BuildApiMessages(systemPrompt, _messages);
+            // only the user's own words decide: a CJK slip in an earlier answer must not unlock CJK for the rest of the chat
+            conversationHasCjk = ContainsCjk(systemPrompt) || _messages.Any(m => m.Role == "user" && ContainsCjk(m.Content));
             _messages.Add(new ChatMessage(assistantId, "assistant", "", "", 0, true, null));
         }
 
@@ -261,7 +288,7 @@ public sealed class ChatSessionService : IDisposable
 
         try
         {
-            var payload = BuildRequestPayload(modelName, apiMessages, opt);
+            var payload = BuildRequestPayload(modelName, apiMessages, opt, conversationHasCjk);
             using var req = new HttpRequestMessage(HttpMethod.Post, $"http://127.0.0.1:{port}/v1/chat/completions")
             {
                 Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json"),

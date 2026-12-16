@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>mnemonic v8.1.0</title>
-  <link rel="stylesheet" href="styles.css?v=8.1.0" />
+  <title>mnemonic v8.1.1</title>
+  <link rel="stylesheet" href="styles.css?v=8.1.1" />
 </head>
 <body>
   <div class="app-shell" id="app-shell">
@@ -398,12 +398,19 @@
           </div>
         </div>
         <div class="samp-footer-row">
-          <label class="m3-switch-item samp-switch" title="Code-safe llama.cpp DRY (only penalizes 6+ consecutive repeated tokens in 256w) + automatic circuit breaker against verbatim loops">
+          <label class="m3-switch-item samp-switch" title="llama.cpp DRY on the model's reasoning (penalizes 6+ token verbatim repeats in 256w), switched off once the answer starts so the answer may restate its draft and repeat code; a stray second &lt;/think&gt; is blocked; plus an automatic circuit breaker against verbatim loops">
             <div class="m3-switch-text">
-              <span class="m3-switch-title">Anti-Loop Guard (Code-Safe DRY)</span>
-              <span class="m3-switch-sub">Catches 6+ token loops without breaking Python/RU syntax</span>
+              <span class="m3-switch-title">Anti-Loop Guard (DRY on reasoning)</span>
+              <span class="m3-switch-sub">Stops thinking loops, leaves code in the answer untouched</span>
             </div>
             <input type="checkbox" class="m3-switch-input" id="chk-chat-antiloop" checked />
+          </label>
+          <label class="m3-switch-item samp-switch" title="Bans Chinese/Japanese/Korean tokens in the engine unless your own messages or the system prompt contain them. Stops MiniCPM/Qwen/Nanbeige-based models from drifting into Chinese.">
+            <div class="m3-switch-text">
+              <span class="m3-switch-title">Block CJK Drift</span>
+              <span class="m3-switch-sub">No Chinese characters unless you write in CJK</span>
+            </div>
+            <input type="checkbox" class="m3-switch-input" id="chk-chat-blockcjk" checked />
           </label>
           <div class="samp-think-box" title="Optional cap on &lt;think&gt; reasoning tokens (Off by default)">
             <label class="samp-think-lbl" for="chat-think-cap">Think Cap</label>
@@ -567,6 +574,7 @@
               </div>
               <div class="cfg-row-btns">
                 <button type="button" class="m3-btn m3-tonal-pill btn-xs" id="btn-pick-sec-dir">Pick</button>
+                <button type="button" class="m3-btn m3-tonal-pill primary-tint btn-xs hidden" id="btn-mirror-model" title="Copy the selected model to the 2nd NVMe. When experts stream from SSD (model larger than RAM), half of the reads then go to each drive: Qwen4 on a 16 GB plan 8.5 -> 9.6 tok/s, no 5-6 tok/s stalls.">Mirror model</button>
                 <button type="button" class="m3-btn m3-tonal-pill btn-xs hidden" id="btn-clear-sec-dir">Clear</button>
               </div>
             </div>
@@ -652,7 +660,7 @@
 
             <div class="card-head" style="margin-bottom:5px">
               <span class="m3-card-title" style="margin:0">Updates</span>
-              <span class="mono cfg-free" id="cfg-cur-ver">v8.1.0</span>
+              <span class="mono cfg-free" id="cfg-cur-ver">v8.1.1</span>
             </div>
             <div class="cfg-update-status mono scroller" id="cfg-update-status">
               Ready to check github.com/TheRofli/mnemonic/releases
@@ -672,6 +680,6 @@
     </section>
   </div>
 
-  <script type="module" src="app.js?v=8.1.0"></script>
+  <script type="module" src="app.js?v=8.1.1"></script>
 </body>
 </html>

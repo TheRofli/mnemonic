@@ -1,0 +1,343 @@
+diff --git a/common/common.h b/common/common.h
+index 236f44c..456ad26 100644
+--- a/common/common.h
++++ b/common/common.h
+@@ -258,6 +258,7 @@ struct common_params_sampling {
+     float   mirostat_tau       = 5.00f;  // target entropy
+     float   mirostat_eta       = 0.10f;  // learning rate
+     bool    ignore_eos         = false;
++    bool    mnemonic_ban_cjk   = false; // mnemonic: ban CJK/kana/Hangul/fullwidth tokens (set per request by the app)
+     bool    no_perf            = false;  // disable performance metrics
+     bool    timing_per_token   = false;
+ 
+diff --git a/common/sampling.cpp b/common/sampling.cpp
+index 748ac6d..f5d2da0 100644
+--- a/common/sampling.cpp
++++ b/common/sampling.cpp
+@@ -127,10 +127,29 @@ struct common_sampler {
+ 
+     void reset() {
+         prev.clear();
++        think_done = false;
+ 
+         llama_sampler_reset(chain);
+     }
+ 
++    // mnemonic: once the reasoning has ended, a second </think> in the answer is never valid
++    void ban_stray_think_end() {
++        if (!think_done || think_end == LLAMA_TOKEN_NULL) {
++            return;
++        }
++        if ((size_t) think_end < cur.size() && cur[think_end].id == think_end) {
++            cur[think_end].logit = -INFINITY;
++            return;
++        }
++        for (auto & td : cur) {
++            if (td.id == think_end) {
++                td.logit = -INFINITY;
++                td.p     = 0.0f;
++                break;
++            }
++        }
++    }
++
+     void set_logits(struct llama_context * ctx, int idx) {
+         const float *       sampled_probs  = llama_get_sampled_probs_ith     (ctx, idx);
+         const float *       sampled_logits = llama_get_sampled_logits_ith    (ctx, idx);
+@@ -162,6 +181,8 @@ struct common_sampler {
+             }
+         }
+ 
++        ban_stray_think_end();
++
+         cur_p = { cur.data(), cur.size(), -1, false };
+     }
+ 
+@@ -171,8 +192,57 @@ struct common_sampler {
+ 
+     mutable int64_t t_total_us = 0;
+ 
++    // mnemonic: single-token reasoning end tag (e.g. </think>) and whether the reasoning has ended.
++    // After it: DRY stops acting (answers legitimately restate the draft and repeat code: DRY there produced stray
++    // </think>, cut lines and restarted programs), and a second </think> is banned.
++    llama_token think_end  = LLAMA_TOKEN_NULL;
++    bool        think_done = false;
+ };
+ 
++// LLAMA_DRY_REASONING_ONLY=0 restores stock DRY (also active in the answer)
++static bool mnemonic_dry_reasoning_only() {
++    static const bool on = [] {
++        const char * v = std::getenv("LLAMA_DRY_REASONING_ONLY");
++        return !(v && v[0] == '0');
++    }();
++    return on;
++}
++
++// true when appending `tok` to the recent history would extend a verbatim repeat of more than `allowed` tokens
++// (DRY's notion of a repeat, without sequence breakers: stricter, so it only ever turns lossy acceptance off)
++template <typename RB>
++static bool mnemonic_extends_repeat(const RB & prev, llama_token tok, int allowed, int last_n) {
++    const int n = (int) prev.size();
++    if (allowed < 1 || n <= allowed) {
++        return false;
++    }
++    const int lim = last_n > 0 ? std::min(n, last_n) : n;
++    // prev.rat(0) is the newest token; an earlier copy of `tok` sits at distance d (rat(d) == tok)
++    for (int d = 0; d < lim; ++d) {
++        if (prev.rat(d) != tok) {
++            continue;
++        }
++        int len = 0; // tokens before that copy that equal the tokens before the new position
++        while (d + 1 + len < lim && prev.rat(d + 1 + len) == prev.rat(len)) {
++            ++len;
++            if (len >= allowed) {
++                return true;
++            }
++        }
++    }
++    return false;
++}
++
++static void mnemonic_dry_reset(struct llama_sampler * chain) {
++    const int n = llama_sampler_chain_n(chain);
++    for (int i = 0; i < n; ++i) {
++        struct llama_sampler * s = llama_sampler_chain_get(chain, i);
++        if (s && std::strcmp(llama_sampler_name(s), "dry") == 0) {
++            llama_sampler_reset(s);
++        }
++    }
++}
++
+ std::string common_params_sampling::print() const {
+     char result[1024];
+ 
+@@ -452,6 +522,13 @@ struct common_sampler * common_sampler_init(
+         /* .rng     = */ std::mt19937(llama_sampler_get_seed(chain) ^ 0x9e3779b9u),
+     };
+ 
++    {
++        const llama_tokens end_tag = common_tokenize(vocab, "</think>", false, true);
++        if (end_tag.size() == 1) {
++            result->think_end = end_tag[0];
++        }
++    }
++
+     return result;
+ }
+ 
+@@ -513,6 +590,14 @@ void common_sampler_accept(struct common_sampler * gsmpl, llama_token token, boo
+ 
+     llama_sampler_accept(gsmpl->chain, token);
+ 
++    if (is_generated && !gsmpl->think_done && gsmpl->think_end != LLAMA_TOKEN_NULL && token == gsmpl->think_end) {
++        gsmpl->think_done = true;
++    }
++    // DRY inert in the answer: its history is emptied after every answer token, so it never finds a repeat
++    if (gsmpl->think_done && gsmpl->params.dry_multiplier > 0.0f && mnemonic_dry_reasoning_only()) {
++        mnemonic_dry_reset(gsmpl->chain);
++    }
++
+     gsmpl->prev.push_back(token);
+ }
+ 
+@@ -525,7 +610,7 @@ void common_sampler_reset(struct common_sampler * gsmpl) {
+ }
+ 
+ struct common_sampler * common_sampler_clone(common_sampler * gsmpl) {
+-    return new common_sampler {
++    auto * res = new common_sampler {
+         /* .params  = */ gsmpl->params,
+         /* .grmr    = */ llama_sampler_clone(gsmpl->grmr),
+         /* .rbudget = */ llama_sampler_clone(gsmpl->rbudget),
+@@ -535,6 +620,9 @@ struct common_sampler * common_sampler_clone(common_sampler * gsmpl) {
+         /* .cur_p   = */ gsmpl->cur_p,
+         /* .rng     = */ gsmpl->rng,
+     };
++    res->think_end  = gsmpl->think_end;
++    res->think_done = gsmpl->think_done;
++    return res;
+ }
+ 
+ void common_sampler_copy(const common_sampler * src, common_sampler * dst) {
+@@ -556,6 +644,8 @@ void common_sampler_copy(const common_sampler * src, common_sampler * dst) {
+     dst->cur_p.data = src->cur_p.data ? dst->cur.data() : nullptr; // re-point to dst's buffer
+     dst->rng        = src->rng;
+     dst->t_total_us = src->t_total_us;
++    dst->think_end  = src->think_end;
++    dst->think_done = src->think_done;
+ }
+ 
+ void common_perf_print(const struct llama_context * ctx, const struct common_sampler * gsmpl) {
+@@ -741,6 +831,18 @@ static bool mnemonic_spec_cascade_should_accept(
+     const float l_tgt = logits[id_tgt];
+     if (l_tgt - l_dft > max_gap) return false;
+ 
++    // raw logits ignore every sampler, so re-check what the chain would have done to the draft token:
++    // the stray </think> ban, DRY (a verbatim repeat accepted here grows into a loop) and logit_bias
++    // (mnemonic_ban_cjk, user logit_bias, ignore_eos lists)
++    if (gsmpl->think_done && id_dft == gsmpl->think_end) return false;
++    if (gsmpl->params.dry_multiplier > 0.0f &&
++        mnemonic_extends_repeat(gsmpl->prev, id_dft, gsmpl->params.dry_allowed_length, gsmpl->params.dry_penalty_last_n)) {
++        return false;
++    }
++    for (const auto & lb : gsmpl->params.logit_bias) {
++        if (lb.token == id_dft && lb.bias < -1.0f) return false;
++    }
++
+     float l_max = l_tgt;
+     for (int k = 0; k < n_vocab; ++k) {
+         if (logits[k] > l_max) l_max = logits[k];
+diff --git a/common/speculative.cpp b/common/speculative.cpp
+index 0546fde..ac4f249 100644
+--- a/common/speculative.cpp
++++ b/common/speculative.cpp
+@@ -1256,6 +1256,22 @@ public:
+                     if (p_first < last_evict_end[seq_id]) {
+                         last_evict_end[seq_id] = sink_kv_tokens;
+                     }
++                    // mnemonic v8.1.1: after a reply longer than the window the server keeps only the common prompt prefix,
++                    // so the draft is cut back to its sink (positions 0..63) and the next row lands after a gap:
++                    // "inconsistent sequence positions", and every later request on the slot failed with HTTP 500.
++                    // Start the draft cache over instead (an empty sequence may begin at any position).
++                    {
++                        auto * mem_dft = llama_get_memory(ctx_dft);
++                        llama_pos dft_max = llama_memory_seq_pos_max(mem_dft, seq_id);
++                        if (dft_max >= p_first) {
++                            llama_memory_seq_rm(mem_dft, seq_id, p_first, -1);
++                            dft_max = llama_memory_seq_pos_max(mem_dft, seq_id);
++                        }
++                        if (dft_max >= 0 && dft_max < p_first - 1) {
++                            llama_memory_seq_rm(mem_dft, seq_id, -1, -1);
++                            last_evict_end[seq_id] = sink_kv_tokens;
++                        }
++                    }
+                     const llama_pos keep_recent = std::max<llama_pos>(256, max_kv_window - sink_kv_tokens);
+                     const llama_pos evict_end   = std::min(p_first, p_last - keep_recent + 1);
+                     // Evict in >=64-token chunks during decode (or immediately on prefill) so headroom stays safe with minimal seq_rm calls
+diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
+index 2dacf0d..bc214a4 100644
+--- a/tools/server/server-context.cpp
++++ b/tools/server/server-context.cpp
+@@ -26,6 +26,7 @@
+ 
+ #include <algorithm>
+ #include <cstddef>
++#include <cstring>
+ #include <cinttypes>
+ #include <deque>
+ #include <exception>
+@@ -4779,8 +4780,21 @@ private:
+             }
+         });
+ 
++        // mnemonic: tokenizers that parse special tokens in training text turned every literal "<s>" into the control
++        // token <s> (BOS in MiniCPM5 / mneme-1, a legacy control token in Nanbeige), so the model writes that token for
++        // the text: regex group `(?P<s>\d+)`, HTML <s>. Rendered as a control token it vanished from the answer and
++        // broke the code; it is never generated as a real control token, so show it as its text.
++        auto mnemonic_tag_as_text = [&](server_slot & slot, llama_token token) {
++            const llama_vocab * v = llama_model_get_vocab(llama_get_model(slot.ctx_tgt));
++            if (!llama_vocab_is_control(v, token) || llama_vocab_is_eog(v, token)) {
++                return false;
++            }
++            const char * t = llama_vocab_get_text(v, token);
++            return t != nullptr && std::strcmp(t, "<s>") == 0;
++        };
++
+         auto accept_special_token = [&](server_slot & slot, llama_token token) {
+-            return params_base.special ||
++            return params_base.special || mnemonic_tag_as_text(slot, token) ||
+                 slot.task->params.sampling.preserved_tokens.find(token) != slot.task->params.sampling.preserved_tokens.end();
+         };
+ 
+diff --git a/tools/server/server-schema.cpp b/tools/server/server-schema.cpp
+index ccae245..e52bb02 100644
+--- a/tools/server/server-schema.cpp
++++ b/tools/server/server-schema.cpp
+@@ -3,9 +3,52 @@
+ #include "json-schema-to-grammar.h"
+ 
+ #include <unordered_set>
++#include <unordered_map>
++#include <mutex>
+ 
+ namespace server_schema {
+ 
++// mnemonic: does a detokenized piece carry CJK script bytes?
++// UTF-8 lead bytes E3..E9 = U+3000..U+9FFF (CJK punctuation, kana, ideographs) and are never continuation bytes,
++// so byte-level / byte-fallback partial pieces are caught too. Plus Hangul syllables and fullwidth forms.
++static bool mnemonic_piece_is_cjk(const std::string & s) {
++    const size_t n = s.size();
++    for (size_t i = 0; i < n; ++i) {
++        const unsigned char c = (unsigned char) s[i];
++        if (c >= 0xE3 && c <= 0xE9) return true;            // U+3000..U+9FFF
++        if (c == 0xEB || c == 0xEC) return true;            // U+B000..U+CFFF Hangul syllables
++        if (i + 1 < n) {
++            const unsigned char d = (unsigned char) s[i + 1];
++            if (c == 0xEA && d >= 0xB0 && d <= 0xBF) return true; // U+AC00..U+AFFF Hangul
++            if (c == 0xED && d >= 0x80 && d <= 0x9E) return true; // U+D000..U+D7BF Hangul
++            if (c == 0xEF && d >= 0xBC && d <= 0xBE) return true; // U+FF00..U+FFBF full/halfwidth forms
++        }
++    }
++    return false;
++}
++
++// computed once per vocab (≈10-40 ms for 150-250K tokens), then reused by every request
++static const std::vector<llama_logit_bias> & mnemonic_cjk_ban_list(const llama_vocab * vocab) {
++    static std::mutex mtx;
++    static std::unordered_map<const llama_vocab *, std::vector<llama_logit_bias>> cache;
++    std::lock_guard<std::mutex> lock(mtx);
++    auto it = cache.find(vocab);
++    if (it != cache.end()) {
++        return it->second;
++    }
++    std::vector<llama_logit_bias> out;
++    const int n_vocab = llama_vocab_n_tokens(vocab);
++    for (llama_token id = 0; id < n_vocab; ++id) {
++        if (llama_vocab_is_control(vocab, id) || llama_vocab_is_eog(vocab, id)) {
++            continue;
++        }
++        if (mnemonic_piece_is_cjk(common_token_to_piece(vocab, id, false))) {
++            out.push_back({ id, -INFINITY });
++        }
++    }
++    return cache.emplace(vocab, std::move(out)).first->second;
++}
++
+ //
+ // llama.cpp-specific completion schema
+ //
+@@ -451,6 +494,19 @@ std::vector<std::unique_ptr<field>> make_llama_cmpl_schema(const common_params &
+             }
+         }));
+ 
++    // mnemonic: the app sets this when the conversation itself has no CJK text, so a model with a
++    // Chinese-heavy base never drifts into Chinese/Japanese/Korean in reasoning or answer.
++    add((new field_bool("mnemonic_ban_cjk", params.sampling.mnemonic_ban_cjk))
++        ->set_desc("mnemonic: never sample tokens containing CJK ideographs, kana, Hangul or fullwidth punctuation")
++        ->set_handler([&](field_eval_context & ctx, const json & data) {
++            GGML_ASSERT(ctx.vocab != nullptr);
++            ctx.params.sampling.mnemonic_ban_cjk = data.at("mnemonic_ban_cjk").get<bool>();
++            if (ctx.params.sampling.mnemonic_ban_cjk) {
++                const auto & ban = mnemonic_cjk_ban_list(ctx.vocab);
++                ctx.params.sampling.logit_bias.insert(ctx.params.sampling.logit_bias.end(), ban.begin(), ban.end());
++            }
++        }));
++
+     add((new field_json("stop"))
+         ->set_desc("Specify stopping strings. Generation stops when one is produced, and the string is not included in the output")
+         ->set_handler([&](field_eval_context & ctx, const json & data) {
+diff --git a/tools/server/server-task.cpp b/tools/server/server-task.cpp
+index 9b2ba5a..ee72476 100644
+--- a/tools/server/server-task.cpp
++++ b/tools/server/server-task.cpp
+@@ -125,7 +125,9 @@ json task_params::to_json(bool only_metrics) const {
+         {"n_discard",                 n_discard},
+         {"ignore_eos",                sampling.ignore_eos},
+         {"stream",                    stream},
+-        {"logit_bias",                format_logit_bias(sampling.logit_bias)},
++        // mnemonic_ban_cjk adds ~20-40K bans: report the flag instead of echoing them in every response
++        {"logit_bias",                sampling.mnemonic_ban_cjk ? json::array() : format_logit_bias(sampling.logit_bias)},
++        {"mnemonic_ban_cjk",          sampling.mnemonic_ban_cjk},
+         {"n_probs",                   sampling.n_probs},
+         {"min_keep",                  sampling.min_keep},
+         {"grammar",                   common_grammar_value(sampling.grammar)},

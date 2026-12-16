@@ -1,4 +1,4 @@
-// mnemonic v8.1.0 — Seamless Liquid Glass × Summer Vibe × Google Material 3 Expressive
+// mnemonic v8.1.1 — Seamless Liquid Glass × Summer Vibe × Google Material 3 Expressive
 // Zero external dependencies, safe DOM APIs only, full C# WebView2 bridge integration.
 
 const post = (payload) => {
@@ -136,11 +136,11 @@ function makeGlassGlowFilter(id, stdDev = 2.3) {
 }
 
 const GLASS_PNG_ICONS = {
-  mneme1: "icons/mneme1.png?v=8.1.0",
-  minicpm5: "icons/minicpm5.png?v=8.1.0",
-  nanbeige43: "icons/nanbeige43.png?v=8.1.0",
-  "mnemonic-safe": "icons/mnemonic-safe.png?v=8.1.0",
-  "mnemonic-overload": "icons/mnemonic-overload.png?v=8.1.0",
+  mneme1: "icons/mneme1.png?v=8.1.1",
+  minicpm5: "icons/minicpm5.png?v=8.1.1",
+  nanbeige43: "icons/nanbeige43.png?v=8.1.1",
+  "mnemonic-safe": "icons/mnemonic-safe.png?v=8.1.1",
+  "mnemonic-overload": "icons/mnemonic-overload.png?v=8.1.1",
 };
 
 // Preload all sculpted glass PNGs so OVERLOAD toggle and disc scrolling never flash a blank frame.
@@ -816,6 +816,7 @@ $("btn-open-dir").addEventListener("click", () => post({ cmd: "open_models_folde
 $("btn-pick-sec-dir").addEventListener("click", () => post({ cmd: "pick_secondary_models_dir" }));
 $("btn-rig-pick-sec").addEventListener("click", () => post({ cmd: "pick_secondary_models_dir" }));
 $("btn-clear-sec-dir").addEventListener("click", () => post({ cmd: "clear_secondary_models_dir" }));
+if ($("btn-mirror-model")) $("btn-mirror-model").addEventListener("click", () => post({ cmd: "mirror_model_to_secondary" }));
 $("btn-add-gguf").addEventListener("click", () => post({ cmd: "add_custom_gguf" }));
 
 $("btn-wiz-pick-dir").addEventListener("click", () => post({ cmd: "pick_models_dir" }));
@@ -1094,6 +1095,7 @@ function readSamplingUi() {
     minP: parseFloat($("chat-minp").value) || 0.05,
     repeatPenalty: parseFloat($("chat-rep").value) || 1.00,
     antiLoop: !!$("chk-chat-antiloop").checked,
+    blockCjk: $("chk-chat-blockcjk") ? !!$("chk-chat-blockcjk").checked : true,
     reasoningBudget: thinkEl ? (parseInt(thinkEl.value, 10) || 0) : 0,
   };
 }
@@ -1121,6 +1123,7 @@ function scheduleSaveSampling() {
       chatMinP: s.minP,
       chatRepeatPenalty: s.repeatPenalty,
       chatAntiLoop: s.antiLoop,
+      chatBlockCjk: s.blockCjk,
       chatReasoningBudget: s.reasoningBudget,
       chatSystemPrompt: $("sys-prompt").value || "",
     });
@@ -1144,6 +1147,7 @@ function hydrateChatSamplingFromSettings() {
   if (typeof cfg.chatMinP === "number") $("chat-minp").value = String(cfg.chatMinP);
   if (typeof cfg.chatRepeatPenalty === "number") $("chat-rep").value = String(cfg.chatRepeatPenalty);
   if (typeof cfg.chatAntiLoop === "boolean") $("chk-chat-antiloop").checked = cfg.chatAntiLoop;
+  if (typeof cfg.chatBlockCjk === "boolean" && $("chk-chat-blockcjk")) $("chk-chat-blockcjk").checked = cfg.chatBlockCjk;
   if (typeof cfg.chatReasoningBudget === "number" && $("chat-think-cap")) {
     $("chat-think-cap").value = String(cfg.chatReasoningBudget);
   }
@@ -1162,6 +1166,7 @@ for (const id of ["chat-temp", "chat-topp", "chat-minp", "chat-rep"]) {
   $(id).addEventListener("input", scheduleSaveSampling);
 }
 $("chk-chat-antiloop").addEventListener("change", scheduleSaveSampling);
+if ($("chk-chat-blockcjk")) $("chk-chat-blockcjk").addEventListener("change", scheduleSaveSampling);
 if ($("chat-think-cap")) $("chat-think-cap").addEventListener("change", scheduleSaveSampling);
 $("sys-prompt").addEventListener("change", scheduleSaveSampling);
 
@@ -1187,6 +1192,7 @@ function sendChat() {
     minP: s.minP,
     repeatPenalty: s.repeatPenalty,
     antiLoop: s.antiLoop,
+    blockCjk: s.blockCjk,
     reasoningBudget: s.reasoningBudget,
   });
 }
@@ -1720,8 +1726,12 @@ function renderSettingsTab() {
   $("cfg-models-dir").textContent = s.modelsDir || state.defaultModelsDir;
   $("btn-default-dir").title = `Use ${state.defaultModelsDir}`;
   const secDir = s.secondaryModelsDir || "";
-  $("cfg-secondary-dir").textContent = secDir || "Not set (single NVMe)";
+  const mirrorOn = !!(p && p.envVars && p.envVars.LLAMA_MOE_SSD_MIRROR_DIR);
+  $("cfg-secondary-dir").textContent = secDir
+    ? (mirrorOn ? `${secDir} · mirror active (half the SSD reads)` : secDir)
+    : "Not set (single NVMe)";
   $("btn-clear-sec-dir").classList.toggle("hidden", !secDir);
+  if ($("btn-mirror-model")) $("btn-mirror-model").classList.toggle("hidden", !secDir || mirrorOn);
 
   if (hw) {
     $("cfg-drive-free").textContent = `${hw.modelsDriveRoot} \u00b7 ${hw.modelsDriveFreeGib.toFixed(1)} GiB free`;

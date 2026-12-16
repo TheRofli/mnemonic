@@ -3,6 +3,51 @@
 What changed in each version of `mnemonic`, newest first. Installers and checksums for every version are on the
 [Releases](https://github.com/TheRofli/mnemonic/releases) page; the app updates itself from there (CFG → *Updates*).
 
+## v8.1.1 — Clean Answers (No Stray `</think>`, No Chinese Drift, `<s>` Kept in Code) & Second-SSD Mirror
+
+*2026-12-16*
+
+Quality measured on the dev PC with the app's chat sampling (T 0.6, top-p 0.95, min-p 0.05, Anti-Loop on) and 128K OVERLOAD
+plans: 10 tasks with hidden tests (8 Python functions, a pygame skier game played with injected key presses, a Russian
+explanation), several seeds per arm, every answer kept in `experiments/`.
+
+| | v8.1.0 | v8.1.1 |
+|---|---|---|
+| mneme-1 Q4: answers with a stray `</think>` (cut lines, program restarted) | 4 of 16 | **0 of 22** |
+| mneme-1 Q4: tasks passed, seed 1 | 6 / 10 | **8 / 10** |
+| mneme-1 Q3: tasks passed | 9 / 10 (seed 1) | 9 / 10 (seed 1), 10 / 10 (seed 2), both skier games work |
+| Nanbeige 3B Balanced: tasks passed, 2 seeds | 16 / 20 | 13 / 20 (logic slips on `duration` / `brackets`: within noise) |
+| Nanbeige 3B Turbo: answers stuck in a verbatim reasoning loop | 2 of 18 (`duration`) | **0 of 20** |
+| Regex groups named `s`, e.g. `(?P<s>\d+)` (mneme-1, Nanbeige) | written as `(?P\d+)`: crash | **kept** |
+| Nanbeige from 16K context: next message after a reply longer than 4K tokens | fails (HTTP 500) until relaunch | **works** |
+| Qwen4 Q3 OVERLOAD | — | 9 / 10, working skier |
+
+- **Anti-Loop (DRY) now acts on the reasoning only.** It penalised any repeat of 6+ tokens, including the answer restating
+  what the reasoning drafted and code that legitimately repeats (`(200, 250), (400, HEIGHT // 2)` on consecutive lines).
+  Pushed off its own text, mneme-1 fell back to `</think>` mid-line and started the program again (`LRU (Least Recently Used) -`
+  ×218 in one answer). The engine now stops DRY once `</think>` is generated (`LLAMA_DRY_REASONING_ONLY=0` restores it);
+  thinking loops stay covered. Without DRY at all, reasoning looped verbatim (mneme-1 to 8192 tokens), so it stays on.
+- **A second `</think>` can no longer appear in an answer**, and speculative Balanced/Turbo deferral (which reads raw logits) now
+  refuses draft tokens that DRY, the `</think>` rule or a logit bias would have pushed down: a repeated draft accepted that way
+  grew into Nanbeige's `duration` loops.
+- **No Chinese drift.** New *Block CJK Drift* switch in the chat sampling drawer, on by default: unless your messages or the
+  system prompt contain CJK text, the engine bans every token carrying CJK ideographs, kana, Hangul or fullwidth punctuation
+  (`mnemonic_ban_cjk`), in the reasoning too (mneme-1 had written «Рим数的映射»).
+- **`<s>` no longer vanishes from code.** These tokenizers turned the text `<s>` into a control token when the models were
+  trained, so the models write that token for it; rendered as a control token it disappeared, and `parse_duration` with a
+  group named `s` crashed in most of our runs. It is shown as text now (the models occasionally follow it with a stray `>`).
+- **Nanbeige no longer stops answering after a long reply.** From 16K context its DFlash2 draft keeps a 4K-token window; after a
+  reply longer than that, the next message reused the prompt cache and left the draft with a gap, and every later request in
+  that chat failed (`decode() failed`, HTTP 500) until the model was relaunched. The draft cache now starts over instead.
+- **Mirror a model to a second NVMe** (CFG → 2nd NVMe → *Mirror model*). When experts stream from SSD (model larger than RAM),
+  half of the expert reads go to each drive, with 12 reads in flight (6 per drive, as with one). Qwen4 Q3 on a 16 GB laptop
+  plan (80 MiB per token from SSD), 10 turns per arm: 8.5 → 9.6 tok/s mean, slowest turn 5.6 → 9.1, prompts 45 → 48 tok/s
+  (mirror alone 9.4, 12 reads on one drive 8.9). Idle while the model fits in RAM.
+- Speculative decoding was checked too: greedy output with n-gram drafts matches the output without them (byte-identical on
+  the Russian task, the skier diverges only at a near-tie and both games work).
+- Remaining failures are the models': `event.key` read on non-key events, a missing `global`, overlong Nanbeige reasoning on
+  `spiral`. mneme-1 Q4 still sometimes reviews its program inside the answer and writes it again.
+
 ## v8.1.0 — OVERLOAD Really Uses the GPU (ReBAR Spill Fixed), Engine Gets the CPU It Needs, Rig Diagnostics
 
 *2026-12-16*

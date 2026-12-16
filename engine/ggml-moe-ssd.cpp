@@ -195,6 +195,20 @@ struct Engine {
     bool     gpu_hybrid          = false;
     std::string profile_load_path;
     std::string profile_dump_path;
+    // mnemonic v8.1 routing trace (LLAMA_MOE_TRACE=path): one record per decode step and MoE layer,
+    // u16 layer, u16 n_tokens, u16 n_active, u16 expert ids[n_active]; the file starts with "MTR1"
+    std::string trace_path;
+    FILE *      trace_fp = nullptr;
+    std::vector<HANDLE> mirror_handles;           // second-drive copies (INVALID_HANDLE_VALUE = none)
+    int                 mirror_permille = 500;    // share of slice reads served by the mirror
+
+    HANDLE pick_handle(int file_idx, int layer_idx, int expert_id, int slice_idx) const {
+        HANDLE m = (size_t) file_idx < mirror_handles.size() ? mirror_handles[file_idx] : INVALID_HANDLE_VALUE;
+        if (m == INVALID_HANDLE_VALUE || mirror_permille <= 0) return file_handles[file_idx];
+        uint32_t h = (uint32_t) layer_idx * 2654435761u ^ (uint32_t) expert_id * 40503u ^ (uint32_t) slice_idx * 2246822519u;
+        h ^= h >> 15; h *= 2246822519u; h ^= h >> 13;
+        return (int) (h % 1000u) < mirror_permille ? m : file_handles[file_idx];
+    }
 
     std::vector<std::string> file_paths;
     std::vector<HANDLE>      file_handles;
@@ -419,6 +433,9 @@ struct Engine {
         if (const char * v = std::getenv("LLAMA_MOE_SSD_DUMP_PROFILE")) {
             if (v[0] != '\0') profile_dump_path = v;
         }
+        if (const char * v = std::getenv("LLAMA_MOE_TRACE")) {
+            if (v[0] != '\0') trace_path = v;
+        }
         {
             const char * t_tau   = std::getenv("LLAMA_MOE_TAIL_TAU");
             const char * t_topp  = std::getenv("LLAMA_MOE_TAIL_TOPP");
@@ -484,7 +501,7 @@ struct Engine {
             stat_bytes_demand.fetch_add(aligned_len, std::memory_order_relaxed);
         }
 
-        HANDLE hFile = file_handles[L.slice_file_idx[s]];
+        HANDLE hFile = pick_handle(L.slice_file_idx[s], qs.layer_idx, e, s);
         const uint64_t rf_t0 = now_ns();
         BOOL ok = ReadFile(hFile, slot->slice_buf[s], aligned_len, nullptr, &req->ov);
         stat_t_readfile_ns.fetch_add(now_ns() - rf_t0, std::memory_order_relaxed);
@@ -555,7 +572,7 @@ struct Engine {
         req->is_prefill_ring = true;
         req->ring_slot       = rslot;
 
-        HANDLE hFile = file_handles[L.slice_file_idx[slice_idx]];
+        HANDLE hFile = pick_handle(L.slice_file_idx[slice_idx], layer_idx, expert_id, slice_idx);
         BOOL ok = ReadFile(hFile, rslot->buf, aligned_len, nullptr, &req->ov);
         if (!ok) {
             DWORD err = GetLastError();
@@ -1360,6 +1377,9 @@ struct Engine {
                 for (HANDLE h : file_handles) {
                     if (h && h != INVALID_HANDLE_VALUE) CancelIoEx(h, nullptr);
                 }
+                for (HANDLE h : mirror_handles) {
+                    if (h && h != INVALID_HANDLE_VALUE) CancelIoEx(h, nullptr);
+                }
                 break;
             }
             Sleep(1);
@@ -1385,6 +1405,10 @@ struct Engine {
         for (HANDLE h : file_handles) {
             if (h && h != INVALID_HANDLE_VALUE) CloseHandle(h);
         }
+        for (HANDLE h : mirror_handles) {
+            if (h && h != INVALID_HANDLE_VALUE) CloseHandle(h);
+        }
+        mirror_handles.clear();
         file_handles.clear();
         file_paths.clear();
 
@@ -1409,6 +1433,7 @@ struct Engine {
 static Engine g_eng;
 
 static void moe_ssd_atexit() {
+    if (g_eng.trace_fp) { std::fclose(g_eng.trace_fp); g_eng.trace_fp = nullptr; }
     g_eng.dump_profile_if_requested();
     ggml_moe_ssd_print_stats();
     g_eng.shutdown_and_clear();
@@ -1599,6 +1624,39 @@ void ggml_moe_ssd_finalize(void) {
             std::abort();
         }
         g_eng.file_handles[i] = h;
+    }
+
+    // mnemonic v8.1 dual-drive reads: LLAMA_MOE_SSD_MIRROR_DIR holds byte-identical copies of the model files on a second
+    // drive; LLAMA_MOE_SSD_MIRROR_FRAC (0..1, default 0.5) of the expert slices are read from there, spread by a hash of
+    // (layer, expert, slice) so both drives serve every layer in parallel. A copy whose size differs is ignored.
+    g_eng.mirror_handles.assign(g_eng.file_paths.size(), INVALID_HANDLE_VALUE);
+    if (const char * md = std::getenv("LLAMA_MOE_SSD_MIRROR_DIR")) {
+        if (md[0] != '\0') {
+            if (const char * mf = std::getenv("LLAMA_MOE_SSD_MIRROR_FRAC")) {
+                g_eng.mirror_permille = std::clamp((int) std::lround(std::atof(mf) * 1000.0), 0, 1000);
+            }
+            int n_ok = 0;
+            for (size_t i = 0; i < g_eng.file_paths.size(); ++i) {
+                const std::string & src = g_eng.file_paths[i];
+                size_t slash = src.find_last_of("\\/");
+                std::string mpath = std::string(md) + "\\" + (slash == std::string::npos ? src : src.substr(slash + 1));
+                WIN32_FILE_ATTRIBUTE_DATA a{}, b{};
+                if (!GetFileAttributesExA(src.c_str(), GetFileExInfoStandard, &a) ||
+                    !GetFileAttributesExA(mpath.c_str(), GetFileExInfoStandard, &b) ||
+                    a.nFileSizeHigh != b.nFileSizeHigh || a.nFileSizeLow != b.nFileSizeLow) {
+                    std::fprintf(stderr, "[moe-ssd] mirror: no identical copy of %s in %s\n", src.c_str(), md);
+                    continue;
+                }
+                DWORD open_err = 0;
+                HANDLE h = Engine::open_direct_io_file_utf8(mpath, &open_err);
+                if (h == INVALID_HANDLE_VALUE) continue;
+                if (!CreateIoCompletionPort(h, g_eng.h_iocp, IOCP_KEY_IO_DONE, 0)) { CloseHandle(h); continue; }
+                g_eng.mirror_handles[i] = h;
+                n_ok++;
+            }
+            std::fprintf(stderr, "[moe-ssd] mirror: %d/%zu files in %s, %.0f%% of slice reads go there\n",
+                         n_ok, g_eng.file_paths.size(), md, g_eng.mirror_permille / 10.0);
+        }
     }
 
     int      n_moe_layers                = 0;
@@ -1806,6 +1864,24 @@ void ggml_moe_ssd_prepare_op(
     if (use_decode_path) {
         // ---- DECODE / SPECULATIVE BATCH-DECODE PATH (1 <= n_tokens <= 8): LFU + Phase-First QD=6 ----
         const bool is_first_op = (L.active_role_mask == 0) || ((L.active_role_mask & (1u << tm.role)) != 0);
+        if (is_first_op && !g_eng.trace_path.empty()) {
+            if (!g_eng.trace_fp) {
+                g_eng.trace_fp = std::fopen(g_eng.trace_path.c_str(), "wb");
+                if (g_eng.trace_fp) std::fwrite("MTR1", 1, 4, g_eng.trace_fp);
+            }
+            if (g_eng.trace_fp) {
+                uint16_t rec[3 + 512];
+                int na = 0;
+                for (int e = 0; e < n_as && na < 512; ++e) {
+                    if (matrix_row_counts[e] > 0) rec[3 + na++] = (uint16_t) e;
+                }
+                rec[0] = (uint16_t) tm.layer_idx;
+                rec[1] = (uint16_t) n_tokens;
+                rec[2] = (uint16_t) na;
+                if (tm.layer_idx == g_eng.first_moe_layer) std::fflush(g_eng.trace_fp);   // survive a hard kill
+                std::fwrite(rec, sizeof(uint16_t), (size_t) (3 + na), g_eng.trace_fp);
+            }
+        }
         if (is_first_op) {
             L.batch_decode_active = (n_tokens > 1);
             g_eng.stat_decode_tokens_sum.fetch_add((uint64_t) n_tokens, std::memory_order_relaxed);

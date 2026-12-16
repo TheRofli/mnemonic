@@ -48,7 +48,7 @@ public sealed class ModelProfile
 
 public sealed class AppSettings
 {
-    public const string AppVersion = "v8.1.0";
+    public const string AppVersion = "v8.1.1";
     public const string GitHubRepo = "TheRofli/mnemonic";
     public const int DefaultApiPort = 11435;
     public const int DefaultContextSize = 4096;
@@ -86,6 +86,8 @@ public sealed class AppSettings
     public double ChatMinP { get; set; } = 0.05;
     public double ChatRepeatPenalty { get; set; } = 1.00;
     public bool ChatAntiLoop { get; set; } = true;
+    // v8.1.1: ban CJK tokens unless the user writes CJK (MiniCPM/Qwen/Nanbeige bases drift into Chinese)
+    public bool ChatBlockCjk { get; set; } = true;
     public int ChatReasoningBudget { get; set; } = 0; // 0 = Off / unlimited (opt-in cap for <think> tokens)
     public string ChatSystemPrompt { get; set; } = "You are a concise, technically accurate assistant.";
 

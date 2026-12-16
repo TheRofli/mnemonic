@@ -91,6 +91,25 @@ public sealed class V810Tests
     }
 
     [Fact]
+    public void MirrorDir_IsOnlyAnIdenticalCopyOnAnotherDrive()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "mn_mirror_" + Guid.NewGuid().ToString("N"));
+        string a = Path.Combine(root, "models", "mneme1"), b = Path.Combine(root, "second", "mneme1");
+        Directory.CreateDirectory(a); Directory.CreateDirectory(b);
+        try
+        {
+            string fa = Path.Combine(a, "m.gguf");
+            File.WriteAllBytes(fa, new byte[4096]);
+            File.WriteAllBytes(Path.Combine(b, "m.gguf"), new byte[4096]);
+            var info = Mneme1Q3() with { Path = fa, SplitFiles = new[] { fa } };
+            // same drive as the model: a copy there would not add a second drive's bandwidth
+            Assert.Null(RunPlanCalculator.FindMirrorDir(info, Path.Combine(root, "second")));
+            Assert.Null(RunPlanCalculator.FindMirrorDir(info, Path.Combine(root, "missing")));
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    [Fact]
     public void RigCalibrator_GuessesChannelsFromLocators()
     {
         var two = new[]

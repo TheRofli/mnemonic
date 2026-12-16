@@ -770,6 +770,17 @@ public static class RunPlanCalculator
                 ? mnemoKvDir.Trim()
                 : (Path.GetDirectoryName(info.Path) ?? ".");
             env["LLAMA_SPLIT_PATH_MAP"] = $"{primaryDir};{secondaryModelsDir.Trim()}";
+            // v8.1 dual-drive reads: when the second drive holds a byte-identical copy of the model files (same folder name,
+            // same file names and sizes) and experts stream from SSD, the engine reads half of the expert slices from it
+            string? mirror = poolMb > 0 ? FindMirrorDir(info, secondaryModelsDir.Trim()) : null;
+            if (mirror != null)
+            {
+                env["LLAMA_MOE_SSD_MIRROR_DIR"] = mirror;
+                env["LLAMA_MOE_SSD_MIRROR_FRAC"] = "0.50";
+                // two drives: 12 slices in flight keeps 6 per drive, as with one drive. Qwen4 Q3, 16 GB plan, 10 turns each:
+                // single drive 8.5 tok/s (slowest turn 5.6), mirror 9.4 (7.8), mirror + QD 12 9.6 (9.1)
+                env["LLAMA_MOE_SSD_SLICE_QD"] = "12";
+            }
         }
         if (EngineCapabilities.HasAsciiFlag(srvBin, "LLAMA_N_OUTPUTS_MAX"))
         {
@@ -1604,6 +1615,35 @@ public static class RunPlanCalculator
 
     /// <summary>v8.1: GPU plans from this size up use plain device-local VRAM (GGML_VK_DISABLE_HOST_VISIBLE_VIDMEM).</summary>
     public const int LargeVramPlanMib = 3072;
+
+    /// <summary>
+    /// The folder on the secondary drive that mirrors this model byte for byte: secondaryDir\&lt;model folder&gt;\ with every model
+    /// file present at the same size (or secondaryDir itself if the files sit there directly), on a different drive. Else null.
+    /// </summary>
+    public static string? FindMirrorDir(GgufModelInfo info, string secondaryDir)
+    {
+        try
+        {
+            var files = info.SplitFiles.Count > 0 ? info.SplitFiles : new[] { info.Path };
+            string? modelDir = Path.GetDirectoryName(info.Path);
+            if (string.IsNullOrEmpty(modelDir) || !Directory.Exists(secondaryDir)) return null;
+            string srcRoot = Path.GetPathRoot(Path.GetFullPath(modelDir)) ?? "";
+            foreach (string cand in new[] { Path.Combine(secondaryDir, Path.GetFileName(modelDir)), secondaryDir })
+            {
+                if (!Directory.Exists(cand)) continue;
+                if (string.Equals(Path.GetPathRoot(Path.GetFullPath(cand)), srcRoot, StringComparison.OrdinalIgnoreCase)) continue;
+                if (string.Equals(Path.GetFullPath(cand).TrimEnd('\\'), Path.GetFullPath(modelDir).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase)) continue;
+                bool all = files.All(f =>
+                {
+                    var m = new FileInfo(Path.Combine(cand, Path.GetFileName(f)));
+                    return m.Exists && File.Exists(f) && m.Length == new FileInfo(f).Length;
+                });
+                if (all) return Path.GetFullPath(cand);
+            }
+        }
+        catch { }
+        return null;
+    }
 
     /// <summary>
     /// Qwen4 generation with MTP over the same layout without it (2.4K prompts, 160 new tokens, v6.8.8 engines). CPU path:
