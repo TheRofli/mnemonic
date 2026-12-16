@@ -1196,14 +1196,45 @@ public sealed class BridgeController : IDisposable
         PostObject(new { @event = "bench_progress", running = true, line = "Starting standardized benchmark..." });
         try
         {
-            var res = await _engine.RunBenchmarkAsync(
-                plan, tokens, DefaultBenchPrompt,
-                line =>
-                {
-                    lock (_benchLock) _benchLog.Add(line);
-                    PostObject(new { @event = "bench_progress", running = true, line });
-                },
-                cts.Token).ConfigureAwait(false);
+            void Log(string line)
+            {
+                lock (_benchLock) _benchLog.Add(line);
+                PostObject(new { @event = "bench_progress", running = true, line });
+            }
+            // v8.1 rig diagnostics: what this machine delivers (memory channels, bandwidth by threads, EcoQoS, SSD per drive),
+            // then the model as the app runs it, then the same plan unthrottled on all physical cores. One JSON for remote tuning.
+            RigCalibration? rig = null;
+            try
+            {
+                var samples = plan.Info.SplitFiles.Count > 0 ? plan.Info.SplitFiles : new[] { plan.Info.Path };
+                rig = await Task.Run(() => RigCalibrator.Run(_hardware, samples, Log, cts.Token), cts.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception ex) { Log($"Rig calibration skipped: {ex.Message}"); }
+
+            var res = await _engine.RunBenchmarkAsync(plan, tokens, DefaultBenchPrompt, Log, cts.Token).ConfigureAwait(false);
+            BenchmarkResult? raw = null;
+            int allCores = Math.Max(2, _hardware.PhysicalCores);
+            Log($"Same plan unthrottled: -t {allCores}, normal priority, no EcoQoS, all cores...");
+            try
+            {
+                raw = await _engine.RunBenchmarkAsync(plan with { Threads = allCores }, tokens, DefaultBenchPrompt, Log, cts.Token,
+                    applyProcessPolicy: false).ConfigureAwait(false);
+                Log($"App policy: {res.GenTps:F2} tok/s (-t {res.Threads})  |  unthrottled: {raw.GenTps:F2} tok/s (-t {allCores})");
+            }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception ex) { Log($"Unthrottled run failed: {ex.Message}"); }
+
+            var opts = new JsonSerializerOptions { WriteIndented = true };
+            string combined = JsonSerializer.Serialize(new
+            {
+                format = "mnemonic-rig-diagnostics-1",
+                app_run = JsonDocument.Parse(res.RawJson).RootElement,
+                unthrottled_run = raw != null ? JsonDocument.Parse(raw.RawJson).RootElement : (JsonElement?)null,
+                rig_calibration = rig,
+                settings = new { _settings.OverloadMode, _settings.Mode, _settings.ContextSize, _settings.RamTargetGib, _settings.GpuEnabled, _settings.GpuPreset },
+            }, opts);
+            res = res with { RawJson = combined };
             _lastBench = res;
             PostObject(new { @event = "bench_result", data = res });
         }

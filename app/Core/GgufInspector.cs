@@ -29,7 +29,10 @@ public sealed record GgufModelInfo(
     int MoeLayers = 0,      // layers that hold routed experts (0 = unknown: treat every layer as MoE)
     long OutputBytes = 0,   // LM head (output.weight), part of DenseBytes; 0 when it is tied to the token embeddings
     int MtpLayers = 0,      // multi-token-prediction blocks in the file ({arch}.nextn_predict_layers): a built-in MTP draft
-    int NLoops = 1          // looped transformer passes ({arch}.num_loops, e.g. Nanbeige4.3-3B = 2 -> 22 physical x 2 = 44 logical)
+    int NLoops = 1,         // looped transformer passes ({arch}.num_loops, e.g. Nanbeige4.3-3B = 2 -> 22 physical x 2 = 44 logical)
+    double SamplingTemp = 0,   // the model's own recommended sampling (general.sampling.*), 0 = not given
+    int SamplingTopK = 0,
+    double SamplingTopP = 0
 )
 {
     public double RoutedPct => 100.0 * RoutedBytes / Math.Max(1L, RoutedBytes + DenseBytes);
@@ -325,7 +328,10 @@ public static class GgufInspector
             MoeLayers: moeLayerIds.Count,
             OutputBytes: outputB,
             MtpLayers: GetInt(kv, $"{arch}.nextn_predict_layers", 0),
-            NLoops: nLoops
+            NLoops: nLoops,
+            SamplingTemp: GetDouble(kv, "general.sampling.temp", 0),
+            SamplingTopK: GetInt(kv, "general.sampling.top_k", 0),
+            SamplingTopP: GetDouble(kv, "general.sampling.top_p", 0)
         );
     }
 
@@ -411,6 +417,12 @@ public static class GgufInspector
 
     private static string GetString(Dictionary<string, object> kv, string key, string fallback) =>
         kv.TryGetValue(key, out var v) ? (v.ToString() ?? fallback) : fallback;
+
+    private static double GetDouble(Dictionary<string, object> kv, string key, double fallback)
+    {
+        if (!kv.TryGetValue(key, out var v)) return fallback;
+        try { return Math.Round(Convert.ToDouble(v, System.Globalization.CultureInfo.InvariantCulture), 3); } catch { return fallback; }
+    }
 
     private static int GetInt(Dictionary<string, object> kv, string key, int fallback)
     {

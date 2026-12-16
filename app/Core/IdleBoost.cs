@@ -68,8 +68,7 @@ public static class IdleBoost
                 {
                     try
                     {
-                        proc.ProcessorAffinity = want ? full : narrow;
-                        Win32JobObject.SetEcoQoS(proc, enabled: !want);
+                        proc.ProcessorAffinity = want ? full : narrow;   // v8.1: EcoQoS stays off in both states
                         boosted = want;
                         onChange?.Invoke(boosted);
                     }
@@ -84,7 +83,7 @@ public static class IdleBoost
         {
             if (boosted)
             {
-                try { if (!proc.HasExited) { proc.ProcessorAffinity = narrow; Win32JobObject.SetEcoQoS(proc, enabled: true); } } catch { }
+                try { if (!proc.HasExited) { proc.ProcessorAffinity = narrow; } } catch { }
             }
         }
     }

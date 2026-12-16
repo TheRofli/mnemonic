@@ -46,22 +46,36 @@ public static class HardwareProbe
 
     public static double ComputeRecommendedRamGib(double totalGib, double availGib, double minGib, double maxGib)
     {
+        // v8.1: a model that fits whole in RAM with room to spare runs from RAM. On a 16 GB laptop mneme-1 Q3 needs 7.5 GiB:
+        // the old 55%-of-total rule gave it 6.8 GiB and streamed the other 12% of its experts from a busy SSD on every token.
+        if (FitsWholeInRam(totalGib, availGib, maxGib)) return Math.Round(maxGib, 2);
         // Safe default leaves ~2.2 GiB headroom for Windows + browser/IDE, capped at Full-RAM plateau
         double safe = Math.Min(availGib - 2.2, totalGib * 0.55);
         double clamped = Math.Clamp(safe, minGib, maxGib);
         return Math.Round(clamped, 2);
     }
 
+    /// <summary>Whole model in RAM still leaves max(1.25 GiB, 8% of RAM) of what is available now and 4 GiB of the total.</summary>
+    public static bool FitsWholeInRam(double totalGib, double availGib, double maxGib) =>
+        maxGib > 0 && maxGib <= availGib - Math.Max(1.25, totalGib * 0.08) && maxGib <= totalGib - 4.0;
+
     public static int ComputeRecommendedThreads(int physicalCores, bool narrowExperts = false)
     {
-        // Stay below CCX/XI DRAM queueing knee while leaving 50%+ physical cores free for 120/165Hz UI + Excel/Chrome
-        if (physicalCores <= 4) return 2;
-        if (physicalCores <= 8) return narrowExperts ? 3 : 4;
-        return narrowExperts ? 4 : 5;
+        // v8.1: decode is memory-bound and saturates DDR4 dual channel at about 4 Zen 3 cores (mneme-1 Q3 full RAM, 5800XT:
+        // 18.6 / 20.6 / 22.4 / 22.1 / 22.2 tok/s at -t 2 / 3 / 4 / 6 / 8; Qwen4 14.8 at both 4 and 6). Weaker laptop cores need
+        // every physical core to reach it, so small CPUs use all of theirs (v8.0.8 gave a 4-core laptop 2 threads).
+        if (physicalCores <= 4) return Math.Max(2, physicalCores);
+        if (physicalCores <= 8) return 4;
+        if (physicalCores <= 12) return 5;
+        return 6;
     }
 
     public static nint ComputeBackgroundAffinityMask(int physicalCores, int logicalCores, int llmThreads)
     {
+        // v8.1: no core mask below 12 physical cores. On 8 cores the upper-half mask squeezed the decode threads, the mnemo-kv
+        // pool and the prompt threads onto 4 cores: -9% decode and -17% prompt speed (Ryzen 7 5800XT, mneme-1 Q3); a 4-core
+        // laptop lost half its cores. Below-normal priority keeps the desktop responsive instead.
+        if (physicalCores < 12) return 0;
         if (logicalCores <= 4 || logicalCores > 64) return 0;
         int effPhys = Math.Clamp(physicalCores > 0 ? physicalCores : logicalCores / 2, 2, logicalCores);
         int tpc = Math.Max(1, logicalCores / effPhys);

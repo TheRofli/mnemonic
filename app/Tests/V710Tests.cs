@@ -59,7 +59,7 @@ public sealed class V710Tests
             Assert.Equal("draft-dflash2", p4k.DraftSpecType);
             Assert.Equal(7, p4k.DraftNMax);
             Assert.Equal(0, p4k.PoolMb);
-            Assert.True(p4k.EstimatedTokPerSec >= 120.0);
+            Assert.True(p4k.EstimatedTokPerSec >= 100.0);   // v8.1: x0.85 typical-content DFlash2 (bench: 112-117 at 4K)
             var args4k = p4k.BuildServerArgs("127.0.0.1", 11435);
             Assert.Contains("-ngld", args4k);
             Assert.Contains("99", args4k);
@@ -86,7 +86,7 @@ public sealed class V710Tests
             Assert.True(p128k.EstimatedBaseTokPerSec > p128k.EstimatedTokPerSec,
                 $"Expected 0-ctx speed ({p128k.EstimatedBaseTokPerSec}) > 128K speed ({p128k.EstimatedTokPerSec})");
             Assert.InRange(p128k.EstimatedTokPerSec, 55.0, 95.0);
-            Assert.InRange(p128k.EstimatedBaseTokPerSec, 120.0, 165.0);
+            Assert.InRange(p128k.EstimatedBaseTokPerSec, 100.0, 165.0);   // v8.1: x0.85 typical-content DFlash2
         }
         finally
         {

@@ -34,9 +34,10 @@ public sealed class V66DefaultsTests
         var plan = RunPlanCalculator.Compute(MiniCpm5(), Ryzen5600, 5.5, "turbo", 32768, null, @"D:\engine");
         var args = plan.BuildServerArgs("127.0.0.1", 11435);
         Assert.True(int.Parse(ArgAfter(args, "-tb")) >= Ryzen5600.PhysicalCores);
-        // never more batch threads than logical CPUs in the zero-lag affinity mask the engine actually gets
+        // v8.1: one batch thread per physical core when there is no mask (speculative verification batches run on -tb and
+        // lost 30% on SMT siblings: Qwen4 GENERATE 22.8 at -tb 16 vs 32.3 at -tb 8)
         nint mask = HardwareProbe.ComputeBackgroundAffinityMask(Ryzen5600.PhysicalCores, Ryzen5600.LogicalCores, plan.Threads);
-        int avail = mask == 0 ? Ryzen5600.LogicalCores : System.Numerics.BitOperations.PopCount(unchecked((ulong)mask));
+        int avail = mask == 0 ? Ryzen5600.PhysicalCores : System.Numerics.BitOperations.PopCount(unchecked((ulong)mask));
         Assert.Equal(Math.Max(plan.Threads, avail), int.Parse(ArgAfter(args, "-tb")));
         Assert.True(int.Parse(ArgAfter(args, "-t")) <= int.Parse(ArgAfter(args, "-tb")));
         Assert.Equal(plan.MnemoKvActive ? "512" : "2048", ArgAfter(args, "-ub"));
@@ -122,9 +123,10 @@ o-such-engine");
         Assert.True(IdleBoost.ShouldBoost(IdleBoost.IdleThresholdMs));
         Assert.Equal((nint)0xFFFF, IdleBoost.FullMask(16));
         Assert.Equal((nint)0xFFF, IdleBoost.FullMask(12));
-        nint narrow = HardwareProbe.ComputeBackgroundAffinityMask(8, 16, 4);
-        Assert.Equal((nint)0xFF00, narrow);                       // app default on 8C/16T: upper 4 cores (8 logical)
-        Assert.Equal(narrow, narrow & IdleBoost.FullMask(16));    // boost only widens, never moves the engine
+        Assert.Equal((nint)0, HardwareProbe.ComputeBackgroundAffinityMask(8, 16, 4));   // v8.1: no mask below 12 cores
+        nint narrow = HardwareProbe.ComputeBackgroundAffinityMask(16, 32, 6);
+        Assert.NotEqual((nint)0, narrow);
+        Assert.Equal(narrow, narrow & IdleBoost.FullMask(32));    // boost only widens, never moves the engine
     }
 
     [Fact]

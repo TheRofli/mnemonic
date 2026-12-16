@@ -177,7 +177,13 @@ public sealed record EngineRunPlan(
         get
         {
             nint mask = HardwareProbe.ComputeBackgroundAffinityMask(Host.PhysicalCores, Host.LogicalCores, Threads);
-            int avail = mask == 0 ? Host.LogicalCores : System.Numerics.BitOperations.PopCount(unchecked((ulong)mask));
+            // v8.1: without a mask, one batch thread per physical core. Speculative verification (MTP, DFlash2, n-gram drafts)
+            // runs on -tb too, and on SMT siblings it lost ~30% (5800XT: Qwen4 GENERATE 22.8 tok/s at -tb 16 vs 32.3 at -tb 8,
+            // CPU 11.1 vs 14.8; mneme-1 GENERATE prompts 1494 vs 2826 tok/s)
+            // A dense model's CPU prompt (compute-bound) still gains from SMT: Nanbeige4.3-3B 61.5 tok/s at -tb 16 vs 52.1 at 8,
+            // decode with DFlash2 equal (13.6 / 13.6).
+            int unmasked = Info.IsMoe ? Host.PhysicalCores : Host.LogicalCores;
+            int avail = mask == 0 ? Math.Max(2, unmasked) : System.Numerics.BitOperations.PopCount(unchecked((ulong)mask));
             return Math.Max(Threads, avail);
         }
     }
@@ -539,9 +545,12 @@ public static class RunPlanCalculator
             // so VRAM relaunches or model switches can NEVER starve RAM into NVMe SSD streaming and kill GPU hybrid layers!
             if (overload)
             {
-                double osReserveGib = Math.Clamp(host.AvailRamGib * 0.12, 2.0, 4.0);
+                // v8.1: OVERLOAD is never below Safe: the reserve is the one Safe uses for a whole-model fit (max(1.25 GiB, 8% of
+                // RAM)), not 2-4 GiB, which on a 16 GB laptop left mneme-1 Q3 at 7.0 of its 7.5 GiB and streamed experts.
+                double osReserveGib = Math.Clamp(host.TotalRamGib * 0.08, 1.25, 3.0);
                 double autoBudgetGib = Math.Max(ramMinGib, host.AvailRamGib - osReserveGib);
-                targetGib = Math.Round(Math.Clamp(autoBudgetGib, ramMinGib, ramMaxGib), 2);
+                double safeGib = HardwareProbe.ComputeRecommendedRamGib(host.TotalRamGib, host.AvailRamGib, ramMinGib, ramMaxGib);
+                targetGib = Math.Round(Math.Clamp(Math.Max(autoBudgetGib, safeGib), ramMinGib, ramMaxGib), 2);
             }
             else
             {
@@ -697,6 +706,16 @@ public static class RunPlanCalculator
             ["CUDA_VISIBLE_DEVICES"] = "",
             ["LLAMA_MOE_KQ256"] = "1", // v6.5: Bit-exact AVX2 multi-token Q4_K/Q3_K fusion (nt=2..8)
         };
+        if (gpuPlan.Mode != "off" && gpuPlan.EstVramMib >= LargeVramPlanMib)
+        {
+            // v8.1: the root cause of the "WDDM spill". With Resizable BAR on, ggml-vulkan puts every weight buffer in
+            // host-visible VRAM (DEVICE_LOCAL | HOST_VISIBLE); Windows treats those CPU-visible allocations as evictable and
+            // moved 2.4 GB of mneme-1 Q3's 7.4 GB to shared memory (5.4 GB dedicated, 47 tok/s). Plain device-local VRAM:
+            // 7.3 GB dedicated, 0.5 GB shared (the pinned host weights), 127-135 tok/s. Without ReBAR this changes nothing.
+            // Small plans keep host-visible VRAM: it never spilled there and Qwen4 GENERATE (2.3 GB, experts on the CPU, a
+            // GPU<->CPU hand-off every layer) ran 31.1 tok/s with it vs 26.8 without (mneme-1 GENERATE 39.3 vs 41.3).
+            env["GGML_VK_DISABLE_HOST_VISIBLE_VIDMEM"] = "1";
+        }
         if (!preferNoomp)
         {
             env["KMP_BLOCKTIME"] = "1";
@@ -1123,6 +1142,9 @@ public static class RunPlanCalculator
             {
                 double tf = GpuPlanner.EstimateTflops(gpuPlan.DeviceName, gpuPlan.TotalMib);
                 double gpuScale = Math.Clamp(tf / 35.5, 0.35, 1.8);
+                // v8.1: x0.85 on the DFlash2 anchors (140.8/146.0/156.5 were code-edit chats with long accepted drafts; prose and
+                // fresh code land lower: v8.1 bench, 2K prompts, 160 tokens, 112-117 tok/s Balanced at 4K)
+                const double Df2Typical = 0.85;
                 bool hasDf2 = resolvedDraft != null && !gpuPlan.MtpOff;
                 static (double Base, double Net, double Pen, double Turbo) MakeGpuPred(double b, double n)
                 {
@@ -1160,9 +1182,10 @@ public static class RunPlanCalculator
                         : (ctxSize <= 16384 ? 0.78
                         : (ctxSize <= 32768 ? 0.68
                         : (ctxSize <= 65536 ? 0.58 : 0.48))));
-                    predLossless = MakeGpuPred(140.8 * gpuScale, 140.8 * dropCtx * gpuScale);
-                    predBalanced = MakeGpuPred(146.0 * gpuScale, 146.0 * dropCtx * gpuScale);
-                    predTurbo = MakeGpuPred(156.5 * gpuScale, 156.5 * dropCtx * gpuScale);
+                    double s = gpuScale * Df2Typical;
+                    predLossless = MakeGpuPred(140.8 * s, 140.8 * dropCtx * s);
+                    predBalanced = MakeGpuPred(146.0 * s, 146.0 * dropCtx * s);
+                    predTurbo = MakeGpuPred(156.5 * s, 156.5 * dropCtx * s);
                 }
                 else if (kvGpuSparseActive)
                 {
@@ -1174,9 +1197,9 @@ public static class RunPlanCalculator
                     double nL = (is128k ? 63.0 : (is16k ? 74.0 : 68.5)) * sNet * ovBoost;
                     double nB = (is128k ? 71.5 : (is16k ? 84.0 : 79.5)) * sNet * ovBoost;
                     double nT = (is128k ? 81.5 : (is16k ? 93.0 : 88.8)) * sNet * ovBoost;
-                    predLossless = MakeGpuPred(140.8 * sBase, nL);
-                    predBalanced = MakeGpuPred(146.0 * sBase, nB);
-                    predTurbo = MakeGpuPred(156.5 * sBase, nT);
+                    predLossless = MakeGpuPred(140.8 * sBase * Df2Typical, nL);
+                    predBalanced = MakeGpuPred(146.0 * sBase * Df2Typical, nB);
+                    predTurbo = MakeGpuPred(156.5 * sBase * Df2Typical, nT);
                 }
                 else
                 {
@@ -1196,9 +1219,10 @@ public static class RunPlanCalculator
                 // Pure CPU (0 VRAM, -t 5 -lm dio, kq256 Q6_K + DFlash2 n=5 + Cascades)
                 double cpuScale = hostBwGbs / 30.5;
                 double ddr5Scale = turboBwGbs / Math.Max(1.0, hostBwGbs);
-                double baseL = (resolvedDraft != null ? 20.6 : 11.2) * cpuScale;
-                double baseB = (resolvedDraft != null ? 21.1 : 11.2) * cpuScale;
-                double baseT = (resolvedDraft != null ? 22.6 : 11.2) * cpuScale;
+                // v8.1: x0.8 on the DFlash2 anchors (code-edit chats); 2K-prompt bench: 14.8-15.1 tok/s Balanced at 4K
+                double baseL = (resolvedDraft != null ? 20.6 * 0.8 : 11.2) * cpuScale;
+                double baseB = (resolvedDraft != null ? 21.1 * 0.8 : 11.2) * cpuScale;
+                double baseT = (resolvedDraft != null ? 22.6 * 0.8 : 11.2) * cpuScale;
                 double depthFactor = ctxSize <= 4096 ? 1.0 : (ctxSize <= 8192 ? 0.96 : (ctxSize <= 32768 ? 0.90 : 0.78));
                 (double Base, double Net, double Pen, double Turbo) MakeCpuPred(double b)
                 {
@@ -1230,7 +1254,9 @@ public static class RunPlanCalculator
                 // keeps GPU dense + KV scan + Vulkan kernel floor honest (no hyperbolic blowup and real 0 -> ctxK KV drop!).
                 double f = gpuPlan.GpuExpertLayers / (double)Math.Max(1, gpuPlan.MoeLayers);
                 double baseArchEff = qwenMtp ? archEff / QwenMtpCpuGain : archEff;
-                double mtpGpuGain = qwenMtp ? (selfMtp ? QwenMtpGpuGainSelf(ctxSize) : QwenMtpGpuGainDraft) : 1.0;
+                // v8.1: with expert layers left on the CPU, verifying the MTP draft re-reads their experts: Qwen4 Q3 23/41 layers in
+                // VRAM 47 tok/s without MTP, 48 with it. The gain only holds when every expert layer is in VRAM.
+                double mtpGpuGain = qwenMtp && f >= 0.999 ? (selfMtp ? QwenMtpGpuGainSelf(ctxSize) : QwenMtpGpuGainDraft) : 1.0;
                 var hyb = PredictHybridGpuTps(info, hostBwGbs, baseArchEff, mtpGpuGain, f, tf, ctxSize, kvT);
                 predLossless = predBalanced = predTurbo = (hyb.BaseTps, hyb.NetTps, hyb.KvPenaltyTps, hyb.NetTps);
                 gpuPlan = gpuPlan with { DecodeTpsGpu = hyb.NetTps };
@@ -1576,6 +1602,9 @@ public static class RunPlanCalculator
     /// <summary>Qwen4 built-in MTP (draft-mtp against its own MTP block) when the file has one and the engine supports it.</summary>
     public static bool SelfMtpSupported(GgufModelInfo info) => info.Arch == "qwen4exp" && info.MtpLayers > 0;
 
+    /// <summary>v8.1: GPU plans from this size up use plain device-local VRAM (GGML_VK_DISABLE_HOST_VISIBLE_VIDMEM).</summary>
+    public const int LargeVramPlanMib = 3072;
+
     /// <summary>
     /// Qwen4 generation with MTP over the same layout without it (2.4K prompts, 160 new tokens, v6.8.8 engines). CPU path:
     /// 1.12 (built-in) / 1.15 (separate draft) at 8K, 1.13 / 1.14 at 128K; LITE 1.22 / 1.18. GPU Assist with the built-in
@@ -1623,8 +1652,11 @@ public static class RunPlanCalculator
         double cpuRoutedMs = (1.0 - f) * (activeRoutedGib / Math.Max(1.0, hostBwGbs * baseArchEff)) * 1000.0;
         double handoffMs = (1.0 - f) * GpuPlanner.HandoffMsPerLayer * Math.Max(1, info.NLayer);
         double denseGpuMs = GpuPlanner.DenseGpuMib(info) / 1024.0 / memGbs * 1000.0;
-        double gpuRoutedMs = f * activeRoutedGib / (memGbs * 0.42) * 1000.0;
-        double kernelFloorMs = 0.14 * Math.Max(1, info.NLayer);
+        // v8.1 recalibration after the ReBAR spill fix (device-local VRAM, RTX 4070 SUPER, 512-token prompt, no drafts):
+        // mneme-1 Q3 all 27 layers 151-157 tok/s (model 157), Q4 all 161-166 (162), Q3 26/27 127 (138), Q4 23/27 92 (98),
+        // Qwen4 Q3 23/41 47 (53). v8.0.8 used 0.42 / 0.14 ms, fitted to runs that had silently spilled to shared memory.
+        double gpuRoutedMs = f * activeRoutedGib / (memGbs * 0.75) * 1000.0;
+        double kernelFloorMs = 0.09 * Math.Max(1, info.NLayer);
         double kvGpuMs = GpuPlanner.KvMib(info, ctxSize, kvType) / 1024.0 / memGbs * 1000.0;
 
         double gain = Math.Max(1.0, mtpGpuGain);

@@ -23,7 +23,7 @@ public sealed class V56FeaturesTests
     [Fact]
     public void AppSettings_V56Defaults_VersionMnemoKvOnAndSetupIncomplete()
     {
-        Assert.Equal("v8.0.8", AppSettings.AppVersion);
+        Assert.Equal("v8.1.0", AppSettings.AppVersion);
 
         var cfg = new AppSettings();
         Assert.True(cfg.MnemoKvEnabled);
@@ -204,23 +204,18 @@ public sealed class V56FeaturesTests
     [Fact]
     public void HardwareProbe_ComputeRecommendedThreads_RespectsZeroLagCaps()
     {
-        Assert.Equal(2, HardwareProbe.ComputeRecommendedThreads(4, narrowExperts: true));
-        Assert.Equal(2, HardwareProbe.ComputeRecommendedThreads(4, narrowExperts: false));
-        Assert.Equal(3, HardwareProbe.ComputeRecommendedThreads(6, narrowExperts: true));
-        Assert.Equal(4, HardwareProbe.ComputeRecommendedThreads(6, narrowExperts: false));
-        Assert.Equal(3, HardwareProbe.ComputeRecommendedThreads(8, narrowExperts: true));
-        Assert.Equal(4, HardwareProbe.ComputeRecommendedThreads(8, narrowExperts: false));
-        Assert.Equal(4, HardwareProbe.ComputeRecommendedThreads(16, narrowExperts: true));
-        Assert.Equal(5, HardwareProbe.ComputeRecommendedThreads(16, narrowExperts: false));
+        // v8.1 (measured): all cores on <=4-core CPUs, the DDR4 knee (4) on 5-8 cores
+        Assert.Equal(4, HardwareProbe.ComputeRecommendedThreads(4, narrowExperts: true));
+        Assert.Equal(4, HardwareProbe.ComputeRecommendedThreads(4, narrowExperts: false));
+        Assert.Equal(4, HardwareProbe.ComputeRecommendedThreads(6, narrowExperts: true));
+        Assert.Equal(4, HardwareProbe.ComputeRecommendedThreads(8, narrowExperts: true));
+        Assert.Equal(6, HardwareProbe.ComputeRecommendedThreads(16, narrowExperts: false));
 
-        // Background CPU affinity mask reserves at least half of lower physical cores exclusively for Windows/DWM/UI!
-        nint mask8cMini = HardwareProbe.ComputeBackgroundAffinityMask(8, 16, 3);
-        Assert.Equal((nint)0xFF00, mask8cMini);
-        nint mask8cQwen = HardwareProbe.ComputeBackgroundAffinityMask(8, 16, 4);
-        Assert.Equal((nint)0xFF00, mask8cQwen);
-        nint mask6c = HardwareProbe.ComputeBackgroundAffinityMask(6, 12, 3);
-        Assert.Equal((nint)0x0FC0, mask6c);
+        // v8.1: no core mask below 12 physical cores (it cost 9% decode / 17% prompt on 8 cores); big CPUs keep one
+        Assert.Equal((nint)0, HardwareProbe.ComputeBackgroundAffinityMask(8, 16, 3));
+        Assert.Equal((nint)0, HardwareProbe.ComputeBackgroundAffinityMask(6, 12, 3));
         Assert.Equal((nint)0, HardwareProbe.ComputeBackgroundAffinityMask(2, 4, 2));
+        Assert.NotEqual((nint)0, HardwareProbe.ComputeBackgroundAffinityMask(16, 32, 6));
     }
 
     [Fact]
@@ -254,7 +249,7 @@ public sealed class V56FeaturesTests
             await bridge.HandleMessageAsync("{\"cmd\":\"get_state\"}");
             using (var before = JsonDocument.Parse(sent[^1]))
             {
-                Assert.Equal("v8.0.8", before.RootElement.GetProperty("version").GetString());
+                Assert.Equal("v8.1.0", before.RootElement.GetProperty("version").GetString());
                 var sEl = before.RootElement.GetProperty("settings");
                 Assert.False(sEl.GetProperty("setupCompleted").GetBoolean());
                 Assert.True(sEl.GetProperty("mnemoKvEnabled").GetBoolean());
@@ -344,8 +339,8 @@ public sealed class V56FeaturesTests
         string css = File.ReadAllText(Path.Combine(wwwroot, "styles.css"));
 
         // 1. Version bump & 3-way Runtime Mode + 0->max KV range + inline CTRL Context Track + live Thinking Trace
-        Assert.Contains("v8.0.8", html);
-        Assert.Contains("v8.0.8", js);
+        Assert.Contains("v8.1.0", html);
+        Assert.Contains("v8.1.0", js);
         Assert.Contains("id=\"mode-turbo\"", html);
         Assert.Contains("id=\"ctx-track\"", html);
         Assert.DoesNotContain("id=\"cfg-sel-ctx\"", html);

@@ -319,7 +319,8 @@ public sealed class EngineManager : IDisposable
         int nGen,
         string prompt,
         Action<string>? onProgress,
-        CancellationToken ct)
+        CancellationToken ct,
+        bool applyProcessPolicy = true)
     {
         if (!File.Exists(plan.BinaryCliPath))
         {
@@ -348,7 +349,7 @@ public sealed class EngineManager : IDisposable
         var sw = Stopwatch.StartNew();
 
         using var proc = Process.Start(psi) ?? throw new InvalidOperationException("Failed to start llama-cli benchmark.");
-        ApplyZeroLagProcessPolicy(proc, plan);
+        if (applyProcessPolicy) ApplyZeroLagProcessPolicy(proc, plan);
         job.AssignProcess(proc);
 
         proc.OutputDataReceived += (_, e) =>
@@ -423,6 +424,9 @@ public sealed class EngineManager : IDisposable
             arch = plan.Info.Arch,
             mode = plan.Mode,
             threads = plan.Threads,
+            process_policy = applyProcessPolicy ? "idle+ecoqos+affinity" : "normal",
+            cli_args = plan.BuildBenchArgs("<prompt>", nGen),
+            env = plan.EnvVars,
             ram_target_gib = plan.RamTargetGib,
             pool_mb = plan.PoolMb,
             cache_pct = plan.CachePct,
@@ -560,14 +564,13 @@ public sealed class EngineManager : IDisposable
 
     private static void ApplyZeroLagProcessPolicy(Process proc, EngineRunPlan plan)
     {
-        try
-        {
-            // IDLE_PRIORITY_CLASS + Windows 11 EcoQoS + upper-half core mask (0 UI lag)
-            // + MEMORY_PRIORITY_NORMAL (5) & soft WS floor (keeps hot MoE slab in physical RAM instead of pagefile.sys!).
-            // Note: I/O priority stays Normal so NVMe Direct I/O expert reads are never throttled.
-            proc.PriorityClass = ProcessPriorityClass.Idle;
-        }
-        catch { }
+        // v8.1 "fast and polite": the engine is the workload, so it gets every core and full clocks; the desktop stays
+        // responsive because the engine runs below normal priority (UI threads always win the scheduler).
+        // Measured on a Ryzen 7 5800XT, mneme-1 Q3, full RAM, -t 3: no policy 20.6 tok/s / 139 prompt; IDLE priority alone 22.1 / 140;
+        // EcoQoS alone 19.9 / 139; the upper-core mask alone 18.8 / 116; all three (v8.0.8) 18.4 / 115.
+        // EcoQoS is switched OFF explicitly, so Windows 11 never throttles the windowless engine as a background process.
+        // MEMORY_PRIORITY_NORMAL (5) & soft WS floor stay (keep the hot MoE slab in physical RAM instead of pagefile.sys).
+        try { proc.PriorityClass = ProcessPriorityClass.BelowNormal; } catch { }
 
         try
         {
@@ -579,7 +582,8 @@ public sealed class EngineManager : IDisposable
         }
         catch { }
 
-        Win32JobObject.ApplyZeroLagProcessQoS(proc, enableEcoQoS: true, targetRamGib: plan.RamTargetGib, totalRamGib: plan.Host.TotalRamGib);
+        Win32JobObject.ApplyZeroLagProcessQoS(proc, enableEcoQoS: false, targetRamGib: plan.RamTargetGib, totalRamGib: plan.Host.TotalRamGib);
+        Win32JobObject.SetEcoQoS(proc, enabled: false);
     }
 
     public static void CleanupStaleKvSlabs(string? extraDir)

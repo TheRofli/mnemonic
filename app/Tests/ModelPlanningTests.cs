@@ -162,7 +162,7 @@ public sealed class ModelPlanningTests
 
         Assert.True(miniPlan4.UseNoomp);
         Assert.True(miniPlan4.UseNr);
-        Assert.Equal(3, miniPlan4.Threads);
+        Assert.Equal(4, miniPlan4.Threads);   // v8.1: the DDR4 knee on a 6-core CPU
         Assert.Equal(12, miniPlan4.KActive);
         Assert.Equal(16, miniPlan4.K2Norm);
         Assert.Equal("16", miniPlan4.EnvVars["LLAMA_MOE_NORM_K2"]);

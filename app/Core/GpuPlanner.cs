@@ -101,8 +101,9 @@ public static class GpuPlanner
         int totalCeiling = Math.Max(512, (totalGpuMib - reserve) / 32 * 32);
         if (freeGpuMib > 0 && freeGpuMib < totalGpuMib)
         {
-            // Leave ~12.5% (at least 640 MiB) of live free VRAM for Windows DWM/apps so WDDM stays comfortable.
-            int freeReserve = Math.Max(640, freeGpuMib / 8);
+            // Leave ~6% of total (at least 640 MiB) of live free VRAM for Windows DWM/apps (v8.1: was 12.5% of free, plus an 8%
+            // planning margin, both sized for the ReBAR spill that GGML_VK_DISABLE_HOST_VISIBLE_VIDMEM now prevents).
+            int freeReserve = Math.Max(640, totalGpuMib / 16);
             int liveCeiling = Math.Max(512, (freeGpuMib - freeReserve) / 32 * 32);
             return Math.Min(totalCeiling, liveCeiling);
         }
@@ -569,7 +570,11 @@ public static class GpuPlanner
         if (gpu.TotalMib < minMib + 256) return GpuPlan.Locked("NOT ENOUGH VRAM", gpu);
         // what Windows really gave the engine on this PC (Vulkan and DXGI can report far more than a process gets)
         if (capMib > 0) maxMib = Math.Max(minMib, Math.Min(maxMib, capMib));
-        double Room(int i) => Math.Min(PresetCap(info, i, overload, maxMib), maxMib) * SafetyFraction;
+        // v8.1: OVERLOAD plans right up to its live-free ceiling (which already keeps a reserve); the extra 8% was a guard
+        // against the ReBAR spill, now fixed at the root (GGML_VK_DISABLE_HOST_VISIBLE_VIDMEM). The estimates run ~100-300 MiB
+        // above what the engine really allocates (mneme-1 Q3 26 layers: 7399 planned, 7274-7354 measured), and a spill that
+        // still happens is caught and relaunched by the VRAM guard.
+        double Room(int i) => Math.Min(PresetCap(info, i, overload, maxMib), maxMib) * (overload ? 1.0 : SafetyFraction);
 
         double tflops = EstimateTflops(gpu.Name, gpu.TotalMib);
         double cpuTps = EstimateCpuPrefillTps(info, prefillThreads);
@@ -668,8 +673,9 @@ public static class GpuPlanner
             if (!overload || !allowHybrid || !info.IsMoe || moeLayers <= 0) return null;
             double room = Room(3);
             double layerMib = Math.Max(1.0, ExpertLayerMib(info));
-            // When 100% of MoE layers fit in VRAM, -ot is omitted so token_embd (~15% of DenseBytes) also resides in VRAM.
-            double fullGpuEmbdMib = info.DenseBytes * 0.15 / MiB;
+            // v8.1: no extra token_embd budget when 100% of MoE layers fit: llama.cpp keeps the input embeddings on the CPU
+            // anyway (measured: mneme-1 Q3 all layers 7475 MiB vs 26 layers 7354), so the whole model fits sooner; it matters:
+            // mneme-1 Q4 all in VRAM 161-166 tok/s vs 92 with 4 expert layers on the CPU.
             GpuPresetInfo? best = null;
             foreach (var (kv, ub) in maxOrder)
             {
@@ -677,12 +683,8 @@ public static class GpuPlanner
                 double spare = room - denseV;
                 if (spare < layerMib) continue;
                 int layers = Math.Min(moeLayers, (int)Math.Floor(spare / layerMib));
-                if (layers == moeLayers && denseV + layers * layerMib + fullGpuEmbdMib > room)
-                {
-                    layers = Math.Max(0, moeLayers - 1);
-                }
                 if (layers < 1) continue;
-                int totalV = (int)Math.Ceiling(denseV + layers * layerMib + (layers == moeLayers ? fullGpuEmbdMib : 0.0));
+                int totalV = (int)Math.Ceiling(denseV + layers * layerMib);
                 if (best == null || layers > best.ExpertLayers)
                 {
                     best = new(3, "max", "hybrid", ub, totalV, layers, true, "", KvType: kv, HeadOnGpu: true, KvOnGpu: true);

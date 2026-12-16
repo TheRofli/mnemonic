@@ -141,8 +141,9 @@ public sealed class V720Tests
 
             Assert.Equal("off", pLoss.GpuMode);
             Assert.Equal("1", pLoss.EnvVars["LLAMA_MOE_KQ256"]);
-            Assert.InRange(pLoss.EstimatedTokPerSec, 19.0, 22.0);
-            Assert.InRange(pTurb.EstimatedTokPerSec, 21.5, 24.0);
+            // v8.1: x0.8 typical-content DFlash2 calibration (2K-prompt bench 14.8-15.1 Balanced at 4K on DDR4-3200)
+            Assert.InRange(pLoss.EstimatedTokPerSec, 15.0, 18.0);
+            Assert.InRange(pTurb.EstimatedTokPerSec, 17.0, 19.5);
             Assert.True(pTurb.EstimatedTokPerSec > pLoss.EstimatedTokPerSec);
             Assert.Equal("0.90", pTurb.EnvVars["LLAMA_SPEC_CASCADE_GAP"]);
 

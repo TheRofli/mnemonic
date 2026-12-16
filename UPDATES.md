@@ -3,6 +3,52 @@
 What changed in each version of `mnemonic`, newest first. Installers and checksums for every version are on the
 [Releases](https://github.com/TheRofli/mnemonic/releases) page; the app updates itself from there (CFG → *Updates*).
 
+## v8.1.0 — OVERLOAD Really Uses the GPU (ReBAR Spill Fixed), Engine Gets the CPU It Needs, Rig Diagnostics
+
+*2026-12-16*
+
+Measured on the dev PC (Ryzen 7 5800XT, DDR4-3200, RTX 4070 SUPER 12 GB with Resizable BAR), 4K context, 2K-token prompts,
+160 new tokens, greedy; decode without drafts unless noted. v8.0.8 CPU rows are the app's own launch (its process policy
+included); its GPU rows were measured without that policy, so they flatter v8.0.8 a little.
+
+| Model / mode | v8.0.8 | v8.1.0 |
+|---|---|---|
+| mneme-1 Q3 · OVERLOAD | 32.6 tok/s (5.4 GB VRAM, 2.4 GB spilled) | **151** (all 27 layers in VRAM, 7.9 GB) |
+| mneme-1 Q4 · OVERLOAD | planned 23/27 layers (not measured) | **158** (194 with n-gram drafts), 8.5 GB |
+| mneme-1 Q3 · GENERATE (16 GB Safe) | 32.6 | **40.2** |
+| mneme-1 Q3 · CPU, whole model in RAM | 18.4 · prompt 115 | **21.6** · prompt 135 |
+| Qwen4 Q3 · OVERLOAD (with MTP) | 39.2 | **48.0** |
+| Qwen4 Q3 · CPU (with MTP) | 12.5 · prompt 61 | **14.2** · prompt 80 |
+| Nanbeige4.3-3B · CPU (DFlash2) | 13.0 · prompt 50 | **14.8** · prompt 54–62 |
+| 4-core laptop plan (i5-10400H, 16 GB), run on the dev PC · mneme-1 Q3 | 13.3 · prompt 62 (2 cores, 2 threads) | **21.8** · prompt 93 (4 threads) |
+
+- **OVERLOAD finally keeps its weights in VRAM.** With Resizable BAR on, the Vulkan backend put every weight buffer in
+  CPU-visible VRAM, and Windows moved a whole chunk of it to shared memory: mneme-1 Q3 planned 7.4 GB, the engine got
+  5.4 GB dedicated + 2.4 GB shared and ran no faster than GENERATE with 1.8 GB. Plans of 3 GB and more now use plain
+  device-local VRAM (`GGML_VK_DISABLE_HOST_VISIBLE_VIDMEM`): 7.3–8.5 GB dedicated, shared only for the pinned host weights.
+  Small plans keep ReBAR (Qwen4 GENERATE is 14% faster with it). Without ReBAR nothing changes.
+- **The whole model in VRAM when it fits.** OVERLOAD plans up to its live-free ceiling (free VRAM minus ~6% of the card) instead
+  of 12.5% + another 8% margin that were sized for the spill: mneme-1 Q3 and Q4 now load entirely into 12 GB cards. The VRAM
+  guard still relaunches smaller if Windows ever spills.
+- **The engine gets the CPU it needs.** v8.0.8 ran it at IDLE priority, in EcoQoS and on the upper half of the cores only. Measured
+  one at a time: the core mask cost −9% decode and −17% prompt speed, EcoQoS −3.5%, IDLE priority nothing. Now: below-normal
+  priority (the desktop stays responsive), EcoQoS explicitly off, no core mask below 12 physical cores. The idle boost no longer
+  toggles EcoQoS.
+- **Threads by measurement.** Decode saturates DDR4 at about 4 Zen 3 cores (−t 2/3/4/6/8 → 18.6/20.6/22.4/22.1/22.2 tok/s), so
+  5–8-core CPUs use 4 decode threads and CPUs with 4 cores or fewer use all of them (v8.0.8: 3 and 2). Batch threads are one per
+  physical core for MoE models: speculative verification runs on them and lost ~30% on SMT siblings.
+- **16 GB Safe keeps a model that fits whole in RAM.** If the model fits with max(1.25 GB, 8% of RAM) to spare, it runs entirely
+  from RAM (mneme-1 Q3 on a 16 GB laptop: 7.5 GB, was 6.8 GB with 12% of its experts read from the SSD every token). OVERLOAD
+  is never below Safe on RAM.
+- **Forecasts recalibrated on spill-free runs.** GPU expert layers 0.75 of memory bandwidth (was 0.42) and 0.09 ms per layer (was
+  0.14): mneme-1 OVERLOAD forecast 155/159 vs 151/158 measured. Qwen4's MTP gain is counted only when every expert layer is in
+  VRAM. Nanbeige's DFlash2 forecasts use typical content (×0.85 GPU, ×0.8 CPU) instead of code-edit chats.
+- **Rig diagnostics in Bench.** *Run Benchmark* now also measures the machine: memory modules and channels, read bandwidth by
+  thread count with and without EcoQoS, single-core compute, unbuffered random reads of the model file on each drive at QD 1/4/8,
+  power source and plan; then runs the model as the app plans it and again unthrottled on all physical cores. *Save JSON* exports
+  all of it, so a slow PC can be diagnosed remotely.
+- The model's own recommended sampling (`general.sampling.*`: temperature, top-k, top-p) is now read from GGUF.
+
 ## v8.0.8 — Code-Safe Chat Sampling (`rep=1.00`, Code-Safe DRY) & Opt-In Think Cap
 
 *2026-12-16*
