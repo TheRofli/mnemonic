@@ -258,6 +258,15 @@ public static class HardwareProbe
         return list;
     }
 
+    /// <summary>Available physical RAM and memory load right now (the HardwareInfo snapshot is taken at app start).</summary>
+    public static (double AvailGib, int LoadPct) ReadMemoryNow()
+    {
+        var ms = new MEMORYSTATUSEX { dwLength = (uint)Marshal.SizeOf<MEMORYSTATUSEX>() };
+        return GlobalMemoryStatusEx(ref ms)
+            ? (Math.Round(ms.ullAvailPhys / (1024.0 * 1024.0 * 1024.0), 2), (int)ms.dwMemoryLoad)
+            : (0.0, 0);
+    }
+
     [StructLayout(LayoutKind.Sequential)]
     private struct MEMORYSTATUSEX
     {

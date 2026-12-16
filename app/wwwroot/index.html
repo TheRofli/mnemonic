@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>mnemonic v8.1.1</title>
-  <link rel="stylesheet" href="styles.css?v=8.1.1" />
+  <title>mnemonic v8.1.2</title>
+  <link rel="stylesheet" href="styles.css?v=8.1.2" />
 </head>
 <body>
   <div class="app-shell" id="app-shell">
@@ -325,7 +325,7 @@
           <div class="metrics-strip">
             <div class="metric-cell">
               <span class="metric-lbl" id="net-speed-key">Speed (0 &rarr; 4K)</span>
-              <span class="metric-val accent" id="host-tps">~18.4 tok/s</span>
+              <span class="metric-val accent" id="host-tps">--</span>
             </div>
             <div class="metric-cell">
               <span class="metric-lbl" id="kv-cost-key">KV Cache &middot; 0.0 drop</span>
@@ -450,7 +450,7 @@
           <span class="pill pill-amber mono">n=256 &middot; ZERO-LAG AUDIT</span>
         </div>
         <p class="bench-desc">
-          Measures deterministic greedy decode speed, Prompt tok/s, real Peak RAM Working Set, Windows UI frame jitter (5 ms timer, &gt;16.6 ms drops), and Direct I/O cache hit rate.
+          Runs the chat engine itself with this model's plan (CPU, SSD and GPU Assist as in chat): greedy decode tok/s, prompt tok/s, peak RAM working set, VRAM use, Windows UI frame jitter (&gt;16.6 ms drops) and the SSD cache hit rate.
         </p>
         <div class="bench-actions">
           <button type="button" class="m3-btn m3-tonal-pill primary-tint" id="btn-run-bench" style="height:38px;padding:0 20px">&#9654; Run Benchmark</button>
@@ -517,7 +517,7 @@
           <div class="rig-giant-top">
             <span class="rig-giant-title" id="rig-giant-title">120B–240B Giant MoE (DeepSeek-V4.1 / Qwen 120B)</span>
             <span class="pill pill-amber mono" id="rig-giant-verdict">MULTI-NVMe</span>
-            <span class="rig-giant-tps mono" id="rig-giant-tps">5–12 t/s</span>
+            <span class="rig-giant-tps mono" id="rig-giant-tps">--</span>
           </div>
           <div class="rig-giant-note" id="rig-giant-note">Split giant GGUF shards across 2+ NVMe SSDs in OVERLOAD mode.</div>
         </div>
@@ -660,7 +660,7 @@
 
             <div class="card-head" style="margin-bottom:5px">
               <span class="m3-card-title" style="margin:0">Updates</span>
-              <span class="mono cfg-free" id="cfg-cur-ver">v8.1.1</span>
+              <span class="mono cfg-free" id="cfg-cur-ver">v8.1.2</span>
             </div>
             <div class="cfg-update-status mono scroller" id="cfg-update-status">
               Ready to check github.com/TheRofli/mnemonic/releases
@@ -680,6 +680,6 @@
     </section>
   </div>
 
-  <script type="module" src="app.js?v=8.1.1"></script>
+  <script type="module" src="app.js?v=8.1.2"></script>
 </body>
 </html>

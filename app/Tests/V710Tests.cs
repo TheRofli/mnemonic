@@ -86,7 +86,8 @@ public sealed class V710Tests
             Assert.True(p128k.EstimatedBaseTokPerSec > p128k.EstimatedTokPerSec,
                 $"Expected 0-ctx speed ({p128k.EstimatedBaseTokPerSec}) > 128K speed ({p128k.EstimatedTokPerSec})");
             Assert.InRange(p128k.EstimatedTokPerSec, 55.0, 95.0);
-            Assert.InRange(p128k.EstimatedBaseTokPerSec, 100.0, 165.0);   // v8.1: x0.85 typical-content DFlash2
+            // v8.1.2: the C4 sparse-KV plan at 2-8K depth measured 95.1-100.7 tok/s Turbo (x0.63 on the 4K-plan anchors)
+            Assert.InRange(p128k.EstimatedBaseTokPerSec, 80.0, 110.0);
         }
         finally
         {

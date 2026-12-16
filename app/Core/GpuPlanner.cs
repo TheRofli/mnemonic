@@ -90,6 +90,12 @@ public static class GpuPlanner
     /// </summary>
     public const int Qwen4MaxCapMib = 2560;
 
+    /// <summary>v8.1.2: the KV scan in VRAM over its bandwidth-only estimate (see RunPlanCalculator.HybridKvScanCalib).</summary>
+    public const double KvScanCalib = 2.5;
+
+    /// <summary>OVERLOAD hybrid MAX is offered only with at least this share of the MoE layers' experts in VRAM.</summary>
+    public const double OverloadHybridMinFrac = 0.5;
+
     /// <summary>
     /// Usable VRAM ceiling in OVERLOAD mode: leaves ~8% (at least 896 MiB) of total VRAM for Windows/DWM (~11.0 GiB on 12 GB GPUs)
     /// and also respects live free VRAM (leaving ~6% / >=384 MiB breathing room so Vulkan allocations never overflow desktop usage
@@ -694,7 +700,16 @@ public static class GpuPlanner
         }
         var gen = ResidentOrLocked(2, "gen", genOrder, new[] { 512 });   // KV in RAM: ub 1024 measured no faster (418 vs 411)
         presets.Add(gen);
-        presets.Add(TryOverloadHybridMax() ?? ResidentOrLocked(3, "max", maxOrder, new[] { 512 }));
+        var hybridMax = TryOverloadHybridMax();
+        // v8.1.2: hybrid routes every expert exactly (no tail-skip), and a built-in MTP draft is verified against the experts
+        // left on the CPU too, so with most expert layers on the CPU Qwen4 lost to the dense plan: Q3 at 128K, 13 of 41 layers in
+        // VRAM 25.3 tok/s vs 29.4 dense; at 4K, 23 of 41 layers 47-48 vs 29.8. mneme-1 (no MTP) gained at 20-23 of 27 layers
+        // (88-109 vs 29). Below half of the layers such a model gets the dense MAX instead (GENERATE when that does not fit).
+        if (hybridMax != null && info.MtpLayers > 0 && hybridMax.ExpertLayers < moeLayers * OverloadHybridMinFrac)
+        {
+            hybridMax = null;
+        }
+        presets.Add(hybridMax ?? ResidentOrLocked(3, "max", maxOrder, new[] { 512 }));
 
         int want = Math.Clamp(preset, 0, 3);
         var chosen = presets.Take(want + 1).LastOrDefault(x => x.Available) ?? presets.FirstOrDefault(x => x.Available);
@@ -852,7 +867,7 @@ public static class GpuPlanner
         string kvType = "f16")
     {
         double denseGpuMs = DenseGpuMib(info) / 1024.0 / EstimateMemGbs(tflops) * 1000.0;
-        double kvGpuMs = KvMib(info, ctxSize, kvType) / 1024.0 / EstimateMemGbs(tflops) * 1000.0;   // the cache as stored
+        double kvGpuMs = KvScanCalib * KvMib(info, ctxSize, kvType) / 1024.0 / EstimateMemGbs(tflops) * 1000.0;   // the cache as stored
         return routedMs + ssdWaitMs + HandoffMsPerLayer * Math.Max(1, info.NLayer) + denseGpuMs + kvGpuMs;
     }
 }

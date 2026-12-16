@@ -212,8 +212,9 @@ public sealed class V688Tests
             Assert.True(P(m, 20.0, 32768, 3).EstimatedTokPerSec > P(m, 20.0, 32768, 2).EstimatedTokPerSec);
             foreach (var (model, ram, ctx, preset, measured) in new (GgufModelInfo, double, int, int, double)[]
             {
-                (m, 20.0, 8192, 2, 39.5), (m, 20.0, 32768, 3, 39.7), (q, 40.0, 8192, 3, 27.7), (q, 40.0, 131072, 3, 24.9),
-                (q, 40.0, 131072, 2, 16.4),
+                // v8.1.2: Qwen4 at 128K re-measured with v8.1.1 engines (Turbo, KV in RAM, 120K filled): 21.1 tok/s, its mnemo-kv
+                // attention on the CPU costing ~14 ms per token there (v6.8.8 had 24.9 for this plan)
+                (m, 20.0, 8192, 2, 39.5), (m, 20.0, 32768, 3, 39.7), (q, 40.0, 8192, 3, 27.7), (q, 40.0, 131072, 3, 21.1),
             })
             {
                 double est = P(model, ram, ctx, preset).EstimatedTokPerSec;

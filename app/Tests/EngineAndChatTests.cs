@@ -135,7 +135,8 @@ public sealed class EngineAndChatTests
                 Arch: "minicpm5_moe", Name: "Fake", NLayer: 1, NEmbd: 64, NExperts: 2, KTrain: 1, FfnExpDim: 64,
                 NKvHeads: 1, HeadDim: 64, TotalBytes: 1000, RoutedBytes: 500, DenseBytes: 500, LazyBytes: 0,
                 BlkNextnBytes: 0, ActiveBytesPerTok: 500, HasRouterBias: false, HasAttnNorm: true, KvQ84kBytes: 1000);
-            var plan = RunPlanCalculator.Compute(info, host, 4.0, "lossless", 4096, null, tmpDir) with { BinaryCliPath = fakeCli };
+            // v8.1.2: the benchmark runs llama-server (the chat engine), so the failing binary stands in for the server
+            var plan = RunPlanCalculator.Compute(info, host, 4.0, "lossless", 4096, null, tmpDir) with { BinaryServerPath = fakeCli };
 
             using var mgr = new EngineManager();
             await Assert.ThrowsAsync<InvalidOperationException>(() =>

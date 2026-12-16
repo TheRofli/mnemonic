@@ -1153,9 +1153,12 @@ public static class RunPlanCalculator
             {
                 double tf = GpuPlanner.EstimateTflops(gpuPlan.DeviceName, gpuPlan.TotalMib);
                 double gpuScale = Math.Clamp(tf / 35.5, 0.35, 1.8);
-                // v8.1: x0.85 on the DFlash2 anchors (140.8/146.0/156.5 were code-edit chats with long accepted drafts; prose and
-                // fresh code land lower: v8.1 bench, 2K prompts, 160 tokens, 112-117 tok/s Balanced at 4K)
-                const double Df2Typical = 0.85;
+                // v8.1.2: x0.78 on the DFlash2 anchors (140.8/146.0/156.5 were code-edit chats with long accepted drafts; prose and
+                // fresh code land lower: v8.1.1 bench, 2K prompts, 160 tokens, 112-116 tok/s Balanced at 4K)
+                const double Df2Typical = 0.78;
+                // the C4 sparse-KV plans (KV in RAM, 16K+) run slower already at short depth: 128K Turbo, 2-8K turns, 95.1 (GENERATE)
+                // and 100.7 (OVERLOAD) tok/s against 156.5 on the 4K plan's anchor
+                const double Df2SparseShort = 0.63;
                 bool hasDf2 = resolvedDraft != null && !gpuPlan.MtpOff;
                 static (double Base, double Net, double Pen, double Turbo) MakeGpuPred(double b, double n)
                 {
@@ -1193,7 +1196,11 @@ public static class RunPlanCalculator
                         : (ctxSize <= 16384 ? 0.78
                         : (ctxSize <= 32768 ? 0.68
                         : (ctxSize <= 65536 ? 0.58 : 0.48))));
-                    double s = gpuScale * Df2Typical;
+                    // v8.1.2: the long-context plans (OVERLOAD, full q8_0 KV in VRAM) run x0.88 of the 4K plan already at short
+                    // depth: 32K Turbo measured 105.5 tok/s at 2-8K and 73.5 at 24K (the C4 sparse plan: 104.0 / 86.5, but its
+                    // prompts ran at 136-237 tok/s against 2186-4419)
+                    double longPlan = ctxSize > 4096 ? 0.88 : 1.0;
+                    double s = gpuScale * Df2Typical * longPlan;
                     predLossless = MakeGpuPred(140.8 * s, 140.8 * dropCtx * s);
                     predBalanced = MakeGpuPred(146.0 * s, 146.0 * dropCtx * s);
                     predTurbo = MakeGpuPred(156.5 * s, 156.5 * dropCtx * s);
@@ -1208,9 +1215,9 @@ public static class RunPlanCalculator
                     double nL = (is128k ? 63.0 : (is16k ? 74.0 : 68.5)) * sNet * ovBoost;
                     double nB = (is128k ? 71.5 : (is16k ? 84.0 : 79.5)) * sNet * ovBoost;
                     double nT = (is128k ? 81.5 : (is16k ? 93.0 : 88.8)) * sNet * ovBoost;
-                    predLossless = MakeGpuPred(140.8 * sBase * Df2Typical, nL);
-                    predBalanced = MakeGpuPred(146.0 * sBase * Df2Typical, nB);
-                    predTurbo = MakeGpuPred(156.5 * sBase * Df2Typical, nT);
+                    predLossless = MakeGpuPred(140.8 * sBase * Df2SparseShort, nL);
+                    predBalanced = MakeGpuPred(146.0 * sBase * Df2SparseShort, nB);
+                    predTurbo = MakeGpuPred(156.5 * sBase * Df2SparseShort, nT);
                 }
                 else
                 {
@@ -1230,10 +1237,11 @@ public static class RunPlanCalculator
                 // Pure CPU (0 VRAM, -t 5 -lm dio, kq256 Q6_K + DFlash2 n=5 + Cascades)
                 double cpuScale = hostBwGbs / 30.5;
                 double ddr5Scale = turboBwGbs / Math.Max(1.0, hostBwGbs);
-                // v8.1: x0.8 on the DFlash2 anchors (code-edit chats); 2K-prompt bench: 14.8-15.1 tok/s Balanced at 4K
-                double baseL = (resolvedDraft != null ? 20.6 * 0.8 : 11.2) * cpuScale;
-                double baseB = (resolvedDraft != null ? 21.1 * 0.8 : 11.2) * cpuScale;
-                double baseT = (resolvedDraft != null ? 22.6 * 0.8 : 11.2) * cpuScale;
+                // v8.1.2: x0.7 on the DFlash2 anchors (code-edit chats); 2K-prompt bench: 14.8 tok/s Balanced at 4K, 14.1 Turbo at
+                // 2-8K depth on the 128K plan (x0.8 forecast 18.1)
+                double baseL = (resolvedDraft != null ? 20.6 * 0.7 : 11.2) * cpuScale;
+                double baseB = (resolvedDraft != null ? 21.1 * 0.7 : 11.2) * cpuScale;
+                double baseT = (resolvedDraft != null ? 22.6 * 0.7 : 11.2) * cpuScale;
                 double depthFactor = ctxSize <= 4096 ? 1.0 : (ctxSize <= 8192 ? 0.96 : (ctxSize <= 32768 ? 0.90 : 0.78));
                 (double Base, double Net, double Pen, double Turbo) MakeCpuPred(double b)
                 {
@@ -1274,19 +1282,25 @@ public static class RunPlanCalculator
             }
             else
             {
+                // short-context speed next to the filled-context one (the UI shows "base -> filled")
+                double bL = dL, bB = dB, bT = dT;
                 if (!gpuPlan.KvOnGpu)
                 {
                     if (gpuPlan.KvGpuSparse)
                     {
                         // Native Vulkan GPU sparse attention (C4): single-split GPU dense + Quest + paged K8V4 decode.
-                        // Adds ~6.5 ms (32K) / ~8.5 ms (128K) over short dense GPU decode (MiniCPM5 MAX 128K: ~28-30 tok/s).
-                        double sparseMs = 6.5 + 2.0 * Math.Clamp((ctxSize - 32768.0) / 98304.0, 0.0, 1.0);
+                        // v8.1.2 (v8.1.1 engines, mneme-1 Q3 GENERATE at 128K): 28.8 tok/s at 2-8K, 25.2 at 120K over 40.2 at 4K
+                        // with the KV in VRAM: ~9.8 ms of sparse attention at short depth, ~14.8 ms at 120K. MiniCPM5 Q4 GENERATE at
+                        // 32K measured 34.1 (v6.8.8), so the cost grows with the context size from a smaller base.
+                        double x = Math.Clamp(ctxSize / 131072.0, 0.0, 1.0);
+                        double sparseShortMs = 4.0 + 5.8 * x;
+                        double sparseFilledMs = sparseShortMs + 5.0 * x;
                         double baseL = PredictDenseGpuTps(info, poolMb, cachePct, info.KTrain, hostBwGbs, archEffGpu, 1.0, tf, 4096, "q8_0");
                         double baseB = balancedSupported ? PredictDenseGpuTps(info, poolMb, cachePct, kBalEff, hostBwGbs, archEffGpu, 0.88, tf, 4096, "q8_0") : baseL;
                         double baseT = balancedSupported ? PredictDenseGpuTps(info, poolMb, cachePct, kTurboEff, hostBwGbs, archEffGpu * turboExtraEff, 0.50, tf, 4096, "q8_0") : baseL;
-                        dL = Math.Round(1000.0 / (1000.0 / Math.Max(1.0, baseL) + sparseMs), 1);
-                        dB = Math.Round(1000.0 / (1000.0 / Math.Max(1.0, baseB) + sparseMs), 1);
-                        dT = Math.Round(1000.0 / (1000.0 / Math.Max(1.0, baseT) + sparseMs), 1);
+                        static double Add(double tps, double ms) => Math.Round(1000.0 / (1000.0 / Math.Max(1.0, tps) + ms), 1);
+                        bL = Add(baseL, sparseShortMs); bB = Add(baseB, sparseShortMs); bT = Add(baseT, sparseShortMs);
+                        dL = Add(baseL, sparseFilledMs); dB = Add(baseB, sparseFilledMs); dT = Add(baseT, sparseFilledMs);
                     }
                     else
                     {
@@ -1295,9 +1309,27 @@ public static class RunPlanCalculator
                         // path (128K: MiniCPM5 all blocks 1.28x, Qwen4 30 of 41 1.50x)
                         double g = GpuPlanner.KvInRamGain(info, gpuPlan.PartialDense ? gpuPlan.DenseLayers / (double)Math.Max(1, info.NLayer) : 1.0)
                             * GpuPlanner.KvSplitGain(info, gpuPlan.KvGpuLayers);
-                        dL = Math.Round(predLossless.NetHostTps * g * mtpRescale, 1);
-                        dB = balancedSupported ? Math.Round(predBalanced.NetHostTps * g * mtpRescale, 1) : dL;
-                        dT = balancedSupported ? Math.Round(predTurbo.NetHostTps * g * mtpRescale, 1) : dL;
+                        bL = Math.Round(predLossless.BaseHostTps * g * mtpRescale, 1);
+                        bB = balancedSupported ? Math.Round(predBalanced.BaseHostTps * g * mtpRescale, 1) : bL;
+                        bT = balancedSupported ? Math.Round(predTurbo.BaseHostTps * g * mtpRescale, 1) : bL;
+                        // v8.1.2: the attention over the cache in RAM is the CPU path's own cost, added as is (Qwen4 Q3 at 128K:
+                        // 29.4 tok/s at 2-8K, 21.1 at 120K; scaling it by the GPU gain had forecast 28.6)
+                        static double KvMs((double BaseHostTps, double NetHostTps, double KvPenaltyHostTps, double NetTurboTps) p) =>
+                            p.NetHostTps > 0 && p.BaseHostTps > 0 ? Math.Max(0.0, 1000.0 / p.NetHostTps - 1000.0 / p.BaseHostTps) : 0.0;
+                        static double AddMs(double tps, double ms) => Math.Round(1000.0 / (1000.0 / Math.Max(1.0, tps) + ms), 1);
+                        if (info.Arch == "qwen4exp")
+                        {
+                            dL = AddMs(bL, KvMs(predLossless));
+                            dB = balancedSupported ? AddMs(bB, KvMs(predBalanced)) : dL;
+                            dT = balancedSupported ? AddMs(bT, KvMs(predTurbo)) : dL;
+                        }
+                        else
+                        {
+                            // MiniCPM5 kept the CPU path's ratio (128K, 20/80 NVMe tier: 23.5 tok/s vs 18.3 on the CPU, v6.8.4)
+                            dL = Math.Round(predLossless.NetHostTps * g * mtpRescale, 1);
+                            dB = balancedSupported ? Math.Round(predBalanced.NetHostTps * g * mtpRescale, 1) : dL;
+                            dT = balancedSupported ? Math.Round(predTurbo.NetHostTps * g * mtpRescale, 1) : dL;
+                        }
                     }
                     // prompts: attention stays on the CPU between the resident matmuls (ub 512, 128K: MiniCPM5 411 vs 128 tok/s with
                     // mnemo-kv; Qwen4, whose sparse attention reads ~2K cells, 455 vs 79)
@@ -1312,10 +1344,33 @@ public static class RunPlanCalculator
                     dL = PredictPartialDenseTps(predLossless.NetHostTps * mtpRescale, dL, f);
                     dB = balancedSupported ? PredictPartialDenseTps(predBalanced.NetHostTps * mtpRescale, dB, f) : dL;
                     dT = balancedSupported ? PredictPartialDenseTps(predTurbo.NetHostTps * mtpRescale, dT, f) : dL;
+                    bL = dL; bB = dB; bT = dT;
                 }
-                predLossless = (dL, dL, 0.0, dL);
-                predBalanced = (dB, dB, 0.0, dB);
-                predTurbo = (dT, dT, 0.0, dT);
+                else
+                {
+                    // whole dense part and the KV cache in VRAM: the short-context speed next to the filled-context one
+                    int shortCtx = Math.Min(ctxSize, 8192);
+                    bL = PredictDenseGpuTps(info, poolMb, cachePct, info.KTrain, hostBwGbs, archEffGpu, 1.0, tf, shortCtx, kvT);
+                    bB = balancedSupported ? PredictDenseGpuTps(info, poolMb, cachePct, kBalEff, hostBwGbs, archEffGpu, 0.88, tf, shortCtx, kvT) : bL;
+                    bT = balancedSupported ? PredictDenseGpuTps(info, poolMb, cachePct, kTurboEff, hostBwGbs, archEffGpu * turboExtraEff, 0.50, tf, shortCtx, kvT) : bL;
+                    if (info.Arch == "qwen4exp" && ctxSize > 8192)
+                    {
+                        // v8.1.2: Qwen4 OVERLOAD dense (q8_0 KV in VRAM, ub 2048) measured 32.8 tok/s at 30K and 26.0 at 120K against
+                        // 37.6 / 30.4 from the model; its 4K GENERATE (f16 KV) matched (29.8 vs 31.2)
+                        const double q = 0.87;
+                        bL *= q; bB *= q; bT *= q; dL *= q; dB *= q; dT *= q;
+                        bL = Math.Round(bL, 1); bB = Math.Round(bB, 1); bT = Math.Round(bT, 1);
+                        dL = Math.Round(dL, 1); dB = Math.Round(dB, 1); dT = Math.Round(dT, 1);
+                    }
+                }
+                static (double, double, double, double) Pred(double b, double n)
+                {
+                    double br = Math.Max(b, n);
+                    return (br, n, Math.Round(Math.Max(0.0, br - n), 1), n);
+                }
+                predLossless = Pred(bL, dL);
+                predBalanced = Pred(bB, dB);
+                predTurbo = Pred(bT, dT);
                 gpuPlan = gpuPlan with { DecodeTpsGpu = mode == "turbo" ? dT : (mode == "balanced" ? dB : dL) };
             }
         }
@@ -1484,7 +1539,10 @@ public static class RunPlanCalculator
         double pages = Math.Max(16.0, ctxSize / 32.0);
         if (info.Arch == "qwen4exp")
         {
-            double qsaAttnMs = (1.1 + 0.25 * Math.Log2(Math.Max(2.0, pages / 64.0)) + 0.00025 * pages) * bwRatio;
+            // v8.1.2 (v8.1.1 engines): x4.5 on the whole context cost (attention, the MTP draft's own cache, the QSA indexer):
+            // GENERATE (KV in RAM) lost 14.2 ms per token between 2-8K and 120K, where this model gave 3.6 ms; the engine's
+            // counter put mnemo-kv attention itself at 3.4-3.6 ms there
+            double qsaAttnMs = QwenQsaAttnCalib * (1.1 + 0.25 * Math.Log2(Math.Max(2.0, pages / 64.0)) + 0.00025 * pages) * bwRatio;
             double qsaNvmeMs = ramFrac >= 0.99
                 ? 0.0
                 : (1.0 - ramFrac) * (1.2 + 0.30 * Math.Log2(Math.Max(1.0, pages / 64.0)));
@@ -1500,7 +1558,9 @@ public static class RunPlanCalculator
         double nvmeWaitMs = ramFrac >= 0.99
             ? 0.0
             : (1.0 - ramFrac) * (0.40 + 0.18 * Math.Log2(Math.Max(1.0, pages / 64.0))) * Math.Max(0.45, layerScale) * adaptiveScale;
-        return Math.Max(1.0, questIndexMs + attnComputeMs + nvmeWaitMs);
+        // v8.1.2 (v8.1.1 engines): x3.2. mneme-1 Q3 on the CPU, 32K plan: 22.2 tok/s at 2-8K, 18.3 at 30K (the engine's own
+        // counter: attn=5.1 ms/t there), ~11 ms per token of context cost where this model gave 3.4
+        return Math.Max(1.0, MnemoKvCpuCalib * (questIndexMs + attnComputeMs) + nvmeWaitMs);
     }
 
     private static (double BaseHostTps, double NetHostTps, double KvPenaltyHostTps, double NetTurboTps) PredictSpeed(
@@ -1589,7 +1649,7 @@ public static class RunPlanCalculator
         double archEff, double coldWaitScale, double tflops, int ctxSize, string kvType = "f16")
     {
         double routedGib = (info.RoutedBytes * (kEval / Math.Max(1, info.NExperts))) / (1024.0 * 1024 * 1024);
-        double routedMs = routedGib / (hostBwGbs * archEff) * 1000.0;
+        double routedMs = routedGib / (hostBwGbs * archEff) * 1000.0 * RoutedCpuCalib(info);
         double ssdWaitMs = 0.0;
         if (poolMb > 0 && info.IsMoe)
         {
@@ -1600,6 +1660,40 @@ public static class RunPlanCalculator
         double ms = GpuPlanner.EstimateDenseDecodeMs(info, routedMs, ssdWaitMs, tflops, ctxSize, kvType);
         return Math.Round(1000.0 / Math.Max(4.0, ms), 1);
     }
+
+    /// <summary>
+    /// v8.1.2: routed experts below ~4.2 bits per weight (Q3_K mixes) cost the CPU more than their bytes, the more the fewer
+    /// bits: GENERATE (experts on the CPU, the rest on the GPU) ran 13-15% below the dense GPU model on them (v8.1.1 engines,
+    /// RTX 4070 SUPER, 4K, 2K-token prompts, Turbo: mneme-1 Q3, 3.66 bpw, 40.2 tok/s vs 47.2 forecast; Qwen4 Q3, 3.44 bpw, 29.8
+    /// vs 34.0), while MiniCPM5 Q4 matched (v6.8.8: 39.5 / 39.7). x(1 + 0.55 per bit below 4.2): 1.30 / 1.42.
+    /// </summary>
+    public const double Q3RoutedCpuCalibPerBit = 0.55;
+
+    /// <summary>Bits per weight of the routed experts (from their bytes and shapes), 0 when unknown.</summary>
+    public static double RoutedBitsPerWeight(GgufModelInfo info)
+    {
+        double w = (double)Math.Max(1, info.NLayer) * Math.Max(1, info.NExperts) * 3.0 * Math.Max(1, info.NEmbd) * Math.Max(1, info.FfnExpDim);
+        return info.IsMoe && info.RoutedBytes > 0 && w > 1 ? info.RoutedBytes * 8.0 / w : 0.0;
+    }
+
+    private static double RoutedCpuCalib(GgufModelInfo info)
+    {
+        double bpw = RoutedBitsPerWeight(info);
+        return bpw > 0 && bpw < 4.2 ? 1.0 + Q3RoutedCpuCalibPerBit * (4.2 - bpw) : 1.0;
+    }
+
+    /// <summary>
+    /// v8.1.2: a KV cache in VRAM costs ~2.5x what VRAM bandwidth alone gives (Vulkan flash attention over q8_0/q4_0 cells):
+    /// mneme-1 Q3 OVERLOAD hybrid at 128K, 108.8 tok/s at 2-8K vs 55.8 at 120K (forecast 77.2); Q4 88.1 vs 56.3 (61.3); Qwen4 Q3
+    /// OVERLOAD dense (q8_0) 32.8 tok/s at 30K and 26.0 at 120K (forecast 40.8 / 36.7). Used by GpuPlanner.EstimateDenseDecodeMs too.
+    /// </summary>
+    public const double HybridKvScanCalib = GpuPlanner.KvScanCalib;
+
+    /// <summary>v8.1.2: mnemo-kv context cost on the CPU over the v6.x model (see EstimateKvOverheadMs).</summary>
+    public const double MnemoKvCpuCalib = 3.2;
+
+    /// <summary>v8.1.2: Qwen4 mnemo-kv (QSA) context cost on the CPU over the v6.x model (see EstimateKvOverheadMs).</summary>
+    public const double QwenQsaAttnCalib = 4.5;
 
     /// <summary>The pre-v6.9 prefix of the KV variables, kept in prompt-cache keys.</summary>
     public const string LegacyKvEnvPrefix = "LLAMA_MN" + "EME_KV";
@@ -1697,7 +1791,7 @@ public static class RunPlanCalculator
         // Qwen4 Q3 23/41 47 (53). v8.0.8 used 0.42 / 0.14 ms, fitted to runs that had silently spilled to shared memory.
         double gpuRoutedMs = f * activeRoutedGib / (memGbs * 0.75) * 1000.0;
         double kernelFloorMs = 0.09 * Math.Max(1, info.NLayer);
-        double kvGpuMs = GpuPlanner.KvMib(info, ctxSize, kvType) / 1024.0 / memGbs * 1000.0;
+        double kvGpuMs = HybridKvScanCalib * GpuPlanner.KvMib(info, ctxSize, kvType) / 1024.0 / memGbs * 1000.0;
 
         double gain = Math.Max(1.0, mtpGpuGain);
         double baseMs = Math.Max(5.0, (cpuRoutedMs + handoffMs + denseGpuMs + gpuRoutedMs + kernelFloorMs) / gain);

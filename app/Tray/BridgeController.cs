@@ -135,8 +135,15 @@ public sealed class BridgeController : IDisposable
     {
         try
         {
-            _gpus = GpuProbe.Probe(RunPlanCalculator.ResolveAnyVulkanServer(_engineDir));
+            string vkExe = RunPlanCalculator.ResolveAnyVulkanServer(_engineDir);
+            _gpus = GpuProbe.Probe(vkExe);
             _gpu = GpuProbe.PickBest(_gpus);
+            // v8.1.2: GGML_VK_VISIBLE_DEVICES counts every Vulkan adapter, --list-devices only the ones ggml keeps
+            if (_gpu != null)
+            {
+                int visible = GpuProbe.ResolveVisibleIndex(vkExe, _gpu);
+                if (visible != _gpu.Index) _gpu = _gpu with { Index = visible };
+            }
         }
         catch
         {
@@ -1340,6 +1347,9 @@ public sealed class BridgeController : IDisposable
                 app_run = JsonDocument.Parse(res.RawJson).RootElement,
                 unthrottled_run = raw != null ? JsonDocument.Parse(raw.RawJson).RootElement : (JsonElement?)null,
                 rig_calibration = rig,
+                // every Vulkan device the engine sees (index = the GGML_VK_VISIBLE_DEVICES value), and the one GPU Assist picked
+                vulkan_devices = _gpus,
+                gpu_assist_device = _gpu,
                 settings = new { _settings.OverloadMode, _settings.Mode, _settings.ContextSize, _settings.RamTargetGib, _settings.GpuEnabled, _settings.GpuPreset },
             }, opts);
             res = res with { RawJson = combined };

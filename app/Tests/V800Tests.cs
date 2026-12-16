@@ -21,7 +21,7 @@ public sealed class V800Tests
         Directory.CreateDirectory(dir);
         try
         {
-            Assert.Equal("v8.1.1", AppSettings.AppVersion);
+            Assert.Equal("v8.1.2", AppSettings.AppVersion);
 
             string path = Path.Combine(dir, "settings.json");
             File.WriteAllText(path, """
@@ -421,8 +421,8 @@ public sealed class V800Tests
         string js = File.ReadAllText(Path.Combine(appDir, "wwwroot", "app.js"));
 
         // 1. Version & zero-innerHTML security invariant
-        Assert.Contains("v8.1.1", html);
-        Assert.Contains("v8.1.1", js);
+        Assert.Contains("v8.1.2", html);
+        Assert.Contains("v8.1.2", js);
         Assert.Contains("id=\"btn-reset-gpu-cap\"", html);
         Assert.Contains("clear_gpu_cap", js);
         Assert.Contains("GPU_PILL_SHORT", js);
@@ -634,8 +634,8 @@ public sealed class V800Tests
 
         // Seamless layout & cache-busting invariants: scrollable hero column + versioned assets + DPI/auto-fit hooks
         Assert.Contains("hero-column scroller", html);
-        Assert.Contains("styles.css?v=8.1.1", html);
-        Assert.Contains("app.js?v=8.1.1", html);
+        Assert.Contains("styles.css?v=8.1.2", html);
+        Assert.Contains("app.js?v=8.1.2", html);
         Assert.Contains("index.html?v=", winCs);
         Assert.Contains("GetDpiForWindow", winCs);
         Assert.Contains("MonitorFromWindow", winCs);
@@ -835,13 +835,17 @@ public sealed class V800Tests
             Assert.Equal("dense", q4SafeMax.GpuMode);
             Assert.Equal(3, q4SafeMax.Gpu!.Preset);
             Assert.InRange(q4SafeMax.Gpu.EstVramMib, 1800, GpuPlanner.Qwen4MaxCapMib);
-            Assert.True(q4SafeMax.EstimatedTokPerSec >= 18.0, $"Expected >=18 t/s for Qwen4 Q4 MAX, got {q4SafeMax.EstimatedTokPerSec}");
+            // v8.1.2: the forecast is for the filled 128K context (Q3 measured 21.1 tok/s at 120K with the KV cache in RAM)
+            Assert.True(q4SafeMax.EstimatedTokPerSec >= 15.0, $"Expected >=15 t/s for Qwen4 Q4 MAX, got {q4SafeMax.EstimatedTokPerSec}");
 
             var q4OvMax = RunPlanCalculator.Compute(q4Preview, Host80G, 0.0, "turbo", 131072, null, eng,
                 mnemoKvEnabled: true, mnemoKvRamFrac: 0.20, isInstalled: false, gpu: Rtx4070S, gpuEnabled: true, gpuPreset: 3, overload: true);
-            Assert.Equal("hybrid", q4OvMax.GpuMode);
-            Assert.True(q4OvMax.Gpu!.GpuExpertLayers >= 10);
-            Assert.True(q4OvMax.EstimatedTokPerSec > q4SafeMax.EstimatedTokPerSec);
+            // v8.1.2: with under half of its expert layers in VRAM, Qwen4 (exact routing + MTP verified against CPU experts) ran
+            // slower as hybrid than dense (Q3, 13 of 41 layers: 25.3 vs 29.4 tok/s), so OVERLOAD MAX is the uncapped dense plan
+            Assert.Equal("dense", q4OvMax.GpuMode);
+            Assert.Equal(3, q4OvMax.Gpu!.Preset);
+            Assert.Equal(0, q4OvMax.Gpu.GpuExpertLayers);
+            Assert.True(q4OvMax.EstimatedTokPerSec >= q4SafeMax.EstimatedTokPerSec);
 
             // 2. Regression (Screenshot #2): Nanbeige4.3-3B on RTX 4070 SUPER with stale 3353 MiB cap MUST NOT fall back to CPU!
             var nbSpec = ModelCatalog.FindSpec("nanbeige43")!;
@@ -871,7 +875,8 @@ public sealed class V800Tests
             Assert.True(nbSafe.Gpu!.KvGpuSparse);
             Assert.True(nbSafe.EstimatedTokPerSec > nbCpu.EstimatedTokPerSec * 3.0);
             Assert.True(nbOv32.Gpu!.KvOnGpu, "OVERLOAD on 12 GB GPU @ 32K must fit full Q8_0 KV in VRAM");
-            Assert.True(nbOv32.EstimatedTokPerSec > nbSafe.EstimatedTokPerSec, $"OVERLOAD 32K ({nbOv32.EstimatedTokPerSec}) must beat 16GB SAFE ({nbSafe.EstimatedTokPerSec})");
+            // v8.1.2 measured at 24K of 32K, Turbo: OVERLOAD (KV in VRAM) 73.5 tok/s, prompts 2186 tok/s; SAFE (C4 sparse) 86.5, 136
+            Assert.InRange(nbOv32.EstimatedTokPerSec, nbSafe.EstimatedTokPerSec * 0.7, nbSafe.EstimatedTokPerSec * 1.05);
             Assert.True(nbOv128.Gpu!.KvGpuSparse);
             Assert.Equal("512", nbOv128.EnvVars["LLAMA_MNEMO_KV_GPU_SLOTS"]);
             Assert.True(nbOv128.EstimatedTokPerSec > nbSafe128.EstimatedTokPerSec);
@@ -950,7 +955,8 @@ public sealed class V800Tests
                 mnemoKvEnabled: true, mnemoKvRamFrac: 0.20, isInstalled: false, gpu: Rtx4070S, gpuEnabled: true, gpuPreset: 3, overload: false);
             var pMnemeGpu = RunPlanCalculator.Compute(mnemeQ4, Host80G, 0.0, "turbo", 32768, null, eng,
                 mnemoKvEnabled: true, mnemoKvRamFrac: 0.20, isInstalled: true, gpu: Rtx4070S, gpuEnabled: true, gpuPreset: 3, overload: false);
-            Assert.InRange(Math.Abs(pMiniGpu.EstimatedTokPerSec - pMnemeGpu.EstimatedTokPerSec), 0.0, 0.4);
+            // v8.1.2: the VRAM KV scan is weighted x2.5 (measured), so a small KV-layout difference between the previews shows more
+            Assert.InRange(Math.Abs(pMiniGpu.EstimatedTokPerSec - pMnemeGpu.EstimatedTokPerSec), 0.0, 1.0);
 
             var pMnemeImx = RunPlanCalculator.Compute(mnemeQ3, Host80G, 0.0, "turbo", 32768, null, eng,
                 mnemoKvEnabled: true, mnemoKvRamFrac: 0.20, isInstalled: true, gpu: Rtx4070S, gpuEnabled: true, gpuPreset: 3, overload: false);

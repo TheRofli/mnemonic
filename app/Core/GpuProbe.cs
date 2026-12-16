@@ -30,6 +30,7 @@ public static class GpuProbe
     private static readonly object CacheLock = new();
     private static string? _cacheKey;
     private static IReadOnlyList<GpuInfo> _cache = Array.Empty<GpuInfo>();
+    private static readonly Dictionary<string, int> VisibleCache = new(StringComparer.Ordinal);
 
     public static bool IsIntegratedName(string name) => ReIntegrated.IsMatch(name ?? "");
 
@@ -67,24 +68,7 @@ public static class GpuProbe
             {
                 if (_cacheKey == key) return _cache;
             }
-            var psi = new ProcessStartInfo(vulkanServerExe, "--list-devices")
-            {
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                WorkingDirectory = Path.GetDirectoryName(vulkanServerExe) ?? "",
-            };
-            using var p = Process.Start(psi);
-            if (p == null) return Array.Empty<GpuInfo>();
-            var stdout = p.StandardOutput.ReadToEndAsync();
-            var stderr = p.StandardError.ReadToEndAsync();
-            if (!p.WaitForExit(timeoutMs))
-            {
-                try { p.Kill(true); } catch { }
-                return Array.Empty<GpuInfo>();
-            }
-            var devices = ParseListDevices(stdout.Result + "\n" + stderr.Result);
+            var devices = ListDevices(vulkanServerExe, timeoutMs, visibleIndex: null);
             lock (CacheLock)
             {
                 _cacheKey = key;
@@ -97,5 +81,64 @@ public static class GpuProbe
             // a missing vulkan-1.dll (no GPU driver) makes the process fail to start: that simply means "no GPU"
             return Array.Empty<GpuInfo>();
         }
+    }
+
+    /// <summary>
+    /// v8.1.2: the GGML_VK_VISIBLE_DEVICES value that selects `device`. --list-devices numbers only the devices ggml keeps (GPUs
+    /// it supports, one per physical GPU), while the variable indexes every Vulkan physical device; the two differ when the
+    /// driver exposes a CPU renderer, an unsupported adapter or the same GPU twice ahead of it, and the engine then ran on
+    /// another adapter. Checked by listing with the variable set (one extra probe, cached). Falls back to the listed index.
+    /// </summary>
+    public static int ResolveVisibleIndex(string? vulkanServerExe, GpuInfo device, int timeoutMs = 10000)
+    {
+        try
+        {
+            if (string.IsNullOrWhiteSpace(vulkanServerExe) || !File.Exists(vulkanServerExe)) return device.Index;
+            string key = vulkanServerExe + "|" + File.GetLastWriteTimeUtc(vulkanServerExe).Ticks + "|" + device.Index + "|" + device.Name;
+            lock (CacheLock)
+            {
+                if (VisibleCache.TryGetValue(key, out int cached)) return cached;
+            }
+            int found = device.Index;
+            foreach (int i in new[] { device.Index }.Concat(Enumerable.Range(0, 8).Where(i => i != device.Index)))
+            {
+                var one = ListDevices(vulkanServerExe, timeoutMs, i);
+                if (one.Count == 1 && one[0].Name == device.Name && one[0].TotalMib == device.TotalMib)
+                {
+                    found = i;
+                    break;
+                }
+            }
+            lock (CacheLock) VisibleCache[key] = found;
+            return found;
+        }
+        catch
+        {
+            return device.Index;
+        }
+    }
+
+    private static IReadOnlyList<GpuInfo> ListDevices(string exe, int timeoutMs, int? visibleIndex)
+    {
+        var psi = new ProcessStartInfo(exe, "--list-devices")
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            WorkingDirectory = Path.GetDirectoryName(exe) ?? "",
+        };
+        psi.Environment.Remove("GGML_VK_VISIBLE_DEVICES");
+        if (visibleIndex is int v) psi.Environment["GGML_VK_VISIBLE_DEVICES"] = v.ToString(CultureInfo.InvariantCulture);
+        using var p = Process.Start(psi);
+        if (p == null) return Array.Empty<GpuInfo>();
+        var stdout = p.StandardOutput.ReadToEndAsync();
+        var stderr = p.StandardError.ReadToEndAsync();
+        if (!p.WaitForExit(timeoutMs))
+        {
+            try { p.Kill(true); } catch { }
+            return Array.Empty<GpuInfo>();
+        }
+        return ParseListDevices(stdout.Result + "\n" + stderr.Result);
     }
 }

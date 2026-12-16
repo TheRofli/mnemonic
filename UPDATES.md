@@ -3,6 +3,57 @@
 What changed in each version of `mnemonic`, newest first. Installers and checksums for every version are on the
 [Releases](https://github.com/TheRofli/mnemonic/releases) page; the app updates itself from there (CFG → *Updates*).
 
+## v8.1.2 — Honest Speeds: Benchmark on the Chat Engine, Forecasts Re-measured, Qwen4 OVERLOAD Fixed
+
+*2026-12-16*
+
+Every speed the app shows was checked against the planner's own plans on the dev PC (Ryzen 7 5800XT, DDR4-3200, RTX 4070
+SUPER 12 GB; Turbo, 4 threads): four ~2K-token turns (2-8K depth), and one turn filled to 120K (128K plans) or 24-30K (32K
+plans) before 160 tokens.
+
+| tok/s, Turbo | v8.1.1 showed | measured, 2-8K → filled | v8.1.2 shows |
+|---|---|---|---|
+| mneme-1 Q3, GENERATE, 4K | 47.2 | 40.2 | 40.0 |
+| mneme-1 Q3, GENERATE, 128K | 33.7 | 28.8 → 25.2 | 28.7 → 25.1 |
+| mneme-1 Q3, OVERLOAD, 128K | 100.8 → 77.2 | 108.8 → 55.8 | 100.8 → 57.1 |
+| mneme-1 Q3, CPU, 32K | 23.3 → 21.8 | 22.2 → 18.3 | 23.3 → 19.0 |
+| Qwen4 Q3, GENERATE, 128K | 28.6 | 29.4 → 21.1 | 30.2 → 21.1 |
+| Qwen4 Q3, OVERLOAD, 128K | 40.3 → 36.7 (hybrid) | hybrid 25.3 → **7.8**; now dense ~30 → 26.0 | 34.0 → 26.4 |
+| Qwen4 Q3, OVERLOAD, 32K | — | dense 29.9 → 32.8 | 34.5 → 32.7 |
+| Nanbeige 3B, GPU, 4K (Balanced) | 133 | 110.8-116 | 113.9 |
+| Nanbeige 3B, GENERATE, 32K | 133 → 88.8 | 104.0 → 86.5 | 98.6 → 88.8 |
+| Nanbeige 3B, OVERLOAD, 32K | 133 → 90.5 | 105.5 → 73.5 | 107.4 → 73.0 |
+| Nanbeige 3B, CPU, 128K | 18.1 → 14.1 | 14.1 (2-8K) | 15.8 → 12.3 |
+
+- **Run Benchmark measures the chat engine.** It used `llama-cli`, and the package ships CPU builds of it only: with GPU
+  Assist on, the benchmark silently ran on the CPU (`-ngl 99` ignored); on a 4-core laptop it reported 5.6 tok/s for
+  Nanbeige, whose chat runs on the GPU. It now starts `llama-server` with exactly the chat's arguments and reads the timings
+  of one greedy chat completion (dev PC: Nanbeige GPU 110.8 tok/s, mneme-1 Q3 CPU 21.4). The diagnostics JSON adds the
+  Vulkan devices, the GPU the plan uses with its dedicated and shared VRAM in use after loading, the free RAM at benchmark
+  time (it was the value at app start), load time, prompt and draft token counts. The *process policy* field said
+  `idle+ecoqos+affinity`; the engine runs below-normal priority with EcoQoS off, as the field now says.
+- **The planned GPU is the GPU the engine uses.** `--list-devices` numbers only the adapters ggml keeps, while
+  `GGML_VK_VISIBLE_DEVICES` counts every Vulkan adapter, so with a CPU renderer or a second driver for the same GPU ahead of
+  it the engine could start on another adapter. The app now checks which value selects the GPU it picked.
+- **Qwen4 OVERLOAD no longer picks a slow hybrid.** At 128K only 13 of its 41 expert layers fit next to the KV cache; that
+  hybrid (exact routing, MTP verified against the experts left on the CPU) ran 25.3 tok/s at 2-8K and 7.8 at 120K. With
+  under half of the layers in VRAM Qwen4 now gets the dense MAX: ~30 → 26.0 tok/s, prompts at 1,350 tok/s at 120K (GENERATE:
+  29.4 → 21.1, prompts 141 tok/s). mneme-1 and MiniCPM5 keep the hybrid (20-27 of 27 layers: 88-158 tok/s).
+- **Forecasts recalibrated** (the speed before launch, CFG presets, *Speed (0 → ctx)*):
+  - Q3_K experts cost the CPU more than their size, the more the fewer bits (×1.30 at 3.66 bpw, ×1.42 at 3.44); Q4 unchanged.
+  - A KV cache in VRAM costs ~2.5× its bandwidth estimate (OVERLOAD at 120K: mneme-1 55.8, Qwen4 26.0 tok/s).
+  - GPU sparse-KV GENERATE and dense plans now show the short-context speed and the filled one (mneme-1 Q3 at 128K showed
+    33.7 flat; it runs 28.8 → 25.2).
+  - mnemo-kv's context cost on the CPU ~3× the old model (mneme-1 Q3 at 30K: 18.3 tok/s, the app said 21.8); Qwen4's,
+    with the KV cache in RAM, ~4.5× (21.1 at 120K, the app said 28.6).
+  - Nanbeige's DFlash2 anchors came from code-edit chats, where long drafts are accepted; prose and fresh code run lower
+    (GPU at 4K 133 → 113.9 Balanced, CPU 18.1 → 14.8 Balanced). Its long-context OVERLOAD (full KV in VRAM) decodes slower
+    than the C4 sparse plan at 24K (73.5 vs 86.5 tok/s) but reads prompts 16× faster (2,186 vs 136 tok/s).
+- **Model cards show measured speeds** instead of old peaks: Nanbeige said *up to 203 tok/s* (a code-edit peak), Qwen4
+  *10.0 tok/s Turbo Q4*, MiniCPM5 *20+ tok/s on SSD*.
+- Known issue, under investigation: Qwen4 on the CPU alone measured 4.1 tok/s at 30K depth once (12-13 at 2-8K); the run
+  could not be repeated on an idle PC yet. With GPU Assist it holds 21-33 tok/s there.
+
 ## v8.1.1 — Clean Answers (No Stray `</think>`, No Chinese Drift, `<s>` Kept in Code) & Second-SSD Mirror
 
 *2026-12-16*

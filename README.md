@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/TheRofli/mnemonic/releases/latest"><img src="https://img.shields.io/badge/DOWNLOAD-v8.1.1-2EE6C5?style=for-the-badge&labelColor=111015" alt="Download v8.1.1" /></a>
+  <a href="https://github.com/TheRofli/mnemonic/releases/latest"><img src="https://img.shields.io/badge/DOWNLOAD-v8.1.2-2EE6C5?style=for-the-badge&labelColor=111015" alt="Download v8.1.2" /></a>
   <img src="https://img.shields.io/badge/GPU%20REQUIRED-NONE%20(PURE%20CPU)-FFB800?style=for-the-badge&labelColor=111015" alt="No GPU Required" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/LICENSE-MIT-18D860?style=for-the-badge&labelColor=111015" alt="MIT License" /></a>
 </p>
@@ -98,7 +98,7 @@ the context filled with text, then three more chat turns at that depth.
 | 4 GB GPU (22 layers, no `DFlash2`, `C4 v5.2`) | 6.7 GB RAM + **2.6 GB VRAM** | 52.9 | **51.2** | — |
 | GPU + `DFlash2` + `C4 v5.2` GPU Sparse KV + `CMR 4096` | 3.2–12.8 GB RAM + **3.6–4.0 GB VRAM** | **140.8 / 147.2 / 156.5** *(202.9 code-edit)* | **71.3 / 84.3 / 88.8–98.0** | **65.9 / 73.8 / 85.0** *(81.6 in 3.7 GB)* |
 
-<sub>Official QAD+RL-QAT [Nanbeige/Nanbeige4.3-3B-GGUF](https://huggingface.co/Nanbeige/Nanbeige4.3-3B-GGUF) + [DFlash2](https://huggingface.co/aj9o9/Nanbeige4.3-3B-Dflash2-GGUF) · Apache 2.0. Stock 128K `Q8_0` KV needs 15.4 GB VRAM (OOM); tight-RAM 16 GB PCs automatically fall back to 20/80 NVMe `mnemo-kv` (~21 tok/s, zero OOM).</sub>
+<sub>Official QAD+RL-QAT [Nanbeige/Nanbeige4.3-3B-GGUF](https://huggingface.co/Nanbeige/Nanbeige4.3-3B-GGUF) + [DFlash2](https://huggingface.co/aj9o9/Nanbeige4.3-3B-Dflash2-GGUF) · Apache 2.0. Stock 128K `Q8_0` KV needs 15.4 GB VRAM (OOM); tight-RAM 16 GB PCs automatically fall back to 20/80 NVMe `mnemo-kv` (~21 tok/s, zero OOM). The `DFlash2` rows were measured in code-edit chats, where long drafts are accepted; prose and freshly written code run lower (v8.1.1 engines: 112–116 tok/s Balanced on the GPU at 4K, 95–101 Turbo at 2–8K on the 128K plan, ~15 on the CPU).</sub>
 
 </details>
 
@@ -144,11 +144,11 @@ NVMe; the rest of the card stays free for the desktop, 3D work or a game.
 
 ## Install
 
-**[Download mnemonic v8.1.1 for Windows →](https://github.com/TheRofli/mnemonic/releases/latest)**
+**[Download mnemonic v8.1.2 for Windows →](https://github.com/TheRofli/mnemonic/releases/latest)**
 
 1-click installer: no GPU required, no Python, no Visual Studio. Seamless Liquid Glass desktop UI (`Classic Mnemonic` & `Summer Vibe` themes, rotary model disc, **Multi-SSD Rig Advisor**, and **Mnemonic OVERLOAD** mode for uncapped RAM/VRAM rigs), four curated models (`Qwen4`, `mneme-1`, `MiniCPM5`, `Nanbeige4.3-3B + DFlash2`), 4K–256K context, built-in chat, and an OpenAI-compatible API.
 
-<sub>Files: `mnemonic-setup-v8.1.1.exe` · `mnemonic-win64-v8.1.1.zip` · `SHA256SUMS.txt`</sub>
+<sub>Files: `mnemonic-setup-v8.1.2.exe` · `mnemonic-win64-v8.1.2.zip` · `SHA256SUMS.txt`</sub>
 
 <details>
 <summary><b>CLI</b></summary>

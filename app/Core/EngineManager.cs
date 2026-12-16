@@ -314,6 +314,23 @@ public sealed class EngineManager : IDisposable
         UpdateTelemetry(new EngineTelemetry("stopped", Current.Port, Current.ModelId, Current.ModelName, 0, 0, 0, 0, 0, "Engine stopped"));
     }
 
+    // engine log lines that show where the model landed: the Vulkan device it picked, offloaded layers, buffer sizes
+    private static readonly Regex ReDeviceLog = new(
+        @"ggml_vulkan:|load_tensors:.*(offload|buffer size)|Vulkan\d+.*buffer size|KV buffer size|compute buffer size|mnemo-kv|GGML_VK",
+        RegexOptions.Compiled);
+
+    private static int FindFreePort()
+    {
+        var l = new TcpListener(IPAddress.Loopback, 0);
+        l.Start();
+        int p = ((IPEndPoint)l.LocalEndpoint).Port;
+        l.Stop();
+        return p;
+    }
+
+    private static double JsonNum(JsonElement e, string name) =>
+        e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number ? v.GetDouble() : 0.0;
+
     public async Task<BenchmarkResult> RunBenchmarkAsync(
         EngineRunPlan plan,
         int nGen,
@@ -322,9 +339,12 @@ public sealed class EngineManager : IDisposable
         CancellationToken ct,
         bool applyProcessPolicy = true)
     {
-        if (!File.Exists(plan.BinaryCliPath))
+        // v8.1.2: the benchmark runs the chat engine itself (llama-server with the plan's own arguments), not llama-cli.
+        // The package ships CPU builds of llama-cli only, so a GPU Assist plan fell back to the CPU binary, its -ngl 99 was
+        // ignored, and a laptop reported 5.6 tok/s for a 3B model that its chat runs on the GPU.
+        if (!File.Exists(plan.BinaryServerPath))
         {
-            throw new FileNotFoundException($"Benchmark binary not found: {plan.BinaryCliPath}", plan.BinaryCliPath);
+            throw new FileNotFoundException($"Benchmark binary not found: {plan.BinaryServerPath}", plan.BinaryServerPath);
         }
 
         // Stop live server first so benchmark measures pure RAM & CPU without sharing memory!
@@ -334,132 +354,267 @@ public sealed class EngineManager : IDisposable
             await StopServerAsync().ConfigureAwait(false);
         }
 
-        onProgress?.Invoke($"Running {Path.GetFileName(plan.BinaryCliPath)} ({plan.Info.Name}, n={nGen}, -t {plan.Threads}, {plan.Mode})...");
+        var (availGib, memLoadPct) = HardwareProbe.ReadMemoryNow();
+        int port = FindFreePort();
+        var serverArgs = plan.BuildServerArgs("127.0.0.1", port);
+        onProgress?.Invoke(string.Create(CultureInfo.InvariantCulture,
+            $"Loading {plan.Info.Name} in {Path.GetFileName(plan.BinaryServerPath)} (-t {plan.Threads}, {plan.Mode}, GPU {plan.GpuMode}, {availGib:F1} GiB RAM free)..."));
 
         using var job = new Win32JobObject();
         using var jitter = new UiJitterMonitor();
-        var psi = CreateCleanProcessStartInfo(plan.BinaryCliPath, plan.BuildBenchArgs(prompt, nGen), plan.EnvVars);
+        var psi = CreateCleanProcessStartInfo(plan.BinaryServerPath, serverArgs, plan.EnvVars);
 
-        var outSb = new StringBuilder();
-        var errSb = new StringBuilder();
-        var moeLines = new List<string>();
+        var moeHead = new List<string>();
+        var moeTail = new Queue<string>();
+        var deviceLines = new List<string>();
+        var tail = new Queue<string>();
+        long peakWsBytes = 0;
+        var swLoad = Stopwatch.StartNew();
 
-        jitter.Start();
-        await Task.Delay(120, ct).ConfigureAwait(false);
-        var sw = Stopwatch.StartNew();
-
-        using var proc = Process.Start(psi) ?? throw new InvalidOperationException("Failed to start llama-cli benchmark.");
+        using var proc = Process.Start(psi) ?? throw new InvalidOperationException("Failed to start the benchmark engine.");
         if (applyProcessPolicy) ApplyZeroLagProcessPolicy(proc, plan);
         job.AssignProcess(proc);
 
-        proc.OutputDataReceived += (_, e) =>
+        void OnLine(string? line)
         {
-            if (e.Data == null) return;
-            lock (outSb) outSb.AppendLine(e.Data);
-        };
-        proc.ErrorDataReceived += (_, e) =>
-        {
-            if (e.Data == null) return;
-            lock (errSb) errSb.AppendLine(e.Data);
-            if (e.Data.Contains("[moe-ssd", StringComparison.Ordinal))
+            if (string.IsNullOrWhiteSpace(line)) return;
+            string t = line.Trim();
+            lock (tail)
             {
-                lock (moeLines) moeLines.Add(e.Data.Trim());
-                onProgress?.Invoke(e.Data.Trim());
+                tail.Enqueue(t);
+                while (tail.Count > 6) tail.Dequeue();
             }
-            else if (e.Data.Contains("error", StringComparison.OrdinalIgnoreCase) || e.Data.Contains("fatal", StringComparison.OrdinalIgnoreCase))
+            if (t.Contains("[moe-ssd", StringComparison.Ordinal))
             {
-                onProgress?.Invoke(e.Data.Trim());
+                lock (moeTail)
+                {
+                    if (moeHead.Count < 20) moeHead.Add(t);
+                    else
+                    {
+                        moeTail.Enqueue(t);
+                        while (moeTail.Count > 40) moeTail.Dequeue();
+                    }
+                }
+                onProgress?.Invoke(t);
             }
-        };
+            else if (ReDeviceLog.IsMatch(t))
+            {
+                lock (deviceLines) { if (deviceLines.Count < 80) deviceLines.Add(t); }
+            }
+            else if (t.Contains("error", StringComparison.OrdinalIgnoreCase) || t.Contains("fatal", StringComparison.OrdinalIgnoreCase))
+            {
+                onProgress?.Invoke(t);
+            }
+        }
+        proc.OutputDataReceived += (_, e) => OnLine(e.Data);
+        proc.ErrorDataReceived += (_, e) => OnLine(e.Data);
         proc.BeginOutputReadLine();
         proc.BeginErrorReadLine();
 
-        long peakWsBytes = 0;
+        void SamplePeak()
+        {
+            try
+            {
+                var (ws, peakWs, _) = Win32JobObject.GetProcessMemoryBytes(proc.Id);
+                long p = Math.Max(ws, peakWs);
+                if (p > peakWsBytes) peakWsBytes = p;
+            }
+            catch { }
+        }
+        string Tail()
+        {
+            lock (tail) return tail.Count == 0 ? "no engine output" : string.Join(" | ", tail.TakeLast(4));
+        }
+
         try
         {
-            while (!proc.HasExited)
+            // a laptop SSD may need minutes to map a 15-20 GB model; the engine answers /health once it is loaded
+            var deadline = DateTime.UtcNow.AddMinutes(10);
+            bool ready = false;
+            while (!ready)
             {
                 ct.ThrowIfCancellationRequested();
-                var (_, peakWs, _) = Win32JobObject.GetProcessMemoryBytes(proc.Id);
-                if (peakWs > peakWsBytes) peakWsBytes = peakWs;
-                await Task.Delay(100, ct).ConfigureAwait(false);
+                if (proc.HasExited)
+                {
+                    proc.WaitForExit();
+                    throw new InvalidOperationException($"Benchmark engine exited with code {proc.ExitCode} while loading: {Tail()}");
+                }
+                if (DateTime.UtcNow > deadline)
+                {
+                    throw new TimeoutException($"Benchmark engine did not load within 10 minutes: {Tail()}");
+                }
+                SamplePeak();
+                try
+                {
+                    using var resp = await _healthHttp.GetAsync($"http://127.0.0.1:{port}/health", ct).ConfigureAwait(false);
+                    ready = resp.StatusCode == HttpStatusCode.OK;
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+                catch { }
+                if (!ready) await Task.Delay(250, ct).ConfigureAwait(false);
             }
-            await proc.WaitForExitAsync(ct).ConfigureAwait(false);
-            // Parameterless WaitForExit guarantees async stdout/stderr callbacks have drained!
-            proc.WaitForExit();
+            double loadSec = Math.Round(swLoad.Elapsed.TotalSeconds, 1);
+
+            if (plan.GpuMode != "off")
+            {
+                onProgress?.Invoke("Warming up GPU kernels...");
+                await WarmUpGpuAsync(port, plan, ct).ConfigureAwait(false);
+            }
+            // where Windows put the GPU allocations: shared MiB well above the plan's host weights means VRAM overflowed into RAM
+            (double DedicatedMib, double SharedMib)? gpuMem = plan.GpuMode != "off" ? GpuMemoryProbe.ReadProcess(proc.Id) : null;
+
+            onProgress?.Invoke($"Generating {nGen} tokens...");
+            jitter.Start();
+            await Task.Delay(120, ct).ConfigureAwait(false);
+            var sw = Stopwatch.StartNew();
+            string body = JsonSerializer.Serialize(new Dictionary<string, object>
+            {
+                ["messages"] = new[] { new { role = "user", content = prompt } },
+                ["max_tokens"] = nGen,
+                ["temperature"] = 0,
+                ["seed"] = 42,
+                ["cache_prompt"] = false,
+                ["stream"] = false,
+            });
+            using var genHttp = new HttpClient { Timeout = TimeSpan.FromMinutes(30) };
+            var genTask = Task.Run(async () =>
+            {
+                using var content = new StringContent(body, Encoding.UTF8, "application/json");
+                using var resp = await genHttp.PostAsync($"http://127.0.0.1:{port}/v1/chat/completions", content, ct).ConfigureAwait(false);
+                string text = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+                if (!resp.IsSuccessStatusCode)
+                {
+                    throw new InvalidOperationException($"Benchmark request failed: HTTP {(int)resp.StatusCode} {text[..Math.Min(text.Length, 300)]}");
+                }
+                return text;
+            }, ct);
+            while (!genTask.IsCompleted)
+            {
+                if (proc.HasExited)
+                {
+                    throw new InvalidOperationException($"Benchmark engine exited with code {proc.ExitCode} during generation: {Tail()}");
+                }
+                SamplePeak();
+                await Task.WhenAny(genTask, Task.Delay(100, ct)).ConfigureAwait(false);
+            }
+            string respText = await genTask.ConfigureAwait(false);
+            sw.Stop();
+            var uiStats = jitter.Stop();
+            SamplePeak();
+
+            double promptTps, genTps;
+            int promptN, predictedN, draftN, draftAccepted;
+            using (var doc = JsonDocument.Parse(respText))
+            {
+                if (!doc.RootElement.TryGetProperty("timings", out var tm))
+                {
+                    throw new InvalidOperationException("Benchmark response has no timings.");
+                }
+                promptTps = Math.Round(JsonNum(tm, "prompt_per_second"), 2);
+                genTps = Math.Round(JsonNum(tm, "predicted_per_second"), 2);
+                promptN = (int)JsonNum(tm, "prompt_n");
+                predictedN = (int)JsonNum(tm, "predicted_n");
+                draftN = (int)JsonNum(tm, "draft_n");
+                draftAccepted = (int)JsonNum(tm, "draft_n_accepted");
+            }
+            if (genTps <= 0 || predictedN <= 0)
+            {
+                throw new InvalidOperationException($"Benchmark generated no tokens: {Tail()}");
+            }
+
+            double peakWsGib = Math.Round(peakWsBytes / (1024.0 * 1024.0 * 1024.0), 2);
+            double wallSec = Math.Round(sw.Elapsed.TotalSeconds, 2);
+            double msPerTok = Math.Round(1000.0 / genTps, 2);
+            string ddrLabel = plan.Host.DdrSpeedMhz > 0 ? $"{plan.Host.DdrGeneration}-{plan.Host.DdrSpeedMhz}" : plan.Host.DdrGeneration;
+
+            string mdRow = string.Create(
+                CultureInfo.InvariantCulture,
+                $"| `{plan.Info.Name}` | `{plan.Host.CpuName}` ({ddrLabel}, `-t {plan.Threads}`) | `{plan.Mode}` | `{peakWsGib:F2} GiB` | **`{genTps:F2} tok/s`** | `max {uiStats.MaxMs:F1} ms ({uiStats.Over16Ms} drops)` |");
+
+            List<string> moeLines;
+            lock (moeTail) moeLines = moeHead.Concat(moeTail).ToList();
+            List<string> devLines;
+            lock (deviceLines) devLines = deviceLines.ToList();
+
+            var payload = new
+            {
+                timestamp_utc = DateTime.UtcNow.ToString("O"),
+                app_version = AppSettings.AppVersion,
+                host = plan.Host,
+                avail_ram_gib_at_bench = availGib,
+                mem_load_pct_at_bench = memLoadPct,
+                model = plan.Info.Name,
+                arch = plan.Info.Arch,
+                mode = plan.Mode,
+                threads = plan.Threads,
+                process_policy = applyProcessPolicy ? "belownormal+affinity (ecoqos off)" : "normal",
+                engine = Path.GetFileName(plan.BinaryServerPath),
+                server_args = plan.BuildServerArgs("127.0.0.1", 0),
+                env = plan.EnvVars,
+                gpu = plan.GpuMode == "off" ? null : new
+                {
+                    mode = plan.GpuMode,
+                    device = plan.Gpu?.DeviceName,
+                    vulkan_index = plan.Gpu?.DeviceIndex,
+                    total_mib = plan.Gpu?.TotalMib,
+                    preset = plan.Gpu?.Preset,
+                    est_vram_mib = plan.Gpu?.EstVramMib,
+                    used_dedicated_mib = gpuMem?.DedicatedMib,
+                    used_shared_mib = gpuMem?.SharedMib,
+                },
+                device_log = devLines,
+                ram_target_gib = plan.RamTargetGib,
+                pool_mb = plan.PoolMb,
+                cache_pct = plan.CachePct,
+                n_gen = nGen,
+                load_s = loadSec,
+                rc = 0,
+                wall_s = wallSec,
+                prompt_n = promptN,
+                prompt_tok_s = promptTps,
+                predicted_n = predictedN,
+                gen_tok_s = genTps,
+                draft_n = draftN,
+                draft_accepted = draftAccepted,
+                ms_per_tok = msPerTok,
+                peak_ws_gib = peakWsGib,
+                ui_jitter = uiStats,
+                moe_lines = moeLines,
+                markdown_row = mdRow,
+            };
+            string rawJson = JsonSerializer.Serialize(payload, new JsonSerializerOptions { WriteIndented = true });
+
+            return new BenchmarkResult(
+                ModelName: plan.Info.Name,
+                CpuName: plan.Host.CpuName,
+                DdrLabel: ddrLabel,
+                Threads: plan.Threads,
+                Mode: plan.Mode,
+                RamTargetGib: plan.RamTargetGib,
+                PromptTps: promptTps,
+                GenTps: genTps,
+                MsPerTok: msPerTok,
+                WallSec: wallSec,
+                PeakWsGib: peakWsGib,
+                Ui: uiStats,
+                MoeLines: moeLines,
+                MarkdownRow: mdRow,
+                RawJson: rawJson
+            );
         }
-        catch (OperationCanceledException)
+        finally
         {
-            try { if (!proc.HasExited) proc.Kill(entireProcessTree: true); } catch { }
-            throw;
+            try
+            {
+                if (!proc.HasExited)
+                {
+                    proc.Kill(entireProcessTree: true);
+                    proc.WaitForExit(5000);
+                }
+            }
+            catch { }
+            if (plan.EnvVars.TryGetValue("LLAMA_MNEMO_KV_DIR", out var kvDir)) CleanupStaleKvSlabs(kvDir);
         }
-
-        sw.Stop();
-        var uiStats = jitter.Stop();
-        string combined = outSb.ToString() + "\n" + errSb.ToString();
-        bool hasTimings = TryParseTimings(combined, out double promptTps, out double genTps);
-        if (proc.ExitCode != 0 || !hasTimings)
-        {
-            string tail = string.Join(" | ", errSb.ToString()
-                .Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)
-                .TakeLast(4));
-            throw new InvalidOperationException(
-                $"Benchmark exited with code {proc.ExitCode} (timingsParsed={hasTimings}): {(string.IsNullOrWhiteSpace(tail) ? "no stderr output" : tail)}");
-        }
-
-        double peakWsGib = Math.Round(peakWsBytes / (1024.0 * 1024.0 * 1024.0), 2);
-        double wallSec = Math.Round(sw.Elapsed.TotalSeconds, 2);
-        double msPerTok = genTps > 0 ? Math.Round(1000.0 / genTps, 2) : 0.0;
-        string ddrLabel = plan.Host.DdrSpeedMhz > 0 ? $"{plan.Host.DdrGeneration}-{plan.Host.DdrSpeedMhz}" : plan.Host.DdrGeneration;
-
-        string mdRow = string.Create(
-            CultureInfo.InvariantCulture,
-            $"| `{plan.Info.Name}` | `{plan.Host.CpuName}` ({ddrLabel}, `-t {plan.Threads}`) | `{plan.Mode}` | `{peakWsGib:F2} GiB` | **`{genTps:F2} tok/s`** | `max {uiStats.MaxMs:F1} ms ({uiStats.Over16Ms} drops)` |");
-
-        var payload = new
-        {
-            timestamp_utc = DateTime.UtcNow.ToString("O"),
-            host = plan.Host,
-            model = plan.Info.Name,
-            arch = plan.Info.Arch,
-            mode = plan.Mode,
-            threads = plan.Threads,
-            process_policy = applyProcessPolicy ? "idle+ecoqos+affinity" : "normal",
-            cli_args = plan.BuildBenchArgs("<prompt>", nGen),
-            env = plan.EnvVars,
-            ram_target_gib = plan.RamTargetGib,
-            pool_mb = plan.PoolMb,
-            cache_pct = plan.CachePct,
-            n_gen = nGen,
-            rc = proc.ExitCode,
-            wall_s = wallSec,
-            prompt_tok_s = promptTps,
-            gen_tok_s = genTps,
-            ms_per_tok = msPerTok,
-            peak_ws_gib = peakWsGib,
-            ui_jitter = uiStats,
-            moe_lines = moeLines,
-            markdown_row = mdRow,
-        };
-        string rawJson = JsonSerializer.Serialize(payload, new JsonSerializerOptions { WriteIndented = true });
-
-        return new BenchmarkResult(
-            ModelName: plan.Info.Name,
-            CpuName: plan.Host.CpuName,
-            DdrLabel: ddrLabel,
-            Threads: plan.Threads,
-            Mode: plan.Mode,
-            RamTargetGib: plan.RamTargetGib,
-            PromptTps: promptTps,
-            GenTps: genTps,
-            MsPerTok: msPerTok,
-            WallSec: wallSec,
-            PeakWsGib: peakWsGib,
-            Ui: uiStats,
-            MoeLines: moeLines,
-            MarkdownRow: mdRow,
-            RawJson: rawJson
-        );
     }
 
     private void HandleServerLogLine(string line, bool isStderr)
