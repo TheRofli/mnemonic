@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/TheRofli/mnemonic/releases/latest"><img src="https://img.shields.io/badge/DOWNLOAD-v9.0.2-2EE6C5?style=for-the-badge&labelColor=111015" alt="Download v9.0.2" /></a>
+  <a href="https://github.com/TheRofli/mnemonic/releases/latest"><img src="https://img.shields.io/badge/DOWNLOAD-v9.0.3-2EE6C5?style=for-the-badge&labelColor=111015" alt="Download v9.0.3" /></a>
   <img src="https://img.shields.io/badge/GPU%20REQUIRED-NONE%20(PURE%20CPU)-FFB800?style=for-the-badge&labelColor=111015" alt="No GPU Required" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/LICENSE-MIT-18D860?style=for-the-badge&labelColor=111015" alt="MIT License" /></a>
 </p>
@@ -164,11 +164,11 @@ GB), so 16 GB PCs keep the v8 plans. Every run: [Updates](UPDATES.md).</sub>
 
 ## Install
 
-**[Download mnemonic v9.0.2 for Windows →](https://github.com/TheRofli/mnemonic/releases/latest)**
+**[Download mnemonic v9.0.3 for Windows →](https://github.com/TheRofli/mnemonic/releases/latest)**
 
 1-click installer: no GPU required, no Python, no Visual Studio. Seamless Liquid Glass desktop UI (`Classic Mnemonic` & `Summer Vibe` themes, rotary model disc, **Multi-SSD Rig Advisor**, and **Mnemonic OVERLOAD** mode for uncapped RAM/VRAM rigs), four curated models (`Qwen4`, `mneme-1`, `MiniCPM5`, `Nanbeige4.3-3B + DFlash2`), 4K–256K context, built-in chat, and an OpenAI-compatible API.
 
-<sub>Files: `mnemonic-setup-v9.0.2.exe` · `mnemonic-win64-v9.0.2.zip` · `SHA256SUMS.txt`</sub>
+<sub>Files: `mnemonic-setup-v9.0.3.exe` · `mnemonic-win64-v9.0.3.zip` · `SHA256SUMS.txt`</sub>
 
 <details>
 <summary><b>CLI</b></summary>

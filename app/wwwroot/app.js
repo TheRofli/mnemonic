@@ -1,4 +1,4 @@
-// mnemonic v9.0.2 — Seamless Liquid Glass × Summer Vibe × Google Material 3 Expressive
+// mnemonic v9.0.3 — Seamless Liquid Glass × Summer Vibe × Google Material 3 Expressive
 // Zero external dependencies, safe DOM APIs only, full C# WebView2 bridge integration.
 
 const post = (payload) => {
@@ -136,11 +136,11 @@ function makeGlassGlowFilter(id, stdDev = 2.3) {
 }
 
 const GLASS_PNG_ICONS = {
-  mneme1: "icons/mneme1.png?v=9.0.2",
-  minicpm5: "icons/minicpm5.png?v=9.0.2",
-  nanbeige43: "icons/nanbeige43.png?v=9.0.2",
-  "mnemonic-safe": "icons/mnemonic-safe.png?v=9.0.2",
-  "mnemonic-overload": "icons/mnemonic-overload.png?v=9.0.2",
+  mneme1: "icons/mneme1.png?v=9.0.3",
+  minicpm5: "icons/minicpm5.png?v=9.0.3",
+  nanbeige43: "icons/nanbeige43.png?v=9.0.3",
+  "mnemonic-safe": "icons/mnemonic-safe.png?v=9.0.3",
+  "mnemonic-overload": "icons/mnemonic-overload.png?v=9.0.3",
 };
 
 // Preload all sculpted glass PNGs so OVERLOAD toggle and disc scrolling never flash a blank frame.
@@ -2561,8 +2561,12 @@ function renderBenchResult(r) {
   $("btn-run-bench").disabled = false;
   $("btn-cancel-bench").classList.add("hidden");
   $("bench-wavy").classList.add("hidden");
-  $("b-gen").textContent = `${r.genTps.toFixed(2)} tok/s`;
-  $("b-prompt").textContent = `${r.promptTps.toFixed(1)} tok/s`;
+  // v9.0.3 Bench v2: median of the measured runs, their range, the warm-up run and the time to the first token
+  const range = r.runs > 1 ? ` \u00b7 ${r.genTpsMin.toFixed(1)}\u2013${r.genTpsMax.toFixed(1)}, median of ${r.runs}` : "";
+  const warm = r.runs > 1 && r.firstRunGenTps > 0 ? ` \u00b7 1st run ${r.firstRunGenTps.toFixed(1)}` : "";
+  $("b-gen").textContent = `${r.genTps.toFixed(2)} tok/s${range}${warm}`;
+  const ttft = r.ttftMs > 0 ? ` \u00b7 first token ${(r.ttftMs / 1000).toFixed(2)} s` : "";
+  $("b-prompt").textContent = `${r.promptTps.toFixed(1)} tok/s${ttft}`;
   $("b-ws").textContent = `${r.peakWsGib.toFixed(2)} GiB`;
   $("b-ui").textContent = `${r.ui.maxMs.toFixed(1)} ms (${r.ui.over16Ms} drops)`;
   $("b-moe-raw").textContent = (r.moeLines || []).join("\n") + `\n\n${r.markdownRow}`;

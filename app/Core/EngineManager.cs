@@ -36,8 +36,17 @@ public sealed record BenchmarkResult(
     UiJitterStats Ui,
     IReadOnlyList<string> MoeLines,
     string MarkdownRow,
-    string RawJson
+    string RawJson,
+    // v9.0.3 Bench v2: median of `Runs` measured runs after a warm-up run, their range, the warm-up and time to first token
+    int Runs = 1,
+    double GenTpsMin = 0.0,
+    double GenTpsMax = 0.0,
+    double FirstRunGenTps = 0.0,
+    double TtftMs = 0.0
 );
+
+public sealed record BenchRun(double PromptTps, double GenTps, double PromptMs, int PromptN, int PredictedN, int DraftN,
+    int DraftAccepted, double WallS);
 
 public sealed class EngineManager : IDisposable
 {
@@ -328,6 +337,23 @@ public sealed class EngineManager : IDisposable
         return p;
     }
 
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GetSystemTimes(out long idle, out long kernel, out long user);
+
+    /// <summary>Share of all logical CPUs busy over the next `ms` milliseconds (kernel time includes idle).</summary>
+    public static double CpuBusyPct(int ms)
+    {
+        try
+        {
+            if (!GetSystemTimes(out long i0, out long k0, out long u0)) return 0.0;
+            Thread.Sleep(ms);
+            if (!GetSystemTimes(out long i1, out long k1, out long u1)) return 0.0;
+            double total = (k1 - k0) + (u1 - u0);
+            return total <= 0 ? 0.0 : Math.Round(100.0 * (total - (i1 - i0)) / total, 1);
+        }
+        catch { return 0.0; }
+    }
+
     private static double JsonNum(JsonElement e, string name) =>
         e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number ? v.GetDouble() : 0.0;
 
@@ -337,7 +363,8 @@ public sealed class EngineManager : IDisposable
         string prompt,
         Action<string>? onProgress,
         CancellationToken ct,
-        bool applyProcessPolicy = true)
+        bool applyProcessPolicy = true,
+        int runs = 3)
     {
         // v8.1.2: the benchmark runs the chat engine itself (llama-server with the plan's own arguments), not llama-cli.
         // The package ships CPU builds of llama-cli only, so a GPU Assist plan fell back to the CPU binary, its -ngl 99 was
@@ -355,6 +382,13 @@ public sealed class EngineManager : IDisposable
         }
 
         var (availGib, memLoadPct) = HardwareProbe.ReadMemoryNow();
+        // v9.0.3 Bench v2: is the PC idle? Other programs on the CPU make every number lower than the planner's
+        double cpuBusyPct = CpuBusyPct(1000);
+        if (cpuBusyPct > 25.0)
+        {
+            onProgress?.Invoke(string.Create(CultureInfo.InvariantCulture,
+                $"Warning: the CPU is {cpuBusyPct:F0}% busy before the benchmark: close other programs for a clean result."));
+        }
         int port = FindFreePort();
         var serverArgs = plan.BuildServerArgs("127.0.0.1", port);
         onProgress?.Invoke(string.Create(CultureInfo.InvariantCulture,
@@ -477,50 +511,80 @@ public sealed class EngineManager : IDisposable
                 ["stream"] = false,
             });
             using var genHttp = new HttpClient { Timeout = TimeSpan.FromMinutes(30) };
-            var genTask = Task.Run(async () =>
+            // v9.0.3 Bench v2: one warm-up run (the expert cache, the SSD pool and the MTP draft settle on the prompt), then
+            // `runs` measured runs of the same request; the result is their median, with their range and the warm-up kept
+            var runList = new List<BenchRun>();
+            int total = runs > 1 ? runs + 1 : 1;
+            for (int ri = 0; ri < total; ri++)
             {
-                using var content = new StringContent(body, Encoding.UTF8, "application/json");
-                using var resp = await genHttp.PostAsync($"http://127.0.0.1:{port}/v1/chat/completions", content, ct).ConfigureAwait(false);
-                string text = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-                if (!resp.IsSuccessStatusCode)
+                if (total > 1)
                 {
-                    throw new InvalidOperationException($"Benchmark request failed: HTTP {(int)resp.StatusCode} {text[..Math.Min(text.Length, 300)]}");
+                    onProgress?.Invoke(ri == 0 ? $"Run 1 of {total} (warm-up)..." : $"Run {ri + 1} of {total}...");
                 }
-                return text;
-            }, ct);
-            while (!genTask.IsCompleted)
-            {
-                if (proc.HasExited)
+                var swRun = Stopwatch.StartNew();
+                var genTask = Task.Run(async () =>
                 {
-                    throw new InvalidOperationException($"Benchmark engine exited with code {proc.ExitCode} during generation: {Tail()}");
+                    using var content = new StringContent(body, Encoding.UTF8, "application/json");
+                    using var resp = await genHttp.PostAsync($"http://127.0.0.1:{port}/v1/chat/completions", content, ct).ConfigureAwait(false);
+                    string text = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+                    if (!resp.IsSuccessStatusCode)
+                    {
+                        throw new InvalidOperationException($"Benchmark request failed: HTTP {(int)resp.StatusCode} {text[..Math.Min(text.Length, 300)]}");
+                    }
+                    return text;
+                }, ct);
+                while (!genTask.IsCompleted)
+                {
+                    if (proc.HasExited)
+                    {
+                        throw new InvalidOperationException($"Benchmark engine exited with code {proc.ExitCode} during generation: {Tail()}");
+                    }
+                    SamplePeak();
+                    await Task.WhenAny(genTask, Task.Delay(100, ct)).ConfigureAwait(false);
                 }
-                SamplePeak();
-                await Task.WhenAny(genTask, Task.Delay(100, ct)).ConfigureAwait(false);
-            }
-            string respText = await genTask.ConfigureAwait(false);
-            sw.Stop();
-            var uiStats = jitter.Stop();
-            SamplePeak();
-
-            double promptTps, genTps;
-            int promptN, predictedN, draftN, draftAccepted;
-            using (var doc = JsonDocument.Parse(respText))
-            {
+                string respText = await genTask.ConfigureAwait(false);
+                swRun.Stop();
+                using var doc = JsonDocument.Parse(respText);
                 if (!doc.RootElement.TryGetProperty("timings", out var tm))
                 {
                     throw new InvalidOperationException("Benchmark response has no timings.");
                 }
-                promptTps = Math.Round(JsonNum(tm, "prompt_per_second"), 2);
-                genTps = Math.Round(JsonNum(tm, "predicted_per_second"), 2);
-                promptN = (int)JsonNum(tm, "prompt_n");
-                predictedN = (int)JsonNum(tm, "predicted_n");
-                draftN = (int)JsonNum(tm, "draft_n");
-                draftAccepted = (int)JsonNum(tm, "draft_n_accepted");
+                var run = new BenchRun(
+                    PromptTps: Math.Round(JsonNum(tm, "prompt_per_second"), 2),
+                    GenTps: Math.Round(JsonNum(tm, "predicted_per_second"), 2),
+                    PromptMs: Math.Round(JsonNum(tm, "prompt_ms"), 0),
+                    PromptN: (int)JsonNum(tm, "prompt_n"),
+                    PredictedN: (int)JsonNum(tm, "predicted_n"),
+                    DraftN: (int)JsonNum(tm, "draft_n"),
+                    DraftAccepted: (int)JsonNum(tm, "draft_n_accepted"),
+                    WallS: Math.Round(swRun.Elapsed.TotalSeconds, 2));
+                if (run.GenTps <= 0 || run.PredictedN <= 0)
+                {
+                    throw new InvalidOperationException($"Benchmark generated no tokens: {Tail()}");
+                }
+                runList.Add(run);
+                if (total > 1)
+                {
+                    onProgress?.Invoke(string.Create(CultureInfo.InvariantCulture,
+                        $"  run {ri + 1}: {run.GenTps:F1} tok/s, prompt {run.PromptTps:F0} tok/s"));
+                }
             }
-            if (genTps <= 0 || predictedN <= 0)
+            sw.Stop();
+            var uiStats = jitter.Stop();
+            SamplePeak();
+
+            var measured = runList.Count > 1 ? runList.Skip(1).ToList() : runList;
+            static double Median(IEnumerable<double> xs)
             {
-                throw new InvalidOperationException($"Benchmark generated no tokens: {Tail()}");
+                var a = xs.OrderBy(x => x).ToArray();
+                return a.Length == 0 ? 0.0 : a.Length % 2 == 1 ? a[a.Length / 2] : (a[a.Length / 2 - 1] + a[a.Length / 2]) / 2.0;
             }
+            double genTps = Math.Round(Median(measured.Select(x => x.GenTps)), 2);
+            double promptTps = Math.Round(Median(measured.Select(x => x.PromptTps)), 2);
+            double ttftMs = Math.Round(Median(measured.Select(x => x.PromptMs)), 0);
+            double genMin = measured.Min(x => x.GenTps), genMax = measured.Max(x => x.GenTps);
+            var last = measured[^1];
+            int promptN = last.PromptN, predictedN = last.PredictedN, draftN = last.DraftN, draftAccepted = last.DraftAccepted;
 
             double peakWsGib = Math.Round(peakWsBytes / (1024.0 * 1024.0 * 1024.0), 2);
             double wallSec = Math.Round(sw.Elapsed.TotalSeconds, 2);
@@ -542,6 +606,7 @@ public sealed class EngineManager : IDisposable
                 app_version = AppSettings.AppVersion,
                 host = plan.Host,
                 avail_ram_gib_at_bench = availGib,
+                cpu_busy_pct_before = cpuBusyPct,
                 mem_load_pct_at_bench = memLoadPct,
                 model = plan.Info.Name,
                 arch = plan.Info.Arch,
@@ -574,6 +639,12 @@ public sealed class EngineManager : IDisposable
                 prompt_tok_s = promptTps,
                 predicted_n = predictedN,
                 gen_tok_s = genTps,
+                gen_tok_s_min = genMin,
+                gen_tok_s_max = genMax,
+                ttft_ms = ttftMs,
+                runs_measured = measured.Count,
+                warmup_run = runList.Count > 1 ? runList[0] : null,
+                runs = runList,
                 draft_n = draftN,
                 draft_accepted = draftAccepted,
                 ms_per_tok = msPerTok,
@@ -599,7 +670,12 @@ public sealed class EngineManager : IDisposable
                 Ui: uiStats,
                 MoeLines: moeLines,
                 MarkdownRow: mdRow,
-                RawJson: rawJson
+                RawJson: rawJson,
+                Runs: measured.Count,
+                GenTpsMin: genMin,
+                GenTpsMax: genMax,
+                FirstRunGenTps: runList[0].GenTps,
+                TtftMs: ttftMs
             );
         }
         finally

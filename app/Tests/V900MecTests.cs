@@ -145,7 +145,9 @@ public sealed class V900MecTests
             ("mneme1q3", @"D:\mnemonic-models\mneme1\mneme-1-15B-A2.5B-preview-Q3_K_M-imatrix-prot.gguf", null, new[] { 16384 }),
             ("nanbeige", @"D:\mnemonic-models\nanbeige43\Nanbeige4.3-3B-Q4_K_M.gguf", @"D:\mnemonic-models\nanbeige43\Nanbeige4.3-3B-Dflash2-Q4_K_M.gguf", new[] { 32768 }),
             ("q38q3", @"D:\mnemonic-models\qwen38-flash-next\UD-Q3_K_XL\Qwen3.8-Flash-Next-UD-Q3_K_XL-00001-of-00004.gguf", null, new[] { 16384 }),
+            ("q38q4", @"D:\mnemonic-models\qwen38-flash-next\Qwen3.8-Flash-Next-UD-Q4_K_XL-00001-of-00004.gguf", null, new[] { 16384 }),
         };
+        bool safe = Environment.GetEnvironmentVariable("MNEMO_DUMP_SAFE") == "1";
         foreach (var (q, path, draft, ctxs) in models)
         {
             if (!File.Exists(path)) continue;
@@ -153,11 +155,11 @@ public sealed class V900MecTests
             foreach (int ctx in ctxs)
             {
                 var p = RunPlanCalculator.Compute(info, Host80G, 0.0, "lossless", ctx, draft, engDir, mnemoKvEnabled: true,
-                    mnemoKvRamFrac: 0.20, isInstalled: true, gpu: gpu, gpuEnabled: true, gpuPreset: 3, overload: true);
+                    mnemoKvRamFrac: 0.20, isInstalled: true, gpu: gpu, gpuEnabled: true, gpuPreset: 3, overload: !safe);
                 var argv = p.BuildServerArgs("127.0.0.1", 18097).ToList();
                 arms.Add(new
                 {
-                    id = $"app_{q}_{ctx / 1024}k",
+                    id = $"app_{q}_{ctx / 1024}k" + (safe ? "_safe" : ""),
                     exe = p.BinaryServerPath,
                     argv,
                     base_env = p.EnvVars,
@@ -207,6 +209,25 @@ public sealed class V900MecTests
         var rig = RigCalibrator.Run(Host80G, Array.Empty<string>(), s => _out.WriteLine(s), CancellationToken.None);
         foreach (var p in rig.RamBandwidth) _out.WriteLine($"ram t{p.Threads} eco {p.EcoQoS}: {p.GBps} GB/s");
         _out.WriteLine($"measured {RigStore.MeasuredRamGbs(rig)} GB/s");
+    }
+
+    [Fact]
+    public async Task BenchV2_RealEngine_WhenAsked()
+    {
+        // MNEMO_BENCH_IT=1: Bench v2 on the real engine (Nanbeige 3B, GPU): a warm-up run, three measured runs, their median
+        if (Environment.GetEnvironmentVariable("MNEMO_BENCH_IT") != "1") return;
+        string engDir = @"D:\Research\moe-ssd-cpu\third_party\llama.cpp";
+        var info = GgufInspector.Inspect(@"D:\mnemonic-models\nanbeige43\Nanbeige4.3-3B-Q4_K_M.gguf");
+        var gpu = new GpuInfo(0, "NVIDIA GeForce RTX 4070 SUPER", 12282, 10900, false);
+        var plan = RunPlanCalculator.Compute(info, Host80G, 0.0, "lossless", 4096, null, engDir, mnemoKvEnabled: true,
+            mnemoKvRamFrac: 0.20, isInstalled: true, gpu: gpu, gpuEnabled: true, gpuPreset: 3, overload: true);
+        using var em = new EngineManager();
+        var res = await em.RunBenchmarkAsync(plan, 96, "Explain in five sentences why NVMe drives are faster than SATA SSDs.",
+            s => _out.WriteLine(s), CancellationToken.None);
+        _out.WriteLine($"median {res.GenTps} range {res.GenTpsMin}-{res.GenTpsMax} first {res.FirstRunGenTps} ttft {res.TtftMs} ms runs {res.Runs} prompt {res.PromptTps}");
+        Assert.Equal(3, res.Runs);
+        Assert.InRange(res.GenTps, res.GenTpsMin, res.GenTpsMax);
+        Assert.Contains("\"runs\"", res.RawJson);
     }
 
     [Fact]

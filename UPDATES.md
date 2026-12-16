@@ -3,6 +3,22 @@
 What changed in each version of `mnemonic`, newest first. Installers and checksums for every version are on the
 [Releases](https://github.com/TheRofli/mnemonic/releases) page; the app updates itself from there (CFG → *Updates*).
 
+## v9.0.3 - Bench v2: Median of Three Runs, First-Token Time, Idle Check
+
+*2026-12-17*
+
+The benchmark ran one request and reported it. The first request after a load is often far slower than the next ones
+(the expert cache, the SSD pool and the MTP draft settle on the prompt: Nanbeige4.3-3B on the RTX 4070 SUPER, 77.8 tok/s
+on the first run, 363-388 on the next three), and one run says nothing about the spread. Bench now runs the request
+once to warm up and three more times, and reports:
+
+- **Generation**: the median of the three runs, their range and the warm-up run (`384.2 tok/s · 362.9-387.5, median of
+  3 · 1st run 77.8`). The Models tab's "measured" speed is the median.
+- **Prompt**: the median prompt speed and the time to the first token.
+- **Idle check**: the CPU load just before the runs; above 25% the log says to close other programs.
+- The saved JSON has every run (`runs`, `warmup_run`, `gen_tok_s_min` / `_max`, `ttft_ms`, `cpu_busy_pct_before`). The
+  unthrottled diagnostic run stays a single run.
+
 ## v9.0.2 - OVERLOAD Keeps the Faster Plan on Small GPUs
 
 *2026-12-17*

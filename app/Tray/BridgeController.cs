@@ -1371,7 +1371,7 @@ public sealed class BridgeController : IDisposable
             try
             {
                 raw = await _engine.RunBenchmarkAsync(plan with { Threads = allCores }, tokens, DefaultBenchPrompt, Log, cts.Token,
-                    applyProcessPolicy: false).ConfigureAwait(false);
+                    applyProcessPolicy: false, runs: 1).ConfigureAwait(false);
                 Log($"App policy: {res.GenTps:F2} tok/s (-t {res.Threads})  |  unthrottled: {raw.GenTps:F2} tok/s (-t {allCores})");
             }
             catch (OperationCanceledException) { throw; }
