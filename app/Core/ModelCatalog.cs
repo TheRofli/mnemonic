@@ -168,6 +168,45 @@ public static class ModelCatalog
                 ),
             }
         ),
+        // v9.0.4: Qwen4's architecture at 125B (48 layers x 512 experts, top-10) + a 27 GB Engram table. Four shards per quant
+        // (the fourth is the Engram table, the same bytes in every quant). Measured on 80 GB DDR4 + RTX 4070 SUPER, 16K:
+        // OVERLOAD UD-Q3_K_XL 11.7 tok/s (prompts 198), UD-Q4_K_XL 8.8 (34); Safe UD-Q3_K_XL 5.2.
+        new CatalogModelSpec(
+            Id: "qwen38-flash-next",
+            DisplayName: "Qwen3.8-Flash-Next (125B)",
+            Badge: "125B MoE + 27 GB ENGRAM · 64 GB+ RAM",
+            Subtitle: "Qwen4's architecture at 125B · 512 experts · 80 GB RAM + 12 GB GPU: 11.7 tok/s (Q3) / 8.8 (Q4) in OVERLOAD",
+            Arch: "qwen4exp",
+            DownloadGib: 103.69,
+            FinalDiskGib: 103.69,
+            PeakDiskGib: 103.69,
+            SupportsE5: false,
+            E5Description: "Unsloth Dynamic UD-Q4_K_XL / UD-Q3_K_XL as published (no local requantization)",
+            Files: new[]
+            {
+                new CatalogModelFile("main", "Qwen3.8-Flash-Next-UD-Q4_K_XL-00001-of-00004.gguf",
+                    "https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF/resolve/main/UD-Q4_K_XL/Qwen3.8-Flash-Next-UD-Q4_K_XL-00001-of-00004.gguf", 10_946_618L),
+                new CatalogModelFile("split2", "Qwen3.8-Flash-Next-UD-Q4_K_XL-00002-of-00004.gguf",
+                    "https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF/resolve/main/UD-Q4_K_XL/Qwen3.8-Flash-Next-UD-Q4_K_XL-00002-of-00004.gguf", 49_720_539_552L),
+                new CatalogModelFile("split3", "Qwen3.8-Flash-Next-UD-Q4_K_XL-00003-of-00004.gguf",
+                    "https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF/resolve/main/UD-Q4_K_XL/Qwen3.8-Flash-Next-UD-Q4_K_XL-00003-of-00004.gguf", 32_803_030_176L),
+                new CatalogModelFile("split4", "Qwen3.8-Flash-Next-UD-Q4_K_XL-00004-of-00004.gguf",
+                    "https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF/resolve/main/UD-Q4_K_XL/Qwen3.8-Flash-Next-UD-Q4_K_XL-00004-of-00004.gguf", 28_800_138_432L),
+            },
+            Q3Files: new[]
+            {
+                new CatalogModelFile("main", "Qwen3.8-Flash-Next-UD-Q3_K_XL-00001-of-00004.gguf",
+                    "https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF/resolve/main/UD-Q3_K_XL/Qwen3.8-Flash-Next-UD-Q3_K_XL-00001-of-00004.gguf", 10_946_618L),
+                new CatalogModelFile("split2", "Qwen3.8-Flash-Next-UD-Q3_K_XL-00002-of-00004.gguf",
+                    "https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF/resolve/main/UD-Q3_K_XL/Qwen3.8-Flash-Next-UD-Q3_K_XL-00002-of-00004.gguf", 49_742_117_248L),
+                new CatalogModelFile("split3", "Qwen3.8-Flash-Next-UD-Q3_K_XL-00003-of-00004.gguf",
+                    "https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF/resolve/main/UD-Q3_K_XL/Qwen3.8-Flash-Next-UD-Q3_K_XL-00003-of-00004.gguf", 10_911_746_208L),
+                new CatalogModelFile("split4", "Qwen3.8-Flash-Next-UD-Q3_K_XL-00004-of-00004.gguf",
+                    "https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF/resolve/main/UD-Q3_K_XL/Qwen3.8-Flash-Next-UD-Q3_K_XL-00004-of-00004.gguf", 28_800_138_432L),
+            },
+            Q3DownloadGib: 83.32,
+            Q3FinalDiskGib: 83.32
+        ),
     };
 
     public static CatalogModelSpec? FindSpec(string id) =>
@@ -182,6 +221,18 @@ public static class ModelCatalog
         var (info, draft) = BuildPreviewQ4Info(spec, assumeE5);
         if (string.Equals(quant, "q3", StringComparison.OrdinalIgnoreCase) && info.RoutedBytes > 0)
         {
+            if (string.Equals(spec.Id, "qwen38-flash-next", StringComparison.OrdinalIgnoreCase))
+            {
+                // UD-Q3_K_XL, read from the file (92.3 GB with the Engram table)
+                return (info with
+                {
+                    TotalBytes = 92_337_507_840L,
+                    RoutedBytes = 59_061_043_200L,
+                    DenseBytes = 4_476_326_400L,
+                    ActiveBytesPerTok = 5_292_147_200L,
+                    OutputBytes = 521_472_000L,
+                }, draft);
+            }
             if (string.Equals(spec.Id, "mneme1", StringComparison.OrdinalIgnoreCase))
             {
                 // Official mneme-1 Q3_K_M-imatrix-prot (7,698,410,880 B = 7.17 GiB):
@@ -296,6 +347,34 @@ public static class ModelCatalog
                     OutputBytes: 417_177_600L,
                     MtpLayers: 1),
                 null   // drafts with its own MTP block
+            ),
+            "qwen38-flash-next" => (
+                new GgufModelInfo(
+                    Path: "",
+                    SplitFiles: Array.Empty<string>(),
+                    Arch: "qwen4exp",
+                    Name: spec.DisplayName,
+                    NLayer: 48,
+                    NEmbd: 2560,
+                    NExperts: 512,
+                    KTrain: 10,
+                    FfnExpDim: 640,
+                    NKvHeads: 2,
+                    HeadDim: 256,
+                    TotalBytes: 111_323_630_080L,
+                    RoutedBytes: 77_017_907_200L,
+                    DenseBytes: 5_505_584_640L,
+                    LazyBytes: 28_800_138_240L,
+                    BlkNextnBytes: 0L,
+                    ActiveBytesPerTok: 6_334_410_240L,
+                    HasRouterBias: false,
+                    HasAttnNorm: false,
+                    KvQ84kBytes: 217_432_719L,
+                    NAttnLayers: 48,
+                    MaxContext: 262144,
+                    MoeLayers: 48,
+                    OutputBytes: 675_430_400L),
+                null
             ),
             "nanbeige43" => (
                 new GgufModelInfo(
@@ -437,6 +516,20 @@ public static class ModelCatalog
                     if (c2 != null) { q4Main = c2; q4IsE5 = true; }
                     else q4Main = FirstExisting(Path.Combine(sub, "mneme-1-15B-A2.5B-preview-Q4_K_M.gguf"));
                 }
+            }
+            else if (spec.Id == "qwen38-flash-next")
+            {
+                // four shards per quant (the fourth: the Engram table), flat or in a folder named after the quant
+                static string? AllShards(string dir, string quantTag)
+                {
+                    for (int i = 1; i <= 4; i++)
+                    {
+                        if (!File.Exists(Path.Combine(dir, $"Qwen3.8-Flash-Next-{quantTag}-0000{i}-of-00004.gguf"))) return null;
+                    }
+                    return Path.Combine(dir, $"Qwen3.8-Flash-Next-{quantTag}-00001-of-00004.gguf");
+                }
+                q4Main ??= AllShards(sub, "UD-Q4_K_XL") ?? AllShards(Path.Combine(sub, "UD-Q4_K_XL"), "UD-Q4_K_XL");
+                q3Main ??= AllShards(sub, "UD-Q3_K_XL") ?? AllShards(Path.Combine(sub, "UD-Q3_K_XL"), "UD-Q3_K_XL");
             }
             else if (spec.Id == "nanbeige43")
             {

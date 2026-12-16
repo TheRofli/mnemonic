@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/TheRofli/mnemonic/releases/latest"><img src="https://img.shields.io/badge/DOWNLOAD-v9.0.3-2EE6C5?style=for-the-badge&labelColor=111015" alt="Download v9.0.3" /></a>
+  <a href="https://github.com/TheRofli/mnemonic/releases/latest"><img src="https://img.shields.io/badge/DOWNLOAD-v9.0.4-2EE6C5?style=for-the-badge&labelColor=111015" alt="Download v9.0.4" /></a>
   <img src="https://img.shields.io/badge/GPU%20REQUIRED-NONE%20(PURE%20CPU)-FFB800?style=for-the-badge&labelColor=111015" alt="No GPU Required" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/LICENSE-MIT-18D860?style=for-the-badge&labelColor=111015" alt="MIT License" /></a>
 </p>
@@ -102,6 +102,25 @@ the context filled with text, then three more chat turns at that depth.
 
 </details>
 
+<details>
+<summary><b>Qwen3.8-Flash-Next (125B)</b> &nbsp;·&nbsp; <code>UD-Q3_K_XL</code> 89 GB / <code>UD-Q4_K_XL</code> 111 GB (with the 27 GB Engram table)</summary>
+
+<br>
+
+For 64 GB+ PCs: Qwen4's architecture at 125B (48 layers of 512 experts). Measured on 80 GB DDR4-3200 + RTX 4070 SUPER,
+16K, four ~2K-token turns, Exact:
+
+| Plan | Generation | Prompt |
+| --- | ---: | ---: |
+| `UD-Q3_K_XL`, Safe (SSD pool) | 5.2 | 31 |
+| `UD-Q3_K_XL`, OVERLOAD (dense part on the GPU, experts in RAM) | **11.7** | 198 |
+| `UD-Q4_K_XL`, OVERLOAD (experts partly from the SSD) | 8.8 | 34 |
+
+<sub>[unsloth/Qwen3.8-Flash-Next-GGUF](https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF). Its experts (55-72 GB) do not
+fit in the pinned half of 80 GB, so OVERLOAD has no expert cache for it.</sub>
+
+</details>
+
 **Reading the prompt** (prefill), tok/s:
 
 | | MiniCPM5, 2K | MiniCPM5, 32K | Qwen4, 2K | Qwen4, 32K |
@@ -164,11 +183,11 @@ GB), so 16 GB PCs keep the v8 plans. Every run: [Updates](UPDATES.md).</sub>
 
 ## Install
 
-**[Download mnemonic v9.0.3 for Windows →](https://github.com/TheRofli/mnemonic/releases/latest)**
+**[Download mnemonic v9.0.4 for Windows →](https://github.com/TheRofli/mnemonic/releases/latest)**
 
-1-click installer: no GPU required, no Python, no Visual Studio. Seamless Liquid Glass desktop UI (`Classic Mnemonic` & `Summer Vibe` themes, rotary model disc, **Multi-SSD Rig Advisor**, and **Mnemonic OVERLOAD** mode for uncapped RAM/VRAM rigs), four curated models (`Qwen4`, `mneme-1`, `MiniCPM5`, `Nanbeige4.3-3B + DFlash2`), 4K–256K context, built-in chat, and an OpenAI-compatible API.
+1-click installer: no GPU required, no Python, no Visual Studio. Seamless Liquid Glass desktop UI (`Classic Mnemonic` & `Summer Vibe` themes, rotary model disc, **Multi-SSD Rig Advisor**, and **Mnemonic OVERLOAD** mode for uncapped RAM/VRAM rigs), five curated models (`Qwen4`, `mneme-1`, `MiniCPM5`, `Nanbeige4.3-3B + DFlash2`, `Qwen3.8-Flash-Next 125B`), 4K–256K context, built-in chat, and an OpenAI-compatible API.
 
-<sub>Files: `mnemonic-setup-v9.0.3.exe` · `mnemonic-win64-v9.0.3.zip` · `SHA256SUMS.txt`</sub>
+<sub>Files: `mnemonic-setup-v9.0.4.exe` · `mnemonic-win64-v9.0.4.zip` · `SHA256SUMS.txt`</sub>
 
 <details>
 <summary><b>CLI</b></summary>

@@ -95,7 +95,7 @@ public sealed class ModelDownloader
             double reqGib = optimizeE5 ? (q3DlGib + (spec.Q3FinalDiskGib > 0 ? spec.Q3FinalDiskGib : q3DlGib * 0.85)) : q3DlGib;
             await DownloadFileSetAsync(spec.Id, spec.Q3Files!, modelDir, reqGib, progress, ct).ConfigureAwait(false);
 
-            if (optimizeE5)
+            if (optimizeE5 && spec.SupportsE5)
             {
                 string hfQ3Main = Path.Combine(modelDir, spec.Q3Files![0].FileName);
                 await BuildQ3VariantAsync(spec, modelDir, quantizeExePath, threads, optimizeE5: true, deleteSourceAfter: true, srcOverride: hfQ3Main, progress, ct).ConfigureAwait(false);
@@ -285,6 +285,11 @@ public sealed class ModelDownloader
                 "Qwen4-35B-A3B-UD-Q3_K_XL-00001-of-00002.gguf", "Qwen4-35B-A3B-UD-Q3_K_XL-00002-of-00002.gguf",
                 Path.Combine("UD-Q3_K_XL", "Qwen4-35B-A3B-UD-Q3_K_XL-00001-of-00002.gguf"), Path.Combine("UD-Q3_K_XL", "Qwen4-35B-A3B-UD-Q3_K_XL-00002-of-00002.gguf"),
             },
+            ("qwen38-flash-next", _) => Enumerable.Range(1, 4).SelectMany(i => new[]
+            {
+                $"Qwen3.8-Flash-Next-{(isQ3 ? "UD-Q3_K_XL" : "UD-Q4_K_XL")}-0000{i}-of-00004.gguf",
+                Path.Combine(isQ3 ? "UD-Q3_K_XL" : "UD-Q4_K_XL", $"Qwen3.8-Flash-Next-{(isQ3 ? "UD-Q3_K_XL" : "UD-Q4_K_XL")}-0000{i}-of-00004.gguf"),
+            }).ToArray(),
             _ => spec.Files.Select(f => f.FileName).ToArray(),
         };
     }

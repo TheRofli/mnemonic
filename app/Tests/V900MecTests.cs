@@ -231,6 +231,21 @@ public sealed class V900MecTests
     }
 
     [Fact]
+    public void Qwen38_InspectPrint()
+    {
+        foreach (var path in new[]
+        {
+            @"D:\mnemonic-models\qwen38-flash-next\Qwen3.8-Flash-Next-UD-Q4_K_XL-00001-of-00004.gguf",
+            @"D:\mnemonic-models\qwen38-flash-next\UD-Q3_K_XL\Qwen3.8-Flash-Next-UD-Q3_K_XL-00001-of-00004.gguf",
+        })
+        {
+            if (!File.Exists(path)) continue;
+            var info = GgufInspector.Inspect(path);
+            _out.WriteLine((info with { SplitFiles = Array.Empty<string>() }).ToString());
+        }
+    }
+
+    [Fact]
     public void LaptopPlans_Print()
     {
         // Maxim's laptop: i5-10300H 4C/8T, 16 GB DDR4 (~9 GB free), GTX 1650 Ti 4 GB

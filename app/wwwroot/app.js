@@ -1,4 +1,4 @@
-// mnemonic v9.0.3 — Seamless Liquid Glass × Summer Vibe × Google Material 3 Expressive
+// mnemonic v9.0.4 — Seamless Liquid Glass × Summer Vibe × Google Material 3 Expressive
 // Zero external dependencies, safe DOM APIs only, full C# WebView2 bridge integration.
 
 const post = (payload) => {
@@ -46,6 +46,7 @@ const MODEL_RUN_PALETTES = {
   mneme1:     { core: "#ffaa2e", mid: "#ff5c00", outer: "#7a1fa2", ray: "rgba(255, 185, 70, 0.68)" },
   minicpm5:   { core: "#24e5ff", mid: "#007bff", outer: "#0a2472", ray: "rgba(65, 235, 255, 0.64)" },
   nanbeige43: { core: "#34f5a8", mid: "#0ea874", outer: "#064e3b", ray: "rgba(85, 255, 190, 0.62)" },
+  "qwen38-flash-next": { core: "#b48cff", mid: "#7c3aed", outer: "#2e1065", ray: "rgba(190, 150, 255, 0.62)" },
   default:    { core: "#2ee6c5", mid: "#0ea5e9", outer: "#1e3a8a", ray: "rgba(65, 240, 220, 0.62)" },
 };
 
@@ -136,11 +137,11 @@ function makeGlassGlowFilter(id, stdDev = 2.3) {
 }
 
 const GLASS_PNG_ICONS = {
-  mneme1: "icons/mneme1.png?v=9.0.3",
-  minicpm5: "icons/minicpm5.png?v=9.0.3",
-  nanbeige43: "icons/nanbeige43.png?v=9.0.3",
-  "mnemonic-safe": "icons/mnemonic-safe.png?v=9.0.3",
-  "mnemonic-overload": "icons/mnemonic-overload.png?v=9.0.3",
+  mneme1: "icons/mneme1.png?v=9.0.4",
+  minicpm5: "icons/minicpm5.png?v=9.0.4",
+  nanbeige43: "icons/nanbeige43.png?v=9.0.4",
+  "mnemonic-safe": "icons/mnemonic-safe.png?v=9.0.4",
+  "mnemonic-overload": "icons/mnemonic-overload.png?v=9.0.4",
 };
 
 // Preload all sculpted glass PNGs so OVERLOAD toggle and disc scrolling never flash a blank frame.
@@ -184,7 +185,7 @@ function createLiquidGlassEmblem(rawId, size = 56, floating = true, isOverload =
   );
   defs.append(sheen, makeGlassGlowFilter(`${uid}_glow`, 2.2));
 
-  if (id === "qwen4") {
+  if (id === "qwen4" || id.startsWith("qwen38")) {
     // Official Qwen 3-blade hexagonal pinwheel — luminous sapphire-violet liquid glass
     const qPath = "M19.713 2.825h-5.907c0-.251-.066-.503-.196-.728L12.819.728A1.46 1.46 0 0 0 11.559 0h-1.58c-.52 0-1 .275-1.26.728l-2.42 4.19a1.45 1.45 0 0 0 0 1.453l.791 1.37c.26.448.74.727 1.26.727h11.36c.52 0 1-.275 1.26-.728l.79-1.37a1.45 1.45 0 0 0 0-1.451l-.79-1.37a1.46 1.46 0 0 0-1.26-.728zM.195 9.905l2.951 5.115a1.46 1.46 0 0 0-.531.531l-.791 1.37a1.45 1.45 0 0 0 0 1.452l.79 1.37c.26.448.74.727 1.26.727h4.84c.52 0 1-.275 1.26-.728l.79-1.37a1.45 1.45 0 0 0 0-1.451L5.086 7.083a1.46 1.46 0 0 0-1.26-.728h-1.58c-.52 0-1 .276-1.26.728l-.79 1.37a1.45 1.45 0 0 0 0 1.452m15.888 13.367 2.951-5.115c.217.125.469.196.728.196h1.582c.52 0 1-.275 1.26-.728l.79-1.37a1.45 1.45 0 0 0 0-1.451l-2.42-4.191a1.46 1.46 0 0 0-1.259-.728h-1.582c-.52 0-1 .276-1.259.728l-5.678 9.838a1.45 1.45 0 0 0 0 1.452l.79 1.37c.26.448.74.727 1.26.727h1.582c.52 0 1-.275 1.26-.728z";
     const g1 = makeShimmerGrad(`${uid}_q`, [
@@ -1517,14 +1518,16 @@ function renderHeroModel() {
       q1.disabled = false;
       q1.classList.toggle("active", !gpuOn);
     } else {
+      // Qwen3.8-Flash-Next ships as published (Unsloth Dynamic), no E5/E6 requantization
+      const asPublished = String(cat.id).startsWith("qwen38");
       q0.dataset.q = "q4";
-      q0.textContent = (state.settings?.autoE5 !== false) ? "Q4 \u00b7 E5" : "Q4";
+      q0.textContent = asPublished ? "UD-Q4" : ((state.settings?.autoE5 !== false) ? "Q4 \u00b7 E5" : "Q4");
       q0.disabled = false;
       q0.classList.toggle("active", cat.quant !== "q3");
       q1.dataset.q = "q3";
       q1.textContent = cat.id === "mneme1"
         ? "Q3 \u00b7 imx"
-        : ((state.settings?.autoE5 !== false) ? "Q3 \u00b7 E6" : "Q3");
+        : asPublished ? "UD-Q3" : ((state.settings?.autoE5 !== false) ? "Q3 \u00b7 E6" : "Q3");
       q1.disabled = false;
       q1.classList.toggle("active", cat.quant === "q3");
     }

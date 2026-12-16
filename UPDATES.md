@@ -3,6 +3,25 @@
 What changed in each version of `mnemonic`, newest first. Installers and checksums for every version are on the
 [Releases](https://github.com/TheRofli/mnemonic/releases) page; the app updates itself from there (CFG → *Updates*).
 
+## v9.0.4 - Qwen3.8-Flash-Next 125B in the Catalog
+
+*2026-12-17*
+
+**Qwen3.8-Flash-Next (125B)** joins the curated models, for PCs with 64 GB of RAM or more: Qwen4's architecture at 125B
+(48 layers of 512 experts, 10 per token) with a 27 GB Engram table. Two quants as Unsloth published them, four files each
+(the fourth is the Engram table): `UD-Q3_K_XL` 89 GB and `UD-Q4_K_XL` 111 GB; no local requantization. Measured on 80 GB
+DDR4-3200 + RTX 4070 SUPER, 16K, four ~2K-token turns, Exact (generation / prompt tok/s):
+
+| Qwen3.8-Flash-Next | Safe | OVERLOAD |
+| --- | ---: | ---: |
+| `UD-Q3_K_XL` | 5.2 / 31 | **11.7 / 198** |
+| `UD-Q4_K_XL` | | 8.8 / 34 |
+
+Its experts (55-72 GB) do not fit in the pinned half of 80 GB, so OVERLOAD runs the dense part on the GPU and the experts
+from RAM and the SSD pool; the Engram table stays mapped and is read only where a token needs it. A model folder that
+already holds the files (flat or in `UD-Q3_K_XL` / `UD-Q4_K_XL` subfolders) is found without a download. Its quant switch
+reads UD-Q4 / UD-Q3.
+
 ## v9.0.3 - Bench v2: Median of Three Runs, First-Token Time, Idle Check
 
 *2026-12-17*

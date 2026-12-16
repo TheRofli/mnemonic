@@ -68,7 +68,7 @@ public sealed class V690Tests
     public void Lfm25LeftTheCuratedList()
     {
         Assert.Null(ModelCatalog.FindSpec("lfm25"));
-        Assert.Equal(new[] { "qwen4", "mneme1", "minicpm5", "nanbeige43" }, ModelCatalog.CuratedModels.Select(m => m.Id));
+        Assert.Equal(new[] { "qwen4", "mneme1", "minicpm5", "nanbeige43", "qwen38-flash-next" }, ModelCatalog.CuratedModels.Select(m => m.Id));
 
         string dir = Path.Combine(Path.GetTempPath(), "mnemonic_v690_" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(dir);

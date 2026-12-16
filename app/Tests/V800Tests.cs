@@ -21,7 +21,7 @@ public sealed class V800Tests
         Directory.CreateDirectory(dir);
         try
         {
-            Assert.Equal("v9.0.3", AppSettings.AppVersion);
+            Assert.Equal("v9.0.4", AppSettings.AppVersion);
 
             string path = Path.Combine(dir, "settings.json");
             File.WriteAllText(path, """
@@ -112,7 +112,7 @@ public sealed class V800Tests
         Assert.Null(ModelCatalog.FindSpec("flint11"));
         Assert.Null(ModelCatalog.FindSpec("qwen3_80b"));
         Assert.Equal(
-            new[] { "qwen4", "mneme1", "minicpm5", "nanbeige43" },
+            new[] { "qwen4", "mneme1", "minicpm5", "nanbeige43", "qwen38-flash-next" },
             ModelCatalog.CuratedModels.Select(m => m.Id).ToArray());
     }
 
@@ -403,7 +403,7 @@ public sealed class V800Tests
             // Curated catalog stays strictly 4 models in both modes (no qwen3_80b, no flint11)
             string lastState = sent.Last(s => s.Contains("\"event\":\"state\"", StringComparison.Ordinal));
             using var doc = JsonDocument.Parse(lastState);
-            Assert.Equal(4, doc.RootElement.GetProperty("catalog").GetArrayLength());
+            Assert.Equal(ModelCatalog.CuratedModels.Count, doc.RootElement.GetProperty("catalog").GetArrayLength());
             Assert.Equal("vibe", doc.RootElement.GetProperty("settings").GetProperty("theme").GetString());
         }
         finally
@@ -421,8 +421,8 @@ public sealed class V800Tests
         string js = File.ReadAllText(Path.Combine(appDir, "wwwroot", "app.js"));
 
         // 1. Version & zero-innerHTML security invariant
-        Assert.Contains("v9.0.3", html);
-        Assert.Contains("v9.0.3", js);
+        Assert.Contains("v9.0.4", html);
+        Assert.Contains("v9.0.4", js);
         Assert.Contains("id=\"btn-reset-gpu-cap\"", html);
         Assert.Contains("clear_gpu_cap", js);
         Assert.Contains("GPU_PILL_SHORT", js);
@@ -634,8 +634,8 @@ public sealed class V800Tests
 
         // Seamless layout & cache-busting invariants: scrollable hero column + versioned assets + DPI/auto-fit hooks
         Assert.Contains("hero-column scroller", html);
-        Assert.Contains("styles.css?v=9.0.3", html);
-        Assert.Contains("app.js?v=9.0.3", html);
+        Assert.Contains("styles.css?v=9.0.4", html);
+        Assert.Contains("app.js?v=9.0.4", html);
         Assert.Contains("index.html?v=", winCs);
         Assert.Contains("GetDpiForWindow", winCs);
         Assert.Contains("MonitorFromWindow", winCs);
@@ -803,7 +803,7 @@ public sealed class V800Tests
             Assert.False(string.IsNullOrWhiteSpace(rig.GetProperty("rigTier").GetString()));
             Assert.True(rig.GetProperty("drives").GetArrayLength() >= 1);
             var models = rig.GetProperty("models");
-            Assert.Equal(4, models.GetArrayLength());
+            Assert.Equal(ModelCatalog.CuratedModels.Count, models.GetArrayLength());
             foreach (var m in models.EnumerateArray())
             {
                 Assert.True(m.GetProperty("safeTps").GetDouble() > 0);
