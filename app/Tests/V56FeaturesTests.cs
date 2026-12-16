@@ -23,7 +23,7 @@ public sealed class V56FeaturesTests
     [Fact]
     public void AppSettings_V56Defaults_VersionMnemoKvOnAndSetupIncomplete()
     {
-        Assert.Equal("v8.1.3", AppSettings.AppVersion);
+        Assert.Equal("v9.0.0", AppSettings.AppVersion);
 
         var cfg = new AppSettings();
         Assert.True(cfg.MnemoKvEnabled);
@@ -250,7 +250,7 @@ public sealed class V56FeaturesTests
             await bridge.HandleMessageAsync("{\"cmd\":\"get_state\"}");
             using (var before = JsonDocument.Parse(sent[^1]))
             {
-                Assert.Equal("v8.1.3", before.RootElement.GetProperty("version").GetString());
+                Assert.Equal("v9.0.0", before.RootElement.GetProperty("version").GetString());
                 var sEl = before.RootElement.GetProperty("settings");
                 Assert.False(sEl.GetProperty("setupCompleted").GetBoolean());
                 Assert.True(sEl.GetProperty("mnemoKvEnabled").GetBoolean());
@@ -340,8 +340,8 @@ public sealed class V56FeaturesTests
         string css = File.ReadAllText(Path.Combine(wwwroot, "styles.css"));
 
         // 1. Version bump & 3-way Runtime Mode + 0->max KV range + inline CTRL Context Track + live Thinking Trace
-        Assert.Contains("v8.1.3", html);
-        Assert.Contains("v8.1.3", js);
+        Assert.Contains("v9.0.0", html);
+        Assert.Contains("v9.0.0", js);
         Assert.Contains("id=\"mode-turbo\"", html);
         Assert.Contains("id=\"ctx-track\"", html);
         Assert.DoesNotContain("id=\"cfg-sel-ctx\"", html);

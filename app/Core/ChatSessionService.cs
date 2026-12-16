@@ -387,6 +387,21 @@ public sealed class ChatSessionService : IDisposable
         lock (_lock) _messages.Clear();
     }
 
+    /// <summary>v9.0 Regenerate: drops the last question and everything after it, and returns the question to send again
+    /// (null when the chat has none).</summary>
+    public string? TakeLastUserTurn()
+    {
+        Stop();
+        lock (_lock)
+        {
+            int ui = _messages.FindLastIndex(m => m.Role == "user");
+            if (ui < 0) return null;
+            string text = _messages[ui].Content;
+            _messages.RemoveRange(ui, _messages.Count - ui);
+            return text;
+        }
+    }
+
     private void UpdateAssistantMessage(string id, string content, string reasoning, double tps, bool isStreaming, string? error)
     {
         lock (_lock)

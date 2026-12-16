@@ -48,7 +48,7 @@ public sealed class ModelProfile
 
 public sealed class AppSettings
 {
-    public const string AppVersion = "v8.1.3";
+    public const string AppVersion = "v9.0.0";
     public const string GitHubRepo = "TheRofli/mnemonic";
     public const int DefaultApiPort = 11435;
     public const int DefaultContextSize = 4096;
@@ -79,6 +79,10 @@ public sealed class AppSettings
     public bool OverloadMode { get; set; } = false; // v8.0 OVERLOAD: lift 16 GB VRAM/RAM ceilings while keeping all mnemonic optimizations ON
     public string SecondaryModelsDir { get; set; } = ""; // Phase 0 Dual-NVMe LLAMA_SPLIT_PATH_MAP secondary drive root
     public Dictionary<string, ModelProfile> ModelProfiles { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    // v9.0: decode speed this PC measured per model and mode ("<modelId>|safe" / "<modelId>|overload"), from Bench runs
+    public Dictionary<string, double> MeasuredTps { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    // v9.0 OVERLOAD VRAM slider: the most VRAM the model may take in OVERLOAD (0 = all the card can give)
+    public int OverloadVramCapMib { get; set; } = 0;
 
     // v8.0.8: Code-safe chat sampling defaults (rep=1.00, code-safe DRY, optional reasoning budget OFF by default)
     public double ChatTemperature { get; set; } = 0.60;

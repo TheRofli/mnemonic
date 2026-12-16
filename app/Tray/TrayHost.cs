@@ -178,6 +178,15 @@ public sealed class TrayHost : ApplicationContext
             case "drag":
                 _overlay.BeginWindowDrag();
                 break;
+            case "resize":
+                _overlay.BeginWindowResize(payload ?? "");
+                break;
+            case "toggle_max":
+                _overlay.ToggleMaximize();
+                break;
+            case "toggle_fullscreen":
+                _overlay.ToggleFullScreen();
+                break;
             case "show_tab":
                 ShowTab(string.IsNullOrWhiteSpace(payload) ? "ctrl" : payload);
                 break;

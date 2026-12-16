@@ -32,12 +32,16 @@ public sealed record GpuPlan(
     bool KvOnGpu = true,          // dense: false = KV cache and attention stay in RAM (-nkvo, mnemo-kv kept on)
     int KvGpuLayers = 0,          // KV in RAM: the KV cache of the last N blocks in VRAM all the same (three-tier KV)
     bool MtpOff = false,          // the built-in MTP did not fit next to this preset's layers: run without it
-    bool KvGpuSparse = false)     // dense + mnemo-kv: native Vulkan GPU sparse attention over K8V4 pages in RAM/VRAM
+    bool KvGpuSparse = false,     // dense + mnemo-kv: native Vulkan GPU sparse attention over K8V4 pages in RAM/VRAM
+    int CacheMib = 0)             // v9.0 "mec": VRAM banks of the expert cache (hot experts of every layer)
 {
     public static GpuPlan Locked(string reason, GpuInfo? gpu = null) => new(
         false, reason, gpu?.Name ?? "", gpu?.Index ?? -1, gpu?.TotalMib ?? 0, false, "off", 0, 0, 0, 0, 0, 0, 0, 0, 0);
 
-    public bool ResidentLayers => Mode is "dense" or "hybrid";
+    public bool ResidentLayers => Mode is "dense" or "hybrid" or "mec";
+
+    /// <summary>v9.0 expert cache: routed experts in pinned RAM read over PCIe, the hottest of every layer in VRAM banks.</summary>
+    public bool ExpertCache => Mode == "mec";
 
     /// <summary>Dense mode with only the last DenseLayers blocks (and the LM head) on the GPU.</summary>
     public bool PartialDense => Mode == "dense" && DenseLayers > 0;
@@ -51,7 +55,7 @@ public sealed record GpuPlan(
 /// <summary>One of the four CFG presets, sized for the current model and context.</summary>
 public sealed record GpuPresetInfo(int Index, string Key, string Mode, int Ubatch, int VramMib, int ExpertLayers, bool Available, string Lock,
     double PromptTps = 0, double DecodeTps = 0, string KvType = "f16", int DenseLayers = 0, bool HeadOnGpu = false,
-    bool KvOnGpu = true, int KvGpuLayers = 0, bool MtpOff = false, bool KvGpuSparse = false);
+    bool KvOnGpu = true, int KvGpuLayers = 0, bool MtpOff = false, bool KvGpuSparse = false, int CacheMib = 0);
 
 /// <summary>Decision produced when post-launch VRAM verification detects Windows WDDM shared-memory spilling.</summary>
 public sealed record SpillRecoveryDecision(
@@ -561,7 +565,8 @@ public static class GpuPlanner
     /// </summary>
     public static GpuPlan Plan(GgufModelInfo info, GpuInfo? gpu, bool enabled, int preset, int ctxSize, int prefillThreads,
         bool vulkanEngineFound, bool mnemoKv = false, int capMib = 0, bool selfMtp = false, bool engineKvSplit = false,
-        bool engineKvGpu = false, bool kvGpuModeOk = true, bool overload = false, bool allowHybrid = true)
+        bool engineKvGpu = false, bool kvGpuModeOk = true, bool overload = false, bool allowHybrid = true,
+        bool engineMec = false, bool mecRamOk = false)
     {
         if (!vulkanEngineFound) return GpuPlan.Locked("ENGINE WITHOUT VULKAN");
         if (gpu == null) return GpuPlan.Locked("NO VULKAN GPU");
@@ -704,6 +709,35 @@ public static class GpuPlanner
             }
             return best;
         }
+        GpuPresetInfo? TryOverloadMec()
+        {
+            if (!overload || !engineMec || !mecRamOk || !info.IsMoe || moeLayers <= 0 || info.RoutedBytes <= 0) return null;
+            double room = Room(3);
+            double routedMib = info.RoutedBytes / MiB;
+            var kvOrder = ctxSize <= 32768 ? new[] { "f16", "q8_0" } : new[] { "q8_0", "q8_0/q4_0" };
+            // v9.0: a bigger prompt batch reads every expert over PCIe once per batch, so it reads a prompt 2.2-2.3x faster
+            // for a smaller cache. Qwen4 UD-Q4_K_XL, no MTP: 16K ub 512 / 2048 (6336 / 6000 MiB of banks) prompt 326 / 746
+            // tok/s, generation 54.9 / 51.8 in 2K-token turns (47.7 / 47.8 on ten short prompts); 128K at 120K ub 512 / 2048
+            // (4640 / 3700 MiB) prompt 336 / 736, generation 41.3 / 38.0. The largest batch that keeps MecUbKeep of the banks.
+            int ubWanted = ctxSize <= 32768 ? 2048 : MecLongCtxUbatch;
+            foreach (string kv in kvOrder)
+            {
+                double CacheAt(int ub) => Math.Floor((room - MecDenseVramMib(info, ctxSize, ub, kv, mtpMib)) / 32.0) * 32.0;
+                double base512 = CacheAt(512);
+                if (base512 < MecMinFraction * routedMib) continue;
+                int ubChosen = 512;
+                foreach (int ub in new[] { 2048, 1024 })
+                {
+                    if (ub > ubWanted) continue;
+                    if (CacheAt(ub) >= MecUbKeep * Math.Min(base512, routedMib)) { ubChosen = ub; break; }
+                }
+                double cache = Math.Min(CacheAt(ubChosen), Math.Ceiling(routedMib / 32.0) * 32.0);
+                int denseV = MecDenseVramMib(info, ctxSize, ubChosen, kv, mtpMib);
+                return new(3, "max", "mec", ubChosen, (int)Math.Ceiling(denseV + cache), 0, true, "", KvType: kv, HeadOnGpu: true,
+                    KvOnGpu: true, CacheMib: (int)cache);
+            }
+            return null;
+        }
         var gen = ResidentOrLocked(2, "gen", genOrder, new[] { 512 });   // KV in RAM: ub 1024 measured no faster (418 vs 411)
         presets.Add(gen);
         var hybridMax = TryOverloadHybridMax();
@@ -716,6 +750,14 @@ public static class GpuPlanner
         {
             hybridMax = null;
         }
+        // v9.0: the expert cache replaces MAX whenever not every expert layer fits in VRAM (with every layer the hybrid needs no
+        // PCIe and stays faster: mneme-1 Q3 158 tok/s). Qwen4 UD-Q4_K_XL, 16K, 6.5 GB of banks: 53.0 tok/s, 55.0 with MTP
+        // (v8.1.3 hybrid 17/41 layers on the smaller Q3 E6: 40.5); UD-Q3_K_XL 6.8 GB: 62.3.
+        var mecMax = TryOverloadMec();
+        if (mecMax != null && (hybridMax == null || hybridMax.ExpertLayers < moeLayers))
+        {
+            hybridMax = mecMax;
+        }
         presets.Add(hybridMax ?? ResidentOrLocked(3, "max", maxOrder, new[] { 512 }));
 
         int want = Math.Clamp(preset, 0, 3);
@@ -724,6 +766,7 @@ public static class GpuPlanner
 
         double gpuTps = PinnedHostPrefillUplift * (chosen.Mode == "stream"
             ? EstimateStreamPrefillTps(info, chosen.Ubatch, tflops)
+            : chosen.Mode == "mec" ? EstimateMecPrefillTps(info, chosen.Ubatch, tflops)
             : EstimateResidentPrefillTps(info, chosen.Ubatch, tflops, chosen.ExpertLayers / (double)Math.Max(1, moeLayers)));
         int genNeed = DenseVramMib(info, ctxSize, 512, "q8_0");
 
@@ -731,7 +774,7 @@ public static class GpuPlanner
             (int)Math.Ceiling(genNeed / SafetyFraction / 32.0) * 32, chosen.Ubatch, chosen.VramMib, Math.Round(gpuTps, 0), Math.Round(cpuTps, 0), 0.0,
             chosen.Index, chosen.ExpertLayers, moeLayers, presets, capMib, KvType: chosen.KvType,
             DenseLayers: chosen.DenseLayers, HeadOnGpu: chosen.HeadOnGpu, KvOnGpu: chosen.KvOnGpu, KvGpuLayers: chosen.KvGpuLayers,
-            MtpOff: chosen.MtpOff, KvGpuSparse: chosen.KvGpuSparse);
+            MtpOff: chosen.MtpOff, KvGpuSparse: chosen.KvGpuSparse, CacheMib: chosen.CacheMib);
     }
 
     /// <summary>Plan of another (lower) preset of the same list, e.g. when the model does not fit in RAM for max.</summary>
@@ -757,13 +800,14 @@ public static class GpuPlanner
         double tflops = EstimateTflops(plan.DeviceName, plan.TotalMib);
         double gpuTps = PinnedHostPrefillUplift * (p.Mode == "stream"
             ? EstimateStreamPrefillTps(info, p.Ubatch, tflops)
+            : p.Mode == "mec" ? EstimateMecPrefillTps(info, p.Ubatch, tflops)
             : EstimateResidentPrefillTps(info, p.Ubatch, tflops, p.ExpertLayers / (double)Math.Max(1, plan.MoeLayers)));
         return plan with
         {
             Presets = list, Preset = p.Index, Mode = plan.Enabled ? p.Mode : "off", Ubatch = p.Ubatch, EstVramMib = p.VramMib,
             BudgetMib = p.VramMib, GpuExpertLayers = p.ExpertLayers, EstPrefillTps = Math.Round(gpuTps, 0), KvType = p.KvType,
             DenseLayers = p.DenseLayers, HeadOnGpu = p.HeadOnGpu, KvOnGpu = p.KvOnGpu, KvGpuLayers = p.KvGpuLayers, MtpOff = p.MtpOff,
-            KvGpuSparse = p.KvGpuSparse,
+            KvGpuSparse = p.KvGpuSparse, CacheMib = p.CacheMib,
         };
     }
 
@@ -867,6 +911,70 @@ public static class GpuPlanner
             DecodeTpsGpu: 0.0, Preset: 3, GpuExpertLayers: 0, MoeLayers: 0, Presets: presets, CapMib: effCap,
             HostWeightsMib: 0, KvType: kvType, DenseLayers: 0, HeadOnGpu: true, KvOnGpu: kvInVram, KvGpuLayers: 0,
             MtpOff: !fitsDflash2, KvGpuSparse: kvGpuSparse);
+    }
+
+    // ---- v9.0 expert cache (mnemo expert cache, engine LLAMA_MEC_*) --------------------------------------------------
+    /// <summary>VRAM next to the dense part for the gather of missed experts (3 x n_ids x one expert matrix).</summary>
+    public const int MecComputeMib = 192;
+    /// <summary>A bigger prompt batch is taken while it keeps this share of the banks of ub 512.</summary>
+    public const double MecUbKeep = 0.88;
+    /// <summary>Largest prompt batch above 32K (the attention mask and the q8_0 attention buffers grow with batch x context).</summary>
+    public const int MecLongCtxUbatch = 1024;
+
+    /// <summary>
+    /// VRAM of everything but the banks: the dense part, the MTP block, the gather buffer, and what a batch above 512 adds
+    /// beyond <see cref="DenseVramMib"/> (measured, Qwen4 UD-Q4_K_XL: ub 2048 takes 264 MiB more than ub 512 at 16K f16,
+    /// 1206 MiB more at 128K q8_0).
+    /// </summary>
+    public static int MecDenseVramMib(GgufModelInfo info, int ctx, int ub, string kv, int mtpMib) =>
+        DenseVramMib(info, ctx, ub, kv) + mtpMib + MecComputeMib
+        + (ub <= 512 ? 0 : (int)Math.Ceiling((kv == "f16" ? 0.25 : 1.3) * (ub - 512) * (double)Math.Max(512, ctx) * 2.0 / MiB));
+    /// <summary>
+    /// Prompt speed with the cache: the streaming estimate at ub 512 (Qwen4 UD-Q4_K_XL forecast 310, measured 312-336) times
+    /// the measured gain of the batch (ub 1024 1.5x: 478; ub 2048 2.25x: 746 at 16K, 736 at 120K).
+    /// </summary>
+    public static double EstimateMecPrefillTps(GgufModelInfo info, int ub, double tflops) =>
+        EstimateResidentPrefillTps(info, 512, tflops, 0.0) * (ub >= 2048 ? 2.25 : ub >= 1024 ? 1.5 : 1.0);
+
+    /// <summary>Below this share of the routed experts in the banks the cache does not pay against the dense plan.</summary>
+    public const double MecMinFraction = 0.08;
+
+    /// <summary>
+    /// Share of the experts selected per token found in the banks, by bank share f (dynamic LRU-frequency cache, prompt
+    /// rebalance). Qwen4 traces (wiki prompts, 650 steps): LRU 30% -> 89%, 50% -> 94.5%. Fitted on both measured quants (16K,
+    /// 2K prompts): UD-Q4_K_XL f 0.31 forecast 50.4 vs 53.0 tok/s, UD-Q3_K_XL f 0.43 66.6 vs 62.3.
+    /// </summary>
+    public static double MecHitRate(double f) => 1.0 - Math.Pow(Math.Clamp(1.0 - f, 0.0, 1.0), 4.0);
+
+    /// <summary>Host-to-GPU rate of the gather of missed experts (wide contiguous reads; 4070 SUPER PCIe 4.0 x16: ~20 GiB/s).</summary>
+    public static double MecPcieGibs(double tflops) => 1.7 * EstimateStreamGibs(tflops);
+
+    /// <summary>
+    /// Decode ms of the expert cache: dense part + bank hits from VRAM + missed experts over PCIe + the KV scan + a per-layer
+    /// floor of small kernels. Calibrated, RTX 4070 SUPER, 16K, 2K prompts: Qwen4 UD-Q4_K_XL 6.5 GB banks 18.9 ms (53.0 tok/s,
+    /// warm turns 18.2 ms) with GPU time split dense 6.7 / gather 5-7 / banks 2.3 / other 3.6 ms; UD-Q3_K_XL 6.8 GB 16.1 ms.
+    /// </summary>
+    public static double EstimateMecDecodeMs(GgufModelInfo info, double cacheMib, double tflops, int ctxSize, string kvType)
+    {
+        double routedMib = info.RoutedBytes / MiB;
+        // the dynamic cache tops out near 90% of the experts a token picks (Qwen4 Q3 E6 with half its experts in the banks:
+        // 79.5 tok/s measured, 92 forecast with the plain curve)
+        double h = Math.Min(0.90, MecHitRate(Math.Clamp(cacheMib / Math.Max(1.0, routedMib), 0.0, 1.0)));
+        double perTokMib = routedMib * Math.Max(1, info.KTrain) / Math.Max(1, info.NExperts);
+        double memGibs = EstimateMemGbs(tflops) / 1.073741824;
+        double denseMs = 1.25 * DenseGpuMib(info) / 1024.0 / memGibs * 1000.0;
+        // 3-bit experts (Q3_K, about 4 bits a weight or less with the scales) decode slower per byte than Q4_K-Q6_K in the
+        // Vulkan matrix-vector kernels: UD-Q3_K_XL 69.4 tok/s and Q3 E6 79.5 measured at 16K, UD-Q4_K_XL 57.9
+        double expertParams = (double)Math.Max(1, info.NExperts) * Math.Max(1, MoeLayersOf(info)) * 3.0 * Math.Max(1, info.FfnExpDim) * Math.Max(1, info.NEmbd);
+        double bpw = info.RoutedBytes * 8.0 / expertParams;
+        double bankCost = bpw < 4.2 ? 2.5 : 1.6;
+        double bankMs = bankCost * h * perTokMib / 1024.0 / memGibs * 1000.0;
+        double missMs = (1.0 - h) * perTokMib / 1024.0 / MecPcieGibs(tflops) * 1000.0;
+        // the KV scan at its plain bandwidth cost here (Qwen4 UD-Q4_K_XL 128K q8_0 KV, 4.6 GB banks, MTP n=2: 49.1 tok/s at
+        // 120K vs 57.6 at 16K with 6.2 GB banks; the dense-mode x2.5 calibration forecast 34)
+        double kvMs = KvMib(info, ctxSize, kvType) / 1024.0 / memGibs * 1000.0;
+        double opsMs = 0.09 * Math.Max(1, info.NLayer) * Math.Clamp(35.5 / Math.Max(1.0, tflops), 1.0, 3.0);
+        return denseMs + bankMs + missMs + kvMs + opsMs;
     }
 
     /// <summary>Dense-mode decode: routed experts stay on the CPU, every layer hands off to the GPU twice.</summary>

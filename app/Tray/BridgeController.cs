@@ -51,6 +51,7 @@ public sealed class BridgeController : IDisposable
     private UpdateCheckResult? _lastUpdateCheck;
     private bool _isUpdating;
     private string? _pendingTab;
+    private bool _isAnalyzing;
 
     public BridgeController(
         AppSettings settings,
@@ -86,6 +87,8 @@ public sealed class BridgeController : IDisposable
         _requestAppExit = requestAppExit;
 
         _hardware = HardwareProbe.Probe(_settings.ModelsDir, _settings.SecondaryModelsDir);
+        // v9.0: the last Analyze system result of this machine feeds the planner (measured RAM bandwidth)
+        RunPlanCalculator.MeasuredRig = RigStore.Current;
         // Preserve v7.x RamTargetGib on first upgrade when no scoped ModelProfile exists yet
         if (_settings.GetProfile(_settings.SelectedModelId, _settings.OverloadMode) != null)
         {
@@ -445,11 +448,35 @@ public sealed class BridgeController : IDisposable
                     _chat.Stop();
                     break;
 
+                case "chat_regenerate":
+                    {
+                        string? last = _chat.TakeLastUserTurn();
+                        if (last != null)
+                        {
+                            using var redo = JsonDocument.Parse(JsonSerializer.Serialize(new { text = last }));
+                            var redoRoot = redo.RootElement.Clone();
+                            PushFullState();
+                            _ = HandleChatSendAsync(redoRoot);
+                        }
+                    }
+                    break;
+
                 case "chat_clear":
                     _chat.Clear();
                     PushFullState();
                     break;
 
+                case "analyze_system":
+                    _ = HandleAnalyzeSystemAsync();
+                    break;
+                case "set_overload_vram":
+                    {
+                        int mib = root.TryGetProperty("mib", out var vEl) && vEl.TryGetInt32(out int v) ? v : 0;
+                        _settings.OverloadVramCapMib = Math.Clamp(mib, 0, 1 << 20);
+                        try { _settings.Save(_settingsPath); } catch { }
+                        PushFullState();
+                    }
+                    break;
                 case "run_benchmark":
                     _ = HandleRunBenchmarkAsync(root);
                     break;
@@ -730,6 +757,11 @@ public sealed class BridgeController : IDisposable
             var (effectiveGpuEnabled, effectiveGpuPreset) = ResolveEffectiveGpu(modelId, info, cat);
             int savedCap = _settings.ActiveGpuVramCapMib(DateTime.UtcNow);
             int effCapMib = capOverrideMib ?? (_sessionGpuVramCapMib > 0 ? _sessionGpuVramCapMib : savedCap);
+            if (_settings.OverloadMode && _settings.OverloadVramCapMib > 0)
+            {
+                // v9.0 OVERLOAD VRAM slider: the user's own ceiling under what Windows gives the engine
+                effCapMib = effCapMib > 0 ? Math.Min(effCapMib, _settings.OverloadVramCapMib) : _settings.OverloadVramCapMib;
+            }
             var liveGpu = GetLiveGpuInfo();
             return RunPlanCalculator.Compute(
                 info, _hardware, ramTargetGib, mode, ctxSize, draftPath, _engineDir, _settings.ThreadsOverride,
@@ -887,6 +919,11 @@ public sealed class BridgeController : IDisposable
         }
         RefreshCatalog();
         PushFullState();
+        // v9.0: first run measures the machine once (Rig shows it; the planner forecasts from it)
+        if (RigStore.Current == null)
+        {
+            _ = HandleAnalyzeSystemAsync();
+        }
         PushToast("ok", $"mnemonic initialized · {_settings.ModelsDir}");
     }
 
@@ -1354,6 +1391,13 @@ public sealed class BridgeController : IDisposable
             }, opts);
             res = res with { RawJson = combined };
             _lastBench = res;
+            if (res.GenTps > 0)
+            {
+                // v9.0 Models tab: "measured" next to the forecast
+                _settings.MeasuredTps ??= new(StringComparer.OrdinalIgnoreCase);
+                _settings.MeasuredTps[$"{modelId}|{(_settings.OverloadMode ? "overload" : "safe")}"] = Math.Round(res.GenTps, 1);
+                try { _settings.Save(_settingsPath); } catch { }
+            }
             PostObject(new { @event = "bench_result", data = res });
         }
         catch (OperationCanceledException)
@@ -1445,6 +1489,8 @@ public sealed class BridgeController : IDisposable
             initialTab = tabToSend,
             hardware = _hardware,
             rig = BuildRigAdvisor(),
+            rigCalibration = RigStore.Current,
+            isAnalyzing = _isAnalyzing,
             gpuProbed = _gpuProbed,
             gpuDevice = GetLiveGpuInfo(),
             gpuDevices = _gpus,
@@ -1461,6 +1507,66 @@ public sealed class BridgeController : IDisposable
             lastBench = _lastBench,
             lastUpdateCheck = _lastUpdateCheck,
         });
+    }
+
+    /// <summary>
+    /// v9.0 Analyze system: memory modules and channels, RAM read bandwidth by thread count (with and without EcoQoS),
+    /// single-core compute, unbuffered reads of the largest model file on every drive, power. Saved as rig.json; the planner
+    /// then forecasts the CPU path from the measured bandwidth.
+    /// </summary>
+    private async Task HandleAnalyzeSystemAsync()
+    {
+        lock (_benchLock)
+        {
+            if (_isAnalyzing || _isBenchmarking) return;
+            _isAnalyzing = true;
+        }
+        void Log(string line) => PostObject(new { @event = "analyze_progress", running = true, line });
+        try
+        {
+            Log("Analyzing this machine (30-60 s)...");
+            var samples = AnalyzeSampleFiles();
+            var rig = await Task.Run(() => RigCalibrator.Run(_hardware, samples, Log, CancellationToken.None)).ConfigureAwait(false);
+            RigStore.Set(rig);
+            RunPlanCalculator.MeasuredRig = rig;
+            double ram = RigStore.MeasuredRamGbs(rig);
+            Log($"Done: RAM {ram:F1} GB/s, {rig.ChannelsGuess} channel(s), {rig.Ssd.Count} drive reads.");
+            PostObject(new { @event = "analyze_done", rigCalibration = rig });
+        }
+        catch (Exception ex)
+        {
+            PostObject(new { @event = "analyze_progress", running = false, line = $"Analyze failed: {ex.Message}" });
+            PushToast("error", $"Analyze system failed: {ex.Message}");
+        }
+        finally
+        {
+            lock (_benchLock) _isAnalyzing = false;
+            PushFullState();
+        }
+    }
+
+    /// <summary>The largest GGUF on each drive that holds models (the calibrator reads one file per drive).</summary>
+    private List<string> AnalyzeSampleFiles()
+    {
+        var roots = new List<string>();
+        if (!string.IsNullOrWhiteSpace(_settings.ModelsDir)) roots.Add(_settings.ModelsDir);
+        if (!string.IsNullOrWhiteSpace(_settings.SecondaryModelsDir)) roots.Add(_settings.SecondaryModelsDir);
+        roots.AddRange(_extraModelRoots);
+        var best = new Dictionary<string, FileInfo>(StringComparer.OrdinalIgnoreCase);
+        foreach (string r in roots.Where(Directory.Exists).Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            try
+            {
+                foreach (string f in Directory.EnumerateFiles(r, "*.gguf", new EnumerationOptions { RecurseSubdirectories = true, MaxRecursionDepth = 3, IgnoreInaccessible = true }))
+                {
+                    var fi = new FileInfo(f);
+                    string drive = Path.GetPathRoot(fi.FullName) ?? fi.FullName;
+                    if (!best.TryGetValue(drive, out var cur) || fi.Length > cur.Length) best[drive] = fi;
+                }
+            }
+            catch { }
+        }
+        return best.Values.Select(f => f.FullName).ToList();
     }
 
     private object BuildRigAdvisor()
@@ -1526,6 +1632,8 @@ public sealed class BridgeController : IDisposable
                 ? $"Needs ~{diskNeed:F0} GB free disk"
                 : fullVramOv
                     ? $"100% VRAM hybrid in OVERLOAD · {ovPlan.EstimatedTokPerSec:F0} t/s"
+                    : ovPlan.Gpu is { Enabled: true, Mode: "mec" }
+                        ? $"Expert cache in OVERLOAD \u00b7 {ovPlan.EstimatedTokPerSec:F0} t/s, exact"
                     : (spec.Arch == "nanbeige" && hasDiscreteGpu
                         ? $"All 22L in GPU + DFlash2 · {ovPlan.EstimatedTokPerSec:F0} t/s @ 32K"
                         : (allInRamOv

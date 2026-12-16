@@ -24,6 +24,22 @@ Source files and patches implementing Win32 Direct I/O IOCP MoE expert streaming
 Apply order: `moe_ssd_llama_b12499.patch`, `kq256_avx2.patch`, `mnemo_kv_state.patch`, `prompt_cache_disk.patch`, `slot_pin_cache_fix.patch`, `prefill_only_tail_skip.patch`, `gpu_mode.patch`, `decode_sync.patch`, `kv_in_ram.patch`, `kv_split_mtp.patch`, `longctx_decode.patch`, `dflash2_gpu_kv.patch`, `spec_cascades.patch`, `quality_v811.patch`.
 - `moe_ssd_llama_b12499.patch` — Unified patch against upstream `llama.cpp` commit `b12499` (Dynamic Tail-Skip, Cache-Aware Cold Tail-Skip, `k2 = k_train` renormalization, `FR-Spec 65k d2t`, split-GGUF `mmap` isolation, `op_offload` guard).
 
+## v9.0: the whole engine as one patch, and the expert cache
+
+- `llama.cpp-401563f-mnemonic-v9.0.patch` - the complete engine state as one `git diff --binary` against upstream
+  `llama.cpp` `401563f` (tag `b12499`): every patch above plus v9.0. Apply it alone instead of the list above, then copy
+  the source files (step 3 below, plus `llama-mec.{h,cpp}` into `src/` and `mec-test/` into `tools/`).
+- `llama-mec.h` / `llama-mec.cpp` - mnemo expert cache (Vulkan, OVERLOAD): routed experts in the pinned host buffer type
+  `Vulkan0_Sysmem` (`-ot exps=Vulkan0_Sysmem`), the hottest experts of every layer in per-layer VRAM banks, looked up on
+  the GPU; misses are gathered from pinned RAM in the same `mul_mat_id`, so the output is bit-exact whatever the banks
+  hold. Banks are swapped while generating (window 8 tokens, 8 swaps per layer, 128 per window) and rebalanced after each
+  prompt; the learned profile is written to `LLAMA_MEC_PROF_OUT`. Variables: `LLAMA_MEC_MIB`, `LLAMA_MEC_PROF`,
+  `LLAMA_MEC_PROF_OUT`, `LLAMA_MEC_WINDOW`, `LLAMA_MEC_DECAY`, `LLAMA_MEC_HYST`, `LLAMA_MEC_SWAPS`,
+  `LLAMA_MEC_SWAPS_LAYER`, `LLAMA_MEC_SWAPS_PROMPT`, `LLAMA_MEC_MAX_TOKENS`, `LLAMA_MEC_DYNAMIC`, `LLAMA_MEC_GATHER`.
+  Also fixed: the Vulkan `get_rows` on I32 rows longer than 512 values copied only the first half.
+- `mec-test/` - checks the cache against the plain run token by token.
+- `profiles/qwen4_mec.prof` - the bundled starting profile of the Qwen4 experts a chat keeps hot.
+
 ## Build from Source (Windows x64, LLVM `clang-cl` + Ninja)
 
 **Prerequisites:** Visual Studio 2022 Build Tools (Windows SDK), LLVM `clang-cl` + `lld-link` (tested with `23.1.7`), `cmake >= 3.24`, `ninja`.

@@ -3,6 +3,81 @@
 What changed in each version of `mnemonic`, newest first. Installers and checksums for every version are on the
 [Releases](https://github.com/TheRofli/mnemonic/releases) page; the app updates itself from there (CFG → *Updates*).
 
+## v9.0.0 - Expert Cache: Qwen4 OVERLOAD 1.9-2.4x Faster, Resizable App with Models, Rig Passport and Ctrl+K
+
+*2026-12-17*
+
+**OVERLOAD now keeps the hottest experts of every layer on the GPU.** Until v8.1.3 OVERLOAD could only hold whole layers
+of experts in VRAM (18 of Qwen4's 41 for `UD-Q3_K_XL` on a 12 GB card, none for `UD-Q4_K_XL`) and ran the rest on the
+CPU, with a CPU-GPU hand-off in every such layer. The new expert cache pins all routed experts in RAM where the GPU can
+read them over PCIe, copies the experts a chat actually uses into VRAM banks (one bank per layer, swapped while it
+generates), and reads the few that miss straight from RAM in the same GPU pass. Nothing runs on the CPU and nothing waits
+for it. The answer is bit-exact: a hit and a miss go through the same GPU kernel, so the output does not depend on what
+the cache holds (10 of 10 prompts token-identical to the plain run at prompt batches 512 and 2048).
+
+Measured on the dev PC (Ryzen 7 5800XT, DDR4-3200 80 GB, RTX 4070 SUPER 12 GB with ~1.2 GB of it used by other apps),
+the app's own OVERLOAD plans on the same files, v8.1.3 engine vs v9.0, four ~2K-token chat turns (mean of turns 2-4) or
+the context filled to 120K first, 160 tokens per turn, Exact mode, first start (bundled cache profile):
+
+| Qwen4-35B-A3B, OVERLOAD | v8.1.3 | v9.0 | prompt v8.1.3 / v9.0 |
+| --- | ---: | ---: | ---: |
+| `UD-Q4_K_XL` (36 GB), 16K | 27.4 *(dense: no expert layer fits)* | **64.7** | 1,183 / 708 |
+| `UD-Q4_K_XL`, 128K, at 120K | 26.9 *(dense)* | **51.8** | 1,236 / 515 |
+| `UD-Q3_K_XL` (31 GB), 16K | 30.8 *(hybrid 18/41)* | **72.2** | 308 / 843 |
+| `UD-Q3_K_XL`, 128K, at 120K | - | **67.3** | - / 612 |
+| `Q3` E6 (26 GB), 16K | 40.5 *(hybrid 17/41)* | **85.5** | - / 1,095 |
+
+- **llama.cpp's own expert cache** (`--moe-cache-mib`, same build, same 6.2 GB of VRAM, Vulkan, `UD-Q4_K_XL` 16K, no
+  MTP): 31.6 tok/s (29.6 with half of the misses on the CPU) vs 52.7 for ours.
+- **How it is planned.** OVERLOAD picks the expert cache when the engine has it, not every expert layer fits in VRAM, and
+  the experts fit in what Windows lets a process pin (about half the RAM) next to the rest of the model. The cache gets
+  the VRAM left after the dense part, the KV cache (f16 up to 32K, q8_0 above: at 120K an f16 cache left too little for
+  the banks, 27.1 vs 49.1 tok/s) and the gather buffer. Models that fit whole keep the plain hybrid (mneme-1).
+- **Prompt batch.** Up to 32K the cache reads prompts in batches of 2048 tokens (every expert crosses PCIe once per
+  batch): 746 vs 326 tok/s for ~340 MB less of banks (generation without MTP 51.8 vs 54.9 tok/s in 2K-token turns, 47.8
+  vs 47.7 on ten short prompts). Above 32K the batch is 1024 (the attention buffers grow with batch x context): 543 vs
+  336 tok/s at 120K for 39.8 vs 41.3 tok/s. Dense GPU plans still read prompts faster (v8.1.3 `UD-Q4_K_XL`: 1,183);
+  copying the missing experts by DMA instead of reading them in the kernel is the next step.
+- **What it costs.** All routed experts are pinned in RAM (`UD-Q4_K_XL`: 20.4 GB, 33 GB committed in all with the 10.7 GB
+  per-layer embedding table). 16 GB PCs keep the v8.1.3 plans.
+- **MTP drafts 2 tokens** with the expert cache (n 1 / 2 / 3: 56.0 / 57.6 / 56.9 tok/s); other plans keep 1.
+- The cache starts from a bundled profile of the experts a Qwen4 chat keeps hot, learns this PC's chats and saves what it
+  learned next to the model (`<model>.mec.prof`) for the next start.
+- Engine variables: `LLAMA_MEC_MIB` (bank size), `LLAMA_MEC_PROF` / `LLAMA_MEC_PROF_OUT`, `LLAMA_MEC_WINDOW` (8),
+  `LLAMA_MEC_SWAPS_LAYER` (8), `LLAMA_MEC_SWAPS` (128); experts go to the new Vulkan buffer type `Vulkan0_Sysmem`
+  (`-ot exps=Vulkan0_Sysmem`). Also fixed in the Vulkan backend: `get_rows` on I32 rows longer than 512 values copied
+  only the first half. The whole engine now ships as one patch against upstream `llama.cpp` (`engine/README.md`).
+
+Other models, same PC, v8.1.3 vs v9.0 (same plans): mneme-1 `Q3_K_M` OVERLOAD 16K 149.6 / 152.8 tok/s; Nanbeige4.3-3B
+32K 110.1 / 110.8.
+
+**Planner fixes**
+
+- Whole-model plans count the per-layer embedding tables (Qwen4 10.7 GB, Qwen3.8-Flash-Next 26.8 GB) that are read into
+  RAM with the rest of the model: Qwen3.8-Flash-Next `UD-Q3_K_XL` (90 GB) in OVERLOAD on 80 GB planned 51.9 GB, paged and
+  ran at 0.45 tok/s; it now streams from the SSD pool (11.7 tok/s at 16K, prompts 198 tok/s).
+- A bundled hot-expert profile is used only for a model of its own shape (Qwen3.8-Flash-Next shares Qwen4's architecture
+  name with 48 layers of 512 experts).
+- A plan whose partial GPU preset was locked could re-plan itself without end (stack overflow while listing presets).
+
+**The app**
+
+- **Resizable window**: drag any edge, double-click the header (or the new button) to maximize, **F11** for full screen.
+  On wide windows the tabs move to a side rail. **Ctrl+K** opens a command palette (tabs, start / stop, OVERLOAD, bench,
+  Analyze system, any model).
+- **Models tab**: every model as a card with its fit on this PC, Safe and OVERLOAD speed (forecast, and measured once
+  Bench ran it), sizes per quant, filters (All / Fits this PC / Installed) and search. The disc on Control stays.
+- **Rig = machine passport**: CPU, memory, GPU, drives and power with what **Analyze system** measured (RAM read
+  bandwidth by thread count, single-core compute, unbuffered reads per drive, power plan) and advice. The result is saved
+  (`rig.json`) and the planner forecasts the CPU path from the measured bandwidth instead of the DDR label. It runs once
+  after setup and again from Rig or Settings.
+- **Exact / Fast** replace Lossless / Balanced / Turbo: Exact is bit-exact, Fast is the Balanced tail-skip (<1%); a saved
+  Turbo setting keeps working and shows as Fast.
+- **OVERLOAD VRAM slider**: in OVERLOAD the RAM is automatic and a slider caps the VRAM the model may take (right end:
+  everything the card can give).
+- **Settings**: search, Simple / Advanced, "Analyze system again".
+- **Chat**: Copy and Regenerate on answers; a finished answer well under the forecast says so, with the usual causes.
+
 ## v8.1.3 — Qwen4 OVERLOAD Uses the GPU Again up to 32K
 
 *2026-12-16*

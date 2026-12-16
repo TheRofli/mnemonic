@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>mnemonic v8.1.3</title>
-  <link rel="stylesheet" href="styles.css?v=8.1.3" />
+  <title>mnemonic v9.0.0</title>
+  <link rel="stylesheet" href="styles.css?v=9.0.0" />
 </head>
 <body>
   <div class="app-shell" id="app-shell">
@@ -59,6 +59,10 @@
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M12 2v4m0 12v4M4.93 4.93l2.83 2.83m8.48 8.48l2.83 2.83M2 12h4m12 0h4M4.93 19.07l2.83-2.83m8.48-8.48l2.83-2.83"/></svg>
           Control
         </button>
+        <button type="button" class="nav-tab" role="tab" aria-selected="false" data-tab="models" id="tab-models">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7.5" height="7.5" rx="2"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="2"/><rect x="3" y="13.5" width="7.5" height="7.5" rx="2"/><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="2"/></svg>
+          Models
+        </button>
         <button type="button" class="nav-tab" role="tab" aria-selected="false" data-tab="chat" id="tab-chat">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
           Chat
@@ -78,8 +82,15 @@
       </nav>
 
       <div class="win-btns">
+        <button type="button" class="m3-btn win-icon-btn cmdk-btn" id="btn-cmdk" title="Command palette (Ctrl+K)" aria-label="Command palette">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="11" cy="11" r="6.5"/><line x1="16" y1="16" x2="20.5" y2="20.5"/></svg>
+          <span class="cmdk-kbd mono">Ctrl K</span>
+        </button>
         <button type="button" class="m3-btn win-icon-btn" id="btn-min" title="Minimize to taskbar" aria-label="Minimize to taskbar">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="5" y1="12" x2="19" y2="12"/></svg>
+        </button>
+        <button type="button" class="m3-btn win-icon-btn" id="btn-max" title="Maximize / restore (double-click the header; F11 for full screen)" aria-label="Maximize or restore">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="5" y="5" width="14" height="14" rx="2.5"/></svg>
         </button>
         <button type="button" class="m3-btn win-icon-btn close" id="btn-close" title="Hide to system tray (~10 MB idle RAM)" aria-label="Hide to system tray">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg>
@@ -260,18 +271,18 @@
             <button type="button" class="m3-btn m3-conn-btn mode-pill active" data-mode="lossless" id="mode-lossless">
               <span class="m3-conn-title">
                 <svg class="m3-conn-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><polyline points="20 6 9 17 4 12"/></svg>
-                Lossless
+                Exact
               </span>
-              <span class="m3-conn-sub mono" id="mode-lossless-sub">0% quality loss</span>
+              <span class="m3-conn-sub mono" id="mode-lossless-sub">bit-exact</span>
             </button>
             <button type="button" class="m3-btn m3-conn-btn mode-pill" data-mode="balanced" id="mode-balanced">
               <span class="m3-conn-title">
                 <svg class="m3-conn-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><polyline points="20 6 9 17 4 12"/></svg>
-                Balanced
+                Fast
               </span>
               <span class="m3-conn-sub mono" id="mode-balanced-sub">&lt;1% quality loss</span>
             </button>
-            <button type="button" class="m3-btn m3-conn-btn mode-pill" data-mode="turbo" id="mode-turbo">
+            <button type="button" class="m3-btn m3-conn-btn mode-pill hidden" data-mode="turbo" id="mode-turbo" aria-hidden="true" tabindex="-1">
               <span class="m3-conn-title">
                 <svg class="m3-conn-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><polyline points="20 6 9 17 4 12"/></svg>
                 Turbo
@@ -347,6 +358,20 @@
         </section>
       </section>
     </main>
+
+    <!-- ==================== v9.0 MODELS: GRID WITH FIT, FORECAST AND MEASURED SPEED (models.js) ==================== -->
+    <section class="tab-panel models-panel scroller" id="panel-models" role="tabpanel" aria-labelledby="tab-models">
+      <div class="models-toolbar">
+        <div class="mdl-filter" id="models-filter" role="radiogroup" aria-label="Filter models">
+          <button type="button" class="mdl-chip active" data-filter="all">All</button>
+          <button type="button" class="mdl-chip" data-filter="fits">Fits this PC</button>
+          <button type="button" class="mdl-chip" data-filter="installed">Installed</button>
+        </div>
+        <input type="search" class="mdl-search" id="models-search" placeholder="Search models" aria-label="Search models" />
+        <span class="mdl-count mono" id="models-count"></span>
+      </div>
+      <div class="models-grid" id="models-grid"></div>
+    </section>
 
     <!-- ==================== TAB 2: BUILT-IN CHAT ==================== -->
     <section class="tab-panel chat-panel" id="panel-chat" role="tabpanel" aria-labelledby="tab-chat">
@@ -494,6 +519,8 @@
 
     <!-- ==================== TAB 4: RIG & MULTI-SSD COMPATIBILITY ADVISOR ==================== -->
     <section class="tab-panel rig-panel" id="panel-rig" role="tabpanel" aria-labelledby="tab-rig">
+      <!-- v9.0 machine passport + Analyze system (rig.js) -->
+      <section class="m3-card rig-passport" id="rig-passport" aria-label="Machine passport"></section>
       <!-- Top Row: Hardware & Detected Multi-SSD Drives -->
       <section class="m3-card rig-hw-card">
         <div class="rig-hw-head">
@@ -660,7 +687,7 @@
 
             <div class="card-head" style="margin-bottom:5px">
               <span class="m3-card-title" style="margin:0">Updates</span>
-              <span class="mono cfg-free" id="cfg-cur-ver">v8.1.3</span>
+              <span class="mono cfg-free" id="cfg-cur-ver">v9.0.0</span>
             </div>
             <div class="cfg-update-status mono scroller" id="cfg-update-status">
               Ready to check github.com/TheRofli/mnemonic/releases
@@ -680,6 +707,11 @@
     </section>
   </div>
 
-  <script type="module" src="app.js?v=8.1.3"></script>
+  <script type="module" src="app.js?v=9.0.0"></script>
+  <script type="module" src="shell.js?v=9.0.0"></script>
+  <script type="module" src="rig.js?v=9.0.0"></script>
+  <script type="module" src="models.js?v=9.0.0"></script>
+  <script type="module" src="settings.js?v=9.0.0"></script>
+  <script type="module" src="vram.js?v=9.0.0"></script>
 </body>
 </html>

@@ -1,4 +1,4 @@
-// mnemonic v8.1.3 — Seamless Liquid Glass × Summer Vibe × Google Material 3 Expressive
+// mnemonic v9.0.0 — Seamless Liquid Glass × Summer Vibe × Google Material 3 Expressive
 // Zero external dependencies, safe DOM APIs only, full C# WebView2 bridge integration.
 
 const post = (payload) => {
@@ -136,11 +136,11 @@ function makeGlassGlowFilter(id, stdDev = 2.3) {
 }
 
 const GLASS_PNG_ICONS = {
-  mneme1: "icons/mneme1.png?v=8.1.3",
-  minicpm5: "icons/minicpm5.png?v=8.1.3",
-  nanbeige43: "icons/nanbeige43.png?v=8.1.3",
-  "mnemonic-safe": "icons/mnemonic-safe.png?v=8.1.3",
-  "mnemonic-overload": "icons/mnemonic-overload.png?v=8.1.3",
+  mneme1: "icons/mneme1.png?v=9.0.0",
+  minicpm5: "icons/minicpm5.png?v=9.0.0",
+  nanbeige43: "icons/nanbeige43.png?v=9.0.0",
+  "mnemonic-safe": "icons/mnemonic-safe.png?v=9.0.0",
+  "mnemonic-overload": "icons/mnemonic-overload.png?v=9.0.0",
 };
 
 // Preload all sculpted glass PNGs so OVERLOAD toggle and disc scrolling never flash a blank frame.
@@ -293,6 +293,14 @@ function syncThumb(containerSelector, activeSelector, thumbId) {
   const active = document.querySelector(`${containerSelector} ${activeSelector}`);
   const th = $(thumbId);
   if (!active || !th) return;
+  if (thumbId === "nav-indicator" && document.documentElement.classList.contains("wide")) {
+    // v9.0 side rail on wide windows: the tabs stack vertically
+    th.style.width = "";
+    th.style.height = `${active.offsetHeight}px`;
+    th.style.transform = `translateY(${active.offsetTop}px)`;
+    return;
+  }
+  th.style.height = "";
   th.style.width = `${active.offsetWidth}px`;
   th.style.transform = `translateX(${active.offsetLeft}px)`;
 }
@@ -332,7 +340,7 @@ window.addEventListener("resize", () => {
 });
 
 function switchTab(tab) {
-  if (!["ctrl", "chat", "bench", "rig", "cfg"].includes(tab)) tab = "ctrl";
+  if (!["ctrl", "models", "chat", "bench", "rig", "cfg"].includes(tab)) tab = "ctrl";
   state.activeTab = tab;
   document.querySelectorAll(".nav-tab").forEach((btn) => {
     const active = btn.dataset.tab === tab;
@@ -1620,7 +1628,9 @@ function renderGpuBudget(p) {
     const pShort = GPU_PILL_SHORT[g.preset] || "GPU";
     const vCompact = g.estVramMib >= 1000 ? `${(g.estVramMib / 1024).toFixed(1)}G` : `${Math.round(g.estVramMib)}M`;
     $("hero-gpu-chip-lbl").textContent = on
-      ? (g.mode === "hybrid" && g.gpuExpertLayers > 0
+      ? (g.mode === "mec"
+        ? `Expert cache \u00b7 ${vCompact}`
+        : g.mode === "hybrid" && g.gpuExpertLayers > 0
         ? `Hybrid ${g.gpuExpertLayers}L \u00b7 ${vCompact}`
         : `${pShort} \u00b7 ${formatVram(g.estVramMib)}`)
       : "CPU Only";
@@ -1667,6 +1677,7 @@ function renderGpuBudget(p) {
     eff.className = "gp-eff mono";
     if (!x.available) eff.textContent = x.lockReason || "LOCKED";
     else if (x.mode === "stream") eff.textContent = `prompt ~${Math.round(x.promptTps)} t/s`;
+    else if (x.mode === "mec") eff.textContent = `Cache ${(x.cacheMib / 1024).toFixed(1)}G \u00b7 ~${x.decodeTps.toFixed(0)} t/s`;
     else if (x.mode === "hybrid" && x.expertLayers > 0) eff.textContent = `Hybrid ${x.expertLayers}L \u00b7 ~${x.decodeTps.toFixed(0)} t/s`;
     else eff.textContent = `gen ~${x.decodeTps.toFixed(1)} t/s`;
     const kvLabel = KV_LABELS[x.kvType] || "KV";
@@ -1674,7 +1685,9 @@ function renderGpuBudget(p) {
       ? "OVERLOAD automatically uses full GPU VRAM"
       : (x.mode === "stream"
         ? `Prompt streamed through GPU (ub ${x.ubatch}); generation stays on CPU`
-        : (x.mode === "hybrid"
+        : (x.mode === "mec"
+          ? `OVERLOAD Expert cache: dense + ${kvLabel} + the hottest experts (${(x.cacheMib / 1024).toFixed(1)} GB) in VRAM, the rest read from RAM over PCIe; exact`
+          : x.mode === "hybrid"
           ? `OVERLOAD Hybrid: dense + ${kvLabel} + ${x.expertLayers} routed MoE layers in VRAM`
           : (x.kvOnGpu === false
             ? (x.kvGpuSparse ? "Dense weights + mnemo-kv C4 GPU sparse attention in VRAM" : "Dense weights in VRAM; KV served by mnemo-kv in RAM/NVMe")
@@ -1810,7 +1823,8 @@ function updateModeButtons(mode, plan) {
   const balTps = plan && plan.estimatedBalancedTokPerSec > 0 ? ` \u00b7 ~${plan.estimatedBalancedTokPerSec.toFixed(1)} t/s` : "";
   const turTps = plan && plan.estimatedTurboTokPerSec > 0 ? ` \u00b7 ~${plan.estimatedTurboTokPerSec.toFixed(1)} t/s` : "";
 
-  llSub.textContent = `0% loss${llTps}`;
+  // v9.0: two modes, Exact (lossless) and Fast (Balanced tail-skip); a Turbo setting kept from earlier versions shows as Fast
+  llSub.textContent = `bit-exact${llTps}`;
   balBtn.disabled = !canBal;
   turBtn.disabled = !canTur;
 
@@ -1818,13 +1832,13 @@ function updateModeButtons(mode, plan) {
     $("mode-lossless").classList.add("active");
     balBtn.classList.remove("active");
     turBtn.classList.remove("active");
-    const exactLbl = plan?.gpu?.mode === "hybrid" ? "Exact on GPU" : "Lossless only";
+    const exactLbl = plan?.gpu?.mode === "hybrid" || plan?.gpu?.mode === "mec" ? "Exact on GPU" : "Lossless only";
     balSub.textContent = exactLbl;
     turSub.textContent = exactLbl;
   } else {
     const effMode = (mode === "turbo" && !canTur) ? "balanced" : mode;
     $("mode-lossless").classList.toggle("active", effMode !== "balanced" && effMode !== "turbo");
-    balBtn.classList.toggle("active", effMode === "balanced");
+    balBtn.classList.toggle("active", effMode === "balanced" || effMode === "turbo");
     turBtn.classList.toggle("active", effMode === "turbo");
     if (plan && plan.arch === "nanbeige") balSub.textContent = `C4 + safe${balTps}`;
     else if (plan && plan.arch === "qwen4exp") balSub.textContent = `<1% loss${balTps}`;
@@ -1860,9 +1874,15 @@ function renderPlan() {
   $("plan-preview-pill").classList.toggle("hidden", p.isInstalled !== false);
 
   if (state.ramLocked) {
-    const inGpu = p.gpu && p.gpu.enabled && (p.gpu.mode === "dense" || p.gpu.mode === "hybrid");
+    const inGpu = p.gpu && p.gpu.enabled && (p.gpu.mode === "dense" || p.gpu.mode === "hybrid" || p.gpu.mode === "mec");
     if (p.overload) {
-      if (p.gpu && p.gpu.mode === "hybrid" && p.gpu.gpuExpertLayers >= p.gpu.moeLayers) {
+      if (p.gpu && p.gpu.mode === "mec") {
+        $("sl-locked-title").textContent = `OVERLOAD Auto \u00b7 Expert cache ${(p.gpu.cacheMib / 1024).toFixed(1)} GB VRAM (${formatVram(p.gpu.estVramMib)}) + ${p.ramTargetGib.toFixed(1)} GB RAM`;
+        $("sl-locked-sub").textContent = "Zero SSD I/O \u00b7 exact";
+        $("ram-min-lbl").textContent = "Hot experts on GPU";
+        $("ram-break").textContent = "Auto max VRAM + pinned RAM";
+        $("ram-plateau-lbl").textContent = "0 GB SSD I/O";
+      } else if (p.gpu && p.gpu.mode === "hybrid" && p.gpu.gpuExpertLayers >= p.gpu.moeLayers) {
         $("sl-locked-title").textContent = `OVERLOAD Auto \u00b7 100% in VRAM (${formatVram(p.gpu.estVramMib)})`;
         $("sl-locked-sub").textContent = "Zero SSD I/O";
         $("ram-min-lbl").textContent = "100% in VRAM";
@@ -1997,7 +2017,9 @@ function renderEngineStatus() {
   } else if (state.settings?.overloadMode) {
     const g = state.plan?.gpu;
     const gpuTag = g && g.enabled
-      ? (g.mode === "hybrid" && g.gpuExpertLayers > 0
+      ? (g.mode === "mec"
+        ? `Expert cache (${formatVram(g.estVramMib)})`
+        : g.mode === "hybrid" && g.gpuExpertLayers > 0
         ? `Hybrid ${g.gpuExpertLayers}L (${formatVram(g.estVramMib)})`
         : `GPU ${formatVram(g.estVramMib)}`)
       : "Full RAM CPU";
@@ -2422,10 +2444,35 @@ function createMessageNode(m) {
     err.textContent = `Error: ${m.error}`;
     el.appendChild(err);
   }
+  if (m.role === "assistant") {
+    // v9.0: copy the answer, regenerate the last one
+    const acts = document.createElement("div");
+    acts.className = "msg-acts";
+    const copy = document.createElement("button");
+    copy.type = "button";
+    copy.className = "msg-act";
+    copy.textContent = "Copy";
+    copy.addEventListener("click", () => {
+      const cur = (state.messages || []).find((x) => x.id === m.id);
+      post({ cmd: "copy_text", text: (cur || m).content || "" });
+    });
+    const regen = document.createElement("button");
+    regen.type = "button";
+    regen.className = "msg-act msg-regen";
+    regen.textContent = "Regenerate";
+    regen.addEventListener("click", () => {
+      if (state.isGenerating) return;
+      post({ cmd: "chat_regenerate" });
+    });
+    acts.append(copy, regen);
+    el.appendChild(acts);
+  }
+  el.classList.toggle("streaming", !!m.isStreaming);
   return el;
 }
 
 function updateMessageNodeInPlace(el, m) {
+  el.classList.toggle("streaming", !!m.isStreaming);
   const speedLbl = el.querySelector(".msg-tps");
   if (speedLbl) {
     speedLbl.textContent = m.tokPerSec > 0 ? `${m.tokPerSec.toFixed(1)} tok/s` : (m.isStreaming ? "streaming..." : "");
@@ -2490,9 +2537,17 @@ function applyChatDelta(d) {
 
   $("btn-chat-stop").classList.toggle("hidden", !state.isGenerating);
   const ws = state.engine?.peakWsGib ? ` \u00b7 WS ${state.engine.peakWsGib.toFixed(2)} GiB` : "";
+  // v9.0 "why slow": a finished answer well under the plan's forecast says so, with the usual causes in the tooltip
+  const fc = state.plan?.estimatedTokPerSec || 0;
+  const slow = d.done && fc > 0 && msg.tokPerSec > 0 && msg.tokPerSec < fc * 0.6;
   $("chat-metrics").textContent = d.done
-    ? `Done \u00b7 ${msg.tokPerSec.toFixed(1)} tok/s${ws}`
+    ? `Done \u00b7 ${msg.tokPerSec.toFixed(1)} tok/s${ws}${slow ? ` \u00b7 below forecast ~${fc.toFixed(0)}` : ""}`
     : `Streaming \u00b7 ${msg.tokPerSec.toFixed(1)} tok/s${ws}`;
+  $("chat-metrics").title = slow
+    ? "Slower than planned: a long context (the KV scan grows), another app on the GPU or the CPU (games, browser video), " +
+      "Windows moving VRAM to shared memory, the PC on battery, or the first answers while the expert cache warms up. " +
+      "Bench measures it; Rig > Analyze system re-measures the machine."
+    : "";
   if (nearBottom) scrollChatToBottom();
 }
 

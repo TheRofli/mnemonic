@@ -26,6 +26,10 @@ public sealed class OverlayWindow : Form
     private bool _isDraggingWindow;
     private long _dpiSuppressUntilTick;
     private readonly List<string> _dragDeferredMessages = new();
+    // v9.0: once the user resizes, maximizes or goes full screen, the window keeps that size (no auto-fit to the content)
+    private bool _userSized;
+    private bool _fullScreen;
+    private Rectangle _restoreBounds;
 
     public OverlayWindow(string wwwrootDir, uint wakeMessageId)
     {
@@ -176,7 +180,7 @@ public sealed class OverlayWindow : Form
             try { BeginInvoke(() => EnsureMinimumCssSize(requiredCssW, requiredCssH)); } catch { }
             return;
         }
-        if (_isDraggingWindow || Environment.TickCount64 < _dpiSuppressUntilTick) return;
+        if (_isDraggingWindow || _userSized || Environment.TickCount64 < _dpiSuppressUntilTick) return;
         int nextW = Math.Clamp(Math.Max(_minCssWidth, requiredCssW), DefaultWidth, 1180);
         int nextH = Math.Clamp(Math.Max(_minCssHeight, requiredCssH), DefaultHeight, 760);
         if (nextW == _minCssWidth && nextH == _minCssHeight) return;
@@ -187,6 +191,11 @@ public sealed class OverlayWindow : Form
 
     public void ApplySizeMode(bool compact, bool force = false)
     {
+        if (_userSized || _fullScreen || WindowState == FormWindowState.Maximized)
+        {
+            _isCompact = compact;
+            return;
+        }
         var screen = IsHandleCreated ? Screen.FromControl(this) : Screen.FromPoint(Location.IsEmpty ? Cursor.Position : Location);
         var wa = screen.WorkingArea;
         int dpi = GetEffectiveDpi();
@@ -203,7 +212,7 @@ public sealed class OverlayWindow : Form
 
     private void SyncSizeToCurrentMonitor()
     {
-        if (IsDisposed || !Visible || WindowState == FormWindowState.Minimized) return;
+        if (IsDisposed || !Visible || WindowState != FormWindowState.Normal || _userSized || _fullScreen) return;
         var wa = Screen.FromControl(this).WorkingArea;
         int dpi = GetEffectiveDpi();
         var scaled = ComputeScaledSize(_isCompact, dpi, wa, _minCssWidth, _minCssHeight);
@@ -235,6 +244,91 @@ public sealed class OverlayWindow : Form
             SyncSizeToCurrentMonitor();
             FlushDragDeferredMessages();
         }
+    }
+
+    /// <summary>Resize from an edge or corner the page reports ("l", "r", "t", "b", "tl", "tr", "bl", "br").</summary>
+    public void BeginWindowResize(string edge)
+    {
+        if (InvokeRequired)
+        {
+            BeginInvoke(() => BeginWindowResize(edge));
+            return;
+        }
+        if (_fullScreen || WindowState != FormWindowState.Normal) return;
+        int ht = edge switch
+        {
+            "l" => HTLEFT, "r" => HTRIGHT, "t" => HTTOP, "b" => HTBOTTOM,
+            "tl" => HTTOPLEFT, "tr" => HTTOPRIGHT, "bl" => HTBOTTOMLEFT, "br" => HTBOTTOMRIGHT,
+            _ => 0,
+        };
+        if (ht == 0) return;
+        _userSized = true;
+        _isDraggingWindow = true;
+        try
+        {
+            ReleaseCapture();
+            SendMessage(Handle, WM_NCLBUTTONDOWN, (IntPtr)ht, IntPtr.Zero);
+        }
+        finally
+        {
+            _isDraggingWindow = false;
+            FlushDragDeferredMessages();
+            PostSizeState();
+        }
+    }
+
+    /// <summary>Maximize to the working area (the taskbar stays visible) or restore.</summary>
+    public void ToggleMaximize()
+    {
+        if (InvokeRequired)
+        {
+            BeginInvoke(ToggleMaximize);
+            return;
+        }
+        if (_fullScreen) { ToggleFullScreen(); return; }
+        if (WindowState == FormWindowState.Maximized)
+        {
+            WindowState = FormWindowState.Normal;
+        }
+        else
+        {
+            MaximizedBounds = Screen.FromControl(this).WorkingArea;
+            _userSized = true;
+            WindowState = FormWindowState.Maximized;
+        }
+        PostSizeState();
+    }
+
+    /// <summary>F11: the whole monitor, taskbar included; again to come back.</summary>
+    public void ToggleFullScreen()
+    {
+        if (InvokeRequired)
+        {
+            BeginInvoke(ToggleFullScreen);
+            return;
+        }
+        if (!_fullScreen)
+        {
+            if (WindowState == FormWindowState.Maximized) WindowState = FormWindowState.Normal;
+            _restoreBounds = Bounds;
+            _fullScreen = true;
+            _userSized = true;
+            Bounds = Screen.FromControl(this).Bounds;
+            TopMost = false;
+        }
+        else
+        {
+            _fullScreen = false;
+            Bounds = _restoreBounds.IsEmpty ? Bounds : _restoreBounds;
+            ClampToScreen();
+        }
+        PostSizeState();
+    }
+
+    private void PostSizeState()
+    {
+        string st = _fullScreen ? "fullscreen" : WindowState == FormWindowState.Maximized ? "maximized" : "normal";
+        PostJson($"{{\"event\":\"window_state\",\"state\":\"{st}\"}}");
     }
 
     public void PostJson(string json)
@@ -395,7 +489,13 @@ public sealed class OverlayWindow : Form
     protected override void OnDpiChanged(DpiChangedEventArgs e)
     {
         base.OnDpiChanged(e);
-        if (!Visible || WindowState == FormWindowState.Minimized) return;
+        if (!Visible || WindowState != FormWindowState.Normal || _fullScreen) return;
+        if (_userSized)
+        {
+            var r = e.SuggestedRectangle;
+            SetWindowPos(Handle, IntPtr.Zero, r.Left, r.Top, r.Width, r.Height, SWP_NOZORDER | SWP_NOACTIVATE);
+            return;
+        }
         // Apply exact DPI-scaled bounds synchronously using Windows' authoritative e.DeviceDpiNew & SuggestedRectangle!
         _dpiSuppressUntilTick = Environment.TickCount64 + 350;
         var wa = Screen.FromRectangle(e.SuggestedRectangle).WorkingArea;
@@ -405,6 +505,26 @@ public sealed class OverlayWindow : Form
             e.SuggestedRectangle.Left, e.SuggestedRectangle.Top,
             target.Width, target.Height,
             SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        if (e.KeyCode == Keys.F11)
+        {
+            ToggleFullScreen();
+            e.Handled = true;
+            return;
+        }
+        base.OnKeyDown(e);
+    }
+
+    protected override void OnResize(EventArgs e)
+    {
+        base.OnResize(e);
+        // a minimum the layout is drawn for: 980 x 630 CSS px
+        double s = Math.Max(1.0, GetEffectiveDpi() / 96.0);
+        var min = new Size((int)(DefaultWidth * s * 0.9), (int)(DefaultHeight * s * 0.9));
+        if (MinimumSize != min) MinimumSize = min;
     }
 
     protected override void OnPaint(PaintEventArgs e)
@@ -453,6 +573,7 @@ public sealed class OverlayWindow : Form
     private const int ICON_BIG = 1;
     private const int WM_NCLBUTTONDOWN = 0xA1;
     private const int HTCAPTION = 0x2;
+    private const int HTLEFT = 10, HTRIGHT = 11, HTTOP = 12, HTTOPLEFT = 13, HTTOPRIGHT = 14, HTBOTTOM = 15, HTBOTTOMLEFT = 16, HTBOTTOMRIGHT = 17;
     private const int WS_MINIMIZEBOX = 0x00020000;
     private const int WS_SYSMENU = 0x00080000;
     private const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;

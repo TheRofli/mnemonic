@@ -255,6 +255,15 @@ public sealed record EngineRunPlan(
             }
             AddKvCacheType(args);
         }
+        else if (GpuMode == "mec" && Gpu != null)
+        {
+            // v9.0 expert cache: every routed expert in pinned RAM that the GPU reads over PCIe (the Vulkan0_Sysmem buffer type),
+            // the hottest of every layer copied into VRAM banks by the engine (LLAMA_MEC_MIB), the rest of the model and the KV
+            // cache in VRAM. Exact: the output does not depend on what the banks hold.
+            args.Add("-ot");
+            args.Add(RunPlanCalculator.MecExpertsPattern);
+            AddKvCacheType(args);
+        }
         if (!MnemoKvActive)
         {
             args.Add("-fa");
@@ -348,7 +357,8 @@ public sealed record EngineRunPlan(
             args.Add("--spec-type");
             args.Add("draft-mtp");
             args.Add("--spec-draft-n-max");
-            args.Add("1");
+            // v9.0: 2 with the expert cache (DraftNMax), 1 elsewhere
+            args.Add(Math.Max(1, DraftNMax).ToString(CultureInfo.InvariantCulture));
             args.Add("--spec-draft-p-min");
             args.Add("0.0");
             if (MtpUbatch > 0)
@@ -426,7 +436,9 @@ public static class RunPlanCalculator
             engineKvSplit: File.Exists(vulkanSrv) && EngineCapabilities.HasAsciiFlag(vulkanSrv, "LLAMA_KV_GPU_LAYERS"),
             engineKvGpu: File.Exists(vulkanSrv) && EngineCapabilities.HasAsciiFlag(vulkanSrv, GpuSparseKvVar),
             kvGpuModeOk: mode != "lossless" || info.Arch == "nanbeige",
-            overload: overload, allowHybrid: true);
+            overload: overload, allowHybrid: true,
+            engineMec: File.Exists(vulkanSrv) && EngineCapabilities.HasAsciiFlag(vulkanSrv, MecVar),
+            mecRamOk: MecRamOk(info, host));
         gpuPlan = GpuPlanner.WithLockedPresets(gpuPlan, info, gpuPreset, lockedPresets, PartialDenseNoGainLock);
         // the chosen resident preset had no room for the built-in MTP next to its layers: it runs without it
         bool mtpOffByGpu = gpuPlan.Enabled && gpuPlan.ResidentLayers && gpuPlan.MtpOff;
@@ -463,7 +475,9 @@ public static class RunPlanCalculator
         }
         bool qwenMtp = info.Arch == "qwen4exp" && (selfMtp || resolvedDraft != null);
         string draftType = selfMtp ? "draft-mtp" : "";
-        int draftN = selfMtp ? 1 : 0;
+        // v9.0: with the expert cache a 2-token MTP draft verifies cheaply (the misses of 3 tokens share one gather): Qwen4
+        // UD-Q4_K_XL 16K 56.0 / 57.6 / 56.9 tok/s at n 1 / 2 / 3, UD-Q3_K_XL 65.7 -> 71.6 at n 1 -> 2
+        int draftN = selfMtp ? (gpuPlan.ExpertCache ? 2 : 1) : 0;
         double draftP = 0.0;
         long draftBytes = 0;
 
@@ -538,7 +552,12 @@ public static class RunPlanCalculator
             ramMinGib = info.IsMoe && routedRamBytes > 0
                 ? Math.Round((fixedBytes + 750.0 * 1024 * 1024) / (1024.0 * 1024 * 1024), 2)
                 : Math.Round(fixedBytes / (1024.0 * 1024 * 1024), 2);
-            ramMaxGib = Math.Round((fixedBytes + routedRamBytes) / (1024.0 * 1024 * 1024), 2);
+            // v9.0: the per-layer embedding / engram tables (Qwen4 10.7 GiB, Qwen3.8-Flash-Next 26.8 GiB) are read into RAM with
+            // the rest of the model when nothing streams from the SSD (-lm dio); with an SSD pool they stay mapped and load lazily.
+            // A whole-model plan needs them too: Qwen3.8 OVERLOAD planned 51.9 GB and paged at 0.45 tok/s on 80 GB, and every
+            // expert-cache run committed 12.6 GB next to the pinned Qwen4 experts.
+            long lazyFullRamBytes = info.IsMoe ? info.LazyBytes : 0L;
+            ramMaxGib = Math.Round((fixedBytes + routedRamBytes + lazyFullRamBytes) / (1024.0 * 1024 * 1024), 2);
             if (ramMaxGib < ramMinGib) ramMaxGib = ramMinGib;
 
             // OVERLOAD always auto-allocates RAM (no manual slider!): uses all free RAM minus a ~12% (2-4 GiB) OS/app reserve,
@@ -576,13 +595,13 @@ public static class RunPlanCalculator
             if (info.IsMoe && routedRamBytes > 0)
             {
                 long availPoolBytes = (long)(targetGib * 1024.0 * 1024 * 1024) - fixedBytes;
-                if (availPoolBytes < (long)(routedRamBytes * 0.96))
+                if (availPoolBytes < (long)(routedRamBytes * 0.96) + lazyFullRamBytes)
                 {
                     poolMb = (int)Math.Max(750L, availPoolBytes / (1024L * 1024L));
                     cachePct = Math.Min(100.0, 100.0 * (poolMb * 1024.0 * 1024.0) / Math.Max(1.0, routedRamBytes));
                 }
             }
-            if (poolMb > 0 && gpuPlan.Mode == "hybrid" && pass == 0)
+            if (poolMb > 0 && (gpuPlan.Mode == "hybrid" || gpuPlan.Mode == "mec") && pass == 0)
             {
                 if (overload)
                 {
@@ -614,7 +633,7 @@ public static class RunPlanCalculator
 
         // Hybrid VRAM mode runs exact GPU routing (0% loss AND faster than tail-skip on Vulkan MUL_MAT_ID):
         // lock Balanced/Turbo so the UI never shows identical redundant modes.
-        if (gpuPlan.Mode == "hybrid")
+        if (gpuPlan.Mode is "hybrid" or "mec")
         {
             balancedSupported = false;
             turboSupported = false;
@@ -789,6 +808,21 @@ public static class RunPlanCalculator
             // Qwen4 516 -> 111 MiB; in GPU Assist it also keeps them out of VRAM (Qwen4 ub 512: 1097 -> 367 MiB peak).
             env["LLAMA_N_OUTPUTS_MAX"] = "80";
         }
+        if (gpuPlan.ExpertCache)
+        {
+            env[MecVar] = gpuPlan.CacheMib.ToString(CultureInfo.InvariantCulture);
+            // the banks start from the model's learned profile (written next to the model by the engine every 64 x 8 tokens),
+            // else from the bundled SSD profile of the same experts; the dynamic cache then follows the chat on its own
+            string? modelDir = Path.GetDirectoryName(info.Path);
+            string stem = Path.GetFileNameWithoutExtension(info.Path);
+            string? learned = !string.IsNullOrWhiteSpace(modelDir) ? Path.Combine(modelDir, stem + ".mec.prof") : null;
+            string? ssdLearned = !string.IsNullOrWhiteSpace(modelDir) ? Path.Combine(modelDir, stem + ".prof") : null;
+            string? start = learned != null && File.Exists(learned) ? learned
+                : ssdLearned != null && File.Exists(ssdLearned) ? ssdLearned
+                : BundledProfile(engineDir, info, stem, mec: true);
+            if (start != null) env["LLAMA_MEC_PROF"] = start;
+            if (learned != null && isInstalled) env["LLAMA_MEC_PROF_OUT"] = learned;
+        }
 
         // v6.5: Hot-expert .prof pre-pinning + automatic per-model learning on SSD streaming mode
         if (poolMb > 0 && isInstalled && !string.IsNullOrWhiteSpace(info.Path))
@@ -796,22 +830,7 @@ public static class RunPlanCalculator
             string? modelDir = Path.GetDirectoryName(info.Path);
             string stem = Path.GetFileNameWithoutExtension(info.Path);
             string? localProf = !string.IsNullOrWhiteSpace(modelDir) ? Path.Combine(modelDir, stem + ".prof") : null;
-            string? bundledProf = null;
-            if (!string.IsNullOrWhiteSpace(engineDir))
-            {
-                string profDir = Path.Combine(engineDir, "profiles");
-                string? bundledName = info.Arch switch
-                {
-                    "minicpm5_moe" => "minicpm5_q4.prof",
-                    "qwen4exp" => stem.Contains("q3k", StringComparison.OrdinalIgnoreCase) ? "qwen4_e6_q3k.prof" : "qwen4_v2a.prof",
-                    _ => null,
-                };
-                if (bundledName != null)
-                {
-                    string cand = Path.Combine(profDir, bundledName);
-                    if (File.Exists(cand)) bundledProf = cand;
-                }
-            }
+            string? bundledProf = BundledProfile(engineDir, info, stem);
             if (localProf != null && File.Exists(localProf))
             {
                 env["LLAMA_MOE_SSD_PROFILE"] = localProf;
@@ -861,7 +880,7 @@ public static class RunPlanCalculator
         int k2Norm = 0;
         // GPU Assist max keeps routed experts in VRAM: their GPU kernels need exact routing (no tail-skip ids), and exact routing
         // measured faster there anyway (MiniCPM5 tg 47.5 exact vs 38.9 tail-skip, Qwen4 25.0 vs 19.9, 4070 SUPER)
-        if ((mode == "balanced" || mode == "turbo") && balancedSupported && info.IsMoe && gpuPlan.Mode != "hybrid")
+        if ((mode == "balanced" || mode == "turbo") && balancedSupported && info.IsMoe && gpuPlan.Mode is not ("hybrid" or "mec"))
         {
             kActive = Math.Max(4, (int)Math.Round(info.KTrain * 0.75));
             k2Norm = info.KTrain;
@@ -1099,7 +1118,7 @@ public static class RunPlanCalculator
         }
 
         // Calibrated DDR4-3200 / DDR5-5600+ bandwidth + NVMe wait predictor (anchored to live Zen 3 v6.3 measurements)
-        double hostBwGbs = EstimateBandwidthGbs(host.DdrGeneration, host.DdrSpeedMhz);
+        double hostBwGbs = HostBandwidthGbs(host, MeasuredRig);
         double turboBwGbs = host.DdrGeneration.Contains("DDR5", StringComparison.OrdinalIgnoreCase)
             ? Math.Max(hostBwGbs * 1.18, 66.0)
             : 56.0;
@@ -1267,7 +1286,19 @@ public static class RunPlanCalculator
             double dL = PredictDenseGpuTps(info, poolMb, cachePct, info.KTrain, hostBwGbs, archEffGpu, 1.0, tf, ctxSize, kvT);
             double dB = balancedSupported ? PredictDenseGpuTps(info, poolMb, cachePct, kBalEff, hostBwGbs, archEffGpu, 0.88, tf, ctxSize, kvT) : dL;
             double dT = balancedSupported ? PredictDenseGpuTps(info, poolMb, cachePct, kTurboEff, hostBwGbs, archEffGpu * turboExtraEff, 0.50, tf, ctxSize, kvT) : dL;
-            if (gpuPlan.Mode == "hybrid")
+            if (gpuPlan.ExpertCache)
+            {
+                // v9.0 expert cache (GpuPlanner.EstimateMecDecodeMs) at a short and at the full context depth; the built-in MTP
+                // draft (n=2) adds ~9% (Qwen4 UD-Q4_K_XL 53.0 -> 57.6 tok/s, UD-Q3_K_XL 62.3 -> 71.6, 16K, 2K prompts)
+                double mtpG = qwenMtp && selfMtp ? MecMtpGain : 1.0;
+                double msShort = GpuPlanner.EstimateMecDecodeMs(info, gpuPlan.CacheMib, tf, Math.Min(ctxSize, 8192), kvT);
+                double msFull = GpuPlanner.EstimateMecDecodeMs(info, gpuPlan.CacheMib, tf, ctxSize, kvT);
+                double mb = Math.Round(1000.0 / msShort * mtpG, 1);
+                double mn = Math.Round(Math.Min(mb, 1000.0 / msFull * mtpG), 1);
+                predLossless = predBalanced = predTurbo = (mb, mn, Math.Round(Math.Max(0.0, mb - mn), 1), mn);
+                gpuPlan = gpuPlan with { DecodeTpsGpu = mn };
+            }
+            else if (gpuPlan.Mode == "hybrid")
             {
                 // Unified physical decode model for GPU hybrid (all MoE architectures): scales CPU routed + handoff by (1 - f),
                 // keeps GPU dense + KV scan + Vulkan kernel floor honest (no hyperbolic blowup and real 0 -> ctxK KV drop!).
@@ -1448,6 +1479,9 @@ public static class RunPlanCalculator
                 presetForecasts: false, overload: overload, secondaryModelsDir: secondaryModelsDir);
             if (result.EstimatedTokPerSec < cpuPath.EstimatedTokPerSec * PartialDenseMinGain)
             {
+                // v9.0: a plan that keeps its preset although it is locked (the RAM pass picks GENERATE again for a model that does
+                // not fit in RAM, e.g. Qwen3.8-Flash-Next 125B in Safe) recursed until the stack overflowed: take the CPU path
+                if ((lockedPresets & (1 << gpuPlan.Preset)) != 0) return cpuPath;
                 return Compute(info, host, ramTargetGib, mode, ctxSize, draftPath, engineDir, threadsOverride, mnemoKvEnabled,
                     mnemoKvRamFrac, mnemoKvDir, isInstalled, gpu, gpuEnabled, gpuPreset, gpuCapMib, presetForecasts,
                     lockedPresets | (1 << gpuPlan.Preset), overload: overload, secondaryModelsDir: secondaryModelsDir);
@@ -1610,6 +1644,35 @@ public static class RunPlanCalculator
         return (baseHostTps, netHostTps, kvPenaltyHostTps, netTurboTps);
     }
 
+    /// <summary>
+    /// v9.0 Analyze system: this machine's calibration (set by the app from rig.json; null in tests). Its measured RAM bandwidth
+    /// replaces the DDR-speed guess when it belongs to this machine.
+    /// </summary>
+    public static RigCalibration? MeasuredRig { get; set; }
+
+    /// <summary>What the calibrator measures on the reference PC (Ryzen 7 5800XT, DDR4-3200 dual channel) whose live runs the CPU
+    /// anchors were fitted on, where the guess below says 30.5 GB/s (measured 2026-12-17: 34 / 42 / 40.6 / 38.2 / 35 GB/s with
+    /// 1 / 2 / 4 / 8 / 16 threads; the best counts).</summary>
+    public const double RefMeasuredRamGbs = 42.0;
+
+    /// <summary>
+    /// RAM bandwidth for the CPU-path forecasts: the DDR-speed guess, scaled by what Analyze system measured on this machine
+    /// against the reference PC (a 16 GB DDR4-2933 laptop measured 12 GB/s where the guess says 28).
+    /// </summary>
+    public static double HostBandwidthGbs(HardwareInfo host, RigCalibration? rig)
+    {
+        double est = EstimateBandwidthGbs(host.DdrGeneration, host.DdrSpeedMhz);
+        if (rig == null || !string.Equals(rig.CpuName, host.CpuName, StringComparison.OrdinalIgnoreCase)
+            || Math.Abs(rig.TotalRamGib - host.TotalRamGib) > 1.5)
+        {
+            return est;
+        }
+        double measured = RigStore.MeasuredRamGbs(rig);
+        if (measured <= 0) return est;
+        double refForThisDdr = RefMeasuredRamGbs * est / 30.5;
+        return Math.Round(Math.Clamp(est * measured / Math.Max(1.0, refForThisDdr), est * 0.35, est * 1.3), 1);
+    }
+
     private static double EstimateBandwidthGbs(string ddrGen, int mhz)
     {
         if (ddrGen.Contains("DDR5", StringComparison.OrdinalIgnoreCase))
@@ -1703,6 +1766,68 @@ public static class RunPlanCalculator
 
     /// <summary>mnemo-kv Vulkan GPU sparse attention flag: shares the exact K8V4 snapshot format with CPU, excluded from cache keys.</summary>
     public const string GpuSparseKvVar = "LLAMA_MNEMO_KV_GPU";
+
+    /// <summary>v9.0 expert cache: the engine variable (VRAM banks in MiB) and the routed experts' placement.</summary>
+    public const string MecVar = "LLAMA_MEC_MIB";
+    public const string MecExpertsPattern = "exps=Vulkan0_Sysmem";
+    public const double MecMtpGain = 1.09;   // MTP n=2 over no draft: Qwen4 UD-Q4_K_XL 53.0 -> 57.6, UD-Q3_K_XL 62.3 -> 71.6
+
+    /// <summary>
+    /// The expert cache pins every routed expert in RAM as GPU-visible host memory. Windows gives a process at most about half of
+    /// the RAM as such shared GPU memory, and the experts plus the rest of the plan have to fit in free RAM next to the OS reserve.
+    /// </summary>
+    public static bool MecRamOk(GgufModelInfo info, HardwareInfo host)
+    {
+        const double GiBd = 1024.0 * 1024 * 1024;
+        double routedGib = info.RoutedBytes / GiBd;
+        // the PLE / engram tables (Qwen4: 10.7 GiB) are committed next to the pinned experts: commit measured 33.0 GB for
+        // UD-Q4_K_XL (20.4 GiB experts) and 28.3 GB for UD-Q3_K_XL (15.5 GiB)
+        double restGib = (info.DenseBytes * 0.15 + info.LazyBytes) / GiBd + 1.5;
+        double reserveGib = Math.Clamp(host.TotalRamGib * 0.08, 1.25, 3.0);
+        return routedGib <= host.TotalRamGib * 0.5 - 0.25 && routedGib + restGib <= host.AvailRamGib - reserveGib;
+    }
+
+    /// <summary>The SSD hot-expert profile shipped with the engine for this model, or null.</summary>
+    public static string? BundledProfile(string? engineDir, GgufModelInfo info, string stem, bool mec = false)
+    {
+        if (string.IsNullOrWhiteSpace(engineDir)) return null;
+        if (mec)
+        {
+            // the expert cache's own start: what a Qwen4 chat kept hot (the same experts in every quant of the model)
+            string? mecName = info.Arch switch { "qwen4exp" => "qwen4_mec.prof", _ => null };
+            string? mecCand = mecName != null ? Path.Combine(engineDir, "profiles", mecName) : null;
+            if (mecCand != null && ProfileFits(mecCand, info)) return mecCand;
+        }
+        string? name = info.Arch switch
+        {
+            "minicpm5_moe" => "minicpm5_q4.prof",
+            "qwen4exp" => stem.Contains("q3k", StringComparison.OrdinalIgnoreCase) ? "qwen4_e6_q3k.prof" : "qwen4_v2a.prof",
+            _ => null,
+        };
+        if (name == null) return null;
+        string cand = Path.Combine(engineDir, "profiles", name);
+        return ProfileFits(cand, info) ? cand : null;
+    }
+
+    /// <summary>
+    /// v9.0: a bundled profile is used only for a model of its own shape (header "MNEME_PROF_V1 &lt;layers&gt; &lt;experts&gt;"):
+    /// Qwen3.8-Flash-Next shares Qwen4's architecture name with 48 layers of 512 experts, Qwen4's profiles have 41 x 256.
+    /// </summary>
+    public static bool ProfileFits(string path, GgufModelInfo info)
+    {
+        try
+        {
+            if (!File.Exists(path)) return false;
+            using var r = new StreamReader(path);
+            string[] h = (r.ReadLine() ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            if (h.Length < 3 || !int.TryParse(h[1], out int layers) || !int.TryParse(h[2], out int experts)) return true;
+            // the SSD pool's profiles leave out the MTP layer (Qwen4: 40 of 41), the expert cache's keep it
+            return (layers == info.NLayer || layers == info.NLayer - info.MtpLayers)
+                && (info.NExperts <= 0 || experts == info.NExperts);
+        }
+        catch (IOException) { return false; }
+        catch (UnauthorizedAccessException) { return false; }
+    }
 
     /// <summary>Qwen4 built-in MTP (draft-mtp against its own MTP block) when the file has one and the engine supports it.</summary>
     public static bool SelfMtpSupported(GgufModelInfo info) => info.Arch == "qwen4exp" && info.MtpLayers > 0;
