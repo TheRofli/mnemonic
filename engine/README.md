@@ -36,6 +36,8 @@ Apply order: `moe_ssd_llama_b12499.patch`, `kq256_avx2.patch`, `mnemo_kv_state.p
   prompt; the learned profile is written to `LLAMA_MEC_PROF_OUT`. Variables: `LLAMA_MEC_MIB`, `LLAMA_MEC_PROF`,
   `LLAMA_MEC_PROF_OUT`, `LLAMA_MEC_WINDOW`, `LLAMA_MEC_DECAY`, `LLAMA_MEC_HYST`, `LLAMA_MEC_SWAPS`,
   `LLAMA_MEC_SWAPS_LAYER`, `LLAMA_MEC_SWAPS_PROMPT`, `LLAMA_MEC_MAX_TOKENS`, `LLAMA_MEC_DYNAMIC`, `LLAMA_MEC_GATHER`.
+  Prompt batches of `LLAMA_MEC_PROMPT_COPY` tokens or more (default 128, 0 = off; v9.0.1) copy each layer's experts to
+  the device once (`get_rows` of their raw bytes) and run the same `mul_mat_id` there; smaller ones read system memory.
   Also fixed: the Vulkan `get_rows` on I32 rows longer than 512 values copied only the first half.
 - `mec-test/` - checks the cache against the plain run token by token.
 - `profiles/qwen4_mec.prof` - the bundled starting profile of the Qwen4 experts a chat keeps hot.

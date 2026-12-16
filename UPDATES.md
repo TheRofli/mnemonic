@@ -3,6 +3,29 @@
 What changed in each version of `mnemonic`, newest first. Installers and checksums for every version are on the
 [Releases](https://github.com/TheRofli/mnemonic/releases) page; the app updates itself from there (CFG → *Updates*).
 
+## v9.0.1 - Expert Cache Reads Prompts 1.3-1.5x Faster
+
+*2026-12-17*
+
+With the expert cache, a prompt batch of 128 tokens or more read the experts it needed straight from RAM inside the
+matrix kernel, once per tile of tokens. It now copies each layer's experts to the GPU once per batch and multiplies
+there with the same kernel, so the answer stays bit-exact (10 of 10 prompts token-identical to the plain run). The copy
+takes about 0.35 GB of VRAM (`UD-Q4_K_XL`), which the planner now takes from the banks: generation is 0-4% lower, a
+2K-token chat turn about 15% shorter. Smaller batches (short messages, MTP drafts) read RAM directly as before
+(`LLAMA_MEC_PROMPT_COPY`, default 128 tokens; 0 turns the copy off).
+
+Same PC and bench as v9.0.0 (OVERLOAD, Exact, first start), generation / prompt tok/s:
+
+| Qwen4-35B-A3B | v9.0.0 | v9.0.1 |
+| --- | ---: | ---: |
+| `UD-Q4_K_XL`, 16K | 64.7 / 708 | **62.4 / 1,002** |
+| `UD-Q4_K_XL`, 128K, at 120K | 51.8 / 515 | **50.2 / 691** |
+| `UD-Q3_K_XL`, 16K | 72.2 / 843 | **72.3 / 1,187** |
+| `UD-Q3_K_XL`, 128K, at 120K | 67.3 / 612 | **66.9 / 899** |
+| `Q3` E6, 16K | 85.5 / 1,095 | **83.1 / 1,200** |
+
+mneme-1 `Q3_K_M` 16K 157.1 tok/s, Nanbeige4.3-3B 32K 110.8 (no expert cache: unchanged).
+
 ## v9.0.0 - Expert Cache: Qwen4 OVERLOAD 1.9-2.4x Faster, Resizable App with Models, Rig Passport and Ctrl+K
 
 *2026-12-17*

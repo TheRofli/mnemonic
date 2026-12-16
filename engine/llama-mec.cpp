@@ -41,6 +41,10 @@ struct llama_mec {
     ggml_context_ptr ctx;
     ggml_backend_buffer_ptr buf;
     int64_t max_tokens = 8;
+    // prompt ubatches of at least this many tokens copy each layer's experts to the device once (get_rows of the raw
+    // bytes) and multiply there; smaller ones read the experts in system memory directly (0: always direct)
+    int64_t prompt_copy_min = 128;
+    ggml_tensor * arange = nullptr; // I32 [n_expert]: 0 .. n_expert-1
     size_t  bank_bytes = 0;
     int64_t n_expert   = 0;
     ggml_backend_dev_t dev = nullptr;
@@ -148,6 +152,7 @@ static std::unique_ptr<llama_mec> mec_build(const llama_model & model) {
     if (const char * v = getenv("LLAMA_MEC_MAX_TOKENS")) {
         mec->max_tokens = std::max<int64_t>(1, atoll(v));
     }
+    if (const char * v = getenv("LLAMA_MEC_PROMPT_COPY")) { mec->prompt_copy_min = std::max<int64_t>(0, atoll(v)); }
     if (const char * v = getenv("LLAMA_MEC_DYNAMIC"))    { mec->dynamic = atoi(v) != 0; }
     if (const char * v = getenv("LLAMA_MEC_GATHER"))     { mec->gather = atoi(v) != 0; }
     if (const char * v = getenv("LLAMA_MEC_WINDOW"))     { mec->window = std::max<int64_t>(1, atoll(v)); }
@@ -240,7 +245,7 @@ static std::unique_ptr<llama_mec> mec_build(const llama_model & model) {
         LLAMA_LOG_WARN("%s: budget %.0f MiB holds no expert, cache is off\n", __func__, mib);
         return nullptr;
     }
-    ggml_init_params ip = { n_tensors*ggml_tensor_overhead(), nullptr, true };
+    ggml_init_params ip = { (n_tensors + 1)*ggml_tensor_overhead(), nullptr, true };
     mec->ctx.reset(ggml_init(ip));
     for (size_t il = 0; il < n_layer; ++il) {
         auto & ml = mec->layers[il];
@@ -263,6 +268,8 @@ static std::unique_ptr<llama_mec> mec_build(const llama_model & model) {
         ggml_format_name(ml.slot_map, "mec.slot_map-%zu", il);
         ggml_format_name(ml.miss_map, "mec.miss_map-%zu", il);
     }
+    mec->arange = ggml_new_tensor_1d(mec->ctx.get(), GGML_TYPE_I32, n_expert);
+    ggml_set_name(mec->arange, "mec.arange");
     mec->buf.reset(ggml_backend_alloc_ctx_tensors_from_buft(mec->ctx.get(), dev_buft));
     if (!mec->buf) {
         LLAMA_LOG_ERROR("%s: failed to allocate %.1f MiB of expert banks\n", __func__, used/1024.0/1024.0);
@@ -271,6 +278,13 @@ static std::unique_ptr<llama_mec> mec_build(const llama_model & model) {
     ggml_backend_buffer_set_usage(mec->buf.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
     mec->bank_bytes = ggml_backend_buffer_get_size(mec->buf.get());
     mec->n_expert   = n_expert;
+    {
+        std::vector<int32_t> ar((size_t) n_expert);
+        for (int64_t e = 0; e < n_expert; ++e) {
+            ar[(size_t) e] = (int32_t) e;
+        }
+        ggml_backend_tensor_set(mec->arange, ar.data(), 0, ar.size()*sizeof(int32_t));
+    }
 
     if (mec->dynamic) {
         ggml_init_params dp = { 4*ggml_tensor_overhead(), nullptr, true };
@@ -380,10 +394,10 @@ static std::unique_ptr<llama_mec> mec_build(const llama_model & model) {
             total_experts += ml.w[0]->ne[2];
         }
     }
-    LLAMA_LOG_INFO("%s: %s banks %.1f MiB: %d experts in %d layers (%.1f%% of %lld, %.1f%% of %.1f MiB), filled in %.0f ms, profile %s, ubatch <= %lld\n",
+    LLAMA_LOG_INFO("%s: %s banks %.1f MiB: %d experts in %d layers (%.1f%% of %lld, %.1f%% of %.1f MiB), filled in %.0f ms, profile %s, ubatch <= %lld, prompt copy >= %lld\n",
         __func__, ggml_backend_buft_name(dev_buft), mec->bank_bytes/1024.0/1024.0, n_cached, n_layers_cached,
         100.0*n_cached/std::max<int64_t>(1, total_experts), (long long) total_experts, 100.0*used/std::max<size_t>(1, total_bytes), total_bytes/1024.0/1024.0,
-        ms, prof.empty() ? "none" : prof_path, (long long) mec->max_tokens);
+        ms, prof.empty() ? "none" : prof_path, (long long) mec->max_tokens, (long long) (mec->gather ? mec->prompt_copy_min : 0));
     return mec;
 }
 
@@ -663,6 +677,21 @@ ggml_tensor * llama_mec_bank(const llama_mec * mec, const ggml_tensor * w) {
 
 // must match GGML_VK_MUL_MAT_ID_POS_IDS_MAGIC in ggml-vulkan-types.h
 static constexpr int32_t LLAMA_MEC_POS_IDS_MAGIC = 0x4D454331;
+
+ggml_tensor * llama_mec_mul_mat_prompt(const llama_mec * mec, ggml_context * ctx, ggml_tensor * w, ggml_tensor * cur, ggml_tensor * ids) {
+    if (mec == nullptr || !mec->gather || mec->prompt_copy_min <= 0 || mec->arange == nullptr || ids->ne[1] < mec->prompt_copy_min) {
+        return nullptr;
+    }
+    auto it = mec->alias_of.find(w);
+    if (it == mec->alias_of.end() || w->ne[2] != mec->arange->ne[0]) {
+        return nullptr;
+    }
+    // one copy of the layer's experts over PCIe, then the same mul_mat_id on the device copy (bit-exact): a large ubatch
+    // read the experts in system memory once per token tile instead
+    ggml_tensor * raw = ggml_get_rows(ctx, it->second, mec->arange); // I32 [nb2/4, n_expert]
+    ggml_tensor * g   = ggml_view_as_type_3d(ctx, raw, w->type, w->ne[0], w->ne[1], w->ne[2], 0);
+    return ggml_mul_mat_id(ctx, g, cur, ids);
+}
 
 ggml_tensor * llama_mec_mul_mat_miss(const llama_mec * mec, ggml_context * ctx, ggml_tensor * w, ggml_tensor * cur, ggml_tensor * miss) {
     if (mec == nullptr || !mec->gather || miss->ne[1] > 8) {

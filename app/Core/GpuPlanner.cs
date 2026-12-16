@@ -927,14 +927,26 @@ public static class GpuPlanner
     /// 1206 MiB more at 128K q8_0).
     /// </summary>
     public static int MecDenseVramMib(GgufModelInfo info, int ctx, int ub, string kv, int mtpMib) =>
-        DenseVramMib(info, ctx, ub, kv) + mtpMib + MecComputeMib
+        DenseVramMib(info, ctx, ub, kv) + mtpMib + MecComputeMib + MecPromptCopyMib(info)
         + (ub <= 512 ? 0 : (int)Math.Ceiling((kv == "f16" ? 0.25 : 1.3) * (ub - 512) * (double)Math.Max(512, ctx) * 2.0 / MiB));
+
+    /// <summary>
+    /// v9.0.1: a prompt batch of 128+ tokens copies each layer's experts to the device and multiplies there (engine
+    /// LLAMA_MEC_PROMPT_COPY); the copies of about two expert tensors are alive at once. Qwen4 UD-Q4_K_XL ub 2048: +354-369 MiB
+    /// (the planned 5984 MiB of banks then spilled, prompts 814 tok/s; 5600 MiB: 979-1014).
+    /// </summary>
+    public static int MecPromptCopyMib(GgufModelInfo info) =>
+        (int)Math.Ceiling(2.3 * info.RoutedBytes / MiB / Math.Max(1, info.MoeLayers) / 3.0);
     /// <summary>
     /// Prompt speed with the cache: the streaming estimate at ub 512 (Qwen4 UD-Q4_K_XL forecast 310, measured 312-336) times
     /// the measured gain of the batch (ub 1024 1.5x: 478; ub 2048 2.25x: 746 at 16K, 736 at 120K).
     /// </summary>
     public static double EstimateMecPrefillTps(GgufModelInfo info, int ub, double tflops) =>
-        EstimateResidentPrefillTps(info, 512, tflops, 0.0) * (ub >= 2048 ? 2.25 : ub >= 1024 ? 1.5 : 1.0);
+        EstimateResidentPrefillTps(info, 512, tflops, 0.0) * (ub >= 2048 ? MecPrefillGain2048 : ub >= 1024 ? MecPrefillGain1024 : 1.2);
+
+    /// <summary>v9.0.1 measured with the device copy of the experts (Qwen4 UD-Q4_K_XL, MTP on): ub 2048 979-1014 tok/s.</summary>
+    public const double MecPrefillGain2048 = 3.2;
+    public const double MecPrefillGain1024 = 2.4;
 
     /// <summary>Below this share of the routed experts in the banks the cache does not pay against the dense plan.</summary>
     public const double MecMinFraction = 0.08;

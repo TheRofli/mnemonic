@@ -3241,7 +3241,7 @@ index 3e3921c..1838112 100644
              ggml_threadpool_t threadpool,
              ggml_threadpool_t threadpool_batch);
 diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
-index 01354c3..427b47b 100644
+index 01354c3..e38244a 100644
 --- a/src/llama-graph.cpp
 +++ b/src/llama-graph.cpp
 @@ -1,8 +1,10 @@
@@ -3367,7 +3367,7 @@ index 01354c3..427b47b 100644
  
      res &= inp_rs->s_copy->ne[0] == mctx->get_recr()->get_n_rs();
  
-@@ -1768,9 +1813,14 @@ ggml_tensor * llm_graph_context::build_lora_mm_id(
+@@ -1768,9 +1813,17 @@ ggml_tensor * llm_graph_context::build_lora_mm_id(
      // as in build_lora_mm: the folded weight reads the transformed input, the LoRA delta reads `cur`
      ggml_tensor * cur_mm = build_hadamard_input(w, cur);
      // the experts in the MoE cache are selected by their slots
@@ -3377,6 +3377,9 @@ index 01354c3..427b47b 100644
 +    // mnemo expert cache, miss side: gather the missed experts from system memory, then multiply (nullptr: read w directly)
 +    ggml_tensor * res = slots != nullptr && !cached && moe_cache == nullptr ?
 +        llama_mec_mul_mat_miss(llama_mec_get(model), ctx0, w, cur_mm, slots) : nullptr;
++    if (res == nullptr && slots == nullptr && moe_cache == nullptr) {
++        res = llama_mec_mul_mat_prompt(llama_mec_get(model), ctx0, w, cur_mm, ids); // large prompt ubatch, cache on
++    }
 +    if (res == nullptr) {
 +        res = slots == nullptr ?
 +            ggml_mul_mat_id(ctx0, w, cur_mm, ids) :
@@ -3385,7 +3388,7 @@ index 01354c3..427b47b 100644
  
      if (prec_policy) {
          prec_policy->apply(res);
-@@ -2395,9 +2445,25 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
+@@ -2395,9 +2448,25 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
      }
  
      if (norm_w) {
@@ -3412,7 +3415,7 @@ index 01354c3..427b47b 100644
          cb(weights_sum, "ffn_moe_weights_sum", il);
  
          if (arch == LLM_ARCH_DEEPSEEK41) {
-@@ -2421,6 +2487,170 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
+@@ -2421,6 +2490,170 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
          cb(weights, "ffn_moe_weights_scaled", il);
      }
  
@@ -3583,7 +3586,7 @@ index 01354c3..427b47b 100644
      //call early so that topk-moe can be used
      ggml_build_forward_expand(gf, weights);
  
-@@ -2431,6 +2661,20 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
+@@ -2431,6 +2664,20 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
      const llama_moe_cache_lookup cache = moe_cache == nullptr ? llama_moe_cache_lookup{} :
          moe_cache->build_lookup(*this, { il, up_exps, gate_exps, down_exps, gate_up_exps, weight_before_ffn }, selected_experts);
  
@@ -3604,7 +3607,7 @@ index 01354c3..427b47b 100644
      cur = ggml_reshape_3d(ctx0, cur, n_embd, 1, n_tokens);
  
      if (weight_before_ffn) {
-@@ -2587,8 +2831,22 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
+@@ -2587,8 +2834,22 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
          llm_graph_amax_src1 amax_src1 = { nullptr, nullptr };
  
          if (arch == LLM_ARCH_MISTRAL4 || arch == LLM_ARCH_MELLUM || arch == LLM_ARCH_FLINT || arch == LLM_ARCH_LAGUNA) {
@@ -3629,7 +3632,7 @@ index 01354c3..427b47b 100644
          }
  
          ggml_tensor * experts = build_lora_mm_id(down_exps, cur, ids, down_exps_s, mm_ids, cached); // [n_embd, n_expert_used, n_tokens]
-@@ -2602,13 +2860,21 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
+@@ -2602,13 +2863,21 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
          return experts;
      };
  
@@ -3652,7 +3655,7 @@ index 01354c3..427b47b 100644
      if (down_exps_s) {
          cb(experts, "ffn_moe_down_scaled", il);
      }
-@@ -3084,6 +3350,20 @@ ggml_tensor * llm_graph_context::build_attn_mha(
+@@ -3084,6 +3353,20 @@ ggml_tensor * llm_graph_context::build_attn_mha(
          }
  
          cur = ggml_reshape_2d(ctx0, cur, cur->ne[0]*cur->ne[1], cur->ne[2]*cur->ne[3]);
@@ -3673,7 +3676,7 @@ index 01354c3..427b47b 100644
      } else {
          ggml_tensor * kq = ggml_mul_mat(ctx0, k, q);
          cb(kq, "kq", il);
-@@ -3149,8 +3429,9 @@ ggml_tensor * llm_graph_context::build_attn_mha(
+@@ -3149,8 +3432,9 @@ ggml_tensor * llm_graph_context::build_attn_mha(
          // recombine streams
          cur = ggml_cont_2d(ctx0, cur, cur->ne[0]*cur->ne[1], cur->ne[2]*cur->ne[3]);
  
@@ -3684,7 +3687,7 @@ index 01354c3..427b47b 100644
              ggml_backend_sched_set_tensor_backend(sched, cur, backend_cpu);
          }
      }
-@@ -3262,6 +3543,11 @@ static std::unique_ptr<llm_graph_input_attn_kv> build_attn_inp_kv_impl(
+@@ -3262,6 +3546,11 @@ static std::unique_ptr<llm_graph_input_attn_kv> build_attn_inp_kv_impl(
          inp->self_v_idxs = mctx_cur->build_input_v_idxs(ctx0, ubatch);
  
          inp->self_attn_mask = build_attn_inp_attn_mask(ctx0, mctx_cur, ubatch, cparams);
@@ -3696,7 +3699,7 @@ index 01354c3..427b47b 100644
      }
  
      inp->self_k_rot = mctx_cur->get_k_rot();
-@@ -3352,34 +3638,43 @@ ggml_tensor * llm_graph_context::build_attn(
+@@ -3352,34 +3641,43 @@ ggml_tensor * llm_graph_context::build_attn(
      ggml_build_forward_expand(gf, v_cur);
      ggml_build_forward_expand(gf, k_cur);
  
@@ -3762,7 +3765,7 @@ index 01354c3..427b47b 100644
  
      if (inp->self_v_rot[il]) {
          cur = llama_mul_mat_hadamard(ctx0, cur, inp->self_v_rot[il]);
-@@ -3656,39 +3951,48 @@ ggml_tensor * llm_graph_context::build_attn(
+@@ -3656,39 +3954,48 @@ ggml_tensor * llm_graph_context::build_attn(
          ggml_build_forward_expand(gf, v_cur);
      }
  
@@ -3836,7 +3839,7 @@ index 01354c3..427b47b 100644
  
      if (v_rot) {
          cur = llama_mul_mat_hadamard(ctx0, cur, v_rot);
-@@ -3930,6 +4234,11 @@ llm_graph_input_attn_kv_iswa * llm_graph_context::build_attn_inp_kv_iswa() const
+@@ -3930,6 +4237,11 @@ llm_graph_input_attn_kv_iswa * llm_graph_context::build_attn_inp_kv_iswa() const
          inp->self_v_idxs = mctx_cur->get_base()->build_input_v_idxs(ctx0, ubatch);
  
          inp->self_attn_mask = build_attn_inp_attn_mask(ctx0, mctx_cur->get_base(), ubatch, cparams);

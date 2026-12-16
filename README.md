@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/TheRofli/mnemonic/releases/latest"><img src="https://img.shields.io/badge/DOWNLOAD-v9.0.0-2EE6C5?style=for-the-badge&labelColor=111015" alt="Download v9.0.0" /></a>
+  <a href="https://github.com/TheRofli/mnemonic/releases/latest"><img src="https://img.shields.io/badge/DOWNLOAD-v9.0.1-2EE6C5?style=for-the-badge&labelColor=111015" alt="Download v9.0.1" /></a>
   <img src="https://img.shields.io/badge/GPU%20REQUIRED-NONE%20(PURE%20CPU)-FFB800?style=for-the-badge&labelColor=111015" alt="No GPU Required" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/LICENSE-MIT-18D860?style=for-the-badge&labelColor=111015" alt="MIT License" /></a>
 </p>
@@ -152,23 +152,23 @@ between starts.
 
 | Qwen4-35B-A3B, RTX 4070 SUPER 12 GB, exact, tok/s | 16K, 2-8K turns | 128K, at 120K |
 | --- | ---: | ---: |
-| `UD-Q4_K_XL` (36 GB) | **64.7** | **51.8** |
-| `UD-Q3_K_XL` (31 GB) | **72.2** | **67.3** |
+| `UD-Q4_K_XL` (36 GB) | **62.4** | **50.2** |
+| `UD-Q3_K_XL` (31 GB) | **72.3** | **66.9** |
 | `UD-Q4_K_XL`, v8.1.3 OVERLOAD (dense: no expert layer fits) | 27.4 | 26.9 |
 | `UD-Q3_K_XL`, v8.1.3 OVERLOAD (18 of 41 expert layers in VRAM) | 30.8 | - |
 | `UD-Q4_K_XL`, llama.cpp `--moe-cache-mib` (same VRAM, no MTP; ours without MTP: 52.7) | 31.6 | - |
 
 <sub>Ryzen 7 5800XT, DDR4-3200 80 GB, ~1.2 GB of the card used by other apps; built-in MTP drafting 2 tokens; prompts
-515-843 tok/s (v8.1.3's dense plan reads them faster: 1,183). It pins every routed expert in RAM (`UD-Q4_K_XL`: 20.4
+691-1,187 tok/s (v8.1.3's dense plan on `UD-Q4_K_XL`: 1,183). It pins every routed expert in RAM (`UD-Q4_K_XL`: 20.4
 GB), so 16 GB PCs keep the v8 plans. Every run: [Updates](UPDATES.md).</sub>
 
 ## Install
 
-**[Download mnemonic v9.0.0 for Windows →](https://github.com/TheRofli/mnemonic/releases/latest)**
+**[Download mnemonic v9.0.1 for Windows →](https://github.com/TheRofli/mnemonic/releases/latest)**
 
 1-click installer: no GPU required, no Python, no Visual Studio. Seamless Liquid Glass desktop UI (`Classic Mnemonic` & `Summer Vibe` themes, rotary model disc, **Multi-SSD Rig Advisor**, and **Mnemonic OVERLOAD** mode for uncapped RAM/VRAM rigs), four curated models (`Qwen4`, `mneme-1`, `MiniCPM5`, `Nanbeige4.3-3B + DFlash2`), 4K–256K context, built-in chat, and an OpenAI-compatible API.
 
-<sub>Files: `mnemonic-setup-v9.0.0.exe` · `mnemonic-win64-v9.0.0.zip` · `SHA256SUMS.txt`</sub>
+<sub>Files: `mnemonic-setup-v9.0.1.exe` · `mnemonic-win64-v9.0.1.zip` · `SHA256SUMS.txt`</sub>
 
 <details>
 <summary><b>CLI</b></summary>

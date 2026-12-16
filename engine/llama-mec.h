@@ -35,4 +35,7 @@ ggml_tensor * llama_mec_bank(const llama_mec * mec, const ggml_tensor * w);
 // the miss side of an expert matmul: the missed experts are first gathered from system memory into device memory with
 // wide contiguous reads (a get_rows of the raw expert bytes, -1 rows skipped), then multiplied with positional ids.
 // nullptr if the gather is off (LLAMA_MEC_GATHER=0) or w has no alias: the caller reads w directly.
+// a prompt ubatch of at least LLAMA_MEC_PROMPT_COPY tokens: copy the layer's experts to the device, then multiply (nullptr: read w)
+ggml_tensor * llama_mec_mul_mat_prompt(const llama_mec * mec, ggml_context * ctx, ggml_tensor * w, ggml_tensor * cur, ggml_tensor * ids);
+
 ggml_tensor * llama_mec_mul_mat_miss(const llama_mec * mec, ggml_context * ctx, ggml_tensor * w, ggml_tensor * cur, ggml_tensor * miss);
