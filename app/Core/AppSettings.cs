@@ -48,7 +48,7 @@ public sealed class ModelProfile
 
 public sealed class AppSettings
 {
-    public const string AppVersion = "v9.0.1";
+    public const string AppVersion = "v9.0.2";
     public const string GitHubRepo = "TheRofli/mnemonic";
     public const int DefaultApiPort = 11435;
     public const int DefaultContextSize = 4096;

@@ -210,6 +210,33 @@ public sealed class V900MecTests
     }
 
     [Fact]
+    public void LaptopPlans_Print()
+    {
+        // Maxim's laptop: i5-10300H 4C/8T, 16 GB DDR4 (~9 GB free), GTX 1650 Ti 4 GB
+        var laptop = new HardwareInfo("Intel Core i5-10300H", 4, 8, 15.8, 9.0, 43, "DDR4", 2933, @"C:\", 60.0, false);
+        string eng = FakeEngineDir(mec: true);
+        var files = new (string Id, string Path)[]
+        {
+            ("mneme1q3", @"D:\mnemonic-models\mneme1\mneme-1-15B-A2.5B-preview-Q3_K_M-imatrix-prot.gguf"),
+            ("mneme1q4", @"D:\mnemonic-models\mneme1\mneme-1-15B-A2.5B-preview-Q4_K_exps.gguf"),
+            ("q4ud", @"D:\mnemonic-models\qwen4-ud\UD-Q4_K_XL\Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"),
+            ("e6", @"D:\mnemonic-models\qwen4\qwen4_e6_q3k-00001-of-00002.gguf"),
+        };
+        foreach (var (id, path) in files)
+        {
+            if (!File.Exists(path)) continue;
+            var info = GgufInspector.Inspect(path);
+            foreach (bool ov in new[] { false, true })
+            foreach (int ctx in new[] { 4096, 32768 })
+            {
+                var p = Plan(info, laptop, Gtx1650Ti, eng, ctx, overload: ov);
+                Assert.True(p.RamTargetGib <= laptop.TotalRamGib, $"{id} {ctx} ov {ov}: RAM {p.RamTargetGib}");
+                _out.WriteLine($"{id} {ctx / 1024}K ov {ov}: {p.GpuMode} layers {p.Gpu?.GpuExpertLayers} cache {p.Gpu?.CacheMib} vram {p.Gpu?.EstVramMib} ram {p.RamTargetGib} pool {p.PoolMb} tps {p.EstimatedTokPerSec}");
+            }
+        }
+    }
+
+    [Fact]
     public void BundledProfiles_AreOnlyUsedForAModelOfTheirShape()
     {
         string dir = Path.Combine(Path.GetTempPath(), "mnemo_v900_prof_" + Guid.NewGuid().ToString("N"));

@@ -3,6 +3,16 @@
 What changed in each version of `mnemonic`, newest first. Installers and checksums for every version are on the
 [Releases](https://github.com/TheRofli/mnemonic/releases) page; the app updates itself from there (CFG → *Updates*).
 
+## v9.0.2 - OVERLOAD Keeps the Faster Plan on Small GPUs
+
+*2026-12-17*
+
+v9.0.0 and v9.0.1 chose the expert cache in OVERLOAD whenever not every expert layer fit in VRAM, also where it was the
+slower plan: on a 4 GB laptop GPU (GTX 1650 Ti, 16 GB RAM) mneme-1 `Q3_K_M` got 1.1 GB of banks, forecast 19.3 tok/s,
+instead of v8.1.3's layer hybrid (7 of 27 expert layers, 28.1). The planner now forecasts the plan with and without the
+cache and keeps the faster one. On the RTX 4070 SUPER every v9.0.1 plan stays the same (Qwen4: the cache; mneme-1:
+every expert layer in VRAM).
+
 ## v9.0.1 - Expert Cache Reads Prompts 1.3-1.5x Faster
 
 *2026-12-17*

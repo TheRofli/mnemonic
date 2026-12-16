@@ -408,7 +408,8 @@ public static class RunPlanCalculator
         bool presetForecasts = true,
         int lockedPresets = 0,   // presets (bit = index) whose partial generate was found no faster than the CPU path
         bool overload = false,
-        string? secondaryModelsDir = null)
+        string? secondaryModelsDir = null,
+        bool allowExpertCache = true)
     {
         mode = AppSettings.ValidateMode(mode);
         ctxSize = AppSettings.ValidateContextSize(ctxSize);
@@ -437,7 +438,7 @@ public static class RunPlanCalculator
             engineKvGpu: File.Exists(vulkanSrv) && EngineCapabilities.HasAsciiFlag(vulkanSrv, GpuSparseKvVar),
             kvGpuModeOk: mode != "lossless" || info.Arch == "nanbeige",
             overload: overload, allowHybrid: true,
-            engineMec: File.Exists(vulkanSrv) && EngineCapabilities.HasAsciiFlag(vulkanSrv, MecVar),
+            engineMec: allowExpertCache && File.Exists(vulkanSrv) && EngineCapabilities.HasAsciiFlag(vulkanSrv, MecVar),
             mecRamOk: MecRamOk(info, host));
         gpuPlan = GpuPlanner.WithLockedPresets(gpuPlan, info, gpuPreset, lockedPresets, PartialDenseNoGainLock);
         // the chosen resident preset had no room for the built-in MTP next to its layers: it runs without it
@@ -1469,6 +1470,19 @@ public static class RunPlanCalculator
             MtpUbatch: selfMtp ? QwenMtpUbatch : 0,
             Overload: overload
         );
+
+        if (gpuPlan.ExpertCache && allowExpertCache)
+        {
+            // v9.0.1: the expert cache only where it beats the plan without it. A 4 GB laptop GPU (GTX 1650 Ti, 16 GB RAM)
+            // got 1.1 GB of banks for mneme-1 Q3, forecast 19.3 tok/s against the layer hybrid's 27+.
+            var noCache = Compute(info, host, ramTargetGib, mode, ctxSize, draftPath, engineDir, threadsOverride, mnemoKvEnabled,
+                mnemoKvRamFrac, mnemoKvDir, isInstalled, gpu, gpuEnabled, gpuPreset, gpuCapMib, presetForecasts, lockedPresets,
+                overload, secondaryModelsDir, allowExpertCache: false);
+            if (noCache.EstimatedTokPerSec > result.EstimatedTokPerSec)
+            {
+                return noCache;
+            }
+        }
 
         if (gpuPlan.PartialDense && gpuPlan.Enabled)
         {
