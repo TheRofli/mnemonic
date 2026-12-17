@@ -130,9 +130,11 @@ public sealed class ModelPlanningTests
     {
         var list = ModelCatalog.CuratedModels;
         Assert.Equal(5, list.Count);
-        // v9.0.4: Qwen3.8-Flash-Next 125B, four shards per quant, no local requantization
-        Assert.Contains(list, m => m.Id == "qwen38-flash-next" && !m.SupportsE5 && m.Files.Count == 4 && m.Q3Files!.Count == 4
-            && m.Files.All(f => f.Url.Contains("unsloth/Qwen3.8-Flash-Next-GGUF/resolve/main/UD-Q4_K_XL/")));
+        // v9.0.4: Qwen3.8-Flash-Next 125B, four shards per quant, no local requantization; v9.1: + its shared MTP head
+        Assert.Contains(list, m => m.Id == "qwen38-flash-next" && !m.SupportsE5 && m.Files.Count == 5 && m.Q3Files!.Count == 5
+            && m.Q2Files!.Count == 5
+            && m.Files.Where(f => f.Role != "mtp").All(f => f.Url.Contains("unsloth/Qwen3.8-Flash-Next-GGUF/resolve/main/UD-Q4_K_XL/"))
+            && m.Files.Single(f => f.Role == "mtp").Url.EndsWith("/MTP/mtp-Qwen3.8-Flash-Next-shared-Q4_K_M.gguf", StringComparison.Ordinal));
         Assert.Contains(list, m => m.Id == "minicpm5" && m.Files[0].Url.Contains("openbmb/MiniCPM5-15B-A2.5B-GGUF"));
         Assert.Contains(list, m => m.Id == "mneme1" && m.SupportsE5 && m.Files[0].Url.Contains("TheRofli/mneme-1-15B-A2.5B-preview-GGUF"));
         Assert.DoesNotContain(list, m => m.Id == "lfm25");   // left the curated list in v6.9

@@ -1,4 +1,4 @@
-// mnemonic v9.0.5 — Seamless Liquid Glass × Summer Vibe × Google Material 3 Expressive
+// mnemonic v9.1.0 — Seamless Liquid Glass × Summer Vibe × Google Material 3 Expressive
 // Zero external dependencies, safe DOM APIs only, full C# WebView2 bridge integration.
 
 const post = (payload) => {
@@ -137,11 +137,11 @@ function makeGlassGlowFilter(id, stdDev = 2.3) {
 }
 
 const GLASS_PNG_ICONS = {
-  mneme1: "icons/mneme1.png?v=9.0.5",
-  minicpm5: "icons/minicpm5.png?v=9.0.5",
-  nanbeige43: "icons/nanbeige43.png?v=9.0.5",
-  "mnemonic-safe": "icons/mnemonic-safe.png?v=9.0.5",
-  "mnemonic-overload": "icons/mnemonic-overload.png?v=9.0.5",
+  mneme1: "icons/mneme1.png?v=9.1.0",
+  minicpm5: "icons/minicpm5.png?v=9.1.0",
+  nanbeige43: "icons/nanbeige43.png?v=9.1.0",
+  "mnemonic-safe": "icons/mnemonic-safe.png?v=9.1.0",
+  "mnemonic-overload": "icons/mnemonic-overload.png?v=9.1.0",
 };
 
 // Preload all sculpted glass PNGs so OVERLOAD toggle and disc scrolling never flash a blank frame.
@@ -341,7 +341,9 @@ window.addEventListener("resize", () => {
 });
 
 function switchTab(tab) {
-  if (!["ctrl", "models", "chat", "bench", "rig", "cfg"].includes(tab)) tab = "ctrl";
+  // v9.1: the Models tab is gone (select, quant and download live on Control's orbit; Rig compares every model)
+  if (tab === "models") tab = "ctrl";
+  if (!["ctrl", "chat", "bench", "rig", "cfg"].includes(tab)) tab = "ctrl";
   state.activeTab = tab;
   document.querySelectorAll(".nav-tab").forEach((btn) => {
     const active = btn.dataset.tab === tab;
@@ -679,7 +681,7 @@ function renderDiscFrame() {
         st.className = "st-ready";
         st.textContent = `Ready \u00b7 ${m.sizeGib.toFixed(1)} GB`;
       } else {
-        const dlGib = (m.quant === "q3" && m.hasDirectQ3 && m.q3DownloadGib > 0) ? m.q3DownloadGib : m.downloadGib;
+        const dlGib = (m.quant === "q3" && m.hasDirectQ3 && m.q3DownloadGib > 0) ? m.q3DownloadGib : (m.quant === "q2" && m.hasDirectQ2 && m.q2DownloadGib > 0) ? m.q2DownloadGib : m.downloadGib;
         st.className = "st-dl";
         st.textContent = m.partialBytes > 0
           ? `Resume ${(m.partialBytes / 1073741824).toFixed(1)}G`
@@ -1279,7 +1281,12 @@ function renderAll() {
   renderSettingsTab();
   hydrateChatSamplingFromSettings();
   renderEngineStatus();
-  renderChatMessages();
+  if (state.chatDirty !== false) {
+    renderChatMessages();
+    state.chatDirty = false;
+  } else {
+    $("btn-chat-stop").classList.toggle("hidden", !state.isGenerating);
+  }
   if (state.lastBench) renderBenchResult(state.lastBench);
   if (state.lastUpdate) renderUpdateStatus(state.lastUpdate);
   requestAnimationFrame(updateNavIndicator);
@@ -1336,6 +1343,7 @@ function renderRigTab() {
   grid.replaceChildren();
   const models = Array.isArray(r.models) ? r.models : [];
   const maxTps = Math.max(30, ...models.map((m) => Math.max(m.safeTps || 0, m.overloadTps || 0)));
+  const rigCtxK = Math.round((r.ctx || state.plan?.contextSize || 16384) / 1024);
 
   for (const m of models) {
     const card = document.createElement("button");
@@ -1388,7 +1396,9 @@ function renderRigTab() {
       tr.append(fl);
       const v = document.createElement("span");
       v.className = "rig-bar-val";
-      v.textContent = `~${val.toFixed(1)} t/s`;
+      // v9.1: same forecast and context as Control (no "~113.3 t/s" wrapping in narrow cards)
+      v.textContent = val >= 20 ? `${val.toFixed(0)} t/s` : `${val.toFixed(1)} t/s`;
+      v.title = `${val.toFixed(1)} tokens per second at ${rigCtxK}K context, forecast`;
       row.append(l, tr, v);
       return row;
     };
@@ -1397,7 +1407,7 @@ function renderRigTab() {
     const foot = document.createElement("div");
     foot.className = "rig-mc-foot mono";
     const fLeft = document.createElement("span");
-    fLeft.textContent = `${m.recQuant} \u00b7 ${m.diskGib.toFixed(1)} GB disk${m.isInstalled ? " \u00b7 Ready" : ""}`;
+    fLeft.textContent = `${m.recQuant} \u00b7 ${rigCtxK}K ctx \u00b7 ${m.diskGib.toFixed(1)} GB${m.isInstalled ? " \u00b7 Ready" : ""}`;
     const fRight = document.createElement("span");
     fRight.textContent = m.overloadVramGib > 0 ? `VRAM ${m.overloadVramGib.toFixed(1)}G` : `RAM ${m.safeRamGib.toFixed(1)}G`;
     foot.append(fLeft, fRight);
@@ -1539,6 +1549,11 @@ function renderHeroModel() {
     qSeg.classList.remove("hidden");
     const q0 = $("q-btn-0");
     const q1 = $("q-btn-1");
+    // v9.1: a third quant where the catalog has one (Qwen3.8-Flash-Next UD-Q2_K_XL: the expert cache fits)
+    const q2 = $("q-btn-2");
+    const hasQ2 = !cat.isDenseGpu && !!cat.hasDirectQ2;
+    q2.classList.toggle("hidden", !hasQ2);
+    q2.classList.toggle("active", hasQ2 && cat.quant === "q2");
     if (cat.isDenseGpu) {
       const gpuOn = cat.quant === "gpu" && cat.gpuReadyForDense;
       q0.dataset.q = "gpu";
@@ -1555,7 +1570,7 @@ function renderHeroModel() {
       q0.dataset.q = "q4";
       q0.textContent = asPublished ? "UD-Q4" : ((state.settings?.autoE5 !== false) ? "Q4 \u00b7 E5" : "Q4");
       q0.disabled = false;
-      q0.classList.toggle("active", cat.quant !== "q3");
+      q0.classList.toggle("active", cat.quant !== "q3" && cat.quant !== "q2");
       q1.dataset.q = "q3";
       q1.textContent = cat.id === "mneme1"
         ? "Q3 \u00b7 imx"
@@ -2087,7 +2102,7 @@ function renderEngineStatus() {
     fCap.textContent = activeDl.stage === "optimizing_e5" ? "Optimizing..." : `${pct.toFixed(0)}%`;
     fab.title = "Downloading...";
   } else if (needsDownload) {
-    const dlGib = (cat.quant === "q3" && cat.hasDirectQ3 && cat.q3DownloadGib > 0) ? cat.q3DownloadGib : cat.downloadGib;
+    const dlGib = (cat.quant === "q3" && cat.hasDirectQ3 && cat.q3DownloadGib > 0) ? cat.q3DownloadGib : (cat.quant === "q2" && cat.hasDirectQ2 && cat.q2DownloadGib > 0) ? cat.q2DownloadGib : cat.downloadGib;
     fSvg.replaceChildren(svgEl("path", { d: "M12 4v11m0 0l-4.5-4.5M12 15l4.5-4.5M5 19h14", fill: "none", stroke: "currentColor", "stroke-width": "2.4", "stroke-linecap": "round", "stroke-linejoin": "round" }));
     if (cat.quant === "q3" && cat.hasQ4Base && cat.id !== "mneme1") fCap.textContent = "Build Q3";
     else if (cat.partialBytes > 0) fCap.textContent = `Resume ${(cat.partialBytes / 1073741824).toFixed(1)}/${dlGib.toFixed(1)}G`;
@@ -2629,7 +2644,11 @@ if (window.chrome?.webview) {
           state.gpuDevice = msg.gpuDevice || null;
           state.gpuProbed = !!msg.gpuProbed;
           state.engine = msg.engine;
-          state.messages = msg.messages || [];
+          // v9.1: the bridge sends the chat only when it changed; a settings change keeps the rendered messages
+          if (Array.isArray(msg.messages)) {
+            state.messages = msg.messages;
+            state.chatDirty = true;
+          }
           state.isGenerating = !!msg.isGenerating;
           state.downloads = msg.activeDownloads || {};
           state.lastBench = msg.lastBench || null;

@@ -22,8 +22,8 @@ the same answer as the plain model. Any Vulkan GPU helps; none is required. Free
 
 | Download | Size | |
 |---|---:|---|
-| [`mnemonic-setup-v9.0.5.exe`](https://github.com/TheRofli/mnemonic/releases/latest) | 158 MB | Installer for Windows 10 and 11, x64 |
-| [`mnemonic-win64-v9.0.5.zip`](https://github.com/TheRofli/mnemonic/releases/latest) | 110 MB | Portable, nothing to install |
+| [`mnemonic-setup-v9.1.0.exe`](https://github.com/TheRofli/mnemonic/releases/latest) | 158 MB | Installer for Windows 10 and 11, x64 |
+| [`mnemonic-win64-v9.1.0.zip`](https://github.com/TheRofli/mnemonic/releases/latest) | 110 MB | Portable, nothing to install |
 
 [SHA-256 checksums](https://github.com/TheRofli/mnemonic/releases/latest) · [Build from source](engine/README.md) · [mnemo-kv](https://github.com/TheRofli/mnemo-kv), its long-context KV cache
 
@@ -37,11 +37,11 @@ the same answer as the plain model. Any Vulkan GPU helps; none is required. Free
 
 | Model | File | Context | Generation | Prompt |
 |---|---|---|---:|---:|
-| Qwen4-35B-A3B (57B) | `UD-Q4_K_XL` 35.2 GB | 16K | **62.4** | 1,002 |
+| Qwen4-35B-A3B (57B) | `UD-Q4_K_XL` 35.2 GB | 16K | **69.2** | 1,006 |
 | | | 128K, filled to 120K | **50.2** | 691 |
-| | `UD-Q3_K_XL` 30.9 GB | 16K | **72.3** | 1,187 |
+| | `UD-Q3_K_XL` 30.9 GB | 16K | **75.8** | 1,124 |
 | | | 128K, filled to 120K | **66.9** | 899 |
-| Qwen3.8-Flash-Next (125B) | `UD-Q3_K_XL` 89.5 GB | 16K | **11.7** | 198 |
+| Qwen3.8-Flash-Next (125B) | `UD-Q2_K_XL` 79.6 GB + MTP head | 16K | **26.2** | 554 |
 | mneme-1 Preview (15B-A2.5B) | `Q3_K_M` 7.7 GB | 16K | **157.1** | |
 | Nanbeige4.3-3B + DFlash2 | `Q4_K_M` 3.3 GB | 32K | **110.8** | |
 
@@ -55,7 +55,7 @@ columns a context filled with text.
 | MiniCPM5-15B-A2.5B, `Q4_K` 8.0 GB | 5.9–6.0 GB | 21.7 | 19.0 | 15.3 |
 | mneme-1 Preview, `Q4_K` 8.0 GB | 5.9–6.0 GB | 20.5 | 18.3 | 14.7 |
 
-<sub>Measured with v9.0.1 (gaming PC) and v7.0–v7.2 (16 GB). Every run, prompt speeds and GPU Assist: [Benchmarks](docs/BENCHMARKS.md).</sub>
+<sub>Measured with v9.1.0 (Qwen4 at 16K, Qwen3.8), v9.0.1 (the other gaming-PC rows) and v7.0–v7.2 (16 GB). Every run, prompt speeds and GPU Assist: [Benchmarks](docs/BENCHMARKS.md).</sub>
 
 ## How it works
 

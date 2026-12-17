@@ -215,7 +215,10 @@ static std::unique_ptr<llama_mec> mec_build(const llama_model & model) {
         }
         const int64_t ne = ml.w[0]->ne[2];
         for (int64_t e = 0; e < ne; ++e) {
-            double c = prof.empty() ? 1.0 : prof[il][e];
+            // without a profile every layer gets the same share of its experts (round robin by expert index): a layer
+            // without a bank is never cached, its matmuls read system memory over PCIe and nothing swaps in later
+            // (Qwen3.8 UD-Q2_K_XL: the smallest-expert layers took the whole budget, 32 of 39 layers uncached, 10.5 tok/s)
+            double c = prof.empty() ? 1.0/(1.0 + (double) e) : prof[il][e];
             cands.push_back({ c/(double) ml.expert_bytes, (int32_t) il, (int32_t) e });
         }
     }
@@ -225,9 +228,33 @@ static std::unique_ptr<llama_mec> mec_build(const llama_model & model) {
     const size_t align  = ggml_backend_buft_get_alignment(dev_buft);
     std::vector<std::vector<int32_t>> picked(n_layer);
     size_t used = 0;
+    // a floor of n_used slots per layer first (when the budget allows it for every layer), so that a profile with an
+    // empty or cold layer still leaves that layer a bank the dynamic swaps can fill
+    {
+        size_t floor_bytes = 0;
+        for (size_t il = 0; il < n_layer; ++il) {
+            floor_bytes += mec->layers[il].w.empty() ? 0 : mec->layers[il].expert_bytes*(size_t) mec->n_used;
+        }
+        if (mec->n_used > 0 && floor_bytes + 4*align*n_layer < budget/2) {
+            std::vector<int32_t> left(n_layer, 0);
+            for (size_t il = 0; il < n_layer; ++il) {
+                left[il] = mec->layers[il].w.empty() ? 0 : (int32_t) mec->n_used;
+            }
+            for (const cand & c : cands) {
+                if (left[c.il] > 0) {
+                    left[c.il]--;
+                    used += mec->layers[c.il].expert_bytes;
+                    picked[c.il].push_back(c.e);
+                }
+            }
+        }
+    }
     for (const cand & c : cands) {
         const size_t b = mec->layers[c.il].expert_bytes;
         if (used + b + 4*align > budget) {
+            continue;
+        }
+        if (std::find(picked[c.il].begin(), picked[c.il].end(), c.e) != picked[c.il].end()) {
             continue;
         }
         used += b;

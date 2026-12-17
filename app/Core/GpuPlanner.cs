@@ -948,8 +948,12 @@ public static class GpuPlanner
     public const double MecPrefillGain2048 = 3.2;
     public const double MecPrefillGain1024 = 2.4;
 
-    /// <summary>Below this share of the routed experts in the banks the cache does not pay against the dense plan.</summary>
-    public const double MecMinFraction = 0.08;
+    /// <summary>
+    /// Below this share of the routed experts in the banks the cache does not pay against the dense plan. v9.1: 0.05 (was
+    /// 0.08): Qwen3.8-Flash-Next UD-Q2_K_XL with 5000 MiB of banks over 35 GiB of pinned experts (f 0.14, 51% of the picks
+    /// cached) 17.2 tok/s vs 11.7 dense; the forecast comparison with the plan without the cache still decides.
+    /// </summary>
+    public const double MecMinFraction = 0.05;
 
     /// <summary>
     /// Share of the experts selected per token found in the banks, by bank share f (dynamic LRU-frequency cache, prompt
@@ -966,13 +970,36 @@ public static class GpuPlanner
     /// floor of small kernels. Calibrated, RTX 4070 SUPER, 16K, 2K prompts: Qwen4 UD-Q4_K_XL 6.5 GB banks 18.9 ms (53.0 tok/s,
     /// warm turns 18.2 ms) with GPU time split dense 6.7 / gather 5-7 / banks 2.3 / other 3.6 ms; UD-Q3_K_XL 6.8 GB 16.1 ms.
     /// </summary>
-    public static double EstimateMecDecodeMs(GgufModelInfo info, double cacheMib, double tflops, int ctxSize, string kvType)
+    public static double EstimateMecDecodeMs(GgufModelInfo info, double cacheMib, double tflops, int ctxSize, string kvType,
+        int cpuLayers = 0, double hostBwGbs = 0) =>
+        EstimateMecDecodeSplit(info, cacheMib, tflops, ctxSize, kvType, cpuLayers, hostBwGbs).TotalMs;
+
+    /// <summary>v9.1 Rig: where a token's time goes in the expert cache (the parts of <see cref="EstimateMecDecodeMs"/>).</summary>
+    public sealed record MecDecodeSplit(double DenseMs, double BankMs, double MissMs, double KvMs, double OpsMs, double CpuMs, double HitRate)
     {
-        double routedMib = info.RoutedBytes / MiB;
+        public double TotalMs => DenseMs + BankMs + MissMs + KvMs + OpsMs + CpuMs;
+    }
+
+    public static MecDecodeSplit EstimateMecDecodeSplit(GgufModelInfo info, double cacheMib, double tflops, int ctxSize, string kvType,
+        int cpuLayers = 0, double hostBwGbs = 0)
+    {
+        // v9.1: with the last layers' experts on the CPU (shared GPU memory full) the cache covers the rest
+        int moe = MoeLayersOf(info);
+        double gpuShare = Math.Clamp((moe - cpuLayers) / (double)Math.Max(1, moe), 0.0, 1.0);
+        double routedAllMib = info.RoutedBytes / MiB;
+        double routedMib = routedAllMib * gpuShare;
         // the dynamic cache tops out near 90% of the experts a token picks (Qwen4 Q3 E6 with half its experts in the banks:
         // 79.5 tok/s measured, 92 forecast with the plain curve)
         double h = Math.Min(0.90, MecHitRate(Math.Clamp(cacheMib / Math.Max(1.0, routedMib), 0.0, 1.0)));
         double perTokMib = routedMib * Math.Max(1, info.KTrain) / Math.Max(1, info.NExperts);
+        // the CPU layers: their experts at about half the RAM bandwidth, and a hand-off to the CPU and back per layer
+        double cpuMs = 0.0;
+        if (cpuLayers > 0)
+        {
+            double cpuTokMib = routedAllMib * (1.0 - gpuShare) * Math.Max(1, info.KTrain) / Math.Max(1, info.NExperts);
+            double bw = hostBwGbs > 0 ? hostBwGbs : 40.0;
+            cpuMs = cpuTokMib / 1024.0 / (bw * 0.5 / 1.073741824) * 1000.0 + MecCpuLayerHandoffMs * cpuLayers;
+        }
         double memGibs = EstimateMemGbs(tflops) / 1.073741824;
         double denseMs = 1.25 * DenseGpuMib(info) / 1024.0 / memGibs * 1000.0;
         // 3-bit experts (Q3_K, about 4 bits a weight or less with the scales) decode slower per byte than Q4_K-Q6_K in the
@@ -986,8 +1013,11 @@ public static class GpuPlanner
         // 120K vs 57.6 at 16K with 6.2 GB banks; the dense-mode x2.5 calibration forecast 34)
         double kvMs = KvMib(info, ctxSize, kvType) / 1024.0 / memGibs * 1000.0;
         double opsMs = 0.09 * Math.Max(1, info.NLayer) * Math.Clamp(35.5 / Math.Max(1.0, tflops), 1.0, 3.0);
-        return denseMs + bankMs + missMs + kvMs + opsMs;
+        return new MecDecodeSplit(denseMs, bankMs, missMs, kvMs, opsMs, cpuMs, h);
     }
+
+    /// <summary>v9.1 split expert cache: GPU to CPU and back for each layer whose experts stay on the CPU.</summary>
+    public const double MecCpuLayerHandoffMs = 0.35;
 
     /// <summary>Dense-mode decode: routed experts stay on the CPU, every layer hands off to the GPU twice.</summary>
     public static double EstimateDenseDecodeMs(GgufModelInfo info, double routedMs, double ssdWaitMs, double tflops, int ctxSize,

@@ -6,15 +6,15 @@ SUPER 12 GB); every run is in [Benchmarks](BENCHMARKS.md).
 
 | Model | Download | 16 GB of RAM, no GPU | OVERLOAD, 12 GB GPU |
 |---|---|---:|---:|
-| <img src="../assets/models/qwen.svg" width="16" alt="" align="absmiddle"> **Qwen4-35B-A3B** (57B) | 35.2 GB, `Q3` 30.9 GB | 12.5 | **62.4** |
+| <img src="../assets/models/qwen.svg" width="16" alt="" align="absmiddle"> **Qwen4-35B-A3B** (57B) | 35.2 GB, `Q3` 30.9 GB | 12.5 | **69.2** |
 | <img src="../assets/models/mneme1.png" width="16" alt="" align="absmiddle"> **mneme-1 Preview** (15B-A2.5B) | 9.2 GB, `Q3` 7.7 GB | 20.5 | **157.1** |
 | <img src="../assets/models/openbmb.png" width="16" alt="" align="absmiddle"> **MiniCPM5-15B-A2.5B** | 9.1 GB | 21.7 | |
 | **Nanbeige4.3-3B** (4B looped) + DFlash2 | 3.3 GB | 20.6 | **110.8** |
-| <img src="../assets/models/qwen.svg" width="16" alt="" align="absmiddle"> **Qwen3.8-Flash-Next** (125B) | 111.3 GB, `Q3` 89.5 GB | | **11.7** |
+| <img src="../assets/models/qwen.svg" width="16" alt="" align="absmiddle"> **Qwen3.8-Flash-Next** (125B) | 113.2 GB, `Q3` 91.4 GB, `Q2` 81.5 GB | | **26.2** |
 
 <sub>Generation, tokens per second. 16 GB: Fast mode, a 2K-token prompt at 4K context, the model streamed from NVMe
-(Nanbeige: pure CPU, Lossless). OVERLOAD: Exact, 16K (Nanbeige 32K); Qwen4 `UD-Q4_K_XL`, mneme-1 and Qwen3.8 `Q3`.
-Qwen3.8 needs 64 GB of RAM or more.</sub>
+(Nanbeige: pure CPU, Lossless). OVERLOAD: Exact, 16K (Nanbeige 32K); Qwen4 `UD-Q4_K_XL`, mneme-1, and Qwen3.8 `Q2`
+with its MTP head. Qwen3.8 needs 64 GB of RAM or more; the downloads include its 1.9 GB MTP head.</sub>
 
 Exact, Fast and Turbo are modes of the same file, not different downloads. `Q3` builds are smaller files of the same
 model.
@@ -24,8 +24,9 @@ model.
 - 40 layers (30 DeltaNet + 10 attention) and a built-in MTP block, 256 experts with 8 active per token, plus a 20B
   per-layer embedding (Engram) table that stays mapped and is read only where a token needs it.
 - Drafts with its own MTP block: no separate draft model.
-- **OVERLOAD** (v9.0.1): 62.4 tok/s at 16K and 50.2 at 128K (`UD-Q4_K_XL`), 72.3 and 66.9 (`UD-Q3_K_XL`), with the
-  expert cache holding the hottest experts of every layer in VRAM.
+- **OVERLOAD**: 69.2 tok/s at 16K (`UD-Q4_K_XL`, v9.1.0; 73.3 with 6,400 MiB of banks) and 50.2 at 128K (v9.0.1);
+  75.8 at 16K (`UD-Q3_K_XL`, v9.1.0) and 66.9 at 128K (v9.0.1). The expert cache holds the hottest experts of every
+  layer in VRAM.
 - **16 GB** (v7.0, `Q3_K` 26 GB, SSD, 10.9-15.1 GB RAM): 12.5 / 14.0 / 12.2 tok/s at short / 32K / 128K. In RAM with
   GPU Assist `MAX`: 32.3 / 27.8 / 26.1.
 - Source: [unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF)
@@ -58,9 +59,13 @@ model.
 
 - Qwen4's architecture at 125B: 48 layers of 512 experts with 10 active, plus a 27 GB Engram table. For PCs with 64 GB of
   RAM or more.
-- Two files as Unsloth published them: `UD-Q3_K_XL` 89.5 GB and `UD-Q4_K_XL` 111.3 GB.
-- At 16K (generation / prompt): OVERLOAD `Q3` 11.7 / 198, OVERLOAD `Q4` 8.8 / 34, Safe `Q3` 5.2 / 31. Its experts do not
-  fit in pinned RAM, so OVERLOAD runs the dense part on the GPU and the experts from RAM and the SSD pool.
+- Three files as Unsloth published them: `UD-Q2_K_XL` 79.6 GB, `UD-Q3_K_XL` 89.5 GB and `UD-Q4_K_XL` 111.3 GB, plus the
+  shared MTP head (`MTP/mtp-Qwen3.8-Flash-Next-shared-Q4_K_M.gguf`, 1.9 GB), which the engine appends to the model.
+- `Q2` runs on the expert cache: the experts of 39 layers are pinned in RAM with the hottest in VRAM, those of the last 9
+  layers are computed on the CPU. At 16K (generation / prompt): 26.2 / 554 with the MTP head, 20.8 / 580 without
+  (v9.1.0, 3.6 GB of banks).
+- `Q3` and `Q4` do not fit in pinned RAM: OVERLOAD runs the dense part on the GPU and the experts from RAM and the SSD
+  pool, `Q3` 11.7 / 198, `Q4` 8.8 / 34; Safe `Q3` 5.2 / 31 (v9.0.4).
 - Source: [unsloth/Qwen3.8-Flash-Next-GGUF](https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF)
 
 ## Also tested

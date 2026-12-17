@@ -3,6 +3,57 @@
 Every number in the [README](../README.md) and where it comes from. All runs on one PC: AMD Ryzen 7 5800XT (8 cores),
 80 GB DDR4-3200, Samsung 970 EVO Plus NVMe, NVIDIA RTX 4070 SUPER 12 GB (Vulkan), Windows 11. Tokens per second.
 
+## v9.1.0: Qwen3.8-Flash-Next on the expert cache, the VRAM cliff, Qwen4 +6%
+
+16K, four ~2K-token chat turns, Exact, median of three runs after a warm-up (`bench_v9`); the PC idle, about 1.5 GB of
+the card in use by other apps. Generation / prompt, tok/s. *Banks* is `LLAMA_MEC_MIB`, the VRAM of the expert cache's
+banks; *VRAM* is the process's dedicated VRAM at the end of the run. Both in MiB.
+
+**Qwen3.8-Flash-Next (125B) `UD-Q2_K_XL`**: experts of layers 0-38 pinned in RAM (`Vulkan0_Sysmem`), of layers 39-47 on
+the CPU; with the shared MTP head (`--shard`, n = 2) its experts are on the CPU too.
+
+| Banks | No MTP | MTP head | VRAM |
+| ---: | ---: | ---: | ---: |
+| 2,800 | | 25.46 / 553, 25.26 / 553 | 9,940 |
+| 3,200 | | 25.92 / 554, 25.56 / 554 | 10,340 |
+| 3,600 | 20.93 / 580, 20.68 / 580 | **26.11 / 553, 26.26 / 554** | 10,125-10,740 |
+| 4,000 | 21.30 / 580 | 16.85 / 436 | 10,525-10,804 |
+| 4,400 | 13.37 / 302, 13.50 / 332 | 19.10 / 103, 16.88 / 106 | 10,711-10,794 |
+| 5,000 | 17.32 / 99, 16.85 / 101, 17.31 / 99, 13.42 / 101 | out of VRAM | |
+
+MTP head draft acceptance 0.68-0.89, mean length 2.4-2.8. With the head's experts pinned next to the others instead of
+on the CPU: 18.08 / 109 and 16.46 / 120 at 4,400. Above about 10,500 MiB the process needs more VRAM than is free, the
+driver moves buffers to shared memory, and both speeds fall.
+
+**Qwen4-35B-A3B `UD-Q4_K_XL`, MTP n = 2, by bank size**, two runs each, interleaved:
+
+| Banks | Generation | Prompt | VRAM |
+| ---: | ---: | ---: | ---: |
+| 5,600 | 68.78, 68.90 | 822, 1,005 | 9,849 |
+| 6,400 | **73.21, 73.36** | 1,014, 1,014 | 10,650 |
+| 6,800 | 63.55, 52.05 | 812, 848 | 10,730-10,762 |
+| 7,200 | 45.99, 46.19 | 392, 391 | 10,743-10,744 |
+
+**Engine changes**, 5,600 MiB of banks, v9.0.5 against v9.1.0 interleaved: MTP 65.46 / 65.38 against 69.48 / 68.98
+(n = 3 instead of 2: 66.11 / 67.04). Token-identical to v9.0.5 on 10 prompts x 512 tokens, with and without MTP (mean
+speed over the 10 answers: no MTP 50.3 -> 51.9 tok/s, MTP 54.5 -> 57.7). Also token-identical: `UD-Q3_K_XL` with MTP.
+With MTP against without it (256 tokens), as in v9.0: Qwen4 0 of 10 answers identical, Qwen3.8 2 of 10; the drafted
+tokens are checked three at a time, and the answers part at near-ties.
+
+**The app's own plans** (`DumpAppPlansAsBenchArms`, 10,900 MiB of free VRAM assumed), v9.1.0:
+
+| Model | Plan | Generation | Prompt |
+| --- | --- | ---: | ---: |
+| Qwen4-35B-A3B `UD-Q4_K_XL`, 16K | expert cache + MTP | 68.25 | 991 |
+| Qwen4-35B-A3B `UD-Q3_K_XL`, 16K | expert cache + MTP | 75.83 | 1,124 |
+| Qwen3.8-Flash-Next `UD-Q2_K_XL`, 16K | expert cache + MTP head, 9 CPU layers | 25.74 | 557 |
+| mneme-1 Preview `Q3_K_M`, 16K | every expert layer in VRAM | 153.87 | 6,661 |
+| Nanbeige4.3-3B + DFlash2, 32K | dense GPU | 105.63 | 4,858 |
+
+The models the night did not target, v9.0.5's engines (from its release) against v9.1.0's, interleaved: mneme-1 151.26 /
+151.62 against 151.51 / 151.32; Nanbeige 112.01 / 112.34 / 110.71 / 109.81 against 112.50 / 107.01 / 110.44 / 104.09
+(median -2.4%, inside its run-to-run spread; nothing in its graph changed).
+
 ## OVERLOAD with the expert cache (v9.0)
 
 Qwen4-35B-A3B, the app's own OVERLOAD plans on the same files. Four ~2K-token chat turns (mean of turns 2-4) or the

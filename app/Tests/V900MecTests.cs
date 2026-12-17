@@ -67,8 +67,8 @@ public sealed class V900MecTests
             // a 2-token MTP draft with the expert cache (n 1 / 2 / 3: 56.0 / 57.6 / 56.9 tok/s)
             Assert.Equal("2", args[args.IndexOf("--spec-draft-n-max") + 1]);
         }
-        // measured 53-59 tok/s on UD-Q4_K_XL (6.5 GB banks, 16K); the forecast stays in that band
-        Assert.InRange(p.EstimatedTokPerSec, 40.0, 70.0);
+        // measured 64.8-69.5 tok/s on UD-Q4_K_XL with MTP n=2 (5.6 GB banks, 16K, v9.1); the forecast stays near that band
+        Assert.InRange(p.EstimatedTokPerSec, 45.0, 78.0);
     }
 
     [Fact]
@@ -144,6 +144,7 @@ public sealed class V900MecTests
             ("e6", @"D:\mnemonic-models\qwen4\qwen4_e6_q3k-00001-of-00002.gguf", null, new[] { 16384 }),
             ("mneme1q3", @"D:\mnemonic-models\mneme1\mneme-1-15B-A2.5B-preview-Q3_K_M-imatrix-prot.gguf", null, new[] { 16384 }),
             ("nanbeige", @"D:\mnemonic-models\nanbeige43\Nanbeige4.3-3B-Q4_K_M.gguf", @"D:\mnemonic-models\nanbeige43\Nanbeige4.3-3B-Dflash2-Q4_K_M.gguf", new[] { 32768 }),
+            ("q38q2", @"D:\mnemonic-models\qwen38-flash-next\UD-Q2_K_XL\Qwen3.8-Flash-Next-UD-Q2_K_XL-00001-of-00004.gguf", null, new[] { 16384 }),
             ("q38q3", @"D:\mnemonic-models\qwen38-flash-next\UD-Q3_K_XL\Qwen3.8-Flash-Next-UD-Q3_K_XL-00001-of-00004.gguf", null, new[] { 16384 }),
             ("q38q4", @"D:\mnemonic-models\qwen38-flash-next\Qwen3.8-Flash-Next-UD-Q4_K_XL-00001-of-00004.gguf", null, new[] { 16384 }),
         };
@@ -269,6 +270,84 @@ public sealed class V900MecTests
                 Assert.True(p.RamTargetGib <= laptop.TotalRamGib, $"{id} {ctx} ov {ov}: RAM {p.RamTargetGib}");
                 _out.WriteLine($"{id} {ctx / 1024}K ov {ov}: {p.GpuMode} layers {p.Gpu?.GpuExpertLayers} cache {p.Gpu?.CacheMib} vram {p.Gpu?.EstVramMib} ram {p.RamTargetGib} pool {p.PoolMb} tps {p.EstimatedTokPerSec}");
             }
+        }
+    }
+
+    [Fact]
+    public void MecVramPlan_Print()
+    {
+        // v9.1: planned VRAM vs measured (step39: banks 5600 -> 9953 MiB dedicated with MTP, 9543 without; 6400 -> 10342)
+        foreach (string q38 in new[] {
+            @"D:\mnemonic-models\qwen38-flash-next\UD-Q2_K_XL\Qwen3.8-Flash-Next-UD-Q2_K_XL-00001-of-00004.gguf",
+            @"D:\mnemonic-models\qwen38-flash-next\UD-Q3_K_XL\Qwen3.8-Flash-Next-UD-Q3_K_XL-00001-of-00004.gguf" })
+        {
+            if (!File.Exists(q38)) continue;
+            var qi = GgufInspector.Inspect(q38);
+            _out.WriteLine($"{Path.GetFileName(q38)}: total {qi.TotalBytes / 1073741824.0:F2} GiB routed {qi.RoutedBytes / 1073741824.0:F2} GiB layers {qi.NLayer} moe {qi.MoeLayers} experts {qi.NExperts} ktrain {qi.KTrain} ffn {qi.FfnExpDim} embd {qi.NEmbd} dense {qi.DenseBytes / 1073741824.0:F2} lazy {qi.LazyBytes / 1073741824.0:F2} active/tok {qi.ActiveBytesPerTok / 1048576.0:F0} MiB mtp {qi.MtpLayers}");
+            string eng38 = FakeEngineDir(mec: true);
+            var p38 = Plan(qi, Host80G, Rtx4070S with { FreeMib = 11148 }, eng38, 16384);
+            _out.WriteLine($"  plan: mode {p38.GpuMode} cpuLayers {p38.MecCpuLayers} cache {p38.Gpu?.CacheMib} ub {p38.Gpu?.Ubatch} vram {p38.Gpu?.EstVramMib} ram {p38.RamTargetGib} tps {p38.EstimatedTokPerSec} | {string.Join(" ", p38.BuildServerArgs("127.0.0.1", 11435))}");
+            _out.WriteLine("  presets: " + string.Join(" | ", (p38.Gpu?.Presets ?? new List<GpuPresetInfo>()).Select(x => $"{x.Index} {x.Key} {x.Mode} avail {x.Available} {x.Lock} cache {x.CacheMib} vram {x.VramMib} dec {x.DecodeTps}")));
+            var p38nc = RunPlanCalculator.Compute(qi, Host80G, 0.0, "turbo", 16384, null, eng38, mnemoKvEnabled: true, mnemoKvRamFrac: 0.20,
+                isInstalled: true, gpu: Rtx4070S with { FreeMib = 11148 }, gpuEnabled: true, gpuPreset: 3, overload: true);
+            _out.WriteLine($"  compute(turbo): mode {p38nc.GpuMode} cpu {p38nc.MecCpuLayers} tps {p38nc.EstimatedTokPerSec}");
+            _out.WriteLine($"  mecDense f16 ub2048 {GpuPlanner.MecDenseVramMib(qi, 16384, 2048, "f16", 0)} ub512 {GpuPlanner.MecDenseVramMib(qi, 16384, 512, "f16", 0)} q8 ub2048 {GpuPlanner.MecDenseVramMib(qi, 16384, 2048, "q8_0", 0)} | denseGpu {GpuPlanner.DenseGpuMib(qi):F0} expT {GpuPlanner.ExpertTensorMib(qi):F0} promptCopy {GpuPlanner.MecPromptCopyMib(qi)} kv {GpuPlanner.KvMib(qi, 16384, "f16"):F0}");
+            int cpuL = RunPlanCalculator.MecCpuLayers(qi, Host80G);
+            double tf = 35.5;
+            double ms = GpuPlanner.EstimateMecDecodeMs(qi, 5000, tf, 16384, "f16", Math.Max(0, cpuL), 40.0);
+            _out.WriteLine($"  mec: cpuLayers {cpuL} ramOk {RunPlanCalculator.MecRamOk(qi, Host80G)} forecast at 5000 MiB banks {1000.0 / ms:F1} tok/s ({ms:F1} ms) pattern {RunPlanCalculator.MecCpuLayersPattern(qi, Math.Max(1, cpuL))}");
+        }
+        string path = @"D:\mnemonic-models\qwen4-ud\UD-Q4_K_XL\Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf";
+        if (!File.Exists(path)) return;
+        string eng = FakeEngineDir(mec: true);
+        var info = GgufInspector.Inspect(path);
+        foreach (int free in new[] { 11148, 10600, 9800 })
+        foreach (int ctx in new[] { 16384, 131072 })
+        {
+            var gpu = Rtx4070S with { FreeMib = free };
+            var p = Plan(info, Host80G, gpu, eng, ctx);
+            int dense = GpuPlanner.MecDenseVramMib(info, ctx, p.Gpu!.Ubatch, p.Gpu.KvType, 0);
+            _out.WriteLine($"free {free} ctx {ctx / 1024}K: mode {p.GpuMode} ub {p.Gpu.Ubatch} cache {p.Gpu.CacheMib} est {p.Gpu.EstVramMib} dense(no mtp) {dense} max {p.Gpu.MaxMib} tps {p.EstimatedTokPerSec}");
+        }
+    }
+
+    [Fact]
+    public void PlanTiming_WhenAsked()
+    {
+        // v9.1: how long one plan takes per model (OVERLOAD felt slow to recompute); MNEMO_PLANTIME=1 to run
+        if (Environment.GetEnvironmentVariable("MNEMO_PLANTIME") != "1") return;
+        string eng = Environment.GetEnvironmentVariable("MNEMO_ENGINE_DIR") ?? FakeEngineDir(mec: true);
+        var files = new (string Id, string Path)[]
+        {
+            ("q4ud", @"D:\mnemonic-models\qwen4-ud\UD-Q4_K_XL\Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"),
+            ("mneme1q3", @"D:\mnemonic-models\mneme1\mneme-1-15B-A2.5B-preview-Q3_K_M-imatrix-prot.gguf"),
+            ("q38q3", @"D:\mnemonic-models\qwen38-flash-next\UD-Q3_K_XL\Qwen3.8-Flash-Next-UD-Q3_K_XL-00001-of-00004.gguf"),
+        };
+        foreach (var (id, path) in files)
+        {
+            if (!File.Exists(path)) continue;
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            var info = GgufInspector.Inspect(path);
+            double inspectMs = sw.Elapsed.TotalMilliseconds;
+            foreach (bool ov in new[] { false, true })
+            {
+                Plan(info, Host80G, Rtx4070S, eng, 16384, overload: ov); // warm caches
+                sw.Restart();
+                for (int i = 0; i < 5; i++) Plan(info, Host80G, Rtx4070S, eng, 4096 << (i % 4), overload: ov);
+                _out.WriteLine($"{id} ov {ov}: inspect {inspectMs:F0} ms, plan {sw.Elapsed.TotalMilliseconds / 5:F1} ms");
+            }
+        }
+        for (int i = 0; i < 3; i++)
+        {
+            var sw3 = System.Diagnostics.Stopwatch.StartNew();
+            var cat = ModelCatalog.Scan(@"D:\mnemonic-models", null, null);
+            _out.WriteLine($"catalog scan {cat.Count} models in {sw3.Elapsed.TotalMilliseconds:F0} ms");
+        }
+        for (int i = 0; i < 3; i++)
+        {
+            var sw2 = System.Diagnostics.Stopwatch.StartNew();
+            int? free = GpuMemoryProbe.ReadLiveFreeVramMib(12282, null);
+            _out.WriteLine($"pdh live free {free} MiB in {sw2.Elapsed.TotalMilliseconds:F0} ms");
         }
     }
 

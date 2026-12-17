@@ -32,7 +32,11 @@ public sealed record GgufModelInfo(
     int NLoops = 1,         // looped transformer passes ({arch}.num_loops, e.g. Nanbeige4.3-3B = 2 -> 22 physical x 2 = 44 logical)
     double SamplingTemp = 0,   // the model's own recommended sampling (general.sampling.*), 0 = not given
     int SamplingTopK = 0,
-    double SamplingTopP = 0
+    double SamplingTopP = 0,
+    // v9.1: the MTP block ships as a separate "shared" sidecar (Qwen3.8-Flash-Next MTP/mtp-...-shared-*.gguf: blk.N only, it
+    // borrows the model's token embeddings and LM head); NLayer / MtpLayers / byte counts above already include it, and the
+    // engine appends it as an extra shard (--shard) with the block count overridden
+    string? MtpShardPath = null
 )
 {
     public double RoutedPct => 100.0 * RoutedBytes / Math.Max(1L, RoutedBytes + DenseBytes);
@@ -123,9 +127,90 @@ public static class GgufInspector
         [34] = (256, 54),  // TQ1_0
         [35] = (256, 66),  // TQ2_0
         [39] = (32, 17),   // MXFP4
+        // v9.1: newer types (Unsloth UD-Q2_K_XL of Qwen3.8 has Q2_0 down_exps); unknown types made the routed size of that
+        // file 64.4 GiB instead of 42.9
+        [40] = (64, 36),   // NVFP4
+        [41] = (128, 18),  // Q1_0
+        [42] = (64, 18),   // Q2_0
+        [43] = (1, 1),     // F8_E4M3
     };
 
-    public static GgufModelInfo Inspect(string modelPath, IEnumerable<string>? extraSplitDirs = null)
+    /// <summary>The model, with its MTP sidecar when one sits beside it (see <see cref="WithMtpSidecar"/>).</summary>
+    public static GgufModelInfo Inspect(string modelPath, IEnumerable<string>? extraSplitDirs = null) =>
+        WithMtpSidecar(InspectFiles(modelPath, extraSplitDirs));
+
+    /// <summary>
+    /// v9.1: a qwen4exp MoE without its own MTP block runs with the "shared" MTP sidecar found beside it (its folder, the parent
+    /// folder that holds one folder per quant, or an MTP/ subfolder of either): blk.N, the next block after the trunk, appended
+    /// to the model so the MTP block drafts against the model itself (Qwen3.8-Flash-Next Q2 expert cache: see UPDATES.md).
+    /// The sidecar must match the model: same architecture, width and experts, one MTP block, block count one above the trunk's.
+    /// </summary>
+    public static GgufModelInfo WithMtpSidecar(GgufModelInfo info)
+    {
+        if (info.MtpLayers > 0 || info.MtpShardPath != null || info.Arch != "qwen4exp" || !info.IsMoe) return info;
+        string? side = FindMtpSidecar(info.Path);
+        if (side == null) return info;
+        try
+        {
+            var s = InspectFiles(side, null);
+            if (s.Arch != info.Arch || s.MtpLayers != 1 || s.NLayer != info.NLayer + 1 || s.NEmbd != info.NEmbd
+                || s.NExperts != info.NExperts || s.RoutedBytes <= 0)
+            {
+                return info;
+            }
+            // the sidecar's own block count is the trunk's + 1, so its blk.N counts as routed experts and dense weights there
+            return info with
+            {
+                NLayer = s.NLayer,
+                MtpLayers = 1,
+                TotalBytes = info.TotalBytes + s.TotalBytes,
+                RoutedBytes = info.RoutedBytes + s.RoutedBytes,
+                DenseBytes = info.DenseBytes + s.DenseBytes,
+                MoeLayers = info.MoeLayers > 0 ? info.MoeLayers + Math.Max(1, s.MoeLayers) : 0,
+                MtpShardPath = side,
+            };
+        }
+        catch
+        {
+            return info;
+        }
+    }
+
+    /// <summary>The "shared" MTP sidecar of a model, if one is beside it: the smallest that matches (Q4_K_M before Q8_0).</summary>
+    public static string? FindMtpSidecar(string mainPath)
+    {
+        try
+        {
+            string? dir = System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(mainPath));
+            if (string.IsNullOrEmpty(dir)) return null;
+            string? parent = System.IO.Path.GetDirectoryName(dir);
+            var dirs = new List<string> { dir, System.IO.Path.Combine(dir, "MTP") };
+            if (!string.IsNullOrEmpty(parent))
+            {
+                dirs.Add(parent);
+                dirs.Add(System.IO.Path.Combine(parent, "MTP"));
+            }
+            string stem = System.IO.Path.GetFileName(mainPath);
+            var mSplit = ReSplit.Match(stem);
+            string model = mSplit.Success ? mSplit.Groups[1].Value : System.IO.Path.GetFileNameWithoutExtension(stem);
+            // "Qwen3.8-Flash-Next-UD-Q2_K_XL" -> "Qwen3.8-Flash-Next": the sidecar names the model, not the quant
+            int ud = model.IndexOf("-UD-", StringComparison.OrdinalIgnoreCase);
+            if (ud > 0) model = model[..ud];
+            foreach (string d in dirs)
+            {
+                if (!Directory.Exists(d)) continue;
+                var hits = Directory.GetFiles(d, "mtp-*shared*.gguf")
+                    .Where(f => System.IO.Path.GetFileName(f).Contains(model, StringComparison.OrdinalIgnoreCase))
+                    .OrderBy(f => new FileInfo(f).Length)
+                    .ToList();
+                if (hits.Count > 0) return hits[0];
+            }
+        }
+        catch { }
+        return null;
+    }
+
+    private static GgufModelInfo InspectFiles(string modelPath, IEnumerable<string>? extraSplitDirs)
     {
         string fullPath = System.IO.Path.GetFullPath(modelPath);
         if (!File.Exists(fullPath))
@@ -447,11 +532,23 @@ public static class GgufInspector
             int nonSwa = swaArr.Count(x => x == 0.0);
             if (nonSwa > 0) attnLayers = nonSwa;
         }
+        // v9.1: a scalar head count with a full-attention interval (Qwen3.8-Flash-Next: 48 blocks, every 4th full attention,
+        // the rest delta-net): only those blocks keep a KV cache (12, not 48: the KV was planned 4x too large)
+        string faiKey = key.Replace("attention.head_count_kv", "full_attention_interval", StringComparison.Ordinal);
+        int faInterval = 0;
+        if (kv.TryGetValue(faiKey, out var faiObj))
+        {
+            try { faInterval = Convert.ToInt32(faiObj); } catch { faInterval = 0; }
+        }
         if (!kv.TryGetValue(key, out var v)) return (fallback, attnLayers);
         if (v is List<double> arr)
         {
             var nz = arr.Where(x => x > 0).ToList();
             return nz.Count > 0 ? ((int)Math.Round(nz.Average()), nz.Count) : (fallback, attnLayers);
+        }
+        if (faInterval > 1 && attnLayers == Math.Max(1, nLayer))
+        {
+            attnLayers = Math.Max(1, nLayer / faInterval);
         }
         try { return (Convert.ToInt32(v), attnLayers); } catch { return (fallback, attnLayers); }
     }

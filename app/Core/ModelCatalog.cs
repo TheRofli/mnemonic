@@ -21,8 +21,19 @@ public sealed record CatalogModelSpec(
     IReadOnlyList<CatalogModelFile> Files,
     IReadOnlyList<CatalogModelFile>? Q3Files = null,
     double Q3DownloadGib = 0.0,
-    double Q3FinalDiskGib = 0.0
-);
+    double Q3FinalDiskGib = 0.0,
+    // v9.1: a third quant for models that need it (Qwen3.8-Flash-Next UD-Q2_K_XL: its experts nearly fit the shared GPU memory)
+    IReadOnlyList<CatalogModelFile>? Q2Files = null,
+    double Q2DownloadGib = 0.0,
+    double Q2FinalDiskGib = 0.0
+)
+{
+    /// <summary>The files of one quant ("q2" / "q3" / anything else = the q4 base).</summary>
+    public IReadOnlyList<CatalogModelFile> FilesFor(string quant) =>
+        string.Equals(quant, "q2", StringComparison.OrdinalIgnoreCase) && Q2Files is { Count: > 0 } ? Q2Files
+        : string.Equals(quant, "q3", StringComparison.OrdinalIgnoreCase) && Q3Files is { Count: > 0 } ? Q3Files
+        : Files;
+}
 
 public sealed record CatalogModelStatus(
     CatalogModelSpec Spec,
@@ -34,7 +45,8 @@ public sealed record CatalogModelStatus(
     GgufModelInfo? InspectedInfo,
     string SelectedQuant = "q4",
     bool HasQ4Base = false,
-    bool HasQ3 = false
+    bool HasQ3 = false,
+    bool HasQ2 = false
 );
 
 public static class ModelCatalog
@@ -177,9 +189,9 @@ public static class ModelCatalog
             Badge: "125B MoE + 27 GB ENGRAM · 64 GB+ RAM",
             Subtitle: "Qwen4's architecture at 125B · 512 experts · 80 GB RAM + 12 GB GPU: 11.7 tok/s (Q3) / 8.8 (Q4) in OVERLOAD",
             Arch: "qwen4exp",
-            DownloadGib: 103.69,
-            FinalDiskGib: 103.69,
-            PeakDiskGib: 103.69,
+            DownloadGib: 105.47,
+            FinalDiskGib: 105.47,
+            PeakDiskGib: 105.47,
             SupportsE5: false,
             E5Description: "Unsloth Dynamic UD-Q4_K_XL / UD-Q3_K_XL as published (no local requantization)",
             Files: new[]
@@ -192,6 +204,8 @@ public static class ModelCatalog
                     "https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF/resolve/main/UD-Q4_K_XL/Qwen3.8-Flash-Next-UD-Q4_K_XL-00003-of-00004.gguf", 32_803_030_176L),
                 new CatalogModelFile("split4", "Qwen3.8-Flash-Next-UD-Q4_K_XL-00004-of-00004.gguf",
                     "https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF/resolve/main/UD-Q4_K_XL/Qwen3.8-Flash-Next-UD-Q4_K_XL-00004-of-00004.gguf", 28_800_138_432L),
+                new CatalogModelFile("mtp", "mtp-Qwen3.8-Flash-Next-shared-Q4_K_M.gguf",
+                    "https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF/resolve/main/MTP/mtp-Qwen3.8-Flash-Next-shared-Q4_K_M.gguf", 1_907_151_936L),
             },
             Q3Files: new[]
             {
@@ -203,11 +217,46 @@ public static class ModelCatalog
                     "https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF/resolve/main/UD-Q3_K_XL/Qwen3.8-Flash-Next-UD-Q3_K_XL-00003-of-00004.gguf", 10_911_746_208L),
                 new CatalogModelFile("split4", "Qwen3.8-Flash-Next-UD-Q3_K_XL-00004-of-00004.gguf",
                     "https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF/resolve/main/UD-Q3_K_XL/Qwen3.8-Flash-Next-UD-Q3_K_XL-00004-of-00004.gguf", 28_800_138_432L),
+                new CatalogModelFile("mtp", "mtp-Qwen3.8-Flash-Next-shared-Q4_K_M.gguf",
+                    "https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF/resolve/main/MTP/mtp-Qwen3.8-Flash-Next-shared-Q4_K_M.gguf", 1_907_151_936L),
             },
-            Q3DownloadGib: 83.32,
-            Q3FinalDiskGib: 83.32
+            Q3DownloadGib: 85.10,
+            Q3FinalDiskGib: 85.10,
+            // v9.1: UD-Q2_K_XL (42.9 GiB of experts vs 52.3 for Q3): 40 of 48 layers' experts fit the shared GPU memory of an
+            // 80 GB PC, the expert cache runs at 17.2 tok/s (Q3 dense 11.7). The fourth shard is the same Engram table as in Q3
+            // and Q4 (sha256 5de8b5db...ec36 in all of them): the downloader links it instead of fetching it again.
+            Q2Files: new[]
+            {
+                new CatalogModelFile("main", "Qwen3.8-Flash-Next-UD-Q2_K_XL-00001-of-00004.gguf",
+                    "https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF/resolve/main/UD-Q2_K_XL/Qwen3.8-Flash-Next-UD-Q2_K_XL-00001-of-00004.gguf", 10_946_618L),
+                new CatalogModelFile("split2", "Qwen3.8-Flash-Next-UD-Q2_K_XL-00002-of-00004.gguf",
+                    "https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF/resolve/main/UD-Q2_K_XL/Qwen3.8-Flash-Next-UD-Q2_K_XL-00002-of-00004.gguf", 49_732_486_272L),
+                new CatalogModelFile("split3", "Qwen3.8-Flash-Next-UD-Q2_K_XL-00003-of-00004.gguf",
+                    "https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF/resolve/main/UD-Q2_K_XL/Qwen3.8-Flash-Next-UD-Q2_K_XL-00003-of-00004.gguf", 1_037_181_344L),
+                new CatalogModelFile("split4", "Qwen3.8-Flash-Next-UD-Q2_K_XL-00004-of-00004.gguf",
+                    "https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF/resolve/main/UD-Q2_K_XL/Qwen3.8-Flash-Next-UD-Q2_K_XL-00004-of-00004.gguf", 28_800_138_432L),
+                new CatalogModelFile("mtp", "mtp-Qwen3.8-Flash-Next-shared-Q4_K_M.gguf",
+                    "https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF/resolve/main/MTP/mtp-Qwen3.8-Flash-Next-shared-Q4_K_M.gguf", 1_907_151_936L),
+            },
+            Q2DownloadGib: 75.89,
+            Q2FinalDiskGib: 75.89
         ),
     };
+
+    /// <summary>
+    /// v9.1: shards that hold the same bytes in every quant of a model (Qwen3.8-Flash-Next: the Engram table, shard 4 of 4,
+    /// 28,800,138,432 B, one sha256 in UD-Q2/Q3/Q4_K_XL). A download links an existing copy (same volume) instead of
+    /// fetching 28.8 GB again.
+    /// </summary>
+    public static bool IsSharedAcrossQuants(CatalogModelSpec spec, CatalogModelFile file) =>
+        string.Equals(spec.Id, "qwen38-flash-next", StringComparison.OrdinalIgnoreCase)
+        && ((file.Role == "split4" && file.ExpectedBytes == 28_800_138_432L) || file.Role == "mtp");
+
+    /// <summary>
+    /// v9.1: an optional file of a quant's set (Qwen3.8-Flash-Next's MTP head): downloaded with the model, but an install without
+    /// it is complete (the model then runs without its MTP draft) and it is never part of a quant's own files on deletion.
+    /// </summary>
+    public static bool IsOptionalFile(CatalogModelFile file) => file.Role == "mtp";
 
     public static CatalogModelSpec? FindSpec(string id) =>
         CuratedModels.FirstOrDefault(m => string.Equals(m.Id, id, StringComparison.OrdinalIgnoreCase));
@@ -218,18 +267,53 @@ public static class ModelCatalog
     /// </summary>
     public static (GgufModelInfo Info, string? PreviewDraftName) BuildPreviewGgufInfo(CatalogModelSpec spec, bool assumeE5 = true, string quant = "q4")
     {
+        var (info, draft) = BuildPreviewGgufInfoNoSidecar(spec, assumeE5, quant);
+        if (string.Equals(spec.Id, "qwen38-flash-next", StringComparison.OrdinalIgnoreCase) && info.MtpLayers == 0
+            && spec.FilesFor(quant).Any(IsOptionalFile))
+        {
+            // v9.1: the download brings the shared MTP head (blk.48: 1,835,008,000 B of experts, 61,197,312 B dense), which the
+            // engine appends to the model (GgufInspector.WithMtpSidecar)
+            info = info with
+            {
+                NLayer = info.NLayer + 1,
+                MtpLayers = 1,
+                MoeLayers = info.MoeLayers > 0 ? info.MoeLayers + 1 : 0,
+                TotalBytes = info.TotalBytes + 1_907_151_936L,
+                RoutedBytes = info.RoutedBytes + 1_835_008_000L,
+                DenseBytes = info.DenseBytes + 61_197_312L,
+            };
+        }
+        return (info, draft);
+    }
+
+    private static (GgufModelInfo Info, string? PreviewDraftName) BuildPreviewGgufInfoNoSidecar(CatalogModelSpec spec, bool assumeE5, string quant)
+    {
         var (info, draft) = BuildPreviewQ4Info(spec, assumeE5);
+        if (string.Equals(quant, "q2", StringComparison.OrdinalIgnoreCase) && info.RoutedBytes > 0
+            && string.Equals(spec.Id, "qwen38-flash-next", StringComparison.OrdinalIgnoreCase))
+        {
+            // v9.1: UD-Q2_K_XL, the tensor table summed (79.6 GB with the Engram table; Q2_0 / IQ2_S / IQ3_XXS / IQ4_NL experts)
+            return (info with
+            {
+                TotalBytes = 79_569_728_000L,
+                RoutedBytes = 46_032_486_400L,
+                DenseBytes = 4_737_103_360L,
+                ActiveBytesPerTok = 5_298_454_528L,
+                OutputBytes = 521_472_000L,
+            }, draft);
+        }
         if (string.Equals(quant, "q3", StringComparison.OrdinalIgnoreCase) && info.RoutedBytes > 0)
         {
             if (string.Equals(spec.Id, "qwen38-flash-next", StringComparison.OrdinalIgnoreCase))
             {
-                // UD-Q3_K_XL, read from the file (92.3 GB with the Engram table)
+                // UD-Q3_K_XL, the tensor table summed (89.5 GB with the Engram table; v9.1: was 92.3 / 59.1 GB routed while the
+                // inspector counted the Q2_0 tensors at 2 bytes a weight)
                 return (info with
                 {
-                    TotalBytes = 92_337_507_840L,
-                    RoutedBytes = 59_061_043_200L,
+                    TotalBytes = 89_453_923_840L,
+                    RoutedBytes = 56_177_459_200L,
                     DenseBytes = 4_476_326_400L,
-                    ActiveBytesPerTok = 5_292_147_200L,
+                    ActiveBytesPerTok = 5_235_540_000L,
                     OutputBytes = 521_472_000L,
                 }, draft);
             }
@@ -460,8 +544,10 @@ public static class ModelCatalog
             }
             else
             {
-                quant = (modelQuants != null && modelQuants.TryGetValue(spec.Id, out var q) &&
-                         string.Equals(q, "q3", StringComparison.OrdinalIgnoreCase)) ? "q3" : "q4";
+                string? want = modelQuants != null && modelQuants.TryGetValue(spec.Id, out var q) ? q : null;
+                quant = string.Equals(want, "q3", StringComparison.OrdinalIgnoreCase) ? "q3"
+                    : string.Equals(want, "q2", StringComparison.OrdinalIgnoreCase) && spec.Q2Files is { Count: > 0 } ? "q2"
+                    : "q4";
             }
             results.Add(ProbeSpec(spec, roots, quant));
         }
@@ -472,6 +558,7 @@ public static class ModelCatalog
     {
         string? q4Main = null;
         string? q3Main = null;
+        string? q2Main = null;
         string? installedDraft = null;
         bool q4IsE5 = false;
         bool q3IsE6 = false;
@@ -530,6 +617,7 @@ public static class ModelCatalog
                 }
                 q4Main ??= AllShards(sub, "UD-Q4_K_XL") ?? AllShards(Path.Combine(sub, "UD-Q4_K_XL"), "UD-Q4_K_XL");
                 q3Main ??= AllShards(sub, "UD-Q3_K_XL") ?? AllShards(Path.Combine(sub, "UD-Q3_K_XL"), "UD-Q3_K_XL");
+                q2Main ??= AllShards(sub, "UD-Q2_K_XL") ?? AllShards(Path.Combine(sub, "UD-Q2_K_XL"), "UD-Q2_K_XL");
             }
             else if (spec.Id == "nanbeige43")
             {
@@ -601,8 +689,8 @@ public static class ModelCatalog
             }
         }
 
-        string? installedMain = quant == "q3" ? q3Main : q4Main;
-        bool isE5 = quant == "q3" ? q3IsE6 : q4IsE5;
+        string? installedMain = quant == "q3" ? q3Main : quant == "q2" ? q2Main : q4Main;
+        bool isE5 = quant == "q3" ? q3IsE6 : quant == "q2" ? false : q4IsE5;
 
         // Check partial download progress for the selected quant in primary modelsDir
         if (installedMain == null && roots.Count > 0)
@@ -610,8 +698,8 @@ public static class ModelCatalog
             string primarySub = Path.Combine(roots[0], spec.Id);
             if (Directory.Exists(primarySub))
             {
-                var checkFiles = (quant == "q3" && spec.Q3Files is { Count: > 0 }) ? spec.Q3Files : spec.Files;
-                bool quantComplete = quant == "q3" ? q3Main != null : q4Main != null;
+                var checkFiles = spec.FilesFor(quant);
+                bool quantComplete = quant == "q3" ? q3Main != null : quant == "q2" ? q2Main != null : q4Main != null;
                 if (!quantComplete)
                 {
                     foreach (var f in checkFiles)
@@ -646,7 +734,8 @@ public static class ModelCatalog
             InspectedInfo: info,
             SelectedQuant: quant,
             HasQ4Base: q4Main != null,
-            HasQ3: q3Main != null
+            HasQ3: q3Main != null,
+            HasQ2: q2Main != null
         );
     }
 

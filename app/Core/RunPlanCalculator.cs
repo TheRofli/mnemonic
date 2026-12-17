@@ -45,7 +45,8 @@ public sealed record EngineRunPlan(
     GpuPlan? Gpu = null,
     bool SelfMtp = false,      // draft-mtp against the model's own MTP block (no -md): shares its embeddings and LM head
     int MtpUbatch = 0,         // physical batch of the MTP context (its compute buffer scales with it)
-    bool Overload = false      // v8.0 OVERLOAD: uncapped VRAM/RAM ceilings with all mnemonic optimizations active
+    bool Overload = false,     // v8.0 OVERLOAD: uncapped VRAM/RAM ceilings with all mnemonic optimizations active
+    int MecCpuLayers = 0       // v9.1 expert cache: the last N layers keep their experts on the CPU (shared GPU memory full)
 )
 {
     /// <summary>"off" | "stream" (prompt weights streamed through a small VRAM budget) | "dense" (non-expert layers + KV on the GPU).</summary>
@@ -261,7 +262,9 @@ public sealed record EngineRunPlan(
             // the hottest of every layer copied into VRAM banks by the engine (LLAMA_MEC_MIB), the rest of the model and the KV
             // cache in VRAM. Exact: the output does not depend on what the banks hold.
             args.Add("-ot");
-            args.Add(RunPlanCalculator.MecExpertsPattern);
+            args.Add(MecCpuLayers > 0
+                ? RunPlanCalculator.MecCpuLayersPattern(Info, MecCpuLayers) + "," + RunPlanCalculator.MecExpertsPattern
+                : RunPlanCalculator.MecExpertsPattern);
             AddKvCacheType(args);
         }
         if (!MnemoKvActive)
@@ -354,6 +357,16 @@ public sealed record EngineRunPlan(
             // Qwen4's own MTP block (blk.40) drafts one token per step against the target model: no separate draft file, and
             // in GPU Assist it uses the LM head and MTP block weights already in VRAM (8K MAX: 24.3 vs 19.3 tok/s without MTP,
             // 20.8 with the separate draft on the CPU)
+            if (!string.IsNullOrEmpty(Info.MtpShardPath))
+            {
+                // v9.1: Qwen3.8-Flash-Next's MTP block ships as a "shared" sidecar (blk.48 only): appended to the model as an
+                // extra shard with the block count one higher, it drafts against the model itself like Qwen4's built-in block
+                args.Add("--shard");
+                args.Add(Info.MtpShardPath);
+                args.Add("--override-kv");
+                args.Add(string.Create(CultureInfo.InvariantCulture,
+                    $"{Info.Arch}.block_count=int:{Info.NLayer},{Info.Arch}.nextn_predict_layers=int:{Info.MtpLayers}"));
+            }
             args.Add("--spec-type");
             args.Add("draft-mtp");
             args.Add("--spec-draft-n-max");
@@ -468,7 +481,9 @@ public static class RunPlanCalculator
         }
         // v6.8.8: Qwen4 carries its own MTP block (nextn_predict_layers): draft-mtp against the target model needs no
         // separate 1.1 GB draft (its own copy of the embeddings and LM head) and runs where the model's layers run
-        bool selfMtp = SelfMtpSupported(info) && !mtpOffByGpu;
+        // v9.1: a sidecar MTP head (Qwen3.8-Flash-Next) runs with the expert cache only, where it was measured (Q2, 16K, 3.6 GB
+        // banks: 26.2 tok/s with it, 20.8 without); the SSD-pool and dense plans run the model without it
+        bool selfMtp = SelfMtpSupported(info) && !mtpOffByGpu && (info.MtpShardPath == null || gpuPlan.ExpertCache);
         if (SelfMtpSupported(info))
         {
             // the file carries its MTP block: the separate draft is never needed (nor loaded), with or without MTP in this plan
@@ -558,6 +573,12 @@ public static class RunPlanCalculator
             // A whole-model plan needs them too: Qwen3.8 OVERLOAD planned 51.9 GB and paged at 0.45 tok/s on 80 GB, and every
             // expert-cache run committed 12.6 GB next to the pinned Qwen4 experts.
             long lazyFullRamBytes = info.IsMoe ? info.LazyBytes : 0L;
+            // v9.1: the split expert cache (shared GPU memory full) reads Qwen3.8's 26.8 GiB engram row by row: commit 57.8 GiB
+            // with 42.9 GiB of experts (MecRamOk counts the same share)
+            if (gpuPlan.Mode == "mec" && MecCpuLayers(info, host) > 0)
+            {
+                lazyFullRamBytes = (long)(lazyFullRamBytes * 0.45);
+            }
             ramMaxGib = Math.Round((fixedBytes + routedRamBytes + lazyFullRamBytes) / (1024.0 * 1024 * 1024), 2);
             if (ramMaxGib < ramMinGib) ramMaxGib = ramMinGib;
 
@@ -1292,8 +1313,9 @@ public static class RunPlanCalculator
                 // v9.0 expert cache (GpuPlanner.EstimateMecDecodeMs) at a short and at the full context depth; the built-in MTP
                 // draft (n=2) adds ~9% (Qwen4 UD-Q4_K_XL 53.0 -> 57.6 tok/s, UD-Q3_K_XL 62.3 -> 71.6, 16K, 2K prompts)
                 double mtpG = qwenMtp && selfMtp ? MecMtpGain : 1.0;
-                double msShort = GpuPlanner.EstimateMecDecodeMs(info, gpuPlan.CacheMib, tf, Math.Min(ctxSize, 8192), kvT);
-                double msFull = GpuPlanner.EstimateMecDecodeMs(info, gpuPlan.CacheMib, tf, ctxSize, kvT);
+                int mecCpu = Math.Max(0, MecCpuLayers(info, host));
+                double msShort = GpuPlanner.EstimateMecDecodeMs(info, gpuPlan.CacheMib, tf, Math.Min(ctxSize, 8192), kvT, mecCpu, hostBwGbs);
+                double msFull = GpuPlanner.EstimateMecDecodeMs(info, gpuPlan.CacheMib, tf, ctxSize, kvT, mecCpu, hostBwGbs);
                 double mb = Math.Round(1000.0 / msShort * mtpG, 1);
                 double mn = Math.Round(Math.Min(mb, 1000.0 / msFull * mtpG), 1);
                 predLossless = predBalanced = predTurbo = (mb, mn, Math.Round(Math.Max(0.0, mb - mn), 1), mn);
@@ -1468,7 +1490,8 @@ public static class RunPlanCalculator
             Gpu: gpuPlan,
             SelfMtp: selfMtp,
             MtpUbatch: selfMtp ? QwenMtpUbatch : 0,
-            Overload: overload
+            Overload: overload,
+            MecCpuLayers: gpuPlan.ExpertCache ? Math.Max(0, MecCpuLayers(info, host)) : 0
         );
 
         if (gpuPlan.ExpertCache && allowExpertCache)
@@ -1784,7 +1807,9 @@ public static class RunPlanCalculator
     /// <summary>v9.0 expert cache: the engine variable (VRAM banks in MiB) and the routed experts' placement.</summary>
     public const string MecVar = "LLAMA_MEC_MIB";
     public const string MecExpertsPattern = "exps=Vulkan0_Sysmem";
-    public const double MecMtpGain = 1.09;   // MTP n=2 over no draft: Qwen4 UD-Q4_K_XL 53.0 -> 57.6, UD-Q3_K_XL 62.3 -> 71.6
+    // MTP n=2 over no draft with the expert cache (v9.1, 16K, 2K prompts, median of 3): Qwen4 UD-Q4_K_XL 51.5 -> 68.4 tok/s,
+    // Qwen3.8-Flash-Next UD-Q2_K_XL with its shared head 20.8 -> 26.2 (v9.0: 1.09 from 53.0 -> 57.6 before the GDN fusion)
+    public const double MecMtpGain = 1.22;
 
     /// <summary>
     /// The expert cache pins every routed expert in RAM as GPU-visible host memory. Windows gives a process at most about half of
@@ -1794,11 +1819,55 @@ public static class RunPlanCalculator
     {
         const double GiBd = 1024.0 * 1024 * 1024;
         double routedGib = info.RoutedBytes / GiBd;
+        int cpuLayers = MecCpuLayers(info, host);
+        if (cpuLayers < 0) return false;
         // the PLE / engram tables (Qwen4: 10.7 GiB) are committed next to the pinned experts: commit measured 33.0 GB for
-        // UD-Q4_K_XL (20.4 GiB experts) and 28.3 GB for UD-Q3_K_XL (15.5 GiB)
-        double restGib = (info.DenseBytes * 0.15 + info.LazyBytes) / GiBd + 1.5;
+        // UD-Q4_K_XL (20.4 GiB experts) and 28.3 GB for UD-Q3_K_XL (15.5 GiB). Qwen3.8's 26.8 GiB engram is read row by row
+        // (lazy): commit 57.8 GiB with 42.9 GiB of experts (35.1 pinned, 7.8 on the CPU), i.e. 14.9 GiB for all the rest.
+        double lazyShare = cpuLayers > 0 ? 0.45 : 1.0;
+        double restGib = (info.DenseBytes * 0.15 + info.LazyBytes * lazyShare) / GiBd + 1.5;
         double reserveGib = Math.Clamp(host.TotalRamGib * 0.08, 1.25, 3.0);
-        return routedGib <= host.TotalRamGib * 0.5 - 0.25 && routedGib + restGib <= host.AvailRamGib - reserveGib;
+        return routedGib + restGib <= host.AvailRamGib - reserveGib;
+    }
+
+    /// <summary>
+    /// v9.1: the expert cache for models whose experts do not fit the shared GPU memory (Windows gives about half the RAM,
+    /// 39.96 GiB on 80 GB): the experts of the last layers stay on the CPU and are computed there (as dense mode does with every
+    /// layer), the rest are pinned as usual. 0 = every layer pinned, -1 = too few layers would be left for the cache.
+    /// Qwen3.8-Flash-Next UD-Q2_K_XL (42.9 GiB of experts): 39 of 48 layers pinned (35.1 GiB), 9 on the CPU: 16.9 tok/s at
+    /// 16K vs 11.7 for the dense plan of UD-Q3_K_XL; all 48 pinned fails to allocate.
+    /// </summary>
+    public static int MecCpuLayers(GgufModelInfo info, HardwareInfo host)
+    {
+        const double GiBd = 1024.0 * 1024 * 1024;
+        double routedGib = info.RoutedBytes / GiBd;
+        if (routedGib <= host.TotalRamGib * 0.5 - 0.25) return 0;
+        int moe = GpuPlanner.MoeLayersOf(info);
+        // layer sizes differ in dynamic quants (Qwen3.8 UD-Q2_K_XL 0.62-1.04 GiB): a few GiB of the heap stay unplanned
+        double heapGib = host.TotalRamGib * 0.5 - MecSplitHeapMarginGib;
+        double perLayer = routedGib / Math.Max(1, moe);
+        int cpu = (int)Math.Ceiling((routedGib - heapGib) / Math.Max(1e-9, perLayer));
+        return cpu > moe / 3 ? -1 : Math.Max(1, cpu);
+    }
+
+    public const double MecSplitHeapMarginGib = 3.5;
+
+    /// <summary>v9.1 Rig: the forecast parts of an expert-cache plan's token (null for other plans).</summary>
+    public static GpuPlanner.MecDecodeSplit? MecSplitOf(EngineRunPlan plan)
+    {
+        if (plan.Gpu is not { ExpertCache: true } g) return null;
+        double tf = GpuPlanner.EstimateTflops(g.DeviceName, g.TotalMib);
+        double bw = HostBandwidthGbs(plan.Host, MeasuredRig);
+        return GpuPlanner.EstimateMecDecodeSplit(plan.Info, g.CacheMib, tf, plan.ContextSize, g.KvType, plan.MecCpuLayers, bw);
+    }
+
+    /// <summary>-ot pattern of the expert tensors of the last <paramref name="cpuLayers"/> layers (kept on the CPU).</summary>
+    public static string MecCpuLayersPattern(GgufModelInfo info, int cpuLayers)
+    {
+        int last = Math.Max(0, info.NLayer - info.MtpLayers - 1);
+        int first = Math.Max(0, last - cpuLayers + 1);
+        var ids = Enumerable.Range(first, last - first + 1).Select(i => i.ToString(CultureInfo.InvariantCulture));
+        return $@"blk\.({string.Join("|", ids)})\.ffn_.*_exps=CPU";
     }
 
     /// <summary>The SSD hot-expert profile shipped with the engine for this model, or null.</summary>
@@ -1807,10 +1876,14 @@ public static class RunPlanCalculator
         if (string.IsNullOrWhiteSpace(engineDir)) return null;
         if (mec)
         {
-            // the expert cache's own start: what a Qwen4 chat kept hot (the same experts in every quant of the model)
-            string? mecName = info.Arch switch { "qwen4exp" => "qwen4_mec.prof", _ => null };
-            string? mecCand = mecName != null ? Path.Combine(engineDir, "profiles", mecName) : null;
-            if (mecCand != null && ProfileFits(mecCand, info)) return mecCand;
+            // the expert cache's own start: what a Qwen4 chat kept hot (the same experts in every quant of the model);
+            // v9.1: Qwen3.8-Flash-Next shares the architecture name, its own profile is told apart by its shape
+            string[] mecNames = info.Arch switch { "qwen4exp" => new[] { "qwen4_mec.prof", "qwen38_mec.prof" }, _ => Array.Empty<string>() };
+            foreach (string mecName in mecNames)
+            {
+                string mecCand = Path.Combine(engineDir, "profiles", mecName);
+                if (ProfileFits(mecCand, info)) return mecCand;
+            }
         }
         string? name = info.Arch switch
         {

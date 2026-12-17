@@ -166,7 +166,7 @@ public sealed class BridgeController : IDisposable
         }
         // a small event of its own: a full state push here could consume a pending initial tab
         var plan = BuildPlanFor(_settings.SelectedModelId, _settings.RamTargetGib, _settings.Mode, _settings.ContextSize, allowPreview: true);
-        PostObject(new { @event = "gpu", gpuProbed = true, gpuDevice = liveGpu, gpuDevices = _gpus, plan = SerializePlan(plan), rig = BuildRigAdvisor() });
+        PostObject(new { @event = "gpu", gpuProbed = true, gpuDevice = liveGpu, gpuDevices = _gpus, plan = SerializePlan(plan), rig = BuildRigAdvisor(plan) });
     }
 
     public async Task HandleMessageAsync(string rawJson)
@@ -180,6 +180,7 @@ public sealed class BridgeController : IDisposable
             switch (cmd)
             {
                 case "get_state":
+                    _lastPushedChatSig = null; // a (re)loaded page has no chat yet
                     _hardware = HardwareProbe.Probe(_settings.ModelsDir, _settings.SecondaryModelsDir);
                     RefreshCatalog();
                     PushFullState();
@@ -504,6 +505,11 @@ public sealed class BridgeController : IDisposable
                     string act = root.TryGetProperty("action", out var aEl) ? (aEl.GetString() ?? "") : "";
                     string? payload = root.TryGetProperty("tab", out var tEl) ? tEl.GetString() : null;
                     _requestWindowAction(act, payload);
+                    break;
+
+                case "rig_live":
+                    // v9.1 Rig live sensors while the tab is visible
+                    SetRigLive(root.TryGetProperty("on", out var rlEl) && rlEl.ValueKind == JsonValueKind.True);
                     break;
             }
         }
@@ -1127,9 +1133,8 @@ public sealed class BridgeController : IDisposable
                 RefreshCatalog();
                 PushFullState();
                 string qLabel = quant.ToUpperInvariant();
-                string otherLabel = quant == "q3" ? "Q4" : "Q3";
                 PushToast("ok", otherKept
-                    ? $"Deleted {qLabel} of {spec.DisplayName} ({otherLabel} kept)"
+                    ? $"Deleted {qLabel} of {spec.DisplayName} (the other quant is kept)"
                     : $"Deleted {spec.DisplayName} ({qLabel}) from {_settings.ModelsDir}");
                 return;
             }
@@ -1429,6 +1434,16 @@ public sealed class BridgeController : IDisposable
     private void OnChatDelta(ChatDeltaEvent d) =>
         PostObject(new { @event = "chat_delta", data = d });
 
+    private string? _lastPushedChatSig;
+
+    private static string ChatSignature(IReadOnlyList<ChatMessage> msgs)
+    {
+        if (msgs.Count == 0) return "0";
+        var last = msgs[^1];
+        return string.Create(System.Globalization.CultureInfo.InvariantCulture,
+            $"{msgs.Count}|{msgs[0].Id}|{last.Id}|{last.Content.Length}|{last.Reasoning.Length}|{last.TokPerSec:F2}|{last.IsStreaming}|{last.Error}");
+    }
+
     private void PushFullState()
     {
         var activePlan = BuildPlanFor(_settings.SelectedModelId, _settings.RamTargetGib, _settings.Mode, _settings.ContextSize, allowPreview: true);
@@ -1448,6 +1463,9 @@ public sealed class BridgeController : IDisposable
             q3DownloadGib = c.Spec.Q3DownloadGib > 0 ? c.Spec.Q3DownloadGib : c.Spec.DownloadGib,
             q3FinalDiskGib = c.Spec.Q3FinalDiskGib > 0 ? c.Spec.Q3FinalDiskGib : Math.Round(c.Spec.FinalDiskGib * 0.78, 1),
             hasDirectQ3 = c.Spec.Q3Files is { Count: > 0 },
+            hasDirectQ2 = c.Spec.Q2Files is { Count: > 0 },   // v9.1: a third quant (Qwen3.8-Flash-Next UD-Q2_K_XL)
+            q2DownloadGib = c.Spec.Q2DownloadGib,
+            hasQ2 = c.HasQ2,
             finalDiskGib = c.Spec.FinalDiskGib,
             peakDiskGib = c.Spec.PeakDiskGib,
             supportsE5 = c.Spec.SupportsE5,
@@ -1481,6 +1499,13 @@ public sealed class BridgeController : IDisposable
         string? tabToSend = _pendingTab;
         _pendingTab = null;
 
+        // v9.1: a settings change re-sent the whole chat and the page rebuilt every message (OVERLOAD felt slow);
+        // the chat goes only when it changed since the last state push (or the page asked for everything)
+        var chatMsgs = _chat.Messages;
+        string chatSig = ChatSignature(chatMsgs);
+        bool sendChat = !string.Equals(chatSig, _lastPushedChatSig, StringComparison.Ordinal);
+        _lastPushedChatSig = chatSig;
+
         PostObject(new
         {
             @event = "state",
@@ -1488,7 +1513,7 @@ public sealed class BridgeController : IDisposable
             defaultModelsDir = AppSettings.SuggestedDefaultModelsDir(),
             initialTab = tabToSend,
             hardware = _hardware,
-            rig = BuildRigAdvisor(),
+            rig = BuildRigAdvisor(activePlan),
             rigCalibration = RigStore.Current,
             isAnalyzing = _isAnalyzing,
             gpuProbed = _gpuProbed,
@@ -1500,7 +1525,7 @@ public sealed class BridgeController : IDisposable
             plan = SerializePlan(activePlan),
             ctxCurve = BuildCtxCurve(_settings.SelectedModelId, _settings.RamTargetGib, _settings.Mode),
             engine = _engine.Current,
-            messages = _chat.Messages,
+            messages = sendChat ? chatMsgs : null,
             isGenerating = _chat.IsGenerating,
             activeDownloads = _activeDownloadProgress.ToDictionary(kv => kv.Key, kv => kv.Value),
             isBenchmarking = isBench,
@@ -1570,8 +1595,9 @@ public sealed class BridgeController : IDisposable
         return best.Values.Select(f => f.FullName).ToList();
     }
 
-    private object BuildRigAdvisor()
+    private object BuildRigAdvisor(EngineRunPlan? activePlan = null)
     {
+        int rigCtx = activePlan?.ContextSize > 0 ? activePlan.ContextSize : AppSettings.ValidateContextSize(_settings.ContextSize);
         var drives = _hardware.Drives ?? Array.Empty<StorageDriveInfo>();
         int ssdCount = drives.Count(d => !d.MediaType.Equals("HDD", StringComparison.OrdinalIgnoreCase));
         int nvmeCount = drives.Count(d => d.MediaType.Equals("NVMe", StringComparison.OrdinalIgnoreCase));
@@ -1589,6 +1615,10 @@ public sealed class BridgeController : IDisposable
                 : (_hardware.TotalRamGib >= 15 ? "16GB SWEET SPOT" : "COMPACT PC");
 
         var curatedFits = new List<object>();
+        // v9.1: the giant card speaks of the catalog's own giant (Qwen3.8-Flash-Next 125B), with its real forecast
+        string? giantName = null, giantQuant = null;
+        double giantTps = 0, giantDisk = 0, giantRam = 0;
+        bool giantInstalled = false;
         foreach (var cat in _catalog)
         {
             var spec = cat.Spec;
@@ -1605,19 +1635,26 @@ public sealed class BridgeController : IDisposable
                 (info, draftPath) = ModelCatalog.BuildPreviewGgufInfo(spec, _settings.AutoE5, bestQuant);
             }
 
+            // v9.1: one context for every number on screen (the selected one), and the selected model's own mode shows
+            // the very plan the hero shows, so Control, the stage curve and Rig never disagree
             var safePlan = RunPlanCalculator.Compute(
-                info, _hardware, 0.0, "turbo", 32768, draftPath, _engineDir, _settings.ThreadsOverride,
+                info, _hardware, 0.0, "turbo", rigCtx, draftPath, _engineDir, _settings.ThreadsOverride,
                 _settings.MnemoKvEnabled, _settings.MnemoKvRamFraction, _settings.ModelsDir, cat.IsInstalled,
                 _gpu, hasDiscreteGpu, 3, gpuCapMib: 0,
                 overload: false, secondaryModelsDir: _settings.SecondaryModelsDir);
 
             var ovPlan = RunPlanCalculator.Compute(
-                info, _hardware, 0.0, "turbo", 32768, draftPath, _engineDir, _settings.ThreadsOverride,
+                info, _hardware, 0.0, "turbo", rigCtx, draftPath, _engineDir, _settings.ThreadsOverride,
                 _settings.MnemoKvEnabled, _settings.MnemoKvRamFraction, _settings.ModelsDir, cat.IsInstalled,
                 _gpu, hasDiscreteGpu, 3, gpuCapMib: 0,
                 overload: true, secondaryModelsDir: _settings.SecondaryModelsDir);
+            if (activePlan != null && spec.Id.Equals(_settings.SelectedModelId, StringComparison.OrdinalIgnoreCase))
+            {
+                if (_settings.OverloadMode) ovPlan = activePlan; else safePlan = activePlan;
+            }
 
-            double diskNeed = bestQuant == "q3" && spec.Q3FinalDiskGib > 0 ? spec.Q3FinalDiskGib : spec.FinalDiskGib;
+            double diskNeed = bestQuant == "q3" && spec.Q3FinalDiskGib > 0 ? spec.Q3FinalDiskGib
+                : bestQuant == "q2" && spec.Q2FinalDiskGib > 0 ? spec.Q2FinalDiskGib : spec.FinalDiskGib;
             bool diskOk = cat.IsInstalled || maxSingleFreeGib >= diskNeed || (hasMultiSsd && totalFreeGib >= diskNeed);
             double bestTps = Math.Max(safePlan.EstimatedTokPerSec, ovPlan.EstimatedTokPerSec);
             bool fullVramOv = ovPlan.Gpu != null && ovPlan.Gpu.Enabled && ovPlan.Gpu.Mode == "hybrid" && ovPlan.Gpu.GpuExpertLayers >= ovPlan.Gpu.MoeLayers;
@@ -1658,25 +1695,34 @@ public sealed class BridgeController : IDisposable
                 overloadVramGib = ovPlan.Gpu != null && ovPlan.Gpu.Enabled ? Math.Round(ovPlan.Gpu.EstVramMib / 1024.0, 1) : 0.0,
                 note,
             });
+
+            if (spec.FinalDiskGib >= 60 && giantName == null)
+            {
+                giantName = spec.DisplayName;
+                giantQuant = bestQuant.ToUpperInvariant();
+                giantTps = Math.Max(safePlan.EstimatedTokPerSec, ovPlan.EstimatedTokPerSec);
+                giantDisk = diskNeed;
+                giantRam = ovPlan.RamTargetGib;
+                giantInstalled = cat.IsInstalled;
+            }
         }
 
-        // Giant OVERLOAD Multi-NVMe Readiness (100B–240B+ e.g. DeepSeek-V4.1-Flash / Qwen 120B)
-        bool giantRamOk = _hardware.TotalRamGib >= 30.0;
-        bool giant120DiskOk = totalFreeGib >= 70.0;
-        bool giant240DiskOk = totalFreeGib >= 145.0;
-        string giantVerdict = (giantRamOk && giant240DiskOk && hasMultiSsd)
-            ? (dualNvmeConfigured ? "MULTI-NVMe READY" : "2+ SSD DETECTED")
-            : (giantRamOk && giant120DiskOk)
-                ? "120B OVERLOAD OK"
-                : (giantRamOk ? "NEED MORE SSD" : "NEED 32G+ RAM");
-
-        string giantNote = (giantRamOk && hasMultiSsd)
-            ? (dualNvmeConfigured
-                ? $"Dual-NVMe split active ({totalFreeGib:F0} GB free across {drives.Count} drives) · ready for 120B–240B GGUF"
-                : $"{drives.Count} drives detected ({totalFreeGib:F0} GB combined) — pick Secondary SSD to split 120B–240B GGUF")
-            : (giantRamOk
-                ? $"{_hardware.TotalRamGib:F0} GB RAM ready for 100B+ · add 2nd NVMe for 240B DeepSeek-V4.1-Flash"
-                : "Best for 15B–57B MoEs on 16 GB RAM; 32–64 GB RAM + 2× NVMe unlocks 120B–240B OVERLOAD");
+        // Giant MoE readiness: the catalog's 100B+ model, RAM for its pinned experts, disk for its files, a second SSD
+        bool giantRamOk = _hardware.TotalRamGib >= 60.0;
+        bool giantDiskOk = giantInstalled || maxSingleFreeGib >= giantDisk || (hasMultiSsd && totalFreeGib >= giantDisk);
+        string giantVerdict = !giantRamOk ? "NEEDS 64 GB RAM"
+            : !giantDiskOk ? "NEEDS DISK"
+            : giantInstalled ? (dualNvmeConfigured ? "INSTALLED \u00b7 2 SSD" : "INSTALLED")
+            : (hasMultiSsd ? "READY \u00b7 2 SSD" : "READY");
+        string giantNote = !giantRamOk
+            ? $"{_hardware.TotalRamGib:F0} GB RAM: the 125B model needs 64 GB (its experts stay pinned in RAM); the 15B\u201357B models fit here"
+            : !giantDiskOk
+                ? $"Needs ~{giantDisk:F0} GB free on one drive, or across two"
+                : hasMultiSsd
+                    ? (dualNvmeConfigured
+                        ? $"Second SSD set: files load from both drives \u00b7 {giantQuant} \u00b7 ~{giantRam:F0} GB RAM in OVERLOAD"
+                        : $"{drives.Count} drives found: set a second SSD in Config to load from both \u00b7 {giantQuant} \u00b7 ~{giantRam:F0} GB RAM")
+                    : $"{giantQuant} \u00b7 ~{giantRam:F0} GB RAM in OVERLOAD \u00b7 a second SSD shortens the load";
 
         return new
         {
@@ -1698,15 +1744,19 @@ public sealed class BridgeController : IDisposable
             dualNvmeConfigured,
             totalFreeGib,
             models = curatedFits,
+            ctx = rigCtx,
+            // v9.1 Rig: where a token's time goes (expert-cache plans) and the learned expert map of the selected model
+            timeSplit = RigTimeSplit(activePlan),
+            expertMap = RigExpertMap(activePlan),
             giantOverload = new
             {
-                title = "120B–240B Giant MoE (DeepSeek-V4.1 / Qwen 120B)",
+                title = $"Giant MoE \u00b7 {giantName ?? "Qwen3.8-Flash-Next (125B)"}",
                 verdict = giantVerdict,
-                diskNeedGib = 145,
+                diskNeedGib = Math.Round(giantDisk, 1),
                 ramOk = giantRamOk,
                 multiSsd = hasMultiSsd,
                 dualNvmeConfigured,
-                estTps = giantRamOk ? (hasDiscreteGpu ? "5–12 t/s" : "3–7 t/s") : "2–4 t/s",
+                estTps = giantRamOk && giantTps > 0 ? $"{giantTps:F0} t/s" : "\u2013",
                 note = giantNote,
             },
         };
@@ -1856,8 +1906,77 @@ public sealed class BridgeController : IDisposable
         return File.Exists(dev) ? dev : direct;
     }
 
+    private static object? RigTimeSplit(EngineRunPlan? plan)
+    {
+        if (plan == null) return null;
+        var s = RunPlanCalculator.MecSplitOf(plan);
+        if (s == null) return null;
+        static double R(double x) => Math.Round(x, 2);
+        return new
+        {
+            denseMs = R(s.DenseMs), bankMs = R(s.BankMs), missMs = R(s.MissMs), kvMs = R(s.KvMs), opsMs = R(s.OpsMs), cpuMs = R(s.CpuMs),
+            totalMs = R(s.TotalMs), hitRate = Math.Round(s.HitRate, 3), cpuLayers = plan.MecCpuLayers, cacheMib = plan.Gpu?.CacheMib ?? 0,
+        };
+    }
+
+    private static object? RigExpertMap(EngineRunPlan? plan)
+    {
+        if (plan?.Gpu is not { ExpertCache: true }) return null;
+        string? learned = plan.EnvVars.TryGetValue("LLAMA_MEC_PROF_OUT", out var lo) ? lo : null;
+        string? start = plan.EnvVars.TryGetValue("LLAMA_MEC_PROF", out var so) ? so : null;
+        var map = MecProfileMap.Read(learned != null && File.Exists(learned) ? learned : start);
+        if (map == null) return null;
+        int moe = GpuPlanner.MoeLayersOf(plan.Info);
+        double gpuShare = Math.Clamp((moe - plan.MecCpuLayers) / (double)Math.Max(1, moe), 0.0, 1.0);
+        double bankShare = Math.Clamp(plan.Gpu.CacheMib / Math.Max(1.0, plan.Info.RoutedBytes / 1048576.0 * gpuShare), 0.0, 1.0);
+        return new
+        {
+            layers = map.Layers, experts = map.Experts, columns = map.Columns, rows = map.Rows, source = map.Source,
+            learned = learned != null && File.Exists(learned), bankShare = Math.Round(bankShare, 3),
+            // the profile holds the cached layers only (the CPU layers and the MTP block are not in it): dim nothing then
+            cpuLayers = map.Rows.Count >= map.Layers ? plan.MecCpuLayers : 0,
+        };
+    }
+
+    // v9.1 Rig live sensors: sampled once a second while the Rig tab is visible
+    private RigLiveSampler? _rigLive;
+    private System.Threading.Timer? _rigLiveTimer;
+    private readonly object _rigLiveLock = new();
+
+    private void SetRigLive(bool on)
+    {
+        lock (_rigLiveLock)
+        {
+            if (on && _rigLiveTimer == null)
+            {
+                _rigLive ??= new RigLiveSampler();
+                _rigLiveTimer = new System.Threading.Timer(_ =>
+                {
+                    try
+                    {
+                        var s = _rigLive?.Sample();
+                        if (s != null) PostObject(new { @event = "rig_live", data = s, engine = _engine.Current?.State });
+                    }
+                    catch { }
+                }, null, 0, 1000);
+            }
+            else if (!on && _rigLiveTimer != null)
+            {
+                _rigLiveTimer.Dispose();
+                _rigLiveTimer = null;
+            }
+        }
+    }
+
     public void Dispose()
     {
+        lock (_rigLiveLock)
+        {
+            _rigLiveTimer?.Dispose();
+            _rigLiveTimer = null;
+            _rigLive?.Dispose();
+            _rigLive = null;
+        }
         _engine.TelemetryChanged -= OnEngineTelemetry;
         _chat.DeltaReceived -= OnChatDelta;
         foreach (var kv in _activeDownloads)

@@ -3,6 +3,68 @@
 What changed in each version of `mnemonic`, newest first. Installers and checksums for every version are on the
 [Releases](https://github.com/TheRofli/mnemonic/releases) page; the app updates itself from there (CFG → *Updates*).
 
+## v9.1.0 - Qwen3.8-Flash-Next at 26 tok/s, Faster Qwen4, a Live Rig
+
+*2026-12-18*
+
+**Qwen3.8-Flash-Next (125B) runs on the expert cache, with its MTP head.** A third quant, `UD-Q2_K_XL` (79.6 GB, of
+which 42.9 GB are experts), fits the experts of 39 of its 48 layers in the half of the RAM that Windows lets the GPU
+read; the experts of the last nine layers are computed on the CPU. The download now brings Unsloth's shared MTP head
+(`MTP/mtp-Qwen3.8-Flash-Next-shared-Q4_K_M.gguf`, 1.9 GB): the engine appends it to the model as one more block, so it
+drafts against the model itself, as Qwen4's built-in block does. Measured on 80 GB DDR4-3200 + RTX 4070 SUPER, 16K,
+four ~2K-token turns, median of three runs (generation / prompt tok/s):
+
+| Qwen3.8-Flash-Next | v9.0.4 | v9.1.0 |
+| --- | ---: | ---: |
+| `UD-Q3_K_XL`, SSD pool | 11.7 / 198 | |
+| `UD-Q2_K_XL`, expert cache | | 20.8 / 580 |
+| `UD-Q2_K_XL`, expert cache + MTP head | | **26.2 / 554** |
+
+The quant switch reads UD-Q4 / UD-Q3 / UD-Q2. The Engram shard and the MTP head hold the same bytes in every quant, so
+a second quant links them instead of downloading them again. Without the MTP head the model runs as before; the head
+is used with the expert cache only (the SSD-pool plans of UD-Q3 and UD-Q4 run without it).
+
+As with Qwen4's own MTP block, an answer with the MTP draft is the model's own but not token for token the one without a
+draft: the model checks the drafted tokens three at a time, and a batch of three rounds differently from a single token.
+Over 10 prompts x 256 tokens, 2 of Qwen3.8's answers and none of Qwen4's are identical to the run without MTP; they part
+at near-ties, such as the order of two columns in a query. Exact keeps its meaning: what the cache holds never changes
+an answer.
+
+**Qwen4-35B-A3B: 65.4 -> 69.2 tok/s** (UD-Q4_K_XL, MTP, 16K, the same 5,600 MiB of banks), from two engine changes that
+keep the output token for token identical to v9.0.5 (10 prompts x 512 tokens, with and without MTP):
+
+- the gated delta net writes its recurrent state in place instead of through a copy;
+- a missed expert is gathered over PCIe in 16-byte words.
+
+**The VRAM cliff.** Bigger VRAM banks hold more experts, until the process needs more VRAM than is free: then the
+driver moves buffers to shared memory and both speeds collapse. Qwen4 UD-Q4_K_XL with MTP: 68.8 tok/s with 5,600 MiB of
+banks, 73.3 with 6,400, 57.8 with 6,800, 46.1 with 7,200 (prompts ~1,000 / 1,014 / 830 / 391). Qwen3.8 UD-Q2_K_XL with
+MTP: 25.4 / 25.7 / 26.2 tok/s with 2,800 / 3,200 / 3,600 MiB, about 17.5 with 4,400. The planner sizes the banks from
+the VRAM that is free when the model starts and keeps its margin: on this PC about 5,900 MiB for Qwen4 and 3,500 for
+Qwen3.8. Every run is in [Benchmarks](docs/BENCHMARKS.md).
+
+**Rig, live.** The Rig tab shows:
+
+- CPU, RAM, VRAM and GPU load, sampled once a second while the tab is open, with the last minute and a half drawn;
+- where a token's time goes with the expert cache: dense weights, experts in VRAM, experts over PCIe, experts on the
+  CPU, the context and the small kernels, with the largest part named and what would shrink it;
+- the expert map: the experts of every layer sorted by how often your chats picked them, and the share the VRAM banks
+  hold.
+
+The giant-model card describes Qwen3.8-Flash-Next with its own forecast, RAM and disk needs, in place of a DeepSeek model
+the catalog never had.
+
+**Other changes**
+
+- The Models tab is gone: models are chosen, downloaded and switched between quants on Control.
+- Switching OVERLOAD on or off no longer re-renders the whole chat, which made the switch slow in long chats.
+- Control, the speed-at-context chart and Rig show the plan of the selected context, so their tok/s agree.
+- The GGUF inspector knows the newer tensor types (Q2_0, Q1_0, NVFP4, F8_E4M3) and the KV size of models with one
+  attention layer in four: Qwen3.8's UD-Q2_K_XL read as 64.4 GB of experts instead of 42.9.
+- The expert cache's first fill without a profile spreads the banks over every layer (Qwen3.8 had 32 of 39 layers
+  uncached), and a learned Qwen3.8 profile is bundled.
+- MTP with the expert cache is forecast at its measured gain (x1.22 over no draft, was x1.09).
+
 ## v9.0.5 - Control Stage for Big Screens
 
 *2026-12-17*

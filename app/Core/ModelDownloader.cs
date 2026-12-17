@@ -46,6 +46,15 @@ public sealed class ModelDownloader
         string modelDir = Path.Combine(modelsDir, spec.Id);
         Directory.CreateDirectory(modelDir);
 
+        if (string.Equals(targetQuant, "q2", StringComparison.OrdinalIgnoreCase) && spec.Q2Files is { Count: > 0 })
+        {
+            // v9.1: a published third quant (Qwen3.8-Flash-Next UD-Q2_K_XL), downloaded as is
+            double q2DlGib = spec.Q2DownloadGib > 0 ? spec.Q2DownloadGib : spec.DownloadGib;
+            await DownloadFileSetAsync(spec.Id, spec.Q2Files, modelDir, q2DlGib, progress, ct).ConfigureAwait(false);
+            progress.Report(new DownloadProgress(spec.Id, spec.Q2Files.Count, spec.Q2Files.Count, spec.DisplayName, 1, 1, 0, "done", "Ready"));
+            return;
+        }
+
         bool wantQ3 = string.Equals(targetQuant, "q3", StringComparison.OrdinalIgnoreCase);
         bool hasDirectHfQ3 = spec.Q3Files is { Count: > 0 };
         bool isPrecalibratedQ3 = hasDirectHfQ3 && spec.Q3Files![0].FileName.Contains("imatrix", StringComparison.OrdinalIgnoreCase);
@@ -133,13 +142,16 @@ public sealed class ModelDownloader
         IProgress<DownloadProgress> progress,
         CancellationToken ct)
     {
-        // Pre-flight free disk space check (accounting for bytes already downloaded in modelDir)
+        // Pre-flight free disk space check (accounting for bytes already downloaded in modelDir, and for shards that another
+        // quant of the model already holds: those are linked, not downloaded)
+        var spec = ModelCatalog.FindSpec(modelId);
         long alreadyOnDisk = 0;
         foreach (var f in files)
         {
             string full = Path.Combine(modelDir, f.FileName);
             string part = full + ".part";
             if (File.Exists(full)) alreadyOnDisk += new FileInfo(full).Length;
+            else if (spec != null && FindSharedCopy(spec, f, modelDir, full) != null) alreadyOnDisk += f.ExpectedBytes;
             else if (File.Exists(part)) alreadyOnDisk += new FileInfo(part).Length;
         }
         long requiredBytes = Math.Max(0L, (long)(requiredGib * 1024.0 * 1024.0 * 1024.0) - alreadyOnDisk);
@@ -163,8 +175,61 @@ public sealed class ModelDownloader
                 progress.Report(new DownloadProgress(modelId, i + 1, files.Count, f.FileName, sz, sz, 0, "downloading", "Already downloaded"));
                 continue;
             }
+            string? shared = spec != null ? FindSharedCopy(spec, f, modelDir, destPath) : null;
+            if (shared != null && CreateHardLinkW(destPath, shared, IntPtr.Zero))
+            {
+                // the same bytes as in the other quant (Qwen3.8's Engram table): a hard link, 0 bytes downloaded or written
+                progress.Report(new DownloadProgress(modelId, i + 1, files.Count, f.FileName, f.ExpectedBytes, f.ExpectedBytes, 0, "downloading",
+                    "Linked from the installed quant"));
+                continue;
+            }
             await DownloadSingleFileAsync(modelId, i + 1, files.Count, f, destPath, progress, ct).ConfigureAwait(false);
         }
+    }
+
+    /// <summary>
+    /// v9.1: an installed copy of a shard that every quant of the model shares (<see cref="ModelCatalog.IsSharedAcrossQuants"/>),
+    /// in the model folder or one of its quant folders, on the same volume and of the expected size; null if none.
+    /// </summary>
+    public static string? FindSharedCopy(CatalogModelSpec spec, CatalogModelFile file, string modelDir, string destPath)
+    {
+        if (!ModelCatalog.IsSharedAcrossQuants(spec, file) || !Directory.Exists(modelDir)) return null;
+        string pattern;
+        if (ModelCatalog.IsOptionalFile(file))
+        {
+            // the MTP head has no quant tag: the same name in the model folder or one of its folders (MTP/, a quant folder)
+            pattern = file.FileName;
+        }
+        else
+        {
+            // the shard's name without the quant tag: "Qwen3.8-Flash-Next-" ... "-00004-of-00004.gguf"
+            int dash = file.FileName.IndexOf("-UD-", StringComparison.Ordinal);
+            int tail = file.FileName.LastIndexOf("-0000", StringComparison.Ordinal);
+            if (dash <= 0 || tail <= dash) return null;
+            pattern = file.FileName[..dash] + "*" + file.FileName[tail..];
+        }
+        string destRoot = Path.GetPathRoot(Path.GetFullPath(destPath)) ?? "";
+        IEnumerable<string> candidates;
+        try
+        {
+            candidates = Directory.EnumerateFiles(modelDir, pattern, SearchOption.TopDirectoryOnly)
+                .Concat(Directory.EnumerateDirectories(modelDir).SelectMany(d => Directory.EnumerateFiles(d, pattern, SearchOption.TopDirectoryOnly)));
+        }
+        catch
+        {
+            return null;
+        }
+        foreach (string c in candidates)
+        {
+            try
+            {
+                if (string.Equals(Path.GetFullPath(c), Path.GetFullPath(destPath), StringComparison.OrdinalIgnoreCase)) continue;
+                if (!string.Equals(Path.GetPathRoot(Path.GetFullPath(c)), destRoot, StringComparison.OrdinalIgnoreCase)) continue;
+                if (new FileInfo(c).Length == file.ExpectedBytes) return Path.GetFullPath(c);
+            }
+            catch { }
+        }
+        return null;
     }
 
     /// <summary>
@@ -178,8 +243,13 @@ public sealed class ModelDownloader
         if (!Directory.Exists(modelDir)) return (false, false);
 
         bool delQ3 = string.Equals(quant, "q3", StringComparison.OrdinalIgnoreCase);
-        var targets = GetQuantFileNames(spec, spec.Arch == "nanbeige" ? "q4" : (delQ3 ? "q3" : "q4"));
-        var otherTargets = spec.Arch == "nanbeige" ? Array.Empty<string>() : GetQuantFileNames(spec, delQ3 ? "q4" : "q3");
+        bool delQ2 = string.Equals(quant, "q2", StringComparison.OrdinalIgnoreCase) && spec.Q2Files is { Count: > 0 };
+        string delQuant = spec.Arch == "nanbeige" ? "q4" : (delQ2 ? "q2" : delQ3 ? "q3" : "q4");
+        var targets = GetQuantFileNames(spec, delQuant);
+        // v9.1: with a third quant, "the other quant" is any of the others (a hard-linked shared shard keeps its other link)
+        var otherTargets = spec.Arch == "nanbeige" ? Array.Empty<string>()
+            : new[] { "q4", "q3", "q2" }.Where(q => q != delQuant && (q != "q2" || spec.Q2Files is { Count: > 0 }))
+                .SelectMany(q => GetQuantFileNames(spec, q)).ToArray();
 
         bool deletedAny = false;
         foreach (string rel in targets)
@@ -234,10 +304,11 @@ public sealed class ModelDownloader
 
         // 2. For multi-split models (e.g. Qwen4), if one split finished while the other was cancelled (.part deleted above),
         //    delete the orphaned single split so the user doesn't lose 22 GB to an unusable half-download.
-        foreach (var fileSet in new[] { spec.Files, spec.Q3Files })
+        foreach (var fileSet in new[] { spec.Files, spec.Q3Files, spec.Q2Files })
         {
             if (fileSet == null || fileSet.Count < 2) continue;
-            var paths = fileSet.Select(f => Path.Combine(modelDir, f.FileName)).ToList();
+            // an optional file (the MTP head) never makes an install incomplete, and is not deleted with it
+            var paths = fileSet.Where(f => !ModelCatalog.IsOptionalFile(f)).Select(f => Path.Combine(modelDir, f.FileName)).ToList();
             bool allPresent = paths.All(File.Exists);
             if (!allPresent)
             {
@@ -285,10 +356,10 @@ public sealed class ModelDownloader
                 "Qwen4-35B-A3B-UD-Q3_K_XL-00001-of-00002.gguf", "Qwen4-35B-A3B-UD-Q3_K_XL-00002-of-00002.gguf",
                 Path.Combine("UD-Q3_K_XL", "Qwen4-35B-A3B-UD-Q3_K_XL-00001-of-00002.gguf"), Path.Combine("UD-Q3_K_XL", "Qwen4-35B-A3B-UD-Q3_K_XL-00002-of-00002.gguf"),
             },
-            ("qwen38-flash-next", _) => Enumerable.Range(1, 4).SelectMany(i => new[]
+            ("qwen38-flash-next", _) => Enumerable.Range(1, 4).SelectMany(i =>
             {
-                $"Qwen3.8-Flash-Next-{(isQ3 ? "UD-Q3_K_XL" : "UD-Q4_K_XL")}-0000{i}-of-00004.gguf",
-                Path.Combine(isQ3 ? "UD-Q3_K_XL" : "UD-Q4_K_XL", $"Qwen3.8-Flash-Next-{(isQ3 ? "UD-Q3_K_XL" : "UD-Q4_K_XL")}-0000{i}-of-00004.gguf"),
+                string tag = string.Equals(quant, "q2", StringComparison.OrdinalIgnoreCase) ? "UD-Q2_K_XL" : isQ3 ? "UD-Q3_K_XL" : "UD-Q4_K_XL";
+                return new[] { $"Qwen3.8-Flash-Next-{tag}-0000{i}-of-00004.gguf", Path.Combine(tag, $"Qwen3.8-Flash-Next-{tag}-0000{i}-of-00004.gguf") };
             }).ToArray(),
             _ => spec.Files.Select(f => f.FileName).ToArray(),
         };

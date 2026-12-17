@@ -17,7 +17,7 @@ public sealed class ModelProfile
         {
             string v = AppSettings.ValidateQuant(Quant);
             bool isDenseGpu = string.Equals(modelId, "nanbeige43", StringComparison.OrdinalIgnoreCase);
-            Quant = isDenseGpu ? (v is "gpu" or "cpu" ? v : "gpu") : (v is "q3" or "q4" ? v : "q4");
+            Quant = isDenseGpu ? (v is "gpu" or "cpu" ? v : "gpu") : (v is "q2" or "q3" or "q4" ? v : "q4");
         }
         else
         {
@@ -48,7 +48,7 @@ public sealed class ModelProfile
 
 public sealed class AppSettings
 {
-    public const string AppVersion = "v9.0.5";
+    public const string AppVersion = "v9.1.0";
     public const string GitHubRepo = "TheRofli/mnemonic";
     public const int DefaultApiPort = 11435;
     public const int DefaultContextSize = 4096;
@@ -180,6 +180,7 @@ public sealed class AppSettings
 
     public static string ValidateQuant(string? q) =>
         string.Equals(q, "q3", StringComparison.OrdinalIgnoreCase) ? "q3"
+        : string.Equals(q, "q2", StringComparison.OrdinalIgnoreCase) ? "q2" // v9.1: Qwen3.8-Flash-Next UD-Q2_K_XL
         : string.Equals(q, "gpu", StringComparison.OrdinalIgnoreCase) ? "gpu"
         : string.Equals(q, "cpu", StringComparison.OrdinalIgnoreCase) ? "cpu"
         : "q4";
@@ -191,7 +192,7 @@ public sealed class AppSettings
         {
             string v = ValidateQuant(q);
             if (isDenseGpu) return v is "gpu" or "cpu" ? v : "gpu";
-            return v is "q3" or "q4" ? v : "q4";
+            return v is "q2" or "q3" or "q4" ? v : "q4";
         }
         return isDenseGpu ? "gpu" : "q4";
     }

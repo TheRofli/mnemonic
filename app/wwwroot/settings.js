@@ -52,9 +52,12 @@ if (panel) {
     bSimple.classList.toggle("active", !advanced);
     bAdv.classList.toggle("active", advanced);
     const q = search.value.trim().toLowerCase();
+    // v9.1: a big window has the room: every setting is shown there, and Simple / Advanced only matters on small ones
+    const wide = document.documentElement.classList.contains("wide");
+    seg.classList.toggle("hidden", wide);
     for (const card of cards()) {
       const adv = ADVANCED.includes(card.id);
-      let show = advanced || !adv || q.length > 0;
+      let show = advanced || wide || !adv || q.length > 0;
       if (show && q) {
         const text = (card.textContent || "").toLowerCase() + " " + (card.title || "").toLowerCase();
         show = text.includes(q);
@@ -74,6 +77,7 @@ if (panel) {
   bSimple.addEventListener("click", () => { advanced = false; writeAdvanced(false); apply(); });
   bAdv.addEventListener("click", () => { advanced = true; writeAdvanced(true); apply(); });
   search.addEventListener("input", apply);
+  new MutationObserver(apply).observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
   document.addEventListener("keydown", (e) => {
     if (e.key === "/" && panel.classList.contains("active") && document.activeElement?.tagName !== "INPUT" && document.activeElement?.tagName !== "TEXTAREA") {
       e.preventDefault();

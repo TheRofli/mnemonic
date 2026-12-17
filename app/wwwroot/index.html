@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>mnemonic v9.0.5</title>
-  <link rel="stylesheet" href="styles.css?v=9.0.5" />
+  <title>mnemonic v9.1.0</title>
+  <link rel="stylesheet" href="styles.css?v=9.1.0" />
 </head>
 <body>
   <div class="app-shell" id="app-shell">
@@ -58,10 +58,6 @@
         <button type="button" class="nav-tab active" role="tab" aria-selected="true" data-tab="ctrl" id="tab-ctrl">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M12 2v4m0 12v4M4.93 4.93l2.83 2.83m8.48 8.48l2.83 2.83M2 12h4m12 0h4M4.93 19.07l2.83-2.83m8.48-8.48l2.83-2.83"/></svg>
           Control
-        </button>
-        <button type="button" class="nav-tab" role="tab" aria-selected="false" data-tab="models" id="tab-models">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7.5" height="7.5" rx="2"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="2"/><rect x="3" y="13.5" width="7.5" height="7.5" rx="2"/><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="2"/></svg>
-          Models
         </button>
         <button type="button" class="nav-tab" role="tab" aria-selected="false" data-tab="chat" id="tab-chat">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
@@ -230,6 +226,7 @@
             <div class="quant-seg-thumb" id="quant-thumb" aria-hidden="true"></div>
             <button type="button" class="quant-seg-btn" id="q-btn-0" data-q="q4">Q4 · E5</button>
             <button type="button" class="quant-seg-btn active" id="q-btn-1" data-q="q3">Q3 · E6</button>
+            <button type="button" class="quant-seg-btn hidden" id="q-btn-2" data-q="q2">UD-Q2</button>
           </div>
 
           <!-- Center: Fixed-Circle Play / Frosted Pause / Download / Switch Button -->
@@ -368,20 +365,6 @@
         <div class="si-lanes" id="si-lanes" aria-label="Where the model runs"></div>
       </section>
     </main>
-
-    <!-- ==================== v9.0 MODELS: GRID WITH FIT, FORECAST AND MEASURED SPEED (models.js) ==================== -->
-    <section class="tab-panel models-panel scroller" id="panel-models" role="tabpanel" aria-labelledby="tab-models">
-      <div class="models-toolbar">
-        <div class="mdl-filter" id="models-filter" role="radiogroup" aria-label="Filter models">
-          <button type="button" class="mdl-chip active" data-filter="all">All</button>
-          <button type="button" class="mdl-chip" data-filter="fits">Fits this PC</button>
-          <button type="button" class="mdl-chip" data-filter="installed">Installed</button>
-        </div>
-        <input type="search" class="mdl-search" id="models-search" placeholder="Search models" aria-label="Search models" />
-        <span class="mdl-count mono" id="models-count"></span>
-      </div>
-      <div class="models-grid" id="models-grid"></div>
-    </section>
 
     <!-- ==================== TAB 2: BUILT-IN CHAT ==================== -->
     <section class="tab-panel chat-panel" id="panel-chat" role="tabpanel" aria-labelledby="tab-chat">
@@ -531,6 +514,12 @@
     <section class="tab-panel rig-panel" id="panel-rig" role="tabpanel" aria-labelledby="tab-rig">
       <!-- v9.0 machine passport + Analyze system (rig.js) -->
       <section class="m3-card rig-passport" id="rig-passport" aria-label="Machine passport"></section>
+      <!-- v9.1 live sensors, where a token's time goes, the learned expert map (rigx.js) -->
+      <section class="m3-card rx-card rx-live" id="rig-live" aria-label="Live sensors"></section>
+      <div class="rx-duo">
+        <section class="m3-card rx-card" id="rig-split" aria-label="Where a token's time goes"></section>
+        <section class="m3-card rx-card" id="rig-map" aria-label="Expert map"></section>
+      </div>
       <!-- Top Row: Hardware & Detected Multi-SSD Drives -->
       <section class="m3-card rig-hw-card">
         <div class="rig-hw-head">
@@ -548,15 +537,15 @@
       <!-- Middle Grid: Curated Models Fit & Safe vs OVERLOAD Speed Matrix -->
       <div class="rig-models-grid" id="rig-models-grid"></div>
 
-      <!-- Bottom Banner: Giant 120B–240B Multi-NVMe OVERLOAD Readiness -->
+      <!-- Bottom Banner: the catalog's giant MoE (Qwen3.8-Flash-Next 125B): RAM, disk, second SSD -->
       <section class="m3-card rig-giant-card" id="rig-giant-card">
         <div class="rig-giant-left">
           <div class="rig-giant-top">
-            <span class="rig-giant-title" id="rig-giant-title">120B–240B Giant MoE (DeepSeek-V4.1 / Qwen 120B)</span>
-            <span class="pill pill-amber mono" id="rig-giant-verdict">MULTI-NVMe</span>
+            <span class="rig-giant-title" id="rig-giant-title">Giant MoE · Qwen3.8-Flash-Next (125B)</span>
+            <span class="pill pill-amber mono" id="rig-giant-verdict">CHECKING</span>
             <span class="rig-giant-tps mono" id="rig-giant-tps">--</span>
           </div>
-          <div class="rig-giant-note" id="rig-giant-note">Split giant GGUF shards across 2+ NVMe SSDs in OVERLOAD mode.</div>
+          <div class="rig-giant-note" id="rig-giant-note">Its experts stay pinned in RAM; a second SSD shortens the load.</div>
         </div>
         <button type="button" class="m3-btn m3-tonal-pill primary-tint btn-sm" id="btn-rig-pick-sec">Set 2nd SSD</button>
       </section>
@@ -697,7 +686,7 @@
 
             <div class="card-head" style="margin-bottom:5px">
               <span class="m3-card-title" style="margin:0">Updates</span>
-              <span class="mono cfg-free" id="cfg-cur-ver">v9.0.5</span>
+              <span class="mono cfg-free" id="cfg-cur-ver">v9.1.0</span>
             </div>
             <div class="cfg-update-status mono scroller" id="cfg-update-status">
               Ready to check github.com/TheRofli/mnemonic/releases
@@ -717,12 +706,12 @@
     </section>
   </div>
 
-  <script type="module" src="app.js?v=9.0.5"></script>
-  <script type="module" src="shell.js?v=9.0.5"></script>
-  <script type="module" src="rig.js?v=9.0.5"></script>
-  <script type="module" src="models.js?v=9.0.5"></script>
-  <script type="module" src="settings.js?v=9.0.5"></script>
-  <script type="module" src="vram.js?v=9.0.5"></script>
-  <script type="module" src="stage.js?v=9.0.5"></script>
+  <script type="module" src="app.js?v=9.1.0"></script>
+  <script type="module" src="shell.js?v=9.1.0"></script>
+  <script type="module" src="rig.js?v=9.1.0"></script>
+  <script type="module" src="settings.js?v=9.1.0"></script>
+  <script type="module" src="vram.js?v=9.1.0"></script>
+  <script type="module" src="stage.js?v=9.1.0"></script>
+  <script type="module" src="rigx.js?v=9.1.0"></script>
 </body>
 </html>

@@ -42,6 +42,17 @@ Apply order: `moe_ssd_llama_b12499.patch`, `kq256_avx2.patch`, `mnemo_kv_state.p
 - `mec-test/` - checks the cache against the plain run token by token.
 - `profiles/qwen4_mec.prof` - the bundled starting profile of the Qwen4 experts a chat keeps hot.
 
+## v9.1 (in the same patch)
+
+- Gated delta net: the recurrent state is written in place (`GGML_VK_DISABLE_GDN_INPLACE=1` restores the copy); bit-exact.
+- Expert misses are gathered in 16-byte words, `vulkan-shaders/get_rows_x4.comp` (copy it into
+  `ggml/src/ggml-vulkan/vulkan-shaders/`; `GGML_VK_DISABLE_GATHER_X4=1` restores the 4-byte gather); bit-exact.
+- The expert cache's first fill without a profile spreads the banks over every layer, at least `n_used` experts each.
+- `qwen4exp`: an MTP head given as an extra shard (`--shard mtp-*-shared-*.gguf --override-kv
+  qwen4exp.block_count=int:N+1,qwen4exp.nextn_predict_layers=int:1`) takes the trunk's QSA pooling ratio, as Qwen4's own
+  MTP block does, then drafts with `--spec-type draft-mtp`.
+- `profiles/qwen38_mec.prof` - the bundled starting profile of Qwen3.8-Flash-Next.
+
 ## Build from Source (Windows x64, LLVM `clang-cl` + Ninja)
 
 **Prerequisites:** Visual Studio 2022 Build Tools (Windows SDK), LLVM `clang-cl` + `lld-link` (tested with `23.1.7`), `cmake >= 3.24`, `ninja`.
