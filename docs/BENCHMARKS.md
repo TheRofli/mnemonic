@@ -1,4 +1,74 @@
-# `mnemonic v6.0–v6.8` + `mnemo-kv v2.0–v4.3` — Complete Benchmark & Verification Archive
+# Benchmarks
+
+Every number in the [README](../README.md) and where it comes from. All runs on one PC: AMD Ryzen 7 5800XT (8 cores),
+80 GB DDR4-3200, Samsung 970 EVO Plus NVMe, NVIDIA RTX 4070 SUPER 12 GB (Vulkan), Windows 11. Tokens per second.
+
+## OVERLOAD with the expert cache (v9.0)
+
+Qwen4-35B-A3B, the app's own OVERLOAD plans on the same files. Four ~2K-token chat turns (mean of turns 2-4) or the
+context filled to 120K first, 160 tokens per turn, Exact, first start with the bundled cache profile. About 1.2 GB of
+the card was in use by other apps. Generation / prompt.
+
+| Qwen4-35B-A3B | v8.1.3 | v9.0.0 | v9.0.1 |
+| --- | ---: | ---: | ---: |
+| `UD-Q4_K_XL` (35.2 GB), 16K | 27.4 / 1,183 *(dense: no expert layer fits)* | 64.7 / 708 | **62.4 / 1,002** |
+| `UD-Q4_K_XL`, 128K, at 120K | 26.9 / 1,236 *(dense)* | 51.8 / 515 | **50.2 / 691** |
+| `UD-Q3_K_XL` (30.9 GB), 16K | 30.8 / 308 *(18 of 41 expert layers in VRAM)* | 72.2 / 843 | **72.3 / 1,187** |
+| `UD-Q3_K_XL`, 128K, at 120K | | 67.3 / 612 | **66.9 / 899** |
+| `Q3` E6 (26 GB), 16K | 40.5 *(17 of 41)* | 85.5 / 1,095 | **83.1 / 1,200** |
+
+Same build, same 6.2 GB of VRAM, Vulkan, `UD-Q4_K_XL` at 16K, no MTP: llama.cpp's `--moe-cache-mib` 31.6 tok/s (29.6
+with half of the misses on the CPU), mnemonic's expert cache 52.7.
+
+Other models in OVERLOAD (no expert cache: every expert layer fits in VRAM, or the experts do not fit in pinned RAM):
+
+| Model | File | Context | Generation | Prompt |
+| --- | --- | --- | ---: | ---: |
+| mneme-1 Preview (15B-A2.5B) | `Q3_K_M-imatrix-prot` 7.7 GB | 16K | 157.1 | |
+| Nanbeige4.3-3B + DFlash2 | `Q4_K_M` 3.3 GB | 32K | 110.8 | |
+| Qwen3.8-Flash-Next (125B) | `UD-Q3_K_XL` 89.5 GB | 16K | 11.7 | 198 |
+| Qwen3.8-Flash-Next (125B) | `UD-Q4_K_XL` 111.3 GB | 16K | 8.8 | 34 |
+| Qwen3.8-Flash-Next (125B), Safe | `UD-Q3_K_XL` | 16K | 5.2 | 31 |
+
+## Safe: a 16 GB budget (v7.0-v7.2)
+
+Fast mode (`Balanced`). *Short*: a 2K-token prompt at the default 4K context. *32K* and *128K*: the context filled with
+text, then three more chat turns at that depth. The model is read with direct I/O, so no file cache helps.
+
+| Model | Plan | Memory | Short | 32K | 128K |
+| --- | --- | --- | ---: | ---: | ---: |
+| Qwen4-35B-A3B, `Q3_K` 26 GB | SSD | 10.9-15.1 GB RAM | 12.5 | 14.0 | 12.2 |
+| | Full RAM | 17.8-23.3 GB RAM | 14.0 | 14.5 | 14.3 |
+| | Full RAM + GPU Assist `MAX` | + 2.3-2.5 GB VRAM | 32.3 | 27.8 | 26.1 |
+| mneme-1 Preview, `Q4_K` 8.0 GB | SSD | 5.9-6.0 GB RAM | 20.5 | 18.3 | 14.7 |
+| | Full RAM | 8.4-10.2 GB RAM | 23.6 | 22.3 | 18.5 |
+| | Full RAM + GPU Assist `MAX` | + 1.4-1.7 GB VRAM | 38.3 | 31.7 | 28.7 |
+| MiniCPM5-15B-A2.5B, `Q4_K` 8.0 GB | SSD | 5.9-6.0 GB RAM | 21.7 | 19.0 | 15.3 |
+| | Full RAM | 8.4-10.1 GB RAM | 25.4 | 21.0 | 21.7 |
+| | Full RAM + GPU Assist `MAX` | + 1.3-2.0 GB VRAM | 39.4 | 30.4 | 29.2 |
+| Nanbeige4.3-3B, `Q4_K_M` + `DFlash2` | Pure CPU, Lossless / Balanced / Turbo | 3.4-4.6 GB RAM | 20.6 / 21.1 / 22.6 | | |
+| | 4 GB GPU, no `DFlash2` | + 2.6 GB VRAM | 52.9 | 51.2 *(24K)* | |
+| | GPU + `DFlash2`, Lossless / Balanced / Turbo | + 3.6-4.0 GB VRAM | 140.8 / 147.2 / 156.5 | 71.3 / 84.3 / 88.8-98.0 | 65.9 / 73.8 / 85.0 |
+
+The Nanbeige GPU rows with `DFlash2` were measured in code-edit chats, where long drafts are accepted; prose and freshly
+written code run lower.
+
+**Reading the prompt**, tok/s:
+
+| | MiniCPM5, 2K | MiniCPM5, 32K | Qwen4, 2K | Qwen4, 32K |
+| --- | ---: | ---: | ---: | ---: |
+| SSD | 140 | 103 | 80 | 63 |
+| Full RAM | 154 | 113 | 82 | 71 |
+| GPU Assist `LITE` | 352 | 183 | 297 | 197 |
+| GPU Assist `PROMPT` | 474 | 187 | 497 | 261 |
+| GPU Assist `GENERATE` | 1,906 | 154 | 468 | 261 |
+| GPU Assist `MAX` | 2,716 | 1,886 | 772 | 279 |
+
+A whole 128K prompt: MiniCPM5 19.8 min in RAM, 15.4 min with `MAX`; Qwen4 40.4 min, 14.6 min.
+
+---
+
+## Archive: `mnemonic v6.0–v6.8` + `mnemo-kv v2.0–v4.3` — Complete Benchmark & Verification Archive
 
 **Date:** December 8, 2026  
 **Host Hardware:** `AMD Ryzen 7 5800XT` (8C/16T Zen 3) · Dual-Channel **DDR4-3200** (`~40 GB/s` practical CPU bandwidth) · `Samsung 970 EVO Plus` PCIe 3.0 NVMe · Windows 11 · **Pure CPU (`CUDA_VISIBLE_DEVICES=""`, 0% GPU)** in sections 1-8; section 9 adds GPU Assist (Vulkan)  

@@ -1,8 +1,64 @@
-# How `mnemonic` Works
+# How mnemonic works
 
-`mnemonic` is engineered for one underserved hardware target: **running 15B–80B+ Mixture-of-Experts models on a regular 16 GB Windows PC using CPU + NVMe SSD, with zero UI freezes while your browser and IDE stay open.** A GPU is optional: GPU Assist uses at most 2 GB of any Vulkan GPU ([section 3](#3-gpu-assist-optional-a-slice-of-vram)).
+A mixture-of-experts model runs only a few of its experts for each token. mnemonic keeps what every token needs where it
+is fastest to reach, keeps the experts a chat uses most close by, and reads the rest straight from the unmodified GGUF
+file on NVMe. Two plans:
+
+| | Safe, any PC | OVERLOAD with the expert cache, a GPU of 8 GB or more |
+|---|---|---|
+| **GPU** | optional GPU Assist: dense weights and prompts, up to 2 GB (2.5 GB for Qwen4) | dense weights, KV cache and a bank of the hottest experts for every layer |
+| **RAM** | dense weights, KV pages ([mnemo-kv](https://github.com/TheRofli/mnemo-kv)) and a fixed pool of hot experts | every routed expert, pinned so the GPU can read it over PCIe |
+| **NVMe** | the other experts, read with direct I/O when a token needs them | not read while it generates |
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../assets/diagrams/mnemonic-where-it-lives-dark.svg">
+  <img src="../assets/diagrams/mnemonic-where-it-lives-light.svg" alt="Where mnemonic keeps the model in the Safe plan: optional GPU Assist; dense weights, expert pool, KV cache and CPU threads in RAM; the GGUF file, cold KV pages and the prompt cache on NVMe" width="100%">
+</picture>
+
+For every token, each layer attends over the KV pages that matter, the router picks experts, the mode decides which of
+them run, and they are computed from the pool; a miss reads that one expert from NVMe.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../assets/diagrams/mnemonic-one-token-dark.svg">
+  <img src="../assets/diagrams/mnemonic-one-token-light.svg" alt="One layer of one token: hidden state, attention with mnemo-kv, router, mode; then the expert pool in RAM, CPU compute, weighted sum and the next layer; misses are read from the GGUF file on NVMe" width="100%">
+</picture>
+
+## The expert cache (OVERLOAD, v9)
+
+Until v8.1.3 OVERLOAD could hold only whole layers of experts in VRAM (18 of Qwen4's 41 for `UD-Q3_K_XL` on a 12 GB card,
+none for `UD-Q4_K_XL`) and ran the others on the CPU, with a CPU-GPU hand-off in each such layer. The expert cache pins
+every routed expert in RAM where the GPU can read it over PCIe, copies the experts a chat uses into one VRAM bank per
+layer (swapped while it generates), and reads the few that miss straight from RAM in the same GPU pass. Nothing runs on
+the CPU and nothing waits for it.
+
+- **Exact.** A hit and a miss go through the same GPU kernel, so the answer does not depend on what the cache holds (10
+  of 10 prompts token-identical to the plain run).
+- **Prompts.** A batch of 128 tokens or more copies each layer's experts to the GPU once and multiplies there.
+- **Planning.** The cache gets the VRAM left after the dense part, the KV cache (`f16` up to 32K, `q8_0` above) and the
+  gather buffer. The planner forecasts the plan with and without the cache and keeps the faster one, so small GPUs keep
+  the layer hybrid.
+- **Learning.** It starts from a bundled profile of the experts a chat keeps hot and saves what it learns on this PC next
+  to the model (`<model>.mec.prof`).
+- **Cost.** All routed experts stay pinned (Qwen4 `UD-Q4_K_XL`: 20.4 GB) and Windows lets a process pin about half the
+  RAM, so 16 GB PCs keep the Safe plans.
+
+Engine variables: `LLAMA_MEC_MIB`, `LLAMA_MEC_PROF` / `LLAMA_MEC_PROF_OUT`, `LLAMA_MEC_WINDOW` (8),
+`LLAMA_MEC_SWAPS_LAYER` (8), `LLAMA_MEC_SWAPS` (128), `LLAMA_MEC_PROMPT_COPY` (128). Measurements: [Updates, v9.0.0 and
+v9.0.1](../UPDATES.md).
+
+## Modes
+
+All modes run on the same file; switch any time.
+
+| Mode | In the app | Quality | Best for |
+|---|---|---|---|
+| **Lossless** | Exact | every expert the model picks, bit-exact | code, multi-step reasoning |
+| **Balanced** | Fast | the weakest experts of a token skipped, under 1% perplexity | daily chat, long documents |
+| **Turbo** | CLI only | rarely used experts skipped too, under 3% perplexity | the most speed from little RAM |
 
 ---
+
+# Details by version
 
 ## 1. Why Standard `mmap` Fails on Windows 16 GB PCs
 
