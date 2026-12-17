@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>mnemonic v9.0.4</title>
-  <link rel="stylesheet" href="styles.css?v=9.0.4" />
+  <title>mnemonic v9.0.5</title>
+  <link rel="stylesheet" href="styles.css?v=9.0.5" />
 </head>
 <body>
   <div class="app-shell" id="app-shell">
@@ -357,6 +357,16 @@
           </div>
         </section>
       </section>
+
+      <!-- v9.0.5 Control stage (big windows, stage.js): speed at each context + where the model runs -->
+      <section class="stage-insight" id="stage-insight" aria-label="Speed at each context and where the model runs">
+        <div class="si-head">
+          <h2 class="si-title">Speed at each context</h2>
+          <p class="si-sub">Forecast for this PC. Click a point to switch to that context.</p>
+        </div>
+        <div class="si-chart" id="si-chart"></div>
+        <div class="si-lanes" id="si-lanes" aria-label="Where the model runs"></div>
+      </section>
     </main>
 
     <!-- ==================== v9.0 MODELS: GRID WITH FIT, FORECAST AND MEASURED SPEED (models.js) ==================== -->
@@ -687,7 +697,7 @@
 
             <div class="card-head" style="margin-bottom:5px">
               <span class="m3-card-title" style="margin:0">Updates</span>
-              <span class="mono cfg-free" id="cfg-cur-ver">v9.0.4</span>
+              <span class="mono cfg-free" id="cfg-cur-ver">v9.0.5</span>
             </div>
             <div class="cfg-update-status mono scroller" id="cfg-update-status">
               Ready to check github.com/TheRofli/mnemonic/releases
@@ -707,11 +717,12 @@
     </section>
   </div>
 
-  <script type="module" src="app.js?v=9.0.4"></script>
-  <script type="module" src="shell.js?v=9.0.4"></script>
-  <script type="module" src="rig.js?v=9.0.4"></script>
-  <script type="module" src="models.js?v=9.0.4"></script>
-  <script type="module" src="settings.js?v=9.0.4"></script>
-  <script type="module" src="vram.js?v=9.0.4"></script>
+  <script type="module" src="app.js?v=9.0.5"></script>
+  <script type="module" src="shell.js?v=9.0.5"></script>
+  <script type="module" src="rig.js?v=9.0.5"></script>
+  <script type="module" src="models.js?v=9.0.5"></script>
+  <script type="module" src="settings.js?v=9.0.5"></script>
+  <script type="module" src="vram.js?v=9.0.5"></script>
+  <script type="module" src="stage.js?v=9.0.5"></script>
 </body>
 </html>

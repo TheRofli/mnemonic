@@ -796,7 +796,7 @@ public sealed class BridgeController : IDisposable
         _settings.Save(_settingsPath);
 
         var plan = BuildPlanFor(modelId, ramTarget, mode, ctx, allowPreview: true);
-        PostObject(new { @event = "plan", modelId, plan = SerializePlan(plan) });
+        PostObject(new { @event = "plan", modelId, plan = SerializePlan(plan), ctxCurve = BuildCtxCurve(modelId, ramTarget, mode) });
     }
 
     private void HandleSaveSettings(JsonElement root)
@@ -1498,6 +1498,7 @@ public sealed class BridgeController : IDisposable
             catalog = catDto,
             customModels,
             plan = SerializePlan(activePlan),
+            ctxCurve = BuildCtxCurve(_settings.SelectedModelId, _settings.RamTargetGib, _settings.Mode),
             engine = _engine.Current,
             messages = _chat.Messages,
             isGenerating = _chat.IsGenerating,
@@ -1709,6 +1710,39 @@ public sealed class BridgeController : IDisposable
                 note = giantNote,
             },
         };
+    }
+
+    // v9.0.5 Control stage on big screens: this model's forecast at every context the selector offers, with the same
+    // settings (RAM, mode, OVERLOAD, GPU), so the user sees what each step of context costs before picking it
+    private string? _ctxCurveKey;
+    private List<object>? _ctxCurve;
+
+    private List<object> BuildCtxCurve(string modelId, double ramTargetGib, string mode)
+    {
+        string key = string.Join("|", modelId, ramTargetGib.ToString("F2", System.Globalization.CultureInfo.InvariantCulture), mode,
+            _settings.GetModelQuant(modelId), _settings.OverloadMode, _settings.GpuEnabled, _settings.GpuPreset,
+            _settings.OverloadVramCapMib, _gpu?.Index ?? -1, _settings.MnemoKvEnabled,
+            _settings.MnemoKvRamFraction.ToString("F2", System.Globalization.CultureInfo.InvariantCulture), _settings.ThreadsOverride ?? 0,
+            _hardware); // the record prints every field (RAM, measured bandwidth, drive)
+        if (_ctxCurve != null && key == _ctxCurveKey) return _ctxCurve;
+        var pts = new List<object>();
+        foreach (int c in new[] { 4096, 16384, 32768, 65536, 131072, 262144 })
+        {
+            EngineRunPlan? p = null;
+            try { p = BuildPlanFor(modelId, ramTargetGib, mode, c, allowPreview: true); }
+            catch { }
+            if (p == null || p.EstimatedTokPerSec <= 0 || (p.Info.MaxContext > 0 && c > p.Info.MaxContext)) continue;
+            pts.Add(new
+            {
+                ctx = c,
+                tps = Math.Round(p.EstimatedTokPerSec, 1),
+                promptTps = Math.Round(p.Gpu is { Enabled: true } g ? g.EstPrefillTps : 0.0, 0),
+                gpuMode = p.GpuMode,
+            });
+        }
+        _ctxCurveKey = key;
+        _ctxCurve = pts;
+        return pts;
     }
 
     private static object? SerializePlan(EngineRunPlan? p)

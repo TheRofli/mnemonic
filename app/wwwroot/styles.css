@@ -1899,6 +1899,10 @@ html:not(.wide) .cmdk-kbd { display: none; }
 .mdl-dl-txt { font-size: 11px; color: var(--on-surf-var); }
 .mdl-empty { color: var(--on-surf-var); font-size: 13px; padding: 20px; }
 html.wide .tab-panel.models-panel { padding-left: max(20px, calc((100% - 1320px) / 2)); padding-right: max(20px, calc((100% - 1320px) / 2)); }
+/* v9.0.5: big windows show the whole catalog in one row */
+/* the Rig tab's model cards: as many columns as fit, rows only as tall as their content */
+html.wide .rig-models-grid { grid-template-columns: repeat(auto-fill, minmax(380px, 1fr)); align-content: start; flex: 0 0 auto; }
+html.stage .tab-panel.models-panel { padding-left: max(24px, calc((100% - 1780px) / 2)); padding-right: max(24px, calc((100% - 1780px) / 2)); }
 
 .pill-red { background: rgba(255, 99, 99, 0.16); color: #fca5a5; }
 
@@ -1953,3 +1957,195 @@ html.wide .tab-panel.models-panel { padding-left: max(20px, calc((100% - 1320px)
 .rig-passport.analyzing .pp-tile:nth-child(5)::after { animation-delay: 0.6s; }
 @keyframes pp-sweep { to { transform: translateX(100%); } }
 @media (prefers-reduced-motion: reduce) { .rig-passport.analyzing .pp-tile::after { animation: none; } }
+
+/* ==================== v9.0.5 CONTROL STAGE (big windows: >= 1440 x 820, stage.js) ====================
+   The model ring moves to the top as a horizontal orbit, the hero takes the left of the stage, the right of the stage shows
+   what each context costs (the forecast speed line) and where the model runs (GPU / RAM / SSD), and the control deck
+   spreads over the full width. */
+.stage-insight { display: none; }
+
+html.stage .tab-panel.ctrl-panel.active {
+  display: grid;
+  grid-template-columns: minmax(380px, 0.82fr) minmax(0, 1.38fr);
+  grid-template-rows: clamp(150px, 17vh, 210px) minmax(0, 1fr) auto auto auto minmax(0, 1fr) auto;
+  grid-template-areas:
+    "orbit orbit"
+    ".     insight"
+    "htop  insight"
+    "dock  insight"
+    "dl    insight"
+    ".     insight"
+    "deck  deck";
+  column-gap: clamp(32px, 3vw, 64px);
+  row-gap: 14px;
+  padding: 0 32px 22px 24px;
+  overflow: hidden auto;
+}
+html.stage .ctrl-panel .hero-column { display: contents; }
+
+/* ---- orbit: the model ring, horizontal ---- */
+html.stage .disc-column { grid-area: orbit; width: auto; min-width: 0; }
+html.stage .disc-viewport {
+  mask-image: linear-gradient(to right, transparent 0%, #000 14%, #000 86%, transparent 100%);
+  -webkit-mask-image: linear-gradient(to right, transparent 0%, #000 14%, #000 86%, transparent 100%);
+}
+html.stage .disc-whisper { display: none; }
+/* the dial's track: an ellipse whose lower edge runs under the models (stage.js keeps --disc-sp = spacing) */
+html.stage .disc-viewport::before {
+  content: "";
+  position: absolute;
+  left: 50%;
+  width: calc(var(--disc-sp, 280px) * 6.55);
+  margin-left: calc(var(--disc-sp, 280px) * -3.275);
+  height: 300px;
+  top: calc(50% + 50px - 300px);
+  border-radius: 50%;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.10);
+  pointer-events: none;
+}
+/* the pointer under the front model */
+html.stage .disc-viewport::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: calc(50% + 48px);
+  width: 46px;
+  height: 4px;
+  margin-left: -23px;
+  border-radius: 999px;
+  background: var(--primary);
+  box-shadow: 0 0 14px var(--primary), 0 0 34px rgba(46, 230, 197, 0.45);
+  pointer-events: none;
+}
+/* the light field moves behind the hero; the right of the stage stays dark for the chart */
+html.stage:has(#panel-ctrl.active) .vibe-stage-bg { opacity: 0.62; }
+html.stage:has(#panel-ctrl.active) .vibe-anchor {
+  right: auto;
+  left: -130px;
+  top: calc(46% - 280px);
+  transform: scale(1.12);
+}
+html.stage[data-running="true"]:has(#panel-ctrl.active) .vibe-stage-bg { opacity: 0.85; }
+html.stage[data-running="true"]:has(#panel-ctrl.active) .vibe-anchor { transform: translate(20px, 0) scale(1.4); }
+html.stage:has(#panel-ctrl.active) .vibe-feather {
+  background:
+    linear-gradient(270deg, var(--bg) 0%, rgba(5, 5, 8, 0.9) 34%, rgba(5, 5, 8, 0.2) 60%, transparent 76%),
+    linear-gradient(180deg, rgba(5, 5, 8, 0.45) 0%, transparent 22%, transparent 70%, rgba(5, 5, 8, 0.7) 100%);
+}
+html.stage .disc-spotlight {
+  left: 50%; right: auto; width: 292px; margin-left: -146px;
+  top: 50%; height: 84px; margin-top: -42px; border-radius: 28px;
+}
+html.stage .disc-item {
+  left: 50%; right: auto; width: 280px; margin-left: -140px;
+  height: 76px; margin-top: -38px;
+  transform-origin: center center;
+}
+html.stage .disc-item.is-center .disc-name { font-size: 15.5px; }
+
+/* ---- hero: left of the stage, aligned to the deck's left edge ---- */
+html.stage .hero-stage-top { grid-area: htop; align-items: flex-start; padding: 0; }
+html.stage .hero-emblem-row { justify-content: flex-start; gap: 22px; }
+html.stage .hero-glass-stage { width: 112px; height: 112px; }
+html.stage .hero-glass-svg { transform: scale(1.42); }
+html.stage .hero-glass-stage:hover .hero-glass-svg { transform: scale(1.5); }
+html.stage .hero-title { font-size: clamp(30px, 2.3vw, 44px); line-height: 1.06; white-space: normal; }
+html.stage .hero-desc { font-size: 14.5px; line-height: 1.45; white-space: normal; max-width: 46ch; margin-top: 8px; }
+html.stage .hero-kicker { font-size: 12px; margin-bottom: 6px; }
+html.stage .transport-dock {
+  grid-area: dock; display: flex; justify-content: flex-start; align-items: center; gap: 18px; padding: 6px 0 0;
+}
+html.stage .hero-dl-wrap { grid-area: dl; }
+
+/* ---- deck: full width, two columns ---- */
+html.stage .m3-deck {
+  grid-area: deck;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.08fr);
+  grid-template-areas: "mode ram" "ctx vram" "metrics metrics" "live live";
+  column-gap: 40px;
+  row-gap: 14px;
+  padding: 18px 24px 16px;
+}
+html.stage #mode-group { grid-area: mode; }
+html.stage .ctx-row { grid-area: ctx; }
+html.stage .ram-section { grid-area: ram; align-self: center; }
+html.stage .ov-vram-row { grid-area: vram; align-self: center; }
+html.stage .m3-deck:has(.ov-vram-row.hidden) .ram-section { grid-row: 1 / span 2; }
+html.stage .metrics-strip { grid-area: metrics; }
+html.stage .live-strip { grid-area: live; }
+
+/* ---- insight: the speed line and where the model runs ---- */
+html.stage .stage-insight {
+  grid-area: insight;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  padding: 6px 4px 4px 0;
+}
+.si-head { display: flex; flex-direction: column; gap: 3px; }
+.si-title {
+  font-family: var(--font-display);
+  font-size: 17px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  color: #ffffff;
+}
+.si-sub { font-size: 12.5px; color: var(--on-surf-var); }
+.si-chart { position: relative; flex: 1; min-height: 190px; margin-top: 6px; }
+.si-chart svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.si-grid line { stroke: rgba(255, 255, 255, 0.07); stroke-width: 1; }
+.si-grid text, .si-xlbl { fill: rgba(255, 255, 255, 0.46); font-family: var(--font-text); font-size: 11.5px; }
+.si-xlbl { font-variant-numeric: tabular-nums; }
+.si-line { fill: none; stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; }
+.si-line.draw { animation: siDraw 720ms cubic-bezier(0.2, 0.7, 0.1, 1) both; }
+@keyframes siDraw { from { stroke-dashoffset: var(--len); } to { stroke-dashoffset: 0; } }
+.si-node { cursor: pointer; outline: none; }
+.si-node circle.dot { stroke: #0a0a10; stroke-width: 2.5; transition: r 220ms var(--m3-spring-spatial); }
+.si-node:hover circle.dot, .si-node:focus-visible circle.dot { r: 7.5; }
+.si-node:focus-visible circle.halo { stroke: #ffffff; stroke-width: 2; }
+.si-node text.val {
+  fill: rgba(255, 255, 255, 0.78);
+  font-family: var(--font-display);
+  font-size: 13px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.si-node.sel text.val { fill: #ffffff; font-size: 30px; font-weight: 750; letter-spacing: -0.02em; }
+.si-node.sel text.unit { fill: rgba(255, 255, 255, 0.72); font-family: var(--font-text); font-size: 12.5px; }
+.si-node.sel text.sub { fill: rgba(255, 255, 255, 0.55); font-family: var(--font-text); font-size: 11.5px; }
+.si-node.sel circle.halo { animation: siHalo 2.4s ease-in-out infinite; }
+@keyframes siHalo { 0%, 100% { opacity: 0.55; } 50% { opacity: 0.18; } }
+.si-empty {
+  position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+  color: var(--on-surf-var); font-size: 13px;
+}
+
+.si-lanes { display: grid; grid-template-columns: 52px minmax(0, 1fr) auto; align-items: center; gap: 8px 14px; margin-top: 14px; }
+.si-lane-lbl { font-size: 12.5px; font-weight: 600; color: rgba(255, 255, 255, 0.82); }
+.si-lane-bar { position: relative; height: 8px; border-radius: 999px; background: rgba(255, 255, 255, 0.07); overflow: hidden; }
+.si-lane-fill {
+  position: absolute; inset: 0 auto 0 0; border-radius: inherit;
+  transition: width 520ms var(--m3-spring-spatial);
+}
+.si-lane-val { font-size: 12.5px; color: var(--on-surf-var); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.si-lane-val b { color: #ffffff; font-weight: 650; }
+
+/* very large windows: the hero grows with the stage */
+@media (min-width: 2200px) {
+  html.stage .hero-glass-stage { width: 150px; height: 150px; }
+  html.stage .hero-glass-svg { transform: scale(1.95); }
+  html.stage .hero-glass-stage:hover .hero-glass-svg { transform: scale(2.05); }
+  html.stage .hero-title { font-size: 56px; }
+  html.stage .hero-desc { font-size: 16.5px; }
+  html.stage .hero-kicker { font-size: 13px; }
+  html.stage:has(#panel-ctrl.active) .vibe-anchor { left: -100px; transform: scale(1.18); }
+  .si-title { font-size: 19px; }
+  .si-grid text, .si-xlbl { font-size: 12.5px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .si-line.draw, .si-node.sel circle.halo { animation: none; }
+  .si-lane-fill { transition: none; }
+}

@@ -1,4 +1,4 @@
-// mnemonic v9.0.4 — Seamless Liquid Glass × Summer Vibe × Google Material 3 Expressive
+// mnemonic v9.0.5 — Seamless Liquid Glass × Summer Vibe × Google Material 3 Expressive
 // Zero external dependencies, safe DOM APIs only, full C# WebView2 bridge integration.
 
 const post = (payload) => {
@@ -137,11 +137,11 @@ function makeGlassGlowFilter(id, stdDev = 2.3) {
 }
 
 const GLASS_PNG_ICONS = {
-  mneme1: "icons/mneme1.png?v=9.0.4",
-  minicpm5: "icons/minicpm5.png?v=9.0.4",
-  nanbeige43: "icons/nanbeige43.png?v=9.0.4",
-  "mnemonic-safe": "icons/mnemonic-safe.png?v=9.0.4",
-  "mnemonic-overload": "icons/mnemonic-overload.png?v=9.0.4",
+  mneme1: "icons/mneme1.png?v=9.0.5",
+  minicpm5: "icons/minicpm5.png?v=9.0.5",
+  nanbeige43: "icons/nanbeige43.png?v=9.0.5",
+  "mnemonic-safe": "icons/mnemonic-safe.png?v=9.0.5",
+  "mnemonic-overload": "icons/mnemonic-overload.png?v=9.0.5",
 };
 
 // Preload all sculpted glass PNGs so OVERLOAD toggle and disc scrolling never flash a blank frame.
@@ -379,6 +379,17 @@ window.addEventListener("resize", () => {
   updateSplitSliderVisual();
 });
 
+// v9.0.5: the context and quant tracks change width without a window resize (the stage layout, the OVERLOAD VRAM row
+// appearing): keep their sliding thumbs on the selected button
+if (typeof ResizeObserver === "function") {
+  const thumbRo = new ResizeObserver(() => {
+    syncThumb("#quant-seg", ".quant-seg-btn.active", "quant-thumb");
+    syncThumb("#ctx-track", ".ctx-btn.active", "ctx-thumb");
+    updateSplitSliderVisual();
+  });
+  ["ctx-track", "quant-seg", "m3-slider"].forEach((id) => { const n = $(id); if (n) thumbRo.observe(n); });
+}
+
 // ==================== INFINITE CIRCULAR ROTARY MODEL DISC ====================
 
 const DISC_OFFSETS = [-3, -2, -1, 0, 1, 2, 3];
@@ -402,6 +413,23 @@ const disc = {
 function mod(n, m) {
   return m <= 0 ? 0 : ((n % m) + m) % m;
 }
+
+// v9.0.5 Control stage (big windows, stage.js): the ring runs left to right across the top
+function discHorizontal() {
+  return document.documentElement.classList.contains("stage");
+}
+function discSpacingX() {
+  const w = $("disc-viewport")?.clientWidth || 1200;
+  return Math.max(230, Math.min(300, w / 5.2));
+}
+function discAxis(e) {
+  return discHorizontal() ? e.clientX : e.clientY;
+}
+let discResizeRaf = 0;
+window.addEventListener("resize", () => {
+  if (discResizeRaf) return;
+  discResizeRaf = requestAnimationFrame(() => { discResizeRaf = 0; renderDiscFrame(); });
+});
 
 function getAllDiscItems() {
   const out = [];
@@ -461,16 +489,16 @@ function initDisc() {
     disc.pointerCaptured = false;
     disc.target = null;
     disc.vel = 0;
-    disc.startY = e.clientY;
-    disc.lastY = e.clientY;
+    disc.startY = discAxis(e);
+    disc.lastY = discAxis(e);
     disc.lastTime = performance.now();
   });
 
   vp.addEventListener("pointermove", (e) => {
     if (!disc.dragging) return;
     const now = performance.now();
-    const dy = e.clientY - disc.lastY;
-    if (!disc.dragMoved && Math.abs(e.clientY - disc.startY) > 3) {
+    const dy = discAxis(e) - disc.lastY;
+    if (!disc.dragMoved && Math.abs(discAxis(e) - disc.startY) > 3) {
       disc.dragMoved = true;
       disc.pointerCaptured = true;
       vp.classList.add("dragging");
@@ -479,10 +507,10 @@ function initDisc() {
     }
     if (!disc.dragMoved) return;
     const dt = Math.max(8, now - disc.lastTime);
-    const deltaItems = -dy / 84;
+    const deltaItems = -dy / (discHorizontal() ? discSpacingX() : 84);
     disc.pos += deltaItems;
     disc.vel = deltaItems * (16 / dt);
-    disc.lastY = e.clientY;
+    disc.lastY = discAxis(e);
     disc.lastTime = now;
     renderDiscFrame();
   });
@@ -513,9 +541,9 @@ function initDisc() {
 
   vp.addEventListener("keydown", (e) => {
     if (disc.items.length === 0) return;
-    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+    if (e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === "ArrowRight" || e.key === "ArrowLeft") {
       e.preventDefault();
-      const dir = e.key === "ArrowDown" ? 1 : -1;
+      const dir = e.key === "ArrowDown" || e.key === "ArrowRight" ? 1 : -1;
       const cur = disc.target !== null ? disc.target : Math.round(disc.pos);
       disc.target = cur + dir;
       disc.vel = 0;
@@ -597,6 +625,9 @@ function renderDiscFrame() {
   if (n === 0) return;
 
   const base = Math.round(disc.pos);
+  const horiz = discHorizontal();
+  const spX = horiz ? discSpacingX() : 0;
+  if (horiz) $("disc-viewport")?.style.setProperty("--disc-sp", `${spX}px`);
   const eng = state.engine;
   const engLive = eng && (eng.state === "ready" || eng.state === "loading");
   const liveId = engLive ? (eng.modelId || "").toLowerCase() : "";
@@ -608,10 +639,11 @@ function renderDiscFrame() {
     const absD = Math.abs(dist);
     const item = disc.items[mod(virtualIdx, n)];
 
-    const y = dist * 84;
-    const x = 16 - Math.min(dist * dist * 8.5, 34);
-    const scale = Math.max(0.72, 1 - absD * 0.12);
-    const opacity = Math.max(0, 1 - Math.pow(absD / 2.55, 1.55));
+    // vertical ring on the left, or (stage) a shallow arc across the top whose ends rise away from the front
+    const y = horiz ? -Math.min(dist * dist * 7, 30) : dist * 84;
+    const x = horiz ? dist * spX : 16 - Math.min(dist * dist * 8.5, 34);
+    const scale = horiz ? Math.max(0.74, 1 - absD * 0.1) : Math.max(0.72, 1 - absD * 0.12);
+    const opacity = Math.max(0, 1 - Math.pow(absD / (horiz ? 3.1 : 2.55), horiz ? 1.7 : 1.55));
 
     s.el.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0) scale(${scale.toFixed(3)})`;
     s.el.style.opacity = opacity.toFixed(3);

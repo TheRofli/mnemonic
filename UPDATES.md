@@ -3,6 +3,27 @@
 What changed in each version of `mnemonic`, newest first. Installers and checksums for every version are on the
 [Releases](https://github.com/TheRofli/mnemonic/releases) page; the app updates itself from there (CFG → *Updates*).
 
+## v9.0.5 - Control Stage for Big Screens
+
+*2026-12-17*
+
+On a window of at least 1440 x 820 the Control tab no longer leaves the middle of the screen empty. It becomes a stage:
+
+- **The model ring runs across the top**, a dial with a track and a marker under the front model. Drag it sideways,
+  scroll it, or use the arrow keys.
+- **The hero takes the left**: a larger emblem and title, with the play button and quant switch under them; the light
+  field sits behind it.
+- **Speed at each context** fills the right: this PC's forecast generation speed for the selected model at every context
+  the selector offers (4K to 256K), with the same RAM, mode, OVERLOAD and GPU settings, and the prompt speed at the
+  selected point. Click a point to switch to that context. Under it, where the model runs: VRAM and RAM used against what
+  the PC has, and how much of the expert set is read from the SSD.
+- **The control deck spans the full width** in two columns: mode and context on the left; RAM, or OVERLOAD's allocation
+  and VRAM limit, on the right.
+
+Smaller windows keep the v9.0 layout. The Models tab shows all five models in one row on big windows, and the Rig tab's
+model cards are only as tall as their content. The sliding selection marks of the context and quant switches follow
+their buttons when the layout changes without a window resize.
+
 ## v9.0.4 - Qwen3.8-Flash-Next 125B in the Catalog
 
 *2026-12-17*

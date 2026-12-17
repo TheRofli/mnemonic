@@ -305,6 +305,28 @@ public sealed class V900MecTests
     }
 
     [Fact]
+    public void StageLayout_BigWindowsGetTheControlStage()
+    {
+        // v9.0.5: windows of at least 1440 x 820 lay the Control tab out as a stage (ring on top, speed-by-context chart)
+        string appDir = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", ".."));
+        string html = File.ReadAllText(Path.Combine(appDir, "wwwroot", "index.html"));
+        string css = File.ReadAllText(Path.Combine(appDir, "wwwroot", "styles.css"));
+        string js = File.ReadAllText(Path.Combine(appDir, "wwwroot", "app.js"));
+        string stage = File.ReadAllText(Path.Combine(appDir, "wwwroot", "stage.js"));
+        string bridge = File.ReadAllText(Path.Combine(appDir, "Tray", "BridgeController.cs"));
+        Assert.Contains("stage.js?v=" + AppSettings.AppVersion.TrimStart('v'), html);
+        Assert.Contains("id=\"stage-insight\"", html);
+        Assert.Contains("id=\"si-chart\"", html);
+        Assert.Contains("html.stage .tab-panel.ctrl-panel.active", css);
+        Assert.Contains("html.stage .ctrl-panel .hero-column { display: contents; }", css);
+        Assert.Contains("discHorizontal()", js);
+        Assert.Contains("STAGE_MIN_W = 1440", stage);
+        Assert.Contains("msg.ctxCurve", stage);
+        Assert.DoesNotContain("innerHTML", stage);
+        Assert.Contains("ctxCurve = BuildCtxCurve(", bridge);
+    }
+
+    [Fact]
     public void MecDecodeModel_MatchesTheMeasuredAnchors()
     {
         // RTX 4070 SUPER, 16K, 2K prompts: UD-Q4_K_XL 6.5 GB banks 53.0 tok/s, UD-Q3_K_XL 6.8 GB 62.3 (no MTP)
