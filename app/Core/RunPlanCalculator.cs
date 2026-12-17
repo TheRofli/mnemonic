@@ -832,7 +832,16 @@ public static class RunPlanCalculator
         }
         if (gpuPlan.ExpertCache)
         {
-            env[MecVar] = gpuPlan.CacheMib.ToString(CultureInfo.InvariantCulture);
+            // v9.1.1: an engine that cuts the banks to the device memory it finds free after its compute buffers (less a
+            // headroom, LLAMA_MEC_RESERVE_MIB) is asked for more than the plan: it takes what fits on this PC right now.
+            // Qwen4 UD-Q4_K_XL + MTP, 16K: asked 7200, cut to 6473 MiB, 73.5 tok/s vs 66.7-68.3 with the planned 5600
+            int mecAsk = gpuPlan.CacheMib;
+            if (EngineCapabilities.HasAsciiFlag(srvBin, MecGuardVar))
+            {
+                int routedMib = (int)Math.Ceiling(info.RoutedBytes / (1024.0 * 1024.0));
+                mecAsk = Math.Max(mecAsk, Math.Min(mecAsk + MecGuardExtraMib, routedMib));
+            }
+            env[MecVar] = mecAsk.ToString(CultureInfo.InvariantCulture);
             // the banks start from the model's learned profile (written next to the model by the engine every 64 x 8 tokens),
             // else from the bundled SSD profile of the same experts; the dynamic cache then follows the chat on its own
             string? modelDir = Path.GetDirectoryName(info.Path);
@@ -1806,6 +1815,10 @@ public static class RunPlanCalculator
 
     /// <summary>v9.0 expert cache: the engine variable (VRAM banks in MiB) and the routed experts' placement.</summary>
     public const string MecVar = "LLAMA_MEC_MIB";
+    /// <summary>v9.1.1: the engine's VRAM guard for the banks (its presence in the binary says the engine cuts the banks).</summary>
+    public const string MecGuardVar = "LLAMA_MEC_RESERVE_MIB";
+    /// <summary>v9.1.1: what the plan asks beyond its own estimate when the engine guards the banks.</summary>
+    public const int MecGuardExtraMib = 1024;
     public const string MecExpertsPattern = "exps=Vulkan0_Sysmem";
     // MTP n=2 over no draft with the expert cache (v9.1, 16K, 2K prompts, median of 3): Qwen4 UD-Q4_K_XL 51.5 -> 68.4 tok/s,
     // Qwen3.8-Flash-Next UD-Q2_K_XL with its shared head 20.8 -> 26.2 (v9.0: 1.09 from 53.0 -> 57.6 before the GDN fusion)
@@ -1861,12 +1874,19 @@ public static class RunPlanCalculator
         return GpuPlanner.EstimateMecDecodeSplit(plan.Info, g.CacheMib, tf, plan.ContextSize, g.KvType, plan.MecCpuLayers, bw);
     }
 
-    /// <summary>-ot pattern of the expert tensors of the last <paramref name="cpuLayers"/> layers (kept on the CPU).</summary>
+    /// <summary>
+    /// -ot pattern of the expert tensors of the last <paramref name="cpuLayers"/> layers (kept on the CPU). v9.1.1: the MTP
+    /// blocks' experts go to the CPU with them: the draft reads them for one or two tokens a step, mostly as misses over
+    /// PCIe, and the pinned memory they leave goes unused. Qwen3.8-Flash-Next UD-Q2_K_XL + MTP head, 16K: 25.68 / 25.70
+    /// tok/s with the head pinned, 26.38 / 26.41 with it on the CPU (two more trunk layers pinned instead: 25.84).
+    /// </summary>
     public static string MecCpuLayersPattern(GgufModelInfo info, int cpuLayers)
     {
         int last = Math.Max(0, info.NLayer - info.MtpLayers - 1);
         int first = Math.Max(0, last - cpuLayers + 1);
-        var ids = Enumerable.Range(first, last - first + 1).Select(i => i.ToString(CultureInfo.InvariantCulture));
+        var ids = Enumerable.Range(first, last - first + 1)
+            .Concat(Enumerable.Range(last + 1, Math.Max(0, info.MtpLayers)))
+            .Select(i => i.ToString(CultureInfo.InvariantCulture));
         return $@"blk\.({string.Join("|", ids)})\.ffn_.*_exps=CPU";
     }
 

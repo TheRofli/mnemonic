@@ -61,10 +61,10 @@ public sealed class V910Tests
         Assert.Equal("qwen4exp.block_count=int:49,qwen4exp.nextn_predict_layers=int:1", args[args.IndexOf("--override-kv") + 1]);
         Assert.Single(args, a => a == "--override-kv");
         Assert.Equal("draft-mtp", args[args.IndexOf("--spec-type") + 1]);
-        // the trunk's last layers stay on the CPU, the MTP block (blk.48) is not one of them
+        // the trunk's last layers stay on the CPU, and (v9.1.1) the MTP block's experts (blk.48) with them
         int ot = args.IndexOf("-ot");
         Assert.True(ot >= 0);
-        Assert.DoesNotContain("48", args[ot + 1].Split('=')[0].Replace("4[0-7]", ""));
+        Assert.StartsWith(@"blk\.(39|40|41|42|43|44|45|46|47|48)\.ffn_.*_exps=CPU,", args[ot + 1]);
 
         // a model without its head: no shard, no override
         var bare = prev with { NLayer = 48, MtpLayers = 0, MoeLayers = 48, MtpShardPath = null };

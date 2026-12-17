@@ -224,7 +224,40 @@ static std::unique_ptr<llama_mec> mec_build(const llama_model & model) {
     }
     std::stable_sort(cands.begin(), cands.end(), [](const cand & a, const cand & b) { return a.score > b.score; });
 
-    const size_t budget = (size_t) (mib*1024.0*1024.0);
+    size_t budget = (size_t) (mib*1024.0*1024.0);
+    // never ask for more than the device has free (VK_EXT_memory_budget; the context has reserved its compute buffers
+    // without the cache already) less the prompt copy of the largest expert tensor and a headroom for the draft context
+    // and the driver: past it Windows pages buffers out of VRAM and decode falls by a third or more (the VRAM cliff, with
+    // less than ~800 MiB left at the end: Qwen4 Q4 + MTP 73 tok/s at a 6400 MiB bank, 46 at 7200; Qwen3.8 Q2 + MTP 26
+    // at 3600, 17 at 4000). LLAMA_MEC_RESERVE_MIB: the headroom (default 1100), < 0: no cap
+    {
+        const char * rv = getenv("LLAMA_MEC_RESERVE_MIB");
+        const double headroom_mib = rv ? atof(rv) : 1100.0;
+        size_t copy_bytes = 0;
+        if (mec->gather && mec->prompt_copy_min > 0) {
+            for (const auto & ml : mec->layers) {
+                for (ggml_tensor * t : ml.w) {
+                    copy_bytes = std::max(copy_bytes, ggml_nbytes(t));
+                }
+            }
+        }
+        const double reserve_mib = headroom_mib + copy_bytes/1048576.0;
+        size_t vfree = 0, vtotal = 0;
+        if (mec->dev != nullptr) {
+            ggml_backend_dev_memory(mec->dev, &vfree, &vtotal);
+        }
+        LLAMA_LOG_INFO("%s: device memory %.0f MiB free of %.0f MiB before the banks, reserve %.0f MiB\n", __func__,
+            vfree/1048576.0, vtotal/1048576.0, headroom_mib >= 0.0 ? reserve_mib : -1.0);
+        if (headroom_mib >= 0.0 && vtotal > 0 && vfree > 0) {
+            const size_t reserve = (size_t) (reserve_mib*1048576.0);
+            const size_t cap = vfree > reserve ? vfree - reserve : 0;
+            if (budget > cap) {
+                LLAMA_LOG_WARN("%s: bank budget %.0f MiB cut to %.0f MiB, the free device memory less the reserve\n",
+                    __func__, budget/1048576.0, cap/1048576.0);
+                budget = cap;
+            }
+        }
+    }
     const size_t align  = ggml_backend_buft_get_alignment(dev_buft);
     std::vector<std::vector<int32_t>> picked(n_layer);
     size_t used = 0;
@@ -269,7 +302,7 @@ static std::unique_ptr<llama_mec> mec_build(const llama_model & model) {
         }
     }
     if (n_tensors == 0) {
-        LLAMA_LOG_WARN("%s: budget %.0f MiB holds no expert, cache is off\n", __func__, mib);
+        LLAMA_LOG_WARN("%s: budget %.0f MiB holds no expert, cache is off\n", __func__, budget/1048576.0);
         return nullptr;
     }
     ggml_init_params ip = { (n_tensors + 1)*ggml_tensor_overhead(), nullptr, true };

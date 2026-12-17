@@ -3,6 +3,43 @@
 Every number in the [README](../README.md) and where it comes from. All runs on one PC: AMD Ryzen 7 5800XT (8 cores),
 80 GB DDR4-3200, Samsung 970 EVO Plus NVMe, NVIDIA RTX 4070 SUPER 12 GB (Vulkan), Windows 11. Tokens per second.
 
+## v9.1.1: the engine sizes its VRAM banks
+
+16K, four ~2K-token chat turns, Exact, `bench_v9`, the PC idle, about 1.1-1.5 GB of the card in use by other apps.
+Generation / prompt, tok/s. The app's own plans (`DumpAppPlansAsBenchArms`), v9.1.0's release engines with the banks
+v9.1.0 asked for against v9.1.1's, interleaved. v9.1.1 asks for 1,024 MiB more and the engine cuts the request to the
+device memory free after its compute buffers, less the prompt copy of the largest expert tensor and 1,100 MiB.
+
+| Model | v9.1.0 banks | v9.1.0 | v9.1.1 banks | v9.1.1 |
+| --- | ---: | ---: | ---: | ---: |
+| Qwen4-35B-A3B `UD-Q4_K_XL` + MTP | 5,600 | 67.77 / 998, 68.86 / 1,007, 68.53 / 992 | 6,473 | **73.26 / 1,009, 74.07 / 1,012, 74.43 / 1,013** |
+| Qwen4-35B-A3B `UD-Q3_K_XL` + MTP | 5,792 | 74.85 / 1,172, 76.00 / 1,186 | 6,545 | **79.84 / 1,188, 81.46 / 1,195** |
+| Qwen3.8-Flash-Next `UD-Q2_K_XL` + MTP head | 3,232 | 25.16 / 499, 25.12 / 553 | 3,215 | 25.41 / 552, 25.89 / 557 |
+| mneme-1 Preview `Q3_K_M` | | 149.88, 151.80 | | 150.80, 150.99 |
+| Nanbeige4.3-3B + DFlash2, 32K | | 112.05, 111.70, 111.44, 110.62 | | 112.20, 105.54, 111.62, 110.69 |
+
+Asked for past the cliff: Qwen4 `UD-Q4_K_XL` with 7,200 MiB, cut to 6,473: 73.50 / 997 and 73.55 / 1,006 (v9.1.0's
+engine took the 7,200 MiB: 46.0 / 392); Qwen3.8 with 5,000, cut to 3,215: 25.50 / 556, 25.43 / 556. With the banks cut,
+Qwen4 `UD-Q4_K_XL` + MTP is token-identical to v9.0.5 on 10 prompts x 512 tokens: what the banks hold never changes an
+answer.
+
+**Qwen3.8's split**, the app's plan (banks asked 4,256 MiB, cut to 3,215), two runs each: the last 9 layers' experts on
+the CPU and the MTP head pinned (v9.1.0) 25.68, 25.70; the head on the CPU too **26.38, 26.41** (v9.1.1); the last 7
+layers and the head on the CPU 25.84, 26.55; the last 6 and the head 23.15; 5 or 0 layers on the CPU fail to allocate the
+pinned memory (Windows gives the GPU about half the RAM, 39.96 GiB here).
+
+**A longer, cautious MTP draft** (`--spec-draft-n-max` / `--spec-draft-p-min`, the draft stops at a token below p), the
+app's plans, two runs each:
+
+| Draft | Qwen4 `UD-Q4_K_XL` | Qwen3.8 `UD-Q2_K_XL` |
+| --- | ---: | ---: |
+| 2 tokens (the app's) | **70.23, 70.31** | 25.73, 25.78 |
+| up to 3, p >= 0.70 | 61.92, 62.52 | 25.62, 25.45 |
+| up to 4, p >= 0.85 | 56.14, 57.06 | 25.79, 25.77 |
+
+**Qwen3.8's CPU layers**, decode threads (`-t`): 4 (the app's) 25.12 / 25.59, 6 25.56 / 25.66, 8 25.44 / 25.89; a third
+drafted token (n = 3) 25.24 / 25.58.
+
 ## v9.1.0: Qwen3.8-Flash-Next on the expert cache, the VRAM cliff, Qwen4 +6%
 
 16K, four ~2K-token chat turns, Exact, median of three runs after a warm-up (`bench_v9`); the PC idle, about 1.5 GB of

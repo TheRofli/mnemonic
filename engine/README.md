@@ -52,6 +52,10 @@ Apply order: `moe_ssd_llama_b12499.patch`, `kq256_avx2.patch`, `mnemo_kv_state.p
   qwen4exp.block_count=int:N+1,qwen4exp.nextn_predict_layers=int:1`) takes the trunk's QSA pooling ratio, as Qwen4's own
   MTP block does, then drafts with `--spec-type draft-mtp`.
 - `profiles/qwen38_mec.prof` - the bundled starting profile of Qwen3.8-Flash-Next.
+- v9.1.1: the expert cache sizes its banks from the device memory that is free once the context has reserved its
+  compute buffers (a first `sched_reserve` without the cache, then the banks, then the reserve with them), less the
+  prompt copy of the largest expert tensor and `LLAMA_MEC_RESERVE_MIB` of headroom (default 1100; negative: no cap).
+  `LLAMA_MEC_MIB` above that is cut, with a warning, instead of spilling VRAM into shared memory.
 
 ## Build from Source (Windows x64, LLVM `clang-cl` + Ninja)
 

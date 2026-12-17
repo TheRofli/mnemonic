@@ -2158,3 +2158,21 @@ html:not(.wide) .rx-duo { grid-template-columns: minmax(0, 1fr); }
 .mdl-chip:focus-visible, .mdl-search:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
 .mdl-search { flex: 1; min-width: 160px; max-width: 320px; height: 32px; padding: 0 12px; border-radius: 999px; border: 1px solid var(--outline); background: rgba(255, 255, 255, 0.04); color: var(--on-surf); font: 13px var(--font-text); outline: none; user-select: text; }
 .mdl-search:focus { border-color: rgba(255, 255, 255, 0.2); }
+
+/* ==================== v9.1 RING NAMES ==================== */
+.disc-name .dn-short { display: none; }
+html.stage .disc-item:not(.is-center) .disc-name .dn-full { display: none; }
+html.stage .disc-item:not(.is-center) .disc-name .dn-short { display: inline; }
+html.stage .disc-item { justify-content: center; }
+html.stage .disc-item .disc-text { flex: 0 1 auto; }
+html.stage .disc-item { width: 340px; margin-left: -170px; }
+html.stage .disc-spotlight { width: var(--disc-front-w, 292px); margin-left: calc(var(--disc-front-w, 292px) / -2); }
+html:not(.stage) .disc-item.fit-short .disc-name .dn-full { display: none; }
+html:not(.stage) .disc-item.fit-short .disc-name .dn-short { display: inline; }
+
+/* ==================== v9.1 PIXEL LIGHT FIELD ==================== */
+.dither-field { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 0; pointer-events: none;
+  image-rendering: pixelated; image-rendering: crisp-edges; opacity: 0.34; mix-blend-mode: screen;
+  transition: opacity 650ms var(--m3-effect); }
+[data-running="true"] .dither-field { opacity: 0.42; }
+@media (prefers-reduced-motion: reduce) { .dither-field { opacity: 0.22; } }

@@ -1,4 +1,4 @@
-// mnemonic v9.1.0 — Seamless Liquid Glass × Summer Vibe × Google Material 3 Expressive
+// mnemonic v9.1.1 — Seamless Liquid Glass × Summer Vibe × Google Material 3 Expressive
 // Zero external dependencies, safe DOM APIs only, full C# WebView2 bridge integration.
 
 const post = (payload) => {
@@ -137,11 +137,11 @@ function makeGlassGlowFilter(id, stdDev = 2.3) {
 }
 
 const GLASS_PNG_ICONS = {
-  mneme1: "icons/mneme1.png?v=9.1.0",
-  minicpm5: "icons/minicpm5.png?v=9.1.0",
-  nanbeige43: "icons/nanbeige43.png?v=9.1.0",
-  "mnemonic-safe": "icons/mnemonic-safe.png?v=9.1.0",
-  "mnemonic-overload": "icons/mnemonic-overload.png?v=9.1.0",
+  mneme1: "icons/mneme1.png?v=9.1.1",
+  minicpm5: "icons/minicpm5.png?v=9.1.1",
+  nanbeige43: "icons/nanbeige43.png?v=9.1.1",
+  "mnemonic-safe": "icons/mnemonic-safe.png?v=9.1.1",
+  "mnemonic-overload": "icons/mnemonic-overload.png?v=9.1.1",
 };
 
 // Preload all sculpted glass PNGs so OVERLOAD toggle and disc scrolling never flash a blank frame.
@@ -420,18 +420,59 @@ function mod(n, m) {
 function discHorizontal() {
   return document.documentElement.classList.contains("stage");
 }
+// v9.1: the ring's spacing follows the names it shows: the widest front item (full name) beside the widest side item
+// (short name, at the side's 0.9 scale) plus a gap, so a label never runs under its neighbour's emblem
+let discMeasureCtx = null;
+let discSpCache = { key: "", sp: 260 };
+function discTextW(text, px) {
+  if (!discMeasureCtx) discMeasureCtx = document.createElement("canvas").getContext("2d");
+  discMeasureCtx.font = `600 ${px}px "Segoe UI Variable Display", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif`;
+  return discMeasureCtx.measureText(text || "").width;
+}
+function discShortName(name) {
+  return (name || "").replace(/\s*\([^)]*\)\s*$/, "") || name || "";
+}
 function discSpacingX() {
-  const w = $("disc-viewport")?.clientWidth || 1200;
-  return Math.max(230, Math.min(300, w / 5.2));
+  const items = disc.items || [];
+  const key = items.map((it) => it.displayName).join("|");
+  if (key !== discSpCache.key) {
+    const metaW = discTextW("Download \u00b7 105.5 GB", 11.5);
+    let full = 0, short = 0;
+    for (const it of items) {
+      full = Math.max(full, discTextW(it.displayName, 15.5));
+      short = Math.max(short, discTextW(discShortName(it.displayName), 14));
+    }
+    // an item is 340 px wide in the stage (styles.css): 28 of padding, the 48 px emblem and its 14 px gap leave 250 for text
+    const TEXT_MAX = 250, ICON = 48 + 14;
+    const front = ICON * 1.06 + Math.min(TEXT_MAX, Math.max(full, metaW));
+    const side = ICON + Math.min(TEXT_MAX, Math.max(short, metaW));
+    discSpCache = { key, sp: Math.round(Math.max(190, Math.min(340, (front + side * 0.9) / 2 + 30))), front: Math.ceil(front + 36) };
+  }
+  return discSpCache.sp;
 }
 function discAxis(e) {
   return discHorizontal() ? e.clientX : e.clientY;
 }
+let discTextAvailW = 0;          // width of a vertical-ring label, read once per window size
+const discNameW = new Map();
+function discNameTooWide(name, slot) {
+  if (!discTextAvailW) discTextAvailW = slot.title.parentElement?.clientWidth || 0;
+  if (!discTextAvailW) return slot.el.classList.contains("fit-short");   // hidden: keep what it was
+  let w = discNameW.get(name);
+  if (w === undefined) { w = discTextW(name, 14); discNameW.set(name, w); }
+  return w > discTextAvailW - 2;
+}
 let discResizeRaf = 0;
-window.addEventListener("resize", () => {
+function discRelayout() {
+  discTextAvailW = 0;
   if (discResizeRaf) return;
   discResizeRaf = requestAnimationFrame(() => { discResizeRaf = 0; renderDiscFrame(); });
-});
+}
+window.addEventListener("resize", discRelayout);
+// the ring also re-measures when its panel comes back into view (a hidden Control tab has no widths to read)
+if (window.ResizeObserver && document.getElementById("disc-viewport")) {
+  new ResizeObserver(discRelayout).observe(document.getElementById("disc-viewport"));
+}
 
 function getAllDiscItems() {
   const out = [];
@@ -629,7 +670,11 @@ function renderDiscFrame() {
   const base = Math.round(disc.pos);
   const horiz = discHorizontal();
   const spX = horiz ? discSpacingX() : 0;
-  if (horiz) $("disc-viewport")?.style.setProperty("--disc-sp", `${spX}px`);
+  if (horiz) {
+    const vpEl = $("disc-viewport");
+    vpEl?.style.setProperty("--disc-sp", `${spX}px`);
+    if (discSpCache.front) vpEl?.style.setProperty("--disc-front-w", `${Math.max(240, Math.min(360, discSpCache.front))}px`);
+  }
   const eng = state.engine;
   const engLive = eng && (eng.state === "ready" || eng.state === "loading");
   const liveId = engLive ? (eng.modelId || "").toLowerCase() : "";
@@ -651,6 +696,8 @@ function renderDiscFrame() {
     s.el.style.opacity = opacity.toFixed(3);
     s.el.style.pointerEvents = opacity > 0.2 ? "auto" : "none";
     s.el.classList.toggle("is-center", absD < 0.45);
+    // the vertical ring (small windows) is one column wide: a name longer than it is shown by its short form
+    s.el.classList.toggle("fit-short", !horiz && discNameTooWide(item.displayName, s));
 
     const m = item.data;
     const isLiveThis = liveId && item.id.toLowerCase() === liveId;
@@ -663,7 +710,16 @@ function renderDiscFrame() {
     if (s.renderedKey !== key) {
       s.renderedKey = key;
       s.logo.replaceChildren(createLiquidGlassEmblem(item.id, 46, true));
-      s.title.textContent = item.displayName;
+      // v9.1: the stage ring shows its side items by their short name ("Qwen3.8-Flash-Next", not "... (125B)"), the
+      // front one in full, so a long name no longer runs under its neighbour's emblem
+      const full = document.createElement("span");
+      full.className = "dn-full";
+      full.textContent = item.displayName;
+      const short = document.createElement("span");
+      short.className = "dn-short";
+      short.textContent = discShortName(item.displayName);
+      s.title.replaceChildren(full, short);
+      s.title.title = item.displayName;
       s.meta.replaceChildren();
 
       const st = document.createElement("span");

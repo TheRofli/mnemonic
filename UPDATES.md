@@ -3,6 +3,53 @@
 What changed in each version of `mnemonic`, newest first. Installers and checksums for every version are on the
 [Releases](https://github.com/TheRofli/mnemonic/releases) page; the app updates itself from there (CFG → *Updates*).
 
+## v9.1.1 - The Engine Sizes Its Own VRAM Banks
+
+*2026-12-18*
+
+**Qwen4-35B-A3B: +8%.** `UD-Q4_K_XL` with MTP at 16K: 68.5 -> **74.1 tok/s**; `UD-Q3_K_XL`: 75.4 -> **80.7**
+(~2K-token turns, RTX 4070 SUPER, the app's own plans, v9.1.0 against v9.1.1 interleaved). The expert cache's VRAM banks
+were sized by the planner from the VRAM free when the model starts, with a margin that had to cover every PC. Now the
+engine sizes them itself, when it allocates them:
+
+- it first reserves its compute buffers, then reads the device memory still free (Vulkan `VK_EXT_memory_budget`);
+- the banks get that, less the copy of the largest expert tensor that a long prompt makes and 1,100 MiB of headroom for
+  the MTP draft context and the driver;
+- the planner asks for 1,024 MiB more than its own estimate, and the engine cuts the request to what fits.
+
+On this PC Qwen4 gets 6,473 MiB of banks instead of 5,600, and a plan can no longer fall off the VRAM cliff (v9.1.0):
+asked for 7,200 MiB, which spilled to 46 tok/s before, the engine takes 6,473 and runs at 73.5. Qwen3.8-Flash-Next was
+already at the edge (3,215 MiB instead of 3,232, 25.4-25.9 tok/s as before). What the banks hold never changes an
+answer: Qwen4 with the larger banks is token for token identical to v9.0.5 (10 prompts x 512 tokens).
+`LLAMA_MEC_RESERVE_MIB` sets the headroom; a negative value turns the cut off.
+
+**Qwen3.8-Flash-Next: 25.7 -> 26.4 tok/s.** Its MTP head's experts are now computed on the CPU, with the last nine
+layers' experts: the draft reads them for one or two tokens a step, mostly as misses over PCIe. Pinning two more trunk
+layers in the memory that frees instead was not faster (25.8-26.6), and every layer pinned does not fit Windows' limit
+for GPU-visible memory (about half the RAM).
+
+**Control**
+
+- The model ring spaces its items by the widths of the names it shows: the front model by its full name, the others by a
+  short one ("Qwen3.8-Flash-Next" without "(125B)"), and the front name is never cut. In a small window the ring is one
+  column wide and a name that does not fit there shows its short form. A stress test of wheel turns, drags, tab and
+  OVERLOAD switches and resizes at 1280 to 2560 px wide found labels under a neighbour's emblem 8-10 times per run and
+  cut front names 8-21 times in v9.1.0, none now.
+- The light field under the glass is drawn as on the README banner: low-resolution, ordered-dithered with a 4x4 Bayer
+  matrix, scaled up with hard pixel edges, with a few pixel stars at the top. It stands still while a reply is
+  generated, in the background and with reduced motion.
+- The model descriptions say what each model is; its speed on this PC comes from the plan, as everywhere else (the old
+  texts still promised "110-116 tok/s" and "150+ OVERLOAD").
+
+**Measured and not shipped**
+
+- A longer MTP draft that stops at an unsure token (`--spec-draft-p-min`): Qwen4 70.2 tok/s with 2 drafted tokens,
+  62.2 with up to 3 (p 0.70), 56.6 with up to 4 (p 0.85); Qwen3.8 25.5-25.8 in all three. Two tokens stay.
+- More decode threads for Qwen3.8's CPU layers: 4 / 6 / 8 threads 25.1-25.6 / 25.6-25.7 / 25.4-25.9 tok/s, within
+  noise. Four stay.
+
+Every run is in [Benchmarks](docs/BENCHMARKS.md).
+
 ## v9.1.0 - Qwen3.8-Flash-Next at 26 tok/s, Faster Qwen4, a Live Rig
 
 *2026-12-18*
