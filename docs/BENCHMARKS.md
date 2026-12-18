@@ -51,19 +51,45 @@ engine without the copy. Generation / prompt tok/s; MiB read per token from D: /
 | | v9.2.0 + copy (8.5 GiB, 7,548 ranges) | **7.94, 8.13** | 59.4-59.5 | 152.4 / 121.8 |
 
 **Qwen3.8-Flash-Next: where should the experts that miss the VRAM banks be multiplied?** `UD-Q2_K_XL`, 16K, no MTP, a
-5-token prompt then 128 greedy tokens (one run each, so a few percent of noise):
+5-token prompt then 128 greedy tokens (one or a few runs each, so a few percent of noise):
 
 | Plan | tok/s |
 | --- | ---: |
-| The app's: 39 layers' experts pinned (`Vulkan0_Sysmem`) with VRAM banks of 4,047 MiB, misses gathered over PCIe; 9 layers on the CPU | 20.27, 20.39 (20.51 with `--no-host`) |
-| Every expert on the CPU in plain RAM (`--no-host`), no banks | 14.13 |
-| Every expert in plain RAM, VRAM banks for the hits, the misses multiplied by the CPU (`LLAMA_MEC_CPU=1`, not shipped), 6 / 8 threads | 13.67 / 17.61 |
+| The app's: 39 layers' experts pinned (`Vulkan0_Sysmem`) with VRAM banks of 4,047 MiB, misses gathered over PCIe; 9 layers on the CPU | 20.27, 20.39 (20.51, 20.60, 20.71 with `--no-host`, banks of 4,252 MiB) |
+| Every expert on the CPU in plain RAM (`--no-host`), no banks, 6 / 8 threads | 14.13 / 14.98, 15.03 (14.89 with `--no-repack`) |
+| Every expert in plain RAM, VRAM banks for the hits, the misses multiplied by the CPU (`LLAMA_MEC_CPU=1`, not shipped), 6 / 8 threads. Only 17 of the 48 layers got banks: the CPU repacks the `IQ4_NL` down experts of the other 31, and a bank cannot copy repacked bytes | 13.67 / 17.61, 17.22 |
+| The same with `--no-repack`: all 48 layers banked (2,465 experts), 6 / 8 threads | 17.42 / 17.44, 17.37 |
 | The app's, plus banks for the 9 CPU layers (their misses on the CPU), a CPU hit weighted 1.0 / 1.6 / 3.0 | 20.08 / 19.98 / 19.97 |
 | Every expert on the CPU, loaded with `-lm dio` (pinned as `Vulkan_Host`) | 1.31 |
 
 With `-lm dio` the loader puts CPU-side weights in the GPU's pinned host buffer; that is harmless for mneme-1 (33.0-34.4
 tok/s vs 29.6-31.7 in plain RAM) and Qwen4 (23.9 vs 23.0, 22.9 vs 22.8, experts on the CPU, GPU dense), and ruinous for
 Qwen3.8's 42.9 GiB of experts. No app plan puts that many there with `-lm dio`.
+
+The all-banked CPU plan is about 9 ms per token slower than the app's. The lines below put 6-7 ms of that on its 78 more
+switches between GPU and CPU per token, so the CPU multiplies the misses only a little slower than PCIe gathers them.
+
+**Where Qwen3.8's decode time goes.** The same plans with the routed experts per token cut from 10 to 5, 2 and 1
+(`--override-kv qwen4exp.expert_used_count=int:k`: the text turns to nonsense, the rest of the work stays). A straight
+line through the decode times separates the part that does not depend on the experts:
+
+| Plan | k = 1 / 2 / 5 / 10, ms per token | Least-squares line |
+| --- | ---: | ---: |
+| The app's (`--no-host`, 4 threads) | 22.7 / 25.9 / 33.1 / 48.5 | 19.8 + 2.84 k |
+| The app's without banks | 24.6 / 29.5 / 45.9 / 73.9 | 18.7 + 5.50 k |
+| Every expert on the CPU, 8 threads | 30.3 / 34.0 / 43.7 / 66.5 | 25.5 + 4.02 k |
+
+About 19-20 of the app's 48.5 ms per token do not depend on the experts. Reading the other weights from VRAM is part of
+it: 4.1 GiB per token outside the routed experts and the embeddings (attention and linear attention, hyper-connections,
+shared experts, routers, the head), at least 8.7 ms at the card's 504 GB/s. The rest is dispatches, syncs and the
+server. Each layer whose experts the CPU multiplies adds two switches between GPU and CPU, about 0.09 ms each: the
+all-CPU line starts ~6-7 ms higher for 39 more such layers. Running the CPU alongside the PCIe gather (as Strata does)
+can only shrink the expert part, about 29 ms of 48.5.
+
+A profiling build (Vulkan per-op timestamps, about 10% slower: 53.7 ms per token) splits the app's GPU time per token:
+15.1 ms gathering the missed experts over PCIe, 12.4 ms dense matrix-vector products, 5.2 ms expert products in VRAM and
+4.7 ms in the rest of its ~3,200 ops per token, 37.5 ms in all. At k = 1 the GPU works 19.2 of 27.6 ms; the other ~8 ms are the CPU
+layers and the host.
 
 **Qwen4's MTP block on the CPU** (the app's 16K plans, MTP, two runs each): `UD-Q4_K_XL` pinned 74.06 / 1,012, 73.43 /
 1,011, on the CPU 70.45 / 992, 71.78 / 1,000; `UD-Q3_K_XL` pinned 80.58 / 1,193, 80.28 / 1,193, on the CPU 77.50 /
