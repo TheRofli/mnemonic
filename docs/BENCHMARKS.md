@@ -98,6 +98,10 @@ profiling build): 21.4 ms per token, the GPU busy for 16.6 of them, 6.7 ms in de
 2.3 in expert products in VRAM and 3.4 ms in 1,736 ops of under 4 µs each (2,805 ops per token in all). With no CPU
 layers, the GPU waits for the host the other ~4.8 ms (fewer in the release build, which does not stop after each graph).
 
+In the release build (nvidia-smi every 50 ms, 384 tokens without MTP, two runs) the GPU is busy 83-84% of the time
+for Qwen4 `UD-Q4_K_XL` (61.23 and 62.70 tok/s: ~2.6 ms idle per token) and 72-73% for Qwen3.8 `UD-Q2_K_XL` (22.10 and
+22.25 tok/s: ~12.5 ms idle per token, ~9 of them the CPU layers). The SM clock stays at 2,805 MHz throughout.
+
 **More Qwen3.8 plans, measured and not shipped** (the app's 16K plan + MTP, `bench_v9`, generation / prompt tok/s). A
 smaller physical batch leaves the banks more VRAM: `-ub 2048` (the app's) banks 3,215 MiB, 25.91 / 558, 25.77 / 558;
 `-ub 1024` 3,484 MiB, 25.97 / 393, 25.84 / 392; `-ub 512` 3,619 MiB, 26.83 / 242, 26.78 / 242. The 9 CPU layers' experts in
