@@ -143,7 +143,8 @@ function render() {
   const drives = Array.isArray(hw.drives) ? hw.drives : [];
   const nv = drives.filter((d) => (d.mediaType || "").toUpperCase() === "NVME").length;
   tiles.append(tile("ssd", "Storage", `${drives.length || 1} drive${drives.length === 1 ? "" : "s"}${nv ? ` · ${nv} NVMe` : ""}`,
-    drives.map((d) => `${d.root} ${d.freeGib.toFixed(0)} GB free`).join(" · "),
+    drives.map((d) => `${d.root} ${d.freeGib.toFixed(0)} GB free`).join(" · ")
+      + (st.rig?.accel ? ` · ${st.rig.accel.drive} ${st.rig.accel.sparse ? "accelerator" : "mirror"} ${st.rig.accel.gib.toFixed(1)} GB` : ""),
     reads.length ? reads.map((r) => `${r.drive} ${(r.mBps / 1000).toFixed(1)} GB/s`).join(" · ") : null));
   tiles.append(tile("power", "Power", c?.powerSource || "AC", c?.powerPlan || "", c ? `analyzed ${new Date(c.timestampUtc).toLocaleDateString()}` : null));
 
@@ -176,6 +177,7 @@ if (window.chrome?.webview) {
         st.hw = msg.hardware || st.hw;
         st.cal = msg.rigCalibration || st.cal;
         st.gpu = msg.gpuDevice || st.gpu;
+        st.rig = msg.rig || st.rig;
         st.analyzing = !!msg.isAnalyzing;
         render();
       } else if (msg.event === "gpu") {

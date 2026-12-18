@@ -44,6 +44,7 @@ MNEMO_KV_API void mnemo_kv_default_config(mnemo_kv_config_t* cfg) {
     cfg->expand_max_pages           = 0;
     cfg->reuse_min_head_cosine      = 0.0f;
     cfg->enable_hadamard            = 0;
+    cfg->page_frac                  = 0.0f;
 }
 
 MNEMO_KV_API mnemo_kv_handle_t* mnemo_kv_create(const mnemo_kv_config_t* cfg) {

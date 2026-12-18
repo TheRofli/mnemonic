@@ -275,7 +275,10 @@ public sealed class BridgeController : IDisposable
                     }
                     break;
 
-                case "mirror_model_to_secondary":
+                case "remove_secondary_copy":
+                RemoveAccelerator();
+                break;
+            case "mirror_model_to_secondary":
                     _ = MirrorSelectedModelAsync();
                     break;
 
@@ -652,6 +655,15 @@ public sealed class BridgeController : IDisposable
                 return;
             }
             long free = new DriveInfo(Path.GetPathRoot(Path.GetFullPath(dst))!).AvailableFreeSpace;
+            // v9.2: the second drive is an accelerator, not a store: past the budget (and 50 GiB kept free) only the experts
+            // read from disk most often are copied, into sparse files of the model's names and sizes
+            long budget = (long)(AppSettings.ValidateAccelBudget(_settings.AccelBudgetGib) * 1073741824.0);
+            budget = Math.Min(budget, free - (50L << 30));
+            if (need > budget)
+            {
+                await BuildAcceleratorAsync(info, files, dst, budget).ConfigureAwait(false);
+                return;
+            }
             if (free < need + (2L << 30))
             {
                 PushToast("error", $"Not enough space on the 2nd NVMe: the copy needs {need / 1073741824.0:F1} GiB plus 2 GiB free, {free / 1073741824.0:F1} GiB available.");
@@ -699,6 +711,102 @@ public sealed class BridgeController : IDisposable
         {
             Interlocked.Exchange(ref _mirrorBusy, 0);
         }
+    }
+
+    /// <summary>
+    /// v9.2: the second-drive accelerator: a sparse copy of the experts the current plan reads from disk most often
+    /// (ranked by the model's profile, past the ones its RAM pool keeps), within the budget. The engine reads a slice from it
+    /// only if the copy holds it, from the drive with fewer reads in flight.
+    /// </summary>
+    /// <summary>v9.2 Rig: the selected model's copy on the 2nd NVMe (its folder, GiB on disk, sparse or whole), or null.</summary>
+    private object? RigAccelerator()
+    {
+        try
+        {
+            var (dst, files) = AcceleratorTarget();
+            if (dst == null || files.Count == 0) return null;
+            var copies = files.Select(f => new FileInfo(Path.Combine(dst, Path.GetFileName(f)))).Where(c => c.Exists).ToList();
+            if (copies.Count == 0) return null;
+            bool sparse = copies.Any(c => c.Attributes.HasFlag(FileAttributes.SparseFile));
+            double gib = SecondDriveAccelerator.AllocatedBytes(dst) / 1073741824.0;
+            return new { dir = dst, gib = Math.Round(gib, 1), sparse, drive = Path.GetPathRoot(dst) };
+        }
+        catch { return null; }
+    }
+
+    /// <summary>The 2nd-NVMe folder of the selected model and the model's files (null folder: not set up).</summary>
+    private (string? Dst, IReadOnlyList<string> Files) AcceleratorTarget()
+    {
+        string sec = _settings.SecondaryModelsDir?.Trim() ?? "";
+        if (sec.Length == 0 || !Directory.Exists(sec)) return (null, Array.Empty<string>());
+        var cat = _catalog.FirstOrDefault(c => c.Spec.Id.Equals(_settings.SelectedModelId, StringComparison.OrdinalIgnoreCase));
+        string? mainPath = cat is { IsInstalled: true } ? cat.InstalledPath : (File.Exists(_settings.SelectedModelId) ? _settings.SelectedModelId : null);
+        if (mainPath == null) return (null, Array.Empty<string>());
+        var info = cat?.InspectedInfo ?? GgufInspector.Inspect(mainPath);
+        var files = (info.SplitFiles.Count > 0 ? info.SplitFiles : new[] { info.Path }).ToList();
+        string modelDir = Path.GetDirectoryName(Path.GetFullPath(mainPath)) ?? "";
+        return (Path.Combine(sec, Path.GetFileName(modelDir)), files);
+    }
+
+    /// <summary>v9.2: removes the selected model's copy from the 2nd NVMe (only its own file names; the folder stays).</summary>
+    private void RemoveAccelerator()
+    {
+        try
+        {
+            var (dst, files) = AcceleratorTarget();
+            if (dst == null) { PushToast("warn", "No 2nd NVMe folder is set."); return; }
+            int n = 0;
+            foreach (string f in files)
+            {
+                foreach (string c in new[] { Path.Combine(dst, Path.GetFileName(f)), Path.Combine(dst, Path.GetFileName(f)) + ".partial" })
+                {
+                    if (File.Exists(c)) { File.Delete(c); n++; }
+                }
+            }
+            PushFullState();
+            PushToast("ok", n > 0 ? $"Removed the copy from {dst} (relaunch the model)." : "There was no copy of this model on the 2nd NVMe.");
+        }
+        catch (Exception ex)
+        {
+            PushToast("error", $"Could not remove the copy: {ex.Message}");
+        }
+    }
+
+    private async Task BuildAcceleratorAsync(GgufModelInfo info, IReadOnlyList<string> files, string dst, long budget)
+    {
+        if (budget < (1L << 30))
+        {
+            PushToast("error", "The 2nd NVMe needs at least 51 GiB free for an accelerator copy (50 GiB stay free).");
+            return;
+        }
+        string? dir = Path.GetDirectoryName(info.Path);
+        string stem = Path.GetFileNameWithoutExtension(info.Path);
+        string? prof = new[] { stem + ".prof", stem + ".mec.prof" }.Select(n => dir == null ? null : Path.Combine(dir, n))
+            .FirstOrDefault(p => p != null && File.Exists(p));
+        if (prof == null)
+        {
+            PushToast("warn", "Chat with this model once first: the accelerator copies the experts its profile says are read most.");
+            return;
+        }
+        var plan = BuildPlanFor(_settings.SelectedModelId, _settings.RamTargetGib, _settings.Mode, _settings.ContextSize);
+        long skip = plan != null && plan.PoolMb > 0 ? plan.PoolMb * (1L << 20) : 0;
+        var ap = await Task.Run(() => SecondDriveAccelerator.MakePlan(files, prof, skip, budget)).ConfigureAwait(false);
+        if (ap.Bytes == 0)
+        {
+            PushToast("ok", "Nothing to accelerate: the plan keeps every expert it reads in RAM.");
+            return;
+        }
+        PushToast("ok", $"Accelerator: copying {ap.Bytes / 1073741824.0:F1} GiB of {info.Name}'s experts to {dst}...");
+        int lastQuarter = 0;
+        var progress = new Progress<double>(f =>
+        {
+            int q = (int)(f * 4);
+            if (q > lastQuarter && q < 4) { lastQuarter = q; PushToast("ok", $"Accelerator {q * 25}%"); }
+        });
+        await SecondDriveAccelerator.BuildAsync(ap, dst, progress, CancellationToken.None).ConfigureAwait(false);
+        PushFullState();
+        PushToast("ok", $"Accelerator ready: {ap.Bytes / 1073741824.0:F1} GiB on the 2nd NVMe. Reads of those experts go to "
+            + "whichever drive is less busy (relaunch the model to use it).");
     }
 
     private void RefreshCatalog()
@@ -808,6 +916,7 @@ public sealed class BridgeController : IDisposable
     private void HandleSaveSettings(JsonElement root)
     {
         if (root.TryGetProperty("apiPort", out var p)) _settings.ApiPort = AppSettings.ValidatePort(p.GetInt32());
+        if (root.TryGetProperty("accelBudgetGib", out var ab)) _settings.AccelBudgetGib = AppSettings.ValidateAccelBudget(ab.GetDouble());
         if (root.TryGetProperty("ctxSize", out var cx)) _settings.ContextSize = AppSettings.ValidateContextSize(cx.GetInt32());
         if (root.TryGetProperty("mode", out var md)) _settings.Mode = AppSettings.ValidateMode(md.GetString());
         if (root.TryGetProperty("ramTargetGib", out var rt)) _settings.RamTargetGib = rt.GetDouble();
@@ -1748,6 +1857,7 @@ public sealed class BridgeController : IDisposable
             // v9.1 Rig: where a token's time goes (expert-cache plans) and the learned expert map of the selected model
             timeSplit = RigTimeSplit(activePlan),
             expertMap = RigExpertMap(activePlan),
+            accel = RigAccelerator(),
             giantOverload = new
             {
                 title = $"Giant MoE \u00b7 {giantName ?? "Qwen3.8-Flash-Next (125B)"}",

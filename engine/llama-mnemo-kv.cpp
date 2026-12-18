@@ -269,6 +269,7 @@ llama_mnemo_kv_bridge::llama_mnemo_kv_bridge(
     st->coverage_target  = env_float("LLAMA_MNEMO_KV_COV_TARGET", 0.0f, 0.0f, 0.995f);
     st->expand_max_pages = env_int("LLAMA_MNEMO_KV_EXPAND_MAX", 0, 0, 16384);
     st->enable_hadamard  = env_int("LLAMA_MNEMO_KV_HADAMARD", 0, 0, 1);
+    st->page_frac        = env_float("LLAMA_MNEMO_KV_PAGE_FRAC", 0.0f, 0.0f, 1.0f);
     {
         const char * qenv = std::getenv("LLAMA_MNEMO_KV_QUANT");
         if (qenv && (std::strcmp(qenv, "k8v4") == 0 || std::strcmp(qenv, "K8V4") == 0 || std::strcmp(qenv, "q4") == 0 || std::strcmp(qenv, "2") == 0)) {
@@ -323,6 +324,7 @@ llama_mnemo_kv_bridge::llama_mnemo_kv_bridge(
     cfg.coverage_target            = st->coverage_target;
     cfg.expand_max_pages           = st->expand_max_pages;
     cfg.enable_hadamard            = st->enable_hadamard;
+    cfg.page_frac                  = st->page_frac;
 
     if (st->ram_fraction < 0.999f) {
         st->slab_path = build_default_slab_path(st);
@@ -368,11 +370,11 @@ llama_mnemo_kv_bridge::llama_mnemo_kv_bridge(
     const char * qname         = (st->kv_quant_mode == MNEMO_KV_QUANT_K8V4) ? "K8V4" : (st->kv_quant_mode == MNEMO_KV_QUANT_Q8_0 ? "Q8_0" : "FP16");
 
     std::fprintf(stderr,
-        "[mnemo-kv v4.1] ACTIVE: %dL %dQ/%dKV d=%d ctx=%d quant=%s page=%zuKiB ram=%.0f%%(cap=%d) B=%.1f%%(maxP=%d,expP=%d,minP=%d) cov=%.2f adapt=%.2f hier=%d reuse=%d(cos=%.2f,minC=%.2f) alpha=%.2f | RAM~%.1fMiB (vs %.1fMiB FP16) | slab=%s\n",
+        "[mnemo-kv v4.1] ACTIVE: %dL %dQ/%dKV d=%d ctx=%d quant=%s page=%zuKiB ram=%.0f%%(cap=%d) B=%.1f%%(maxP=%d,expP=%d,minP=%d,frac=%.4f) cov=%.2f adapt=%.2f hier=%d reuse=%d(cos=%.2f,minC=%.2f) alpha=%.2f | RAM~%.1fMiB (vs %.1fMiB FP16) | slab=%s\n",
         num_layers, num_q_heads, num_kv_heads, head_dim, max_seq_len,
         qname,
         page_kib, st->ram_fraction * 100.0f, st->max_ram_pages,
-        st->budget_frac * 100.0f, st->max_budget_pages, st->expand_max_pages, st->min_budget_pages,
+        st->budget_frac * 100.0f, st->max_budget_pages, st->expand_max_pages, st->min_budget_pages, st->page_frac,
         st->coverage_target, st->adaptive_top_p, st->hier_quest, st->step_reuse, st->reuse_cos, st->reuse_min_cos,
         st->quest_alpha,
         ram_kv_bytes / (1024.0 * 1024.0), full_kv_bytes / (1024.0 * 1024.0),

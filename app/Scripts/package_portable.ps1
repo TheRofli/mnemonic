@@ -3,7 +3,7 @@
 # bundled .prof hot-expert profiles, and all 4 verified VC++/OpenMP runtime DLLs (checked via llvm-objdump -p!).
 $ErrorActionPreference = "Stop"
 
-$Version         = "v9.1.1"
+$Version         = "v9.2.0"
 $RepoRoot        = Resolve-Path (Join-Path $PSScriptRoot "..\..")
 $OutDir          = Join-Path $RepoRoot "dist\mnemonic-win64"
 $ZipPath         = Join-Path $RepoRoot "dist\mnemonic-win64-$Version.zip"

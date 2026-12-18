@@ -1,4 +1,4 @@
-// mnemonic v9.1.1 — Seamless Liquid Glass × Summer Vibe × Google Material 3 Expressive
+// mnemonic v9.2.0 — Seamless Liquid Glass × Summer Vibe × Google Material 3 Expressive
 // Zero external dependencies, safe DOM APIs only, full C# WebView2 bridge integration.
 
 const post = (payload) => {
@@ -137,11 +137,11 @@ function makeGlassGlowFilter(id, stdDev = 2.3) {
 }
 
 const GLASS_PNG_ICONS = {
-  mneme1: "icons/mneme1.png?v=9.1.1",
-  minicpm5: "icons/minicpm5.png?v=9.1.1",
-  nanbeige43: "icons/nanbeige43.png?v=9.1.1",
-  "mnemonic-safe": "icons/mnemonic-safe.png?v=9.1.1",
-  "mnemonic-overload": "icons/mnemonic-overload.png?v=9.1.1",
+  mneme1: "icons/mneme1.png?v=9.2.0",
+  minicpm5: "icons/minicpm5.png?v=9.2.0",
+  nanbeige43: "icons/nanbeige43.png?v=9.2.0",
+  "mnemonic-safe": "icons/mnemonic-safe.png?v=9.2.0",
+  "mnemonic-overload": "icons/mnemonic-overload.png?v=9.2.0",
 };
 
 // Preload all sculpted glass PNGs so OVERLOAD toggle and disc scrolling never flash a blank frame.
@@ -916,6 +916,13 @@ $("btn-pick-sec-dir").addEventListener("click", () => post({ cmd: "pick_secondar
 $("btn-rig-pick-sec").addEventListener("click", () => post({ cmd: "pick_secondary_models_dir" }));
 $("btn-clear-sec-dir").addEventListener("click", () => post({ cmd: "clear_secondary_models_dir" }));
 if ($("btn-mirror-model")) $("btn-mirror-model").addEventListener("click", () => post({ cmd: "mirror_model_to_secondary" }));
+if ($("btn-remove-sec-copy")) $("btn-remove-sec-copy").addEventListener("click", () => post({ cmd: "remove_secondary_copy" }));
+// v9.2: the second-drive accelerator's budget (GB of experts at most)
+if ($("cfg-accel-gb")) $("cfg-accel-gb").addEventListener("change", () => {
+  const gb = parseFloat($("cfg-accel-gb").value);
+  if (!Number.isFinite(gb) || gb < 2 || gb > 256) { showToast("warn", "The accelerator budget is 2 to 256 GB."); return; }
+  post({ cmd: "save_settings", accelBudgetGib: gb });
+});
 $("btn-add-gguf").addEventListener("click", () => post({ cmd: "add_custom_gguf" }));
 
 $("btn-wiz-pick-dir").addEventListener("click", () => post({ cmd: "pick_models_dir" }));
@@ -1851,6 +1858,16 @@ function renderSettingsTab() {
     : "Not set (single NVMe)";
   $("btn-clear-sec-dir").classList.toggle("hidden", !secDir);
   if ($("btn-mirror-model")) $("btn-mirror-model").classList.toggle("hidden", !secDir || mirrorOn);
+  const copy = state.rig?.accel;
+  if ($("btn-remove-sec-copy")) $("btn-remove-sec-copy").classList.toggle("hidden", !secDir || !copy);
+  if (secDir && copy) {
+    $("cfg-secondary-dir").textContent = `${secDir} \u00b7 ${copy.sparse ? "accelerator" : "mirror"} ${copy.gib.toFixed(1)} GB` + (mirrorOn ? " \u00b7 in use" : "");
+  }
+  const accelEl = $("cfg-accel-gb");
+  if (accelEl) {
+    accelEl.classList.toggle("hidden", !secDir);
+    if (document.activeElement !== accelEl) accelEl.value = String(Math.round(s.accelBudgetGib || 16));
+  }
 
   if (hw) {
     $("cfg-drive-free").textContent = `${hw.modelsDriveRoot} \u00b7 ${hw.modelsDriveFreeGib.toFixed(1)} GiB free`;

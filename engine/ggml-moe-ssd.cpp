@@ -8,6 +8,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <winioctl.h>
 #include <immintrin.h>
 
 #include <algorithm>
@@ -110,6 +111,7 @@ struct IoSliceReq {
     uint32_t          min_valid_bytes = 0;
     bool              is_bg           = false;
     bool              is_prefill_ring = false;
+    int8_t            drive           = 0;   // 0 the model's drive, 1 the mirror (v9.1.1: in-flight count per drive)
     Slot *            slot            = nullptr;
     PrefillRingSlot * ring_slot       = nullptr;
 };
@@ -202,12 +204,74 @@ struct Engine {
     std::vector<HANDLE> mirror_handles;           // second-drive copies (INVALID_HANDLE_VALUE = none)
     int                 mirror_permille = 500;    // share of slice reads served by the mirror
 
-    HANDLE pick_handle(int file_idx, int layer_idx, int expert_id, int slice_idx) const {
+    // v9.1.1 partial mirror (the second-drive accelerator): a sparse copy of a model file that holds only some expert
+    // slices; its unallocated ranges would read as zeros, so a read goes there only if it lies inside an allocated range
+    // (listed once at open). Such a slice is read from the drive with fewer slices in flight.
+    std::vector<std::vector<std::pair<uint64_t, uint64_t>>> mirror_ranges;   // per file, sorted [begin, end); empty: whole file
+    std::atomic<int> inflight_drive[2] = { {0}, {0} };
+    std::atomic<uint64_t> stat_bytes_mirror{0};
+
+    bool mirror_has(int file_idx, uint64_t off, uint64_t len) const {
+        const auto & rg = mirror_ranges[file_idx];
+        if (rg.empty()) return true;
+        auto it = std::upper_bound(rg.begin(), rg.end(), std::make_pair(off, UINT64_MAX));
+        if (it == rg.begin()) return false;
+        --it;
+        return off >= it->first && off + len <= it->second;
+    }
+
+    HANDLE pick_handle(int file_idx, int layer_idx, int expert_id, int slice_idx, uint64_t off, uint64_t len, int8_t * drive) {
+        *drive = 0;
         HANDLE m = (size_t) file_idx < mirror_handles.size() ? mirror_handles[file_idx] : INVALID_HANDLE_VALUE;
         if (m == INVALID_HANDLE_VALUE || mirror_permille <= 0) return file_handles[file_idx];
-        uint32_t h = (uint32_t) layer_idx * 2654435761u ^ (uint32_t) expert_id * 40503u ^ (uint32_t) slice_idx * 2246822519u;
-        h ^= h >> 15; h *= 2246822519u; h ^= h >> 13;
-        return (int) (h % 1000u) < mirror_permille ? m : file_handles[file_idx];
+        bool use_mirror;
+        if (!mirror_ranges[file_idx].empty()) {
+            if (!mirror_has(file_idx, off, len)) return file_handles[file_idx];
+            use_mirror = inflight_drive[1].load(std::memory_order_relaxed) <= inflight_drive[0].load(std::memory_order_relaxed);
+        } else {
+            uint32_t h = (uint32_t) layer_idx * 2654435761u ^ (uint32_t) expert_id * 40503u ^ (uint32_t) slice_idx * 2246822519u;
+            h ^= h >> 15; h *= 2246822519u; h ^= h >> 13;
+            use_mirror = (int) (h % 1000u) < mirror_permille;
+        }
+        if (!use_mirror) return file_handles[file_idx];
+        *drive = 1;
+        stat_bytes_mirror.fetch_add(len, std::memory_order_relaxed);
+        return m;
+    }
+
+    static bool query_allocated_ranges(const std::string & path, uint64_t size, std::vector<std::pair<uint64_t, uint64_t>> & out) {
+        int wlen = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
+        if (wlen <= 0) return false;
+        std::wstring w((size_t) wlen, L'\0');
+        MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, w.data(), wlen);
+        HANDLE h = CreateFileW(w.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                               OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (h == INVALID_HANDLE_VALUE) return false;
+        FILE_ALLOCATED_RANGE_BUFFER in{};
+        in.FileOffset.QuadPart = 0;
+        in.Length.QuadPart     = (LONGLONG) size;
+        std::vector<FILE_ALLOCATED_RANGE_BUFFER> buf(8192);
+        bool ok = true;
+        for (;;) {
+            DWORD got = 0;
+            BOOL  r   = DeviceIoControl(h, FSCTL_QUERY_ALLOCATED_RANGES, &in, sizeof(in), buf.data(),
+                                        (DWORD) (buf.size() * sizeof(buf[0])), &got, nullptr);
+            DWORD err = r ? 0 : GetLastError();
+            if (!r && err != ERROR_MORE_DATA) { ok = false; break; }
+            size_t n = got / sizeof(buf[0]);
+            for (size_t i = 0; i < n; ++i) {
+                uint64_t b = (uint64_t) buf[i].FileOffset.QuadPart, e = b + (uint64_t) buf[i].Length.QuadPart;
+                if (!out.empty() && out.back().second >= b) out.back().second = std::max(out.back().second, e);
+                else out.push_back({ b, e });
+            }
+            if (r || n == 0) { ok = r != 0; break; }
+            const LONGLONG next = buf[n - 1].FileOffset.QuadPart + buf[n - 1].Length.QuadPart;
+            if (next >= (LONGLONG) size) break;
+            in.FileOffset.QuadPart = next;
+            in.Length.QuadPart     = (LONGLONG) size - next;
+        }
+        CloseHandle(h);
+        return ok;
     }
 
     std::vector<std::string> file_paths;
@@ -501,7 +565,8 @@ struct Engine {
             stat_bytes_demand.fetch_add(aligned_len, std::memory_order_relaxed);
         }
 
-        HANDLE hFile = pick_handle(L.slice_file_idx[s], qs.layer_idx, e, s);
+        HANDLE hFile = pick_handle(L.slice_file_idx[s], qs.layer_idx, e, s, aligned_off, aligned_len, &req->drive);
+        inflight_drive[req->drive].fetch_add(1, std::memory_order_relaxed);
         const uint64_t rf_t0 = now_ns();
         BOOL ok = ReadFile(hFile, slot->slice_buf[s], aligned_len, nullptr, &req->ov);
         stat_t_readfile_ns.fetch_add(now_ns() - rf_t0, std::memory_order_relaxed);
@@ -572,7 +637,8 @@ struct Engine {
         req->is_prefill_ring = true;
         req->ring_slot       = rslot;
 
-        HANDLE hFile = pick_handle(L.slice_file_idx[slice_idx], layer_idx, expert_id, slice_idx);
+        HANDLE hFile = pick_handle(L.slice_file_idx[slice_idx], layer_idx, expert_id, slice_idx, aligned_off, aligned_len, &req->drive);
+        inflight_drive[req->drive].fetch_add(1, std::memory_order_relaxed);
         BOOL ok = ReadFile(hFile, rslot->buf, aligned_len, nullptr, &req->ov);
         if (!ok) {
             DWORD err = GetLastError();
@@ -867,6 +933,7 @@ struct Engine {
                                  req->layer_idx, req->expert_id, req->slice_idx);
                     std::abort();
                 }
+                inflight_drive[req->drive].fetch_sub(1, std::memory_order_relaxed);
 
                 if (req->is_prefill_ring) {
                     PrefillRingSlot * rs = req->ring_slot;
@@ -1630,12 +1697,14 @@ void ggml_moe_ssd_finalize(void) {
     // drive; LLAMA_MOE_SSD_MIRROR_FRAC (0..1, default 0.5) of the expert slices are read from there, spread by a hash of
     // (layer, expert, slice) so both drives serve every layer in parallel. A copy whose size differs is ignored.
     g_eng.mirror_handles.assign(g_eng.file_paths.size(), INVALID_HANDLE_VALUE);
+    g_eng.mirror_ranges.assign(g_eng.file_paths.size(), {});
     if (const char * md = std::getenv("LLAMA_MOE_SSD_MIRROR_DIR")) {
         if (md[0] != '\0') {
             if (const char * mf = std::getenv("LLAMA_MOE_SSD_MIRROR_FRAC")) {
                 g_eng.mirror_permille = std::clamp((int) std::lround(std::atof(mf) * 1000.0), 0, 1000);
             }
-            int n_ok = 0;
+            int n_ok = 0, n_partial = 0;
+            uint64_t partial_bytes = 0;
             for (size_t i = 0; i < g_eng.file_paths.size(); ++i) {
                 const std::string & src = g_eng.file_paths[i];
                 size_t slash = src.find_last_of("\\/");
@@ -1647,15 +1716,42 @@ void ggml_moe_ssd_finalize(void) {
                     std::fprintf(stderr, "[moe-ssd] mirror: no identical copy of %s in %s\n", src.c_str(), md);
                     continue;
                 }
+                // a copy older than the model file is of an earlier download of it
+                if (CompareFileTime(&b.ftLastWriteTime, &a.ftLastWriteTime) < 0) {
+                    std::fprintf(stderr, "[moe-ssd] mirror: %s is older than the model file, not used\n", mpath.c_str());
+                    continue;
+                }
+                // a sparse copy (the second-drive accelerator) holds only some slices: list what it holds
+                const uint64_t fsize = ((uint64_t) a.nFileSizeHigh << 32) | a.nFileSizeLow;
+                std::vector<std::pair<uint64_t, uint64_t>> rg;
+                if ((b.dwFileAttributes & FILE_ATTRIBUTE_SPARSE_FILE) != 0) {
+                    if (!Engine::query_allocated_ranges(mpath, fsize, rg)) {
+                        std::fprintf(stderr, "[moe-ssd] mirror: cannot list the ranges of %s, not used\n", mpath.c_str());
+                        continue;
+                    }
+                    // a sparse copy with no hole cannot tell its copied bytes from zeros that were written to extend it
+                    if (rg.empty() || (rg.size() == 1 && rg[0].first == 0 && rg[0].second >= fsize)) {
+                        std::fprintf(stderr, "[moe-ssd] mirror: %s is sparse but %s, not used\n", mpath.c_str(),
+                                     rg.empty() ? "empty" : "has no hole");
+                        continue;
+                    }
+                }
                 DWORD open_err = 0;
                 HANDLE h = Engine::open_direct_io_file_utf8(mpath, &open_err);
                 if (h == INVALID_HANDLE_VALUE) continue;
                 if (!CreateIoCompletionPort(h, g_eng.h_iocp, IOCP_KEY_IO_DONE, 0)) { CloseHandle(h); continue; }
                 g_eng.mirror_handles[i] = h;
+                uint64_t held = 0;
+                for (const auto & r : rg) held += r.second - r.first;
+                if (!rg.empty()) {
+                    n_partial++;
+                    partial_bytes += held;
+                }
+                g_eng.mirror_ranges[i] = std::move(rg);
                 n_ok++;
             }
-            std::fprintf(stderr, "[moe-ssd] mirror: %d/%zu files in %s, %.0f%% of slice reads go there\n",
-                         n_ok, g_eng.file_paths.size(), md, g_eng.mirror_permille / 10.0);
+            std::fprintf(stderr, "[moe-ssd] mirror: %d/%zu files in %s (%d partial, %.2f GiB of slices), %.0f%% of slice reads of a whole copy go there\n",
+                         n_ok, g_eng.file_paths.size(), md, n_partial, partial_bytes / 1073741824.0, g_eng.mirror_permille / 10.0);
         }
     }
 

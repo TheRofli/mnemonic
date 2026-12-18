@@ -88,6 +88,70 @@ public sealed class V911Tests
     }
 
     [Fact]
+    public async Task Accelerator_CopiesTheBudgetIntoSparseFiles()
+    {
+        // a real model on this PC: the 2nd-drive copy of the experts past a pool, within a small budget
+        const string model = @"D:\mnemonic-models\qwen4-ud\UD-Q3_K_XL\Qwen4-35B-A3B-UD-Q3_K_XL-00001-of-00002.gguf";
+        string prof = model.Replace(".gguf", ".mec.prof");
+        if (!File.Exists(model) || !File.Exists(prof)) return;
+        var info = GgufInspector.Inspect(model);
+        var files = info.SplitFiles.Count > 0 ? info.SplitFiles : new[] { info.Path };
+        var plan = SecondDriveAccelerator.MakePlan(files, prof, skipBytes: 4L << 30, budgetBytes: 96L << 20);
+        _out.WriteLine($"{plan.Experts} experts, {plan.Bytes / 1048576.0:F1} MiB in {plan.Ranges.Count} ranges");
+        Assert.InRange(plan.Bytes, 1, (96L << 20) + plan.Ranges.Count * 2L * SecondDriveAccelerator.Unit);
+        Assert.All(plan.Ranges, r => Assert.True(r.Begin % SecondDriveAccelerator.Unit == 0 && r.End > r.Begin));
+        string dir = Path.Combine(Path.GetTempPath(), "mnemo_accel_" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            long done = await SecondDriveAccelerator.BuildAsync(plan, dir, null, CancellationToken.None);
+            Assert.Equal(plan.Bytes, done);
+            foreach (var f in plan.Ranges.Select(r => r.File).Distinct())
+            {
+                var copy = new FileInfo(Path.Combine(dir, Path.GetFileName(f)));
+                Assert.True(copy.Exists);
+                Assert.Equal(new FileInfo(f).Length, copy.Length);
+                Assert.True(copy.Attributes.HasFlag(FileAttributes.SparseFile));
+                Assert.False(File.Exists(copy.FullName + ".partial"));
+            }
+            // on disk it takes about the budget, not the model's size
+            long alloc = SecondDriveAccelerator.AllocatedBytes(dir);
+            _out.WriteLine($"allocated {alloc / 1048576.0:F1} MiB");
+            Assert.InRange(alloc, plan.Bytes, plan.Bytes + (16L << 20));
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void Drives_LeaveOutSmallVolumes()
+    {
+        // a recovery partition with a letter (E:\ here, 0.3 GB) used to show in Rig as "E:\ 0/0 GB"
+        var drives = HardwareProbe.ProbeDrives();
+        _out.WriteLine(string.Join(", ", drives.Select(d => $"{d.Root} {d.TotalGib} GB")));
+        Assert.All(drives, d => Assert.True(d.TotalGib >= HardwareProbe.MinModelDriveBytes / 1073741824.0 - 0.1));
+    }
+
+    [Fact]
+    public void Qwen38Q2_Plans_Print()
+    {
+        // which plans put Qwen3.8's 42.9 GiB of experts in the CPU's memory with -lm dio (the loader then pins them as the
+        // GPU's host buffer: 1.3 tok/s with every expert there, 14.1 in plain RAM, step39 diag)
+        string path = @"D:\mnemonic-models\qwen38-flash-next\UD-Q2_K_XL\Qwen3.8-Flash-Next-UD-Q2_K_XL-00001-of-00004.gguf";
+        if (!File.Exists(path)) return;
+        var info = GgufInspector.Inspect(path);
+        string eng = FakeEngineDir(guard: true);
+        foreach (bool ov in new[] { false, true })
+        foreach (bool gpuOn in new[] { true, false })
+        {
+            var p = RunPlanCalculator.Compute(info, Host80G, 0.0, "turbo", 16384, null, eng, mnemoKvEnabled: true, mnemoKvRamFrac: 0.20,
+                isInstalled: true, gpu: Rtx4070S, gpuEnabled: gpuOn, gpuPreset: 3, overload: ov);
+            _out.WriteLine($"ov {ov} gpu {gpuOn}: mode {p.GpuMode} pool {p.PoolMb} tps {p.EstimatedTokPerSec} | {string.Join(" ", p.BuildServerArgs("127.0.0.1", 11435))}");
+        }
+    }
+
+    [Fact]
     public void Catalog_SubtitlesCarryNoSpeeds()
     {
         foreach (var spec in ModelCatalog.CuratedModels)

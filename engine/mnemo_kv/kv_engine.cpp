@@ -379,8 +379,9 @@ int MnemoKVEngine::truncate_layer(int32_t layer, int32_t new_seq_len) {
 int32_t MnemoKVEngine::compute_budget_pages(int32_t num_complete_pages) const {
     int32_t min_p = cfg_.sink_pages + cfg_.recent_pages + 2;
     int32_t b = static_cast<int32_t>(std::lround(num_complete_pages * cfg_.attn_budget_frac));
-    if (cfg_.max_budget_pages > 0) {
-        b = std::min(b, cfg_.max_budget_pages);
+    const int32_t cap = cfg_.max_pages_at(num_complete_pages);
+    if (cap > 0) {
+        b = std::min(b, cap);
     }
     return std::max(min_p, b);
 }
@@ -1461,7 +1462,7 @@ int MnemoKVEngine::step_batch_mt_impl(
                         std::vector<std::vector<int32_t>> sel_first;
                         quest_.select_pages_per_group(layer, mt_prior_complete_, cfg_.enable_hadamard ? had_q_.data() : q_rot_fp32, mt_budget_p_, sel_first, nullptr, ram_cap);
                         for (int32_t g = 0; g < n_grp; ++g) {
-                            int32_t cap = std::min(pools_[layer][g].ram_slots, std::max(mt_budget_p_, cfg_.expand_max_pages));
+                            int32_t cap = std::min(pools_[layer][g].ram_slots, std::max(mt_budget_p_, cfg_.expand_pages_at(mt_prior_complete_)));
                             std::vector<int32_t> merged;
                             merged.reserve(mt_sel_pages_[g].size() + sel_first[g].size());
                             size_t ia = 0, ib = 0;
@@ -1829,7 +1830,7 @@ int MnemoKVEngine::step_batch_impl(
                         std::vector<std::vector<int32_t>> sel_first;
                         quest_.select_pages_per_group(layer, prior_complete, q_eff, bp, sel_first, pool_.get(), ram_cap);
                         for (int32_t g = 0; g < n_grp; ++g) {
-                            int32_t cap = std::min(pools_[layer][g].ram_slots, std::max(bp, cfg_.expand_max_pages));
+                            int32_t cap = std::min(pools_[layer][g].ram_slots, std::max(bp, cfg_.expand_pages_at(prior_complete)));
                             std::vector<int32_t> merged;
                             merged.reserve(sel_pages[g].size() + sel_first[g].size());
                             size_t ia = 0, ib = 0;

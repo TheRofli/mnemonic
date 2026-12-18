@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>mnemonic v9.1.1</title>
-  <link rel="stylesheet" href="styles.css?v=9.1.1" />
+  <title>mnemonic v9.2.0</title>
+  <link rel="stylesheet" href="styles.css?v=9.2.0" />
 </head>
 <body>
   <div class="app-shell" id="app-shell">
@@ -600,7 +600,9 @@
               </div>
               <div class="cfg-row-btns">
                 <button type="button" class="m3-btn m3-tonal-pill btn-xs" id="btn-pick-sec-dir">Pick</button>
+                <input type="number" id="cfg-accel-gb" class="cfg-input mono hidden" min="2" max="256" step="1" value="16" aria-label="Accelerator budget, GB" title="At most this many GB of the model's experts are copied to the 2nd NVMe, and 50 GB stay free there" />
                 <button type="button" class="m3-btn m3-tonal-pill primary-tint btn-xs hidden" id="btn-mirror-model" title="Copy the selected model to the 2nd NVMe. When experts stream from SSD (model larger than RAM), half of the reads then go to each drive: Qwen4 on a 16 GB plan 8.5 -> 9.6 tok/s, no 5-6 tok/s stalls.">Mirror model</button>
+                <button type="button" class="m3-btn m3-tonal-pill btn-xs hidden" id="btn-remove-sec-copy" title="Delete this model's copy from the 2nd NVMe">Remove copy</button>
                 <button type="button" class="m3-btn m3-tonal-pill btn-xs hidden" id="btn-clear-sec-dir">Clear</button>
               </div>
             </div>
@@ -686,7 +688,7 @@
 
             <div class="card-head" style="margin-bottom:5px">
               <span class="m3-card-title" style="margin:0">Updates</span>
-              <span class="mono cfg-free" id="cfg-cur-ver">v9.1.1</span>
+              <span class="mono cfg-free" id="cfg-cur-ver">v9.2.0</span>
             </div>
             <div class="cfg-update-status mono scroller" id="cfg-update-status">
               Ready to check github.com/TheRofli/mnemonic/releases
@@ -706,13 +708,13 @@
     </section>
   </div>
 
-  <script type="module" src="app.js?v=9.1.1"></script>
-  <script type="module" src="shell.js?v=9.1.1"></script>
-  <script type="module" src="rig.js?v=9.1.1"></script>
-  <script type="module" src="settings.js?v=9.1.1"></script>
-  <script type="module" src="vram.js?v=9.1.1"></script>
-  <script type="module" src="stage.js?v=9.1.1"></script>
-  <script type="module" src="rigx.js?v=9.1.1"></script>
-  <script type="module" src="dither.js?v=9.1.1"></script>
+  <script type="module" src="app.js?v=9.2.0"></script>
+  <script type="module" src="shell.js?v=9.2.0"></script>
+  <script type="module" src="rig.js?v=9.2.0"></script>
+  <script type="module" src="settings.js?v=9.2.0"></script>
+  <script type="module" src="vram.js?v=9.2.0"></script>
+  <script type="module" src="stage.js?v=9.2.0"></script>
+  <script type="module" src="rigx.js?v=9.2.0"></script>
+  <script type="module" src="dither.js?v=9.2.0"></script>
 </body>
 </html>

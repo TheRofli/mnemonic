@@ -3,6 +3,67 @@
 What changed in each version of `mnemonic`, newest first. Installers and checksums for every version are on the
 [Releases](https://github.com/TheRofli/mnemonic/releases) page; the app updates itself from there (CFG → *Updates*).
 
+## v9.2.0 - Long Contexts Closer to Dense, the Second Drive as an Accelerator
+
+*2026-12-18*
+
+**mnemo-kv 6.0: at 128K the sparse KV cache reads three times as many pages.** Balanced and Lossless used fixed page caps
+(96 pages, up to 144 for a hard query, in Balanced): 9% of a 32K context but 2.3% of a 128K one. With mnemo-kv 6.0 the
+caps grow with the context past 32K (Balanced) and 43K (Lossless), to 3/32 of its pages: 384, up to 576, at 128K
+(433 pages per step on average instead of 142). mneme-1 Preview `Q4_K` at 128K, 512 tokens teacher-forced against the
+same model with dense FP16 attention:
+
+| Balanced at 128K | KL divergence | on retrieval spans | perplexity gap | top-1 agreement | decode step |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| fixed caps (v9.1) | 0.147 | 0.190 | +9.6% | 90.9% | 122 ms |
+| caps that grow with the context (v9.2) | **0.077** | 0.086 | +0.7% | 90.9% | 134 ms |
+
+Other knobs moved the divergence the wrong way or barely: re-scoring the pages at every step 0.145, a 95% coverage
+target 0.163, a 25% budget 0.158; fixed caps twice and three times as large 0.112 and 0.095. Turbo keeps its caps;
+contexts up to 32K are unchanged, and so are their prompt caches.
+
+**A model larger than the second NVMe's free space can still use it.** When a model streams its experts from the SSD
+(its RAM pool keeps only part of them), a copy of the model on the second NVMe lets the engine read from both drives
+(v8.1). That copy had to be the whole model. Now *Mirror model* in Config (2nd NVMe) copies only the next experts the
+model's profile says it reads most, up to a budget (16 GB by default, set next to the button; 50 GB always stay free on
+that drive):
+
+- the copy has the model's file names and sizes, but only the copied ranges take space (NTFS sparse files);
+- the engine lists the ranges the copy holds and reads an expert from it only if the copy holds all of it, from
+  whichever drive has fewer reads in flight; everything else is read from the model's own drive;
+- each range is copied in whole 64 KiB units, read back and compared with the model before the copy gets the model's
+  name; a copy older than the model file is ignored, and so is a sparse file without holes;
+- *Remove copy* deletes it. Rig's storage tile shows the copy's size and drive.
+
+A model that fits the budget is still copied whole, as before. Measured: Qwen4-35B-A3B `UD-Q3_K_XL` on the CPU, the model
+on D: (Samsung 970 EVO Plus), the copy on C: (TEAM TM8FPK001T), 4K context, ~2K-token turns, median of three runs (the
+small pool: mean of two), generation tok/s and MiB read per token from D: / C:
+
+| RAM pool, copy on C: | v9.1.1, one drive | v9.2.0, one drive | v9.2.0 with the copy | MiB per token, D: / C: |
+| --- | ---: | ---: | ---: | ---: |
+| 9,000 MiB, copy 7.1 GiB | 9.82 | 9.79 | 9.86 | 71.5 / 0 -> 42.3 / 29.3 |
+| 3,000 MiB, copy 8.5 GiB | 7.69 | 7.68 | **8.04** | 274.2 / 0 -> 152.4 / 121.8 |
+
+With the larger pool the CPU is the limit (the drive delivers 0.7 GB/s): the copy takes 41% of the reads and the
+speed stays. With a 3,000 MiB pool, about what a 16 GB PC gives this model, the drive delivers 2.1 GB/s, and the copy,
+which takes 44% of the reads, adds 4.7%.
+
+**Other changes**
+
+- Rig no longer lists small volumes such as a recovery partition with a drive letter (it showed as `E:\ 0/0 GB`).
+
+**Measured and not shipped**
+
+- Qwen3.8-Flash-Next: computing the experts that miss the VRAM banks on the CPU instead of gathering them over PCIe, as
+  Strata does. Without MTP, 16K: the app's plan 20.3-20.5 tok/s; every expert in RAM, misses on the CPU 13.7 (6
+  threads) / 17.6 (8 threads); every expert on the CPU without banks 14.1; banks for the nine CPU layers too 20.0-20.1.
+  This CPU multiplies these experts (IQ2_S / IQ3_XXS / IQ4_NL / Q2_0) at about 12-15 GB/s, slower than the PCIe gather;
+  it would pay only with the CPU and the GPU working on the same layer at once, which the graph scheduler does not do yet.
+- Qwen4's MTP block with its experts on the CPU (as Qwen3.8's head since v9.1.1): `UD-Q4_K_XL` 74.1 / 73.4 -> 70.5 /
+  71.8 tok/s, `UD-Q3_K_XL` 80.6 / 80.3 -> 77.5 / 76.7. They stay pinned.
+
+Every run is in [Benchmarks](docs/BENCHMARKS.md).
+
 ## v9.1.1 - The Engine Sizes Its Own VRAM Banks
 
 *2026-12-18*

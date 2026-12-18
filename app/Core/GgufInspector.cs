@@ -420,6 +420,53 @@ public static class GgufInspector
         );
     }
 
+    /// <summary>v9.1.1: one tensor's bytes in a GGUF file (absolute offset), for the second-drive accelerator.</summary>
+    public sealed record TensorRange(string File, string Name, long Offset, long Bytes, ulong[] Dims);
+
+    /// <summary>v9.1.1: where every tensor's data lies in the given GGUF files (data start aligned to general.alignment).</summary>
+    public static List<TensorRange> ReadTensorRanges(IReadOnlyList<string> files)
+    {
+        var res = new List<TensorRange>();
+        foreach (string f in files)
+        {
+            using var fs = new FileStream(f, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 65536);
+            using var br = new BinaryReader(fs, Encoding.UTF8, leaveOpen: false);
+            var magic = br.ReadBytes(4);
+            if (magic.Length != 4 || magic[0] != 'G' || magic[1] != 'G' || magic[2] != 'U' || magic[3] != 'F')
+                throw new InvalidDataException($"Not a valid GGUF file: {f}");
+            uint version = br.ReadUInt32();
+            if (version < 2 || version > 10) throw new InvalidDataException($"Unsupported GGUF version {version}: {f}");
+            ulong nTensors = br.ReadUInt64();
+            ulong nKv = br.ReadUInt64();
+            if (nTensors > 500_000 || nKv > 500_000) throw new InvalidDataException($"Corrupt GGUF header counts in {f}");
+            long alignment = 32;
+            for (ulong k = 0; k < nKv; k++)
+            {
+                string key = ReadGgufString(br);
+                uint vtype = br.ReadUInt32();
+                bool want = key == "general.alignment";
+                object? val = ReadOrSkipValue(br, fs, vtype, want);
+                if (want && val != null) alignment = Math.Max(1, Convert.ToInt64(val));
+            }
+            var infos = new List<(string Name, ulong[] Dims, uint GType, ulong Off)>();
+            for (ulong t = 0; t < nTensors; t++)
+            {
+                string tname = ReadGgufString(br);
+                uint nd = br.ReadUInt32();
+                if (nd > 8) throw new InvalidDataException($"Invalid tensor ndims {nd} in {f}");
+                var dims = new ulong[nd];
+                for (uint d = 0; d < nd; d++) dims[d] = br.ReadUInt64();
+                uint gtype = br.ReadUInt32();
+                ulong off = br.ReadUInt64();
+                infos.Add((tname, dims, gtype, off));
+            }
+            long dataStart = (fs.Position + alignment - 1) / alignment * alignment;
+            foreach (var (n, dims, gtype, off) in infos)
+                res.Add(new TensorRange(f, n, dataStart + (long)off, TensorNBytes(dims, gtype), dims));
+        }
+        return res;
+    }
+
     private static string ReadGgufString(BinaryReader br)
     {
         ulong len = br.ReadUInt64();

@@ -3,6 +3,72 @@
 Every number in the [README](../README.md) and where it comes from. All runs on one PC: AMD Ryzen 7 5800XT (8 cores),
 80 GB DDR4-3200, Samsung 970 EVO Plus NVMe, NVIDIA RTX 4070 SUPER 12 GB (Vulkan), Windows 11. Tokens per second.
 
+## v9.2.0: page caps that grow with the context, the second drive as an accelerator, where Qwen3.8's misses go
+
+**mnemo-kv at 128K.** mneme-1 Preview `Q4_K_exps`, 128K context filled with text, then 512 tokens teacher-forced against
+the same model with dense FP16 attention (its own reference run). Balanced settings (budget 12.5%, caps 96 / 144 / 16
+pages, coverage 90%, adaptive top-p 0.85, picks reused for 4 steps), one setting changed per row. KL divergence over all
+512 tokens and over the retrieval spans, perplexity gap, top-1 agreement, mean pages per step, decode step of the
+teacher-forced run:
+
+| Setting | KL divergence | retrieval spans | perplexity gap | top-1 | pages per step | step |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Balanced, fixed caps (v9.1) | 0.1468 | 0.1898 | +9.6% | 90.91% | 141.5 | 122.4 ms |
+| picks re-scored every step | 0.1453 | 0.1906 | +9.8% | 91.52% | 141.5 | 131.0 ms |
+| coverage target 95%, adaptive top-p 0.95 | 0.1630 | 0.2229 | +11.0% | 91.11% | 142.7 | 115.3 ms |
+| budget 25% | 0.1577 | 0.2013 | +12.3% | 89.29% | 141.6 | 114.6 ms |
+| caps 192 / 288 / 32 | 0.1118 | 0.1388 | +6.8% | 90.30% | 271.1 | 118.9 ms |
+| caps 288 / 432 / 48 | 0.0949 | 0.1155 | +2.4% | 91.11% | 381.3 | 131.0 ms |
+| caps 384 / 576 / 64 | 0.0693 | 0.0644 | +0.5% | 92.73% | 468.1 | 135.7 ms |
+| **mode D: `page_frac` 3/32 on the fixed caps (v9.2)** | **0.0773** | 0.0857 | +0.69% | 90.91% | 433.4 | 133.6 ms |
+
+These are quality runs: other work ran beside some of them, so the step times are rough.
+
+**Gates.** Qwen4 `UD-Q4_K_XL` + MTP with v9.2.0's engine: token-identical to v9.0.5 on 10 prompts x 512 tokens. The
+app's 16K / 32K plans (unchanged by v9.2.0) on v9.1.1's release engines against v9.2.0's, interleaved, generation /
+prompt tok/s, two runs each:
+
+| Model | v9.1.1 | v9.2.0 |
+| --- | ---: | ---: |
+| Qwen4-35B-A3B `UD-Q4_K_XL` + MTP | 73.23 / 1,009, 74.49 / 1,011 | 74.46 / 1,010, 74.56 / 1,011 |
+| Qwen4-35B-A3B `UD-Q3_K_XL` + MTP | 79.45 / 1,191, 81.26 / 1,194 | 79.76 / 1,191, 81.35 / 1,168 |
+| Qwen3.8-Flash-Next `UD-Q2_K_XL` + MTP head | 25.20 / 486, 25.72 / 554 | 25.81 / 556, 25.87 / 558 |
+| mneme-1 Preview `Q3_K_M` | 155.96, 150.67 | 150.44, 154.63 |
+| Nanbeige4.3-3B + DFlash2, 32K | 111.27, 110.95 | 111.02, 111.21 |
+
+**The accelerator.** Qwen4-35B-A3B `UD-Q3_K_XL` on the CPU (`-ngl 0`, 6 decode threads), experts streamed from the
+SSD with the RAM pool given, 4K context, four ~2K-token turns, `bench_v9`, the PC idle. The model is on D: (Samsung 970
+EVO Plus), the sparse copy on C: (TEAM TM8FPK001T). "v9.1.1" is v9.1.1's release engine; "one drive" is the v9.2.0
+engine without the copy. Generation / prompt tok/s; MiB read per token from D: / C: (Windows disk counters).
+
+| RAM pool | Engine | tok/s | prompt | MiB per token, D: / C: |
+| --- | --- | ---: | ---: | ---: |
+| 9,000 MiB | v9.1.1 | 9.85, 9.71, 9.82 | 67.4-68.2 | 71.5 / 0 |
+| | v9.2.0, one drive | 9.77, 9.84, 9.79 | 67.9-68.2 | 71.5 / 0 |
+| | v9.2.0 + copy (7.1 GiB, 7,365 ranges) | 9.86, 9.88, 9.82 | 67.9-68.6 | 42.3 / 29.3 |
+| 3,000 MiB | v9.1.1 | 7.67, 7.70 | 59.9-60.0 | 274.2 / 0 |
+| | v9.2.0, one drive | 7.64, 7.71 | 59.4-59.6 | 274.2 / 0 |
+| | v9.2.0 + copy (8.5 GiB, 7,548 ranges) | **7.94, 8.13** | 59.4-59.5 | 152.4 / 121.8 |
+
+**Qwen3.8-Flash-Next: where should the experts that miss the VRAM banks be multiplied?** `UD-Q2_K_XL`, 16K, no MTP, a
+5-token prompt then 128 greedy tokens (one run each, so a few percent of noise):
+
+| Plan | tok/s |
+| --- | ---: |
+| The app's: 39 layers' experts pinned (`Vulkan0_Sysmem`) with VRAM banks of 4,047 MiB, misses gathered over PCIe; 9 layers on the CPU | 20.27, 20.39 (20.51 with `--no-host`) |
+| Every expert on the CPU in plain RAM (`--no-host`), no banks | 14.13 |
+| Every expert in plain RAM, VRAM banks for the hits, the misses multiplied by the CPU (`LLAMA_MEC_CPU=1`, not shipped), 6 / 8 threads | 13.67 / 17.61 |
+| The app's, plus banks for the 9 CPU layers (their misses on the CPU), a CPU hit weighted 1.0 / 1.6 / 3.0 | 20.08 / 19.98 / 19.97 |
+| Every expert on the CPU, loaded with `-lm dio` (pinned as `Vulkan_Host`) | 1.31 |
+
+With `-lm dio` the loader puts CPU-side weights in the GPU's pinned host buffer; that is harmless for mneme-1 (33.0-34.4
+tok/s vs 29.6-31.7 in plain RAM) and Qwen4 (23.9 vs 23.0, 22.9 vs 22.8, experts on the CPU, GPU dense), and ruinous for
+Qwen3.8's 42.9 GiB of experts. No app plan puts that many there with `-lm dio`.
+
+**Qwen4's MTP block on the CPU** (the app's 16K plans, MTP, two runs each): `UD-Q4_K_XL` pinned 74.06 / 1,012, 73.43 /
+1,011, on the CPU 70.45 / 992, 71.78 / 1,000; `UD-Q3_K_XL` pinned 80.58 / 1,193, 80.28 / 1,193, on the CPU 77.50 /
+1,176, 76.66 / 1,177.
+
 ## v9.1.1: the engine sizes its VRAM banks
 
 16K, four ~2K-token chat turns, Exact, `bench_v9`, the PC idle, about 1.1-1.5 GB of the card in use by other apps.

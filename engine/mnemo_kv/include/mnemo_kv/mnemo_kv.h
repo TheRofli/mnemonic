@@ -96,6 +96,10 @@ typedef struct mnemo_kv_config {
 
     /* ---- v4.2 extensions (Orthogonal Walsh-Hadamard KV rotation for outlier-free K8V4 & retrieval-layer-selective expansion) ---- */
     int32_t enable_hadamard;            /* 0 = off (default); 1 = normalized FWHT on Q/K/V/Out (power-of-2 head_dim) to slash K8V4 quant KLD */
+
+    /* ---- v6.0 (mode D: page caps that grow with the context) ---- */
+    float   page_frac;                  /* 0 = fixed caps (default); >0 (e.g. 3/32) = max_budget_pages >= page_frac x complete pages,
+                                           expand_max_pages >= 1.5x that, min_budget_pages >= 1/6 of it */
 } mnemo_kv_config_t;
 
 typedef struct mnemo_kv_stats {

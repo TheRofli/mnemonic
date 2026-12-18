@@ -56,6 +56,13 @@ Apply order: `moe_ssd_llama_b12499.patch`, `kq256_avx2.patch`, `mnemo_kv_state.p
   compute buffers (a first `sched_reserve` without the cache, then the banks, then the reserve with them), less the
   prompt copy of the largest expert tensor and `LLAMA_MEC_RESERVE_MIB` of headroom (default 1100; negative: no cap).
   `LLAMA_MEC_MIB` above that is cut, with a warning, instead of spilling VRAM into shared memory.
+- v9.2: `LLAMA_MOE_SSD_MIRROR_DIR` also takes a sparse copy that holds only some expert slices (the second-drive
+  accelerator). The engine lists its allocated ranges once (`FSCTL_QUERY_ALLOCATED_RANGES`) and reads a slice from it
+  only if the slice lies inside one, from the drive with fewer slices in flight; a whole copy is read as before
+  (`LLAMA_MOE_SSD_MIRROR_FRAC`). A copy older than the model file, or sparse without a hole, is not used.
+- v9.2: mnemo-kv 6.0 mode D, `LLAMA_MNEMO_KV_PAGE_FRAC`: the CPU path's page caps grow with the context, to that
+  share of its complete pages (`LLAMA_MNEMO_KV_MAX_PAGES`), 1.5x that for the expansion cap and 1/6 for the floor,
+  never below the fixed caps; 0 (the default) keeps the fixed caps.
 
 ## Build from Source (Windows x64, LLVM `clang-cl` + Ninja)
 

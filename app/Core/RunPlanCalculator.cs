@@ -1122,6 +1122,10 @@ public static class RunPlanCalculator
                 env["LLAMA_MNEMO_KV_MIN_BUDGET"] = "0.05";
                 env["LLAMA_MNEMO_KV_COV_TARGET"] = "0.90";
                 env["LLAMA_MNEMO_KV_EXPAND_MAX"] = "144";
+                // v9.2 (mnemo-kv 6.0 mode D): past 32K the page caps grow with the context (3/32 of its pages, expansion
+                // 1.5x, floor 1/6): at 128K 384 / 576 / 64 pages instead of 96 / 144 / 16. mneme-1 Q4_K at 128K, KLD vs
+                // dense attention 0.147 -> 0.077, perplexity gap +9.6% -> +0.7%, decode step 122 -> 134 ms (step39)
+                AddPageFrac(env, ctxSize, 96);
             }
             else
             {
@@ -1136,6 +1140,7 @@ public static class RunPlanCalculator
                 env["LLAMA_MNEMO_KV_ADAPTIVE_TOPP"] = "0.0";
                 env["LLAMA_MNEMO_KV_COV_TARGET"] = "0.92";
                 env["LLAMA_MNEMO_KV_EXPAND_MAX"] = "192";
+                AddPageFrac(env, ctxSize, 128); // v9.2 mode D: from 43K up the caps grow with the context (above)
             }
 
             if (kvRamFracRun < 0.999)
@@ -1812,6 +1817,22 @@ public static class RunPlanCalculator
 
     /// <summary>mnemo-kv Vulkan GPU sparse attention flag: shares the exact K8V4 snapshot format with CPU, excluded from cache keys.</summary>
     public const string GpuSparseKvVar = "LLAMA_MNEMO_KV_GPU";
+
+    /// <summary>v9.2 (mnemo-kv 6.0 mode D): the page caps grow with the context, as this share of its pages.</summary>
+    public const string PageFracVar = "LLAMA_MNEMO_KV_PAGE_FRAC";
+    public const string PageFracModeD = "0.09375"; // 3/32: 384 pages at 128K
+
+    /// <summary>
+    /// Mode D only where it lifts a cap: below that context the caps stay fixed and the prompt cache key (which holds every
+    /// math-affecting mnemo-kv variable) stays as it was.
+    /// </summary>
+    private static void AddPageFrac(Dictionary<string, string> env, int ctxSize, int maxPages)
+    {
+        if (ctxSize / 32.0 * 3.0 / 32.0 > maxPages)
+        {
+            env[PageFracVar] = PageFracModeD;
+        }
+    }
 
     /// <summary>v9.0 expert cache: the engine variable (VRAM banks in MiB) and the routed experts' placement.</summary>
     public const string MecVar = "LLAMA_MEC_MIB";

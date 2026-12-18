@@ -405,7 +405,7 @@ public:
         mt_cand_pages_.resize(n_groups);
 
         // v4.1: widen coarse candidate pool slightly for expansion safety (still 4x-6x fewer fine pages at 128K-256K)
-        const int32_t target_budget = std::max(budget_pages, cfg_.expand_max_pages / 2);
+        const int32_t target_budget = std::max(budget_pages, cfg_.expand_pages_at(num_complete_pages) / 2);
         const int32_t m_sb = std::clamp(std::max<int32_t>(target_budget, num_sb / 5), 64, std::min<int32_t>(num_sb, 128));
         int32_t max_cands = 0;
 
@@ -835,8 +835,9 @@ public:
         }
         const int32_t base_dyn_k = std::max(0, std::min(mid_count, eff_budget - fixed_cnt));
 
-        int32_t expand_cap = (cfg_.coverage_target > 0.0f && cfg_.expand_max_pages > eff_budget)
-            ? std::min(num_complete_pages, cfg_.expand_max_pages)
+        const int32_t expand_max = cfg_.expand_pages_at(num_complete_pages);
+        int32_t expand_cap = (cfg_.coverage_target > 0.0f && expand_max > eff_budget)
+            ? std::min(num_complete_pages, expand_max)
             : eff_budget;
         if (max_ram_cap > 0) {
             int32_t safe_exp_cap = std::max(eff_budget, (max_ram_cap * 7) / 8);
@@ -857,7 +858,7 @@ public:
         const bool use_adaptive = (cfg_.adaptive_top_p > 0.50f && cfg_.adaptive_top_p < 0.9995f);
         const float min_head_stop = std::max(0.55f, cfg_.adaptive_top_p - 0.12f);
         const int32_t min_tot   = (cfg_.min_budget_pages > 0)
-            ? std::max(fixed_cnt + 2, cfg_.min_budget_pages)
+            ? std::max(fixed_cnt + 2, cfg_.min_pages_at(num_complete_pages))
             : std::max(fixed_cnt + 2, static_cast<int32_t>(std::lround(num_complete_pages * cfg_.min_budget_frac)));
         const int32_t min_dyn_k = std::clamp(min_tot - fixed_cnt, 1, std::max<int32_t>(1, base_dyn_k));
 

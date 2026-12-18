@@ -48,7 +48,7 @@ public sealed class ModelProfile
 
 public sealed class AppSettings
 {
-    public const string AppVersion = "v9.1.1";
+    public const string AppVersion = "v9.2.0";
     public const string GitHubRepo = "TheRofli/mnemonic";
     public const int DefaultApiPort = 11435;
     public const int DefaultContextSize = 4096;
@@ -78,6 +78,7 @@ public sealed class AppSettings
     public string Theme { get; set; } = "classic"; // "classic" | "vibe"
     public bool OverloadMode { get; set; } = false; // v8.0 OVERLOAD: lift 16 GB VRAM/RAM ceilings while keeping all mnemonic optimizations ON
     public string SecondaryModelsDir { get; set; } = ""; // Phase 0 Dual-NVMe LLAMA_SPLIT_PATH_MAP secondary drive root
+    public double AccelBudgetGib { get; set; } = 16.0; // v9.2.0 second-drive accelerator: GiB of experts copied there at most
     public Dictionary<string, ModelProfile> ModelProfiles { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     // v9.0: decode speed this PC measured per model and mode ("<modelId>|safe" / "<modelId>|overload"), from Bench runs
     public Dictionary<string, double> MeasuredTps { get; set; } = new(StringComparer.OrdinalIgnoreCase);
@@ -100,6 +101,9 @@ public sealed class AppSettings
         WriteIndented = true,
         PropertyNameCaseInsensitive = true,
     };
+
+    /// <summary>v9.2: the second-drive accelerator's budget, 2-256 GiB.</summary>
+    public static double ValidateAccelBudget(double gib) => double.IsFinite(gib) ? Math.Clamp(gib, 2.0, 256.0) : 16.0;
 
     public static int ValidatePort(int port) =>
         (port >= 1024 && port <= 65535) ? port : DefaultApiPort;

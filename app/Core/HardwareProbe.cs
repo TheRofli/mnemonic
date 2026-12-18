@@ -198,6 +198,9 @@ public static class HardwareProbe
         );
     }
 
+    /// <summary>v9.2: fixed volumes smaller than this are not listed as drives.</summary>
+    public const long MinModelDriveBytes = 8L << 30;
+
     public static IReadOnlyList<StorageDriveInfo> ProbeDrives(string? primaryDir = null, string? secondaryDir = null)
     {
         var mediaByLetter = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -243,6 +246,8 @@ public static class HardwareProbe
             foreach (var di in DriveInfo.GetDrives())
             {
                 if (di.DriveType != DriveType.Fixed || !di.IsReady) continue;
+                // v9.2: a recovery or boot partition with a letter (a few hundred MB) is no place for models
+                if (di.TotalSize < MinModelDriveBytes) continue;
                 string root = di.Name;
                 string lbl = "";
                 try { lbl = di.VolumeLabel ?? ""; } catch { }

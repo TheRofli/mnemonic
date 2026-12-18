@@ -83,6 +83,21 @@ struct EngineConfig {
     // v4.2 orthogonal Walsh-Hadamard KV rotation (Basalt-style outlier smoothing for K8V4)
     bool    enable_hadamard = false;
 
+    // v6.0 mode D: the page caps grow with the context (page_frac of its complete pages); 0 = the fixed caps
+    float   page_frac = 0.0f;
+
+    int32_t max_pages_at(int32_t n) const {
+        return (page_frac > 0.0f && max_budget_pages > 0)
+            ? std::max(max_budget_pages, static_cast<int32_t>(static_cast<double>(n) * page_frac + 0.5)) : max_budget_pages;
+    }
+    int32_t expand_pages_at(int32_t n) const {
+        return (page_frac > 0.0f && expand_max_pages > 0)
+            ? std::max(expand_max_pages, static_cast<int32_t>(static_cast<double>(n) * page_frac * 1.5 + 0.5)) : expand_max_pages;
+    }
+    int32_t min_pages_at(int32_t n) const {
+        return (page_frac > 0.0f && min_budget_pages > 0)
+            ? std::max(min_budget_pages, static_cast<int32_t>(static_cast<double>(n) * page_frac / 6.0 + 0.5)) : min_budget_pages;
+    }
     int32_t hidden_size() const { return num_q_heads * head_dim; }
     int32_t gqa_group_size() const { return num_q_heads / num_kv_heads; }
     int32_t num_head_groups() const { return num_kv_heads / head_group_size; }
@@ -178,6 +193,7 @@ struct EngineConfig {
         } else {
             e.reuse_min_head_cosine = 0.0f;
         }
+        e.page_frac = (c.page_frac > 0.0f && c.page_frac <= 1.0f) ? c.page_frac : 0.0f;
         e.enable_hadamard = (c.enable_hadamard != 0) && ((e.head_dim & (e.head_dim - 1)) == 0) && e.head_dim >= 32 && e.head_dim <= 512;
         return e;
     }

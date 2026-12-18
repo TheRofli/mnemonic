@@ -94,6 +94,7 @@ struct llama_mnemo_kv_state {
     float   coverage_target = 0.0f;
     int32_t expand_max_pages = 0;
     int32_t enable_hadamard = 0;
+    float   page_frac = 0.0f;
     std::string slab_path;
     bool    owns_slab = false;
     uint64_t decode_steps = 0;
