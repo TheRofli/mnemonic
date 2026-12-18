@@ -29,7 +29,7 @@ public sealed class ModelProfile
         }
         if (!string.IsNullOrWhiteSpace(Mode))
         {
-            Mode = AppSettings.ValidateMode(Mode);
+            Mode = AppSettings.ValidateUserMode(Mode);
         }
         else
         {
@@ -48,7 +48,7 @@ public sealed class ModelProfile
 
 public sealed class AppSettings
 {
-    public const string AppVersion = "v9.2.0";
+    public const string AppVersion = "v9.2.1";
     public const string GitHubRepo = "TheRofli/mnemonic";
     public const int DefaultApiPort = 11435;
     public const int DefaultContextSize = 4096;
@@ -108,9 +108,18 @@ public sealed class AppSettings
     public static int ValidatePort(int port) =>
         (port >= 1024 && port <= 65535) ? port : DefaultApiPort;
 
+    /// <summary>The planner's modes: lossless, balanced and turbo (the engine still offers all three).</summary>
     public static string ValidateMode(string? mode) =>
         string.Equals(mode, "turbo", StringComparison.OrdinalIgnoreCase) ? "turbo"
         : (string.Equals(mode, "balanced", StringComparison.OrdinalIgnoreCase) ? "balanced" : "lossless");
+
+    /// <summary>
+    /// v9.2.1: the app's two modes, Exact (lossless) and Fast (balanced). Turbo has had no button since v9.0, but a "turbo" saved
+    /// by an older version kept running Turbo under the Fast label (mneme-1 Q3 at 32K: Fast "~1% loss, ~34.4 t/s" while the
+    /// chart and the speed line showed Turbo's 37.6), so a stored or sent "turbo" opens as Fast.
+    /// </summary>
+    public static string ValidateUserMode(string? mode) =>
+        string.Equals(ValidateMode(mode), "lossless", StringComparison.Ordinal) ? "lossless" : "balanced";
 
     public static int ValidateContextSize(int ctx) =>
         (ctx >= 512 && ctx <= 262144) ? ctx : DefaultContextSize;
@@ -204,7 +213,7 @@ public sealed class AppSettings
     public void Normalize()
     {
         ApiPort = ValidatePort(ApiPort);
-        Mode = ValidateMode(Mode);
+        Mode = ValidateUserMode(Mode);
         ContextSize = ValidateContextSize(ContextSize);
         MnemoKvRamFraction = ValidateMnemoKvRamFraction(MnemoKvRamFraction);
         GpuVramMb = ValidateGpuVramMb(GpuVramMb);

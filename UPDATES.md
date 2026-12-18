@@ -3,6 +3,23 @@
 What changed in each version of `mnemonic`, newest first. Installers and checksums for every version are on the
 [Releases](https://github.com/TheRofli/mnemonic/releases) page; the app updates itself from there (CFG → *Updates*).
 
+## v9.2.1 - Fast Means Fast Everywhere
+
+*2026-12-18*
+
+**A Turbo saved by an older version now opens as Fast.** Since v9.0 the app has two modes, Exact and Fast, but a model
+whose profile still said Turbo kept running Turbo, a stronger expert tail-skip, under the Fast button. The button then
+showed Fast's forecast and loss, the speed line and the chart showed Turbo's: mneme-1 Preview `Q3` at 32K read
+"~1% loss · ~34.4 t/s" on the button and 37.6 t/s below it. Such a profile now runs Fast, so all three agree.
+
+**Rig compares the models in Fast.** The cards of models other than the selected one were forecast in Turbo, a mode the
+app no longer offers.
+
+**The speed chart follows the model's GPU switch.** Turning *CPU Only* / *GEN* on the model card left the previous curve
+on screen until the context, the RAM or the mode changed: the chart's cache ignored that switch.
+
+The engine is v9.2.0's, unchanged.
+
 ## v9.2.0 - Long Contexts Closer to Dense, the Second Drive as an Accelerator
 
 *2026-12-18*

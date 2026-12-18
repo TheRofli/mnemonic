@@ -565,7 +565,7 @@ public sealed class BridgeController : IDisposable
         if (p != null)
         {
             _settings.RamTargetGib = p.RamTargetGib;
-            if (!string.IsNullOrWhiteSpace(p.Mode)) _settings.Mode = AppSettings.ValidateMode(p.Mode);
+            if (!string.IsNullOrWhiteSpace(p.Mode)) _settings.Mode = AppSettings.ValidateUserMode(p.Mode);
             if (p.ContextSize > 0) _settings.ContextSize = AppSettings.ValidateContextSize(p.ContextSize);
             if (!string.IsNullOrWhiteSpace(p.Quant)) _settings.ModelQuants[modelId] = AppSettings.ValidateQuant(p.Quant);
         }
@@ -894,7 +894,7 @@ public sealed class BridgeController : IDisposable
         string modelId = root.TryGetProperty("modelId", out var m) && !string.IsNullOrWhiteSpace(m.GetString())
             ? m.GetString()! : _settings.SelectedModelId;
         double ramTarget = root.TryGetProperty("ramTargetGib", out var r) ? r.GetDouble() : _settings.RamTargetGib;
-        string mode = root.TryGetProperty("mode", out var md) ? AppSettings.ValidateMode(md.GetString()) : _settings.Mode;
+        string mode = root.TryGetProperty("mode", out var md) ? AppSettings.ValidateUserMode(md.GetString()) : _settings.Mode;
         int ctx = root.TryGetProperty("ctxSize", out var cx) ? AppSettings.ValidateContextSize(cx.GetInt32()) : _settings.ContextSize;
         if (root.TryGetProperty("gpuPreset", out var gp)) _settings.GpuPreset = AppSettings.ValidateGpuPreset(gp.GetInt32());
 
@@ -918,7 +918,7 @@ public sealed class BridgeController : IDisposable
         if (root.TryGetProperty("apiPort", out var p)) _settings.ApiPort = AppSettings.ValidatePort(p.GetInt32());
         if (root.TryGetProperty("accelBudgetGib", out var ab)) _settings.AccelBudgetGib = AppSettings.ValidateAccelBudget(ab.GetDouble());
         if (root.TryGetProperty("ctxSize", out var cx)) _settings.ContextSize = AppSettings.ValidateContextSize(cx.GetInt32());
-        if (root.TryGetProperty("mode", out var md)) _settings.Mode = AppSettings.ValidateMode(md.GetString());
+        if (root.TryGetProperty("mode", out var md)) _settings.Mode = AppSettings.ValidateUserMode(md.GetString());
         if (root.TryGetProperty("ramTargetGib", out var rt)) _settings.RamTargetGib = rt.GetDouble();
         if (root.TryGetProperty("autoE5", out var e5)) _settings.AutoE5 = e5.GetBoolean();
         if (root.TryGetProperty("idleBoost", out var ib)) { _settings.IdleBoost = ib.GetBoolean(); _engine.IdleBoostEnabled = _settings.IdleBoost; }
@@ -1279,7 +1279,7 @@ public sealed class BridgeController : IDisposable
         string modelId = root.TryGetProperty("modelId", out var m) && !string.IsNullOrWhiteSpace(m.GetString())
             ? m.GetString()! : _settings.SelectedModelId;
         double ramTarget = root.TryGetProperty("ramTargetGib", out var r) ? r.GetDouble() : _settings.RamTargetGib;
-        string mode = root.TryGetProperty("mode", out var md) ? AppSettings.ValidateMode(md.GetString()) : _settings.Mode;
+        string mode = root.TryGetProperty("mode", out var md) ? AppSettings.ValidateUserMode(md.GetString()) : _settings.Mode;
         int ctx = root.TryGetProperty("ctxSize", out var cx) ? AppSettings.ValidateContextSize(cx.GetInt32()) : _settings.ContextSize;
         if (root.TryGetProperty("gpuPreset", out var gp)) _settings.GpuPreset = AppSettings.ValidateGpuPreset(gp.GetInt32());
 
@@ -1446,7 +1446,7 @@ public sealed class BridgeController : IDisposable
         string modelId = (root.HasValue && root.Value.TryGetProperty("modelId", out var m) && !string.IsNullOrWhiteSpace(m.GetString()))
             ? m.GetString()! : _settings.SelectedModelId;
         double ramTarget = (root.HasValue && root.Value.TryGetProperty("ramTargetGib", out var r)) ? r.GetDouble() : _settings.RamTargetGib;
-        string mode = (root.HasValue && root.Value.TryGetProperty("mode", out var md)) ? AppSettings.ValidateMode(md.GetString()) : _settings.Mode;
+        string mode = (root.HasValue && root.Value.TryGetProperty("mode", out var md)) ? AppSettings.ValidateUserMode(md.GetString()) : _settings.Mode;
         int tokens = (root.HasValue && root.Value.TryGetProperty("tokens", out var tk)) ? Math.Clamp(tk.GetInt32(), 32, 1024) : 256;
 
         var plan = BuildPlanFor(modelId, ramTarget, mode, _settings.ContextSize);
@@ -1746,14 +1746,15 @@ public sealed class BridgeController : IDisposable
 
             // v9.1: one context for every number on screen (the selected one), and the selected model's own mode shows
             // the very plan the hero shows, so Control, the stage curve and Rig never disagree
+            // v9.2.1: Fast (balanced), the fastest mode the app offers; Turbo had no button since v9.0
             var safePlan = RunPlanCalculator.Compute(
-                info, _hardware, 0.0, "turbo", rigCtx, draftPath, _engineDir, _settings.ThreadsOverride,
+                info, _hardware, 0.0, "balanced", rigCtx, draftPath, _engineDir, _settings.ThreadsOverride,
                 _settings.MnemoKvEnabled, _settings.MnemoKvRamFraction, _settings.ModelsDir, cat.IsInstalled,
                 _gpu, hasDiscreteGpu, 3, gpuCapMib: 0,
                 overload: false, secondaryModelsDir: _settings.SecondaryModelsDir);
 
             var ovPlan = RunPlanCalculator.Compute(
-                info, _hardware, 0.0, "turbo", rigCtx, draftPath, _engineDir, _settings.ThreadsOverride,
+                info, _hardware, 0.0, "balanced", rigCtx, draftPath, _engineDir, _settings.ThreadsOverride,
                 _settings.MnemoKvEnabled, _settings.MnemoKvRamFraction, _settings.ModelsDir, cat.IsInstalled,
                 _gpu, hasDiscreteGpu, 3, gpuCapMib: 0,
                 overload: true, secondaryModelsDir: _settings.SecondaryModelsDir);
@@ -1879,8 +1880,12 @@ public sealed class BridgeController : IDisposable
 
     private List<object> BuildCtxCurve(string modelId, double ramTargetGib, string mode)
     {
+        // v9.2.1: the model's own GPU switch (the hero chip, kept in its profile) and the VRAM caps are part of the key: with the
+        // global switch alone, CPU Only <-> GEN on the hero left the old curve on screen until something else changed
+        var gpuProf = _settings.GetProfile(modelId, false);
         string key = string.Join("|", modelId, ramTargetGib.ToString("F2", System.Globalization.CultureInfo.InvariantCulture), mode,
             _settings.GetModelQuant(modelId), _settings.OverloadMode, _settings.GpuEnabled, _settings.GpuPreset,
+            gpuProf?.GpuEnabled, gpuProf?.GpuPreset, _settings.ActiveGpuVramCapMib(DateTime.UtcNow), _sessionGpuVramCapMib,
             _settings.OverloadVramCapMib, _gpu?.Index ?? -1, _settings.MnemoKvEnabled,
             _settings.MnemoKvRamFraction.ToString("F2", System.Globalization.CultureInfo.InvariantCulture), _settings.ThreadsOverride ?? 0,
             _hardware); // the record prints every field (RAM, measured bandwidth, drive)

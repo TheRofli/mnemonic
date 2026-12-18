@@ -21,7 +21,7 @@ public sealed class V800Tests
         Directory.CreateDirectory(dir);
         try
         {
-            Assert.Equal("v9.2.0", AppSettings.AppVersion);
+            Assert.Equal("v9.2.1", AppSettings.AppVersion);
 
             string path = Path.Combine(dir, "settings.json");
             File.WriteAllText(path, """
@@ -79,7 +79,7 @@ public sealed class V800Tests
             Assert.NotNull(rSafe);
             Assert.NotNull(rOv);
             Assert.Equal(7.8, rSafe!.RamTargetGib, 2);
-            Assert.Equal("turbo", rSafe.Mode);
+            Assert.Equal("balanced", rSafe.Mode); // v9.2.1: a stored Turbo opens as Fast (balanced)
             Assert.False(rSafe.GpuEnabled);
             Assert.Equal(36.0, rOv!.RamTargetGib, 2);
             Assert.Equal("balanced", rOv.Mode);
@@ -374,7 +374,7 @@ public sealed class V800Tests
             // Switch back to qwen4 -> MUST restore 7.9 GiB / turbo / 32768 (NOT reset RamTargetGib to 0!)
             await bridge.HandleMessageAsync("{\"cmd\":\"select_model\",\"modelId\":\"qwen4\"}");
             Assert.Equal(7.9, settings.RamTargetGib, 2);
-            Assert.Equal("turbo", settings.Mode);
+            Assert.Equal("balanced", settings.Mode); // v9.2.1: a sent Turbo is kept as Fast (balanced)
             Assert.Equal(32768, settings.ContextSize);
 
             // Toggle Theme to Yandex Vibe
@@ -391,7 +391,7 @@ public sealed class V800Tests
             await bridge.HandleMessageAsync("{\"cmd\":\"set_overload\",\"overload\":false}");
             Assert.False(settings.OverloadMode);
             Assert.Equal(7.9, settings.RamTargetGib, 2);
-            Assert.Equal("turbo", settings.Mode);
+            Assert.Equal("balanced", settings.Mode); // v9.2.1: a sent Turbo is kept as Fast (balanced)
             Assert.Equal(32768, settings.ContextSize);
 
             // Secondary NVMe dir picker & clear
@@ -421,8 +421,8 @@ public sealed class V800Tests
         string js = File.ReadAllText(Path.Combine(appDir, "wwwroot", "app.js"));
 
         // 1. Version & zero-innerHTML security invariant
-        Assert.Contains("v9.2.0", html);
-        Assert.Contains("v9.2.0", js);
+        Assert.Contains("v9.2.1", html);
+        Assert.Contains("v9.2.1", js);
         Assert.Contains("id=\"btn-reset-gpu-cap\"", html);
         Assert.Contains("clear_gpu_cap", js);
         Assert.Contains("GPU_PILL_SHORT", js);
@@ -634,8 +634,8 @@ public sealed class V800Tests
 
         // Seamless layout & cache-busting invariants: scrollable hero column + versioned assets + DPI/auto-fit hooks
         Assert.Contains("hero-column scroller", html);
-        Assert.Contains("styles.css?v=9.2.0", html);
-        Assert.Contains("app.js?v=9.2.0", html);
+        Assert.Contains("styles.css?v=9.2.1", html);
+        Assert.Contains("app.js?v=9.2.1", html);
         Assert.Contains("index.html?v=", winCs);
         Assert.Contains("GetDpiForWindow", winCs);
         Assert.Contains("MonitorFromWindow", winCs);
