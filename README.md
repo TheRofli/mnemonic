@@ -38,9 +38,9 @@ the same answer as the plain model. Any Vulkan GPU helps; none is required. Free
 | Model | File | Context | Generation | Prompt |
 |---|---|---|---:|---:|
 | Qwen4-35B-A3B (57B) | `UD-Q4_K_XL` 35.2 GB | 16K | **74.1** | 1,012 |
-| | | 128K, filled to 120K | **50.2** | 691 |
+| | | 128K, filled to 120K | **56.2** | 771 |
 | | `UD-Q3_K_XL` 30.9 GB | 16K | **80.7** | 1,192 |
-| | | 128K, filled to 120K | **66.9** | 899 |
+| | | 128K, filled to 120K | **72.2** | 913 |
 | Qwen3.8-Flash-Next (125B) | `UD-Q2_K_XL` 79.6 GB + MTP head | 16K | **26.4** | 551 |
 | mneme-1 Preview (15B-A2.5B) | `Q3_K_M` 7.7 GB | 16K | **157.1** | |
 | Nanbeige4.3-3B + DFlash2 | `Q4_K_M` 3.3 GB | 32K | **110.8** | |
@@ -55,7 +55,7 @@ columns a context filled with text.
 | MiniCPM5-15B-A2.5B, `Q4_K` 8.0 GB | 5.9–6.0 GB | 21.7 | 19.0 | 15.3 |
 | mneme-1 Preview, `Q4_K` 8.0 GB | 5.9–6.0 GB | 20.5 | 18.3 | 14.7 |
 
-<sub>Measured with v9.1.1 (Qwen4 at 16K, Qwen3.8), v9.0.1 (the other gaming-PC rows) and v7.0–v7.2 (16 GB). Every run, prompt speeds and GPU Assist: [Benchmarks](docs/BENCHMARKS.md).</sub>
+<sub>Measured with v9.2.0 (Qwen4 at 128K), v9.1.1 (Qwen4 at 16K, Qwen3.8), v9.0.1 (the other gaming-PC rows) and v7.0–v7.2 (16 GB). Every run, prompt speeds and GPU Assist: [Benchmarks](docs/BENCHMARKS.md).</sub>
 
 ## How it works
 

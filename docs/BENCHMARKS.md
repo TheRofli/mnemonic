@@ -69,6 +69,15 @@ Qwen3.8's 42.9 GiB of experts. No app plan puts that many there with `-lm dio`.
 1,011, on the CPU 70.45 / 992, 71.78 / 1,000; `UD-Q3_K_XL` pinned 80.58 / 1,193, 80.28 / 1,193, on the CPU 77.50 /
 1,176, 76.66 / 1,177.
 
+**Qwen4 at 128K, filled to 120K** (the app's 128K plans on v9.2.0's engine, MTP, one 120K-token turn and then the
+question, two runs each, generation / prompt tok/s): `UD-Q4_K_XL` 56.54 / 581 (the first run read 23 GB from the drive),
+55.89 / 771, draft acceptance 0.96; `UD-Q3_K_XL` 71.56 / 913, 72.74 / 913. v9.0's table below has 50.2 / 691 and
+66.9 / 899 for the same plans.
+
+**Host-cached pinned memory** (`GGML_VK_SYSMEM_CACHED=1`, not shipped; the app's 16K plans, two runs each): Qwen4
+`UD-Q4_K_XL` + MTP 74.24 and 74.42 tok/s write-combined, 74.34 and 74.56 cached, a tie. Qwen3.8 `UD-Q2_K_XL` 25.62 and
+25.49 write-combined, 1.10 cached (the first 160 tokens of a run that was then stopped), so the switch stays off.
+
 ## v9.1.1: the engine sizes its VRAM banks
 
 16K, four ~2K-token chat turns, Exact, `bench_v9`, the PC idle, about 1.1-1.5 GB of the card in use by other apps.
