@@ -81,15 +81,23 @@ line through the decode times separates the part that does not depend on the exp
 
 About 19-20 of the app's 48.5 ms per token do not depend on the experts. Reading the other weights from VRAM is part of
 it: 4.1 GiB per token outside the routed experts and the embeddings (attention and linear attention, hyper-connections,
-shared experts, routers, the head), at least 8.7 ms at the card's 504 GB/s. The rest is dispatches, syncs and the
-server. Each layer whose experts the CPU multiplies adds two switches between GPU and CPU, about 0.09 ms each: the
+shared experts, routers, the head), at least 8.7 ms at the card's 504 GB/s. The rest is small ops, dispatches and
+syncs. Each layer whose experts the CPU multiplies adds two switches between GPU and CPU, about 0.09 ms each: the
 all-CPU line starts ~6-7 ms higher for 39 more such layers. Running the CPU alongside the PCIe gather (as Strata does)
 can only shrink the expert part, about 29 ms of 48.5.
 
 A profiling build (Vulkan per-op timestamps, about 10% slower: 53.7 ms per token) splits the app's GPU time per token:
 15.1 ms gathering the missed experts over PCIe, 12.4 ms dense matrix-vector products, 5.2 ms expert products in VRAM and
-4.7 ms in the rest of its ~3,200 ops per token, 37.5 ms in all. At k = 1 the GPU works 19.2 of 27.6 ms; the other ~8 ms are the CPU
-layers and the host.
+4.7 ms in the rest of its ~3,200 ops per token, 37.5 ms in all. At k = 1 the GPU works 19.2 of 27.6 ms. Over k this build
+spends 2.9 ms per routed expert, 2.0 of them on the GPU: about 9 ms of a k = 10 token go to the 9 CPU layers while the GPU
+waits, and the rest of its idle time to syncs and the host (inflated here, as the build waits for the GPU after every
+graph). `llama-bench` (tg128, the same plan) gives 20.36 ± 2.28 tok/s, the server's speed, so the server adds nothing.
+
+**Two more Qwen3.8 plans, measured and not shipped** (the app's 16K plan + MTP, `bench_v9`, generation / prompt tok/s). A
+smaller physical batch leaves the banks more VRAM: `-ub 2048` (the app's) banks 3,215 MiB, 25.91 / 558, 25.77 / 558;
+`-ub 1024` 3,484 MiB, 25.97 / 393, 25.84 / 392; `-ub 512` 3,619 MiB, 26.83 / 242, 26.78 / 242. The 9 CPU layers' experts in
+plain RAM (`--no-host`) with 6 threads: 26.24 / 453, 26.23 / 454, 26.22 / 451 against the app's 25.83 / 557, 26.11 / 558,
+26.02 / 556. Neither is worth the prompt speed it costs.
 
 **Qwen4's MTP block on the CPU** (the app's 16K plans, MTP, two runs each): `UD-Q4_K_XL` pinned 74.06 / 1,012, 73.43 /
 1,011, on the CPU 70.45 / 992, 71.78 / 1,000; `UD-Q3_K_XL` pinned 80.58 / 1,193, 80.28 / 1,193, on the CPU 77.50 /
