@@ -102,6 +102,11 @@ In the release build (nvidia-smi every 50 ms, 384 tokens without MTP, two runs) 
 for Qwen4 `UD-Q4_K_XL` (61.23 and 62.70 tok/s: ~2.6 ms idle per token) and 72-73% for Qwen3.8 `UD-Q2_K_XL` (22.10 and
 22.25 tok/s: ~12.5 ms idle per token, ~9 of them the CPU layers). The SM clock stays at 2,805 MHz throughout.
 
+**The app's chat sampling against greedy** (every bench here is greedy): temperature 0.6, top_p 0.95, min_p 0.05, DRY
+and the CJK ban, the app's 16K plans with MTP, three prompts x two rounds of 384 tokens. Qwen4 `UD-Q4_K_XL` 67.63 tok/s
+against 67.59 greedy; Qwen3.8 `UD-Q2_K_XL` 24.70 against 25.59 (slightly fewer drafts accepted). The text moves the speed
+more: a story 60-63 and 21-23 tok/s, code 67-70 and 26-28.
+
 **More Qwen3.8 plans, measured and not shipped** (the app's 16K plan + MTP, `bench_v9`, generation / prompt tok/s). A
 smaller physical batch leaves the banks more VRAM: `-ub 2048` (the app's) banks 3,215 MiB, 25.91 / 558, 25.77 / 558;
 `-ub 1024` 3,484 MiB, 25.97 / 393, 25.84 / 392; `-ub 512` 3,619 MiB, 26.83 / 242, 26.78 / 242. The 9 CPU layers' experts in
