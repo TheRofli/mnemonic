@@ -11,7 +11,8 @@ public sealed record ChatSamplingOptions(
     double RepeatPenalty = 1.00,
     bool AntiLoop = true,
     int ReasoningBudget = 0,
-    bool BlockCjk = true
+    bool BlockCjk = true,
+    int TopK = 0 // v9.2.2: the model's recommended top-k (0 = the engine's default)
 );
 
 public sealed record ChatMessage(
@@ -100,6 +101,10 @@ public sealed class ChatSessionService : IDisposable
             ["repeat_last_n"] = 128,
             ["timings_per_token"] = true,
         };
+        if (opt.TopK > 0)
+        {
+            dict["top_k"] = AppSettings.ValidateChatTopK(opt.TopK);
+        }
         if (opt.AntiLoop)
         {
             // Code-safe llama.cpp DRY anti-repetition: only fires on 6+ consecutive repeated tokens (allowed_length=5)
@@ -121,8 +126,10 @@ public sealed class ChatSessionService : IDisposable
     }
 
     /// <summary>
-    /// Detects runaway degenerate repetition loops (e.g. `throwSpeed = 0;` repeated 8+ times consecutively
-    /// or a 24..200-char span repeated 6+ times consecutively) so the chat auto-stops cleanly.
+    /// Detects runaway degenerate repetition loops (e.g. `throwSpeed = 0;` repeated 8+ times consecutively,
+    /// a 24..200-char span repeated 6+ times consecutively, or since v9.2.2 a 201..3000-char block repeated 4+ times:
+    /// mneme-1 closed a reply with "Let me write. / Final. / I'll write the response. ..." 372 characters long, 14 times)
+    /// so the chat auto-stops cleanly.
     /// </summary>
     public static bool DetectDegenerateLoop(string text)
     {
@@ -177,8 +184,27 @@ public sealed class ChatSessionService : IDisposable
             if (match) return true;
         }
 
+        // 3. v9.2.2: long blocks (a paragraph of filler lines) repeated >= 4 times back-to-back in the last 12K characters
+        string wide = text.Length > 12000 ? text[^12000..] : text;
+        int wlen = wide.Length;
+        int maxLong = Math.Min(LongLoopMaxPeriod, wlen / LongLoopRepeats);
+        for (int p = 201; p <= maxLong; p++)
+        {
+            var last = wide.AsSpan(wlen - p, p);
+            bool match = true;
+            for (int k = 1; k < LongLoopRepeats && match; k++)
+            {
+                if (!last.SequenceEqual(wide.AsSpan(wlen - (k + 1) * p, p))) match = false;
+            }
+            if (match) return true;
+        }
+
         return false;
     }
+
+    /// <summary>v9.2.2: the longest repeating block the loop guard looks for, and how many repeats make a loop.</summary>
+    public const int LongLoopMaxPeriod = 3000;
+    public const int LongLoopRepeats = 4;
 
     public static IEnumerable<(string? Content, string? Reasoning, double? ServerTps, bool Done)> ParseSseLines(IEnumerable<string> lines)
     {

@@ -3,6 +3,28 @@
 What changed in each version of `mnemonic`, newest first. Installers and checksums for every version are on the
 [Releases](https://github.com/TheRofli/mnemonic/releases) page; the app updates itself from there (CFG → *Updates*).
 
+## v9.2.2 - Each Model Chats With Its Own Sampling
+
+*2026-12-18*
+
+**The chat uses the sampling that each model asks for.** Every model used to chat with the same sampling, temperature
+0.60 and min-p 0.05, whatever its authors recommend. A GGUF can name its own in `general.sampling.*`, and the app now
+reads it: mneme-1 Preview asks for temperature 1.0 and top-p 0.95; Qwen3.8 and Qwen4 for temperature 1.0, top-p 0.95
+and top-k 20; Nanbeige4.3 for 0.6, 0.95 and 20. With a model's own sampling, min-p is 0 and the repeat penalty 1.0. A
+model whose file names none keeps the app's values, including those you set in earlier versions.
+
+**The sampling sliders are kept for each model.** Moving one changes the sampling of the model in the chat only. The
+sampling pill says whether that is the model's own (*model*) or yours (*custom*), and the new *Model* button brings the
+model's own back.
+
+**A min-p of 0 stays 0.** The slider showed 0, but the message went out with 0.05.
+
+**The loop guard stops long repeated blocks.** A mneme-1 reply repeated the same 372-character paragraph fourteen times
+and ran on, because the guard looked only for repeats of up to 200 characters. It now also stops a block of up to 3,000
+characters repeated four times in a row.
+
+The engine is v9.2.0's, unchanged.
+
 ## v9.2.1 - Fast Means Fast Everywhere
 
 *2026-12-18*

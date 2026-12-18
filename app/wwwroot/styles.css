@@ -1286,6 +1286,8 @@ html, body {
   display: flex; align-items: center; justify-content: space-between; gap: 10px;
 }
 .sys-presets { display: flex; align-items: center; gap: 5px; }
+/* v9.2.2: the Model preset is lit while the chat uses the model's own sampling */
+.sys-presets .m3-tonal-pill.active { background: var(--primary); color: var(--on-primary); border-color: var(--primary); font-weight: 700; }
 .samp-grid {
   display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px;
   padding-top: 6px; border-top: 1px solid rgba(255, 255, 255, 0.08);

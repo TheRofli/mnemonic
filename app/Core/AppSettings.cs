@@ -2,6 +2,30 @@ using System.Text.Json;
 
 namespace Mnemonic.App.Core;
 
+/// <summary>
+/// v9.2.2: one model's chat sampling as the user set it. A model without an entry chats with its own recommended sampling
+/// (general.sampling.* in its GGUF), and a model that gives none with the app-wide values.
+/// </summary>
+public sealed class ChatSamplingPreset
+{
+    public double Temperature { get; set; } = 0.60;
+    public double TopP { get; set; } = 0.95;
+    public double MinP { get; set; } = 0.05;
+    public int TopK { get; set; } = 0; // 0 = the engine's default
+    public double RepeatPenalty { get; set; } = 1.00;
+
+    public ChatSamplingPreset Clone() => (ChatSamplingPreset)MemberwiseClone();
+
+    public void Normalize()
+    {
+        Temperature = AppSettings.ValidateChatTemperature(Temperature);
+        TopP = AppSettings.ValidateChatTopP(TopP);
+        MinP = AppSettings.ValidateChatMinP(MinP);
+        TopK = AppSettings.ValidateChatTopK(TopK);
+        RepeatPenalty = AppSettings.ValidateChatRepeatPenalty(RepeatPenalty);
+    }
+}
+
 public sealed class ModelProfile
 {
     public string? Quant { get; set; }
@@ -48,7 +72,7 @@ public sealed class ModelProfile
 
 public sealed class AppSettings
 {
-    public const string AppVersion = "v9.2.1";
+    public const string AppVersion = "v9.2.2";
     public const string GitHubRepo = "TheRofli/mnemonic";
     public const int DefaultApiPort = 11435;
     public const int DefaultContextSize = 4096;
@@ -95,6 +119,53 @@ public sealed class AppSettings
     public bool ChatBlockCjk { get; set; } = true;
     public int ChatReasoningBudget { get; set; } = 0; // 0 = Off / unlimited (opt-in cap for <think> tokens)
     public string ChatSystemPrompt { get; set; } = "You are a concise, technically accurate assistant.";
+    // v9.2.2: the user's own sampling per model (absent: the model's recommended sampling, see EffectiveChatSampling)
+    public Dictionary<string, ChatSamplingPreset> ChatSamplingByModel { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// v9.2.2: the sampling a model chats with: the user's own for it, else what its GGUF recommends (general.sampling.*:
+    /// mneme-1 T 1.0 / top-p 0.95, its card adds min-p 0; Qwen4 and Qwen3.8 T 1.0 / top-p 0.95 / top-k 20; Nanbeige4.3
+    /// T 0.6 / top-p 0.95 / top-k 20), else the app-wide values. Before v9.2.2 every model chatted with T 0.6 / min-p 0.05,
+    /// whatever its authors recommend.
+    /// </summary>
+    public ChatSamplingPreset EffectiveChatSampling(string? modelId, GgufModelInfo? info, out string source)
+    {
+        if (!string.IsNullOrWhiteSpace(modelId) && ChatSamplingByModel != null
+            && ChatSamplingByModel.TryGetValue(modelId, out var own) && own != null)
+        {
+            source = "custom";
+            var c = own.Clone();
+            c.Normalize();
+            return c;
+        }
+        var rec = RecommendedChatSampling(info);
+        if (rec != null)
+        {
+            source = "model";
+            return rec;
+        }
+        source = "app";
+        return new ChatSamplingPreset
+        {
+            Temperature = ChatTemperature, TopP = ChatTopP, MinP = ChatMinP, TopK = 0, RepeatPenalty = ChatRepeatPenalty,
+        };
+    }
+
+    /// <summary>The model's own recommended sampling from its GGUF (null when it gives no temperature).</summary>
+    public static ChatSamplingPreset? RecommendedChatSampling(GgufModelInfo? info)
+    {
+        if (info == null || !(info.SamplingTemp > 0)) return null;
+        var p = new ChatSamplingPreset
+        {
+            Temperature = info.SamplingTemp,
+            TopP = info.SamplingTopP > 0 ? info.SamplingTopP : 0.95,
+            TopK = info.SamplingTopK > 0 ? info.SamplingTopK : 0,
+            MinP = 0.0, // the recommendations come with top-p / top-k and no min-p (mneme-1's card: min-p 0)
+            RepeatPenalty = 1.00,
+        };
+        p.Normalize();
+        return p;
+    }
 
     private static readonly JsonSerializerOptions JsonOpts = new()
     {
@@ -144,6 +215,8 @@ public sealed class AppSettings
 
     public static double ValidateChatMinP(double p) =>
         (double.IsNaN(p) || double.IsInfinity(p)) ? 0.05 : Math.Round(Math.Clamp(p, 0.0, 0.50), 2);
+
+    public static int ValidateChatTopK(int k) => Math.Clamp(k, 0, 200);
 
     public static double ValidateChatRepeatPenalty(double r) =>
         (double.IsNaN(r) || double.IsInfinity(r)) ? 1.00 : Math.Round(Math.Clamp(r, 1.0, 1.50), 2);
@@ -230,6 +303,14 @@ public sealed class AppSettings
         ChatRepeatPenalty = ValidateChatRepeatPenalty(ChatRepeatPenalty);
         ChatReasoningBudget = ValidateChatReasoningBudget(ChatReasoningBudget);
         ChatSystemPrompt ??= "You are a concise, technically accurate assistant.";
+        var sampNorm = new Dictionary<string, ChatSamplingPreset>(StringComparer.OrdinalIgnoreCase);
+        foreach (var kv in ChatSamplingByModel ?? new())
+        {
+            if (string.IsNullOrWhiteSpace(kv.Key) || kv.Value == null) continue;
+            kv.Value.Normalize();
+            sampNorm[kv.Key.Trim()] = kv.Value;
+        }
+        ChatSamplingByModel = sampNorm;
         SecondaryModelsDir = string.IsNullOrWhiteSpace(SecondaryModelsDir) ? "" : SecondaryModelsDir.Trim();
         SelectedModelId = string.IsNullOrWhiteSpace(SelectedModelId) ? "minicpm5" : SelectedModelId.Trim();
         // v6.9 removed LFM2.5 and v8.0 removed Flint v1.1 from the curated list: migrate cleanly to minicpm5

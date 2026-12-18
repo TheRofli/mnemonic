@@ -235,6 +235,13 @@ public sealed class BridgeController : IDisposable
                     }
                     break;
 
+                case "reset_chat_sampling":
+                    // v9.2.2: back to the chatting model's own recommended sampling
+                    _settings.ChatSamplingByModel.Remove(ChatModelId());
+                    _settings.Save(_settingsPath);
+                    PushFullState();
+                    break;
+
                 case "clear_gpu_cap":
                     _settings.GpuVramCapMib = 0;
                     _settings.GpuVramCapUtc = DateTime.MinValue;
@@ -966,10 +973,7 @@ public sealed class BridgeController : IDisposable
             }
         }
         if (root.TryGetProperty("gpuIdleBoost", out var gib)) { _settings.GpuIdleBoost = gib.GetBoolean(); _engine.GpuIdleBoostEnabled = _settings.GpuIdleBoost; }
-        if (root.TryGetProperty("chatTemperature", out var ct)) _settings.ChatTemperature = AppSettings.ValidateChatTemperature(ct.GetDouble());
-        if (root.TryGetProperty("chatTopP", out var ctp)) _settings.ChatTopP = AppSettings.ValidateChatTopP(ctp.GetDouble());
-        if (root.TryGetProperty("chatMinP", out var cmp)) _settings.ChatMinP = AppSettings.ValidateChatMinP(cmp.GetDouble());
-        if (root.TryGetProperty("chatRepeatPenalty", out var crp)) _settings.ChatRepeatPenalty = AppSettings.ValidateChatRepeatPenalty(crp.GetDouble());
+        SaveChatSamplingFrom(root, "chatTemperature", "chatTopP", "chatMinP", "chatRepeatPenalty");
         if (root.TryGetProperty("chatAntiLoop", out var cal)) _settings.ChatAntiLoop = cal.GetBoolean();
         if (root.TryGetProperty("chatBlockCjk", out var cbc) && cbc.ValueKind is JsonValueKind.True or JsonValueKind.False) _settings.ChatBlockCjk = cbc.GetBoolean();
         if (root.TryGetProperty("chatReasoningBudget", out var crb)) _settings.ChatReasoningBudget = AppSettings.ValidateChatReasoningBudget(crb.GetInt32());
@@ -1396,15 +1400,7 @@ public sealed class BridgeController : IDisposable
             return;
         }
 
-        bool changed = false;
-        if (root.TryGetProperty("temperature", out var tEl) && tEl.ValueKind == JsonValueKind.Number)
-        { _settings.ChatTemperature = AppSettings.ValidateChatTemperature(tEl.GetDouble()); changed = true; }
-        if (root.TryGetProperty("topP", out var tpEl) && tpEl.ValueKind == JsonValueKind.Number)
-        { _settings.ChatTopP = AppSettings.ValidateChatTopP(tpEl.GetDouble()); changed = true; }
-        if (root.TryGetProperty("minP", out var mpEl) && mpEl.ValueKind == JsonValueKind.Number)
-        { _settings.ChatMinP = AppSettings.ValidateChatMinP(mpEl.GetDouble()); changed = true; }
-        if (root.TryGetProperty("repeatPenalty", out var rpEl) && rpEl.ValueKind == JsonValueKind.Number)
-        { _settings.ChatRepeatPenalty = AppSettings.ValidateChatRepeatPenalty(rpEl.GetDouble()); changed = true; }
+        bool changed = SaveChatSamplingFrom(root, "temperature", "topP", "minP", "repeatPenalty");
         if (root.TryGetProperty("antiLoop", out var alEl) && alEl.ValueKind is JsonValueKind.True or JsonValueKind.False)
         { _settings.ChatAntiLoop = alEl.GetBoolean(); changed = true; }
         if (root.TryGetProperty("blockCjk", out var bcEl) && bcEl.ValueKind is JsonValueKind.True or JsonValueKind.False)
@@ -1415,14 +1411,17 @@ public sealed class BridgeController : IDisposable
         { _settings.ChatSystemPrompt = sys; changed = true; }
         if (changed) _settings.Save(_settingsPath);
 
+        string chatId = ChatModelId();
+        var eff = _settings.EffectiveChatSampling(chatId, SamplingInfoFor(chatId), out _);
         var sampling = new ChatSamplingOptions(
-            _settings.ChatTemperature,
-            _settings.ChatTopP,
-            _settings.ChatMinP,
-            _settings.ChatRepeatPenalty,
+            eff.Temperature,
+            eff.TopP,
+            eff.MinP,
+            eff.RepeatPenalty,
             _settings.ChatAntiLoop,
             _settings.ChatReasoningBudget,
-            _settings.ChatBlockCjk);
+            _settings.ChatBlockCjk,
+            eff.TopK);
 
         // Immediately sync user message to UI then stream in C#
         var task = _chat.SendAsync(text, sys, _engine.Current.Port, _engine.Current.ModelName, sampling);
@@ -1633,6 +1632,7 @@ public sealed class BridgeController : IDisposable
             customModels,
             plan = SerializePlan(activePlan),
             ctxCurve = BuildCtxCurve(_settings.SelectedModelId, _settings.RamTargetGib, _settings.Mode),
+            chatSampling = ChatSamplingDto(),
             engine = _engine.Current,
             messages = sendChat ? chatMsgs : null,
             isGenerating = _chat.IsGenerating,
@@ -1871,6 +1871,62 @@ public sealed class BridgeController : IDisposable
                 note = giantNote,
             },
         };
+    }
+
+    // v9.2.2: chat sampling per model. The chat goes to the running model, else the selected one; its GGUF gives the
+    // recommended sampling the chat starts from
+    private string ChatModelId() =>
+        _engine.Current.State is "ready" or "loading" && !string.IsNullOrWhiteSpace(_engine.Current.ModelId)
+            ? _engine.Current.ModelId : _settings.SelectedModelId;
+
+    private GgufModelInfo? SamplingInfoFor(string? modelId)
+    {
+        if (string.IsNullOrWhiteSpace(modelId)) return null;
+        return _catalog.FirstOrDefault(c => c.Spec.Id.Equals(modelId, StringComparison.OrdinalIgnoreCase))?.InspectedInfo;
+    }
+
+    /// <summary>Writes the sampling sliders into the chatting model's own entry (dropped again when they equal its recommendation).</summary>
+    private bool SaveChatSamplingFrom(JsonElement root, string tKey, string pKey, string mKey, string rKey)
+    {
+        bool hasT = root.TryGetProperty(tKey, out var t) && t.ValueKind == JsonValueKind.Number;
+        bool hasP = root.TryGetProperty(pKey, out var p) && p.ValueKind == JsonValueKind.Number;
+        bool hasM = root.TryGetProperty(mKey, out var m) && m.ValueKind == JsonValueKind.Number;
+        bool hasR = root.TryGetProperty(rKey, out var r) && r.ValueKind == JsonValueKind.Number;
+        if (!(hasT || hasP || hasM || hasR)) return false;
+        string id = ChatModelId();
+        var info = SamplingInfoFor(id);
+        var cur = _settings.EffectiveChatSampling(id, info, out _);
+        if (hasT) cur.Temperature = t.GetDouble();
+        if (hasP) cur.TopP = p.GetDouble();
+        if (hasM) cur.MinP = m.GetDouble();
+        if (hasR) cur.RepeatPenalty = r.GetDouble();
+        cur.Normalize();
+        var rec = AppSettings.RecommendedChatSampling(info);
+        static bool Same(ChatSamplingPreset a, ChatSamplingPreset b) =>
+            Math.Abs(a.Temperature - b.Temperature) < 0.001 && Math.Abs(a.TopP - b.TopP) < 0.001
+            && Math.Abs(a.MinP - b.MinP) < 0.001 && Math.Abs(a.RepeatPenalty - b.RepeatPenalty) < 0.001 && a.TopK == b.TopK;
+        bool wasCustom = _settings.ChatSamplingByModel.ContainsKey(id);
+        if (rec != null && Same(rec, cur))
+        {
+            _settings.ChatSamplingByModel.Remove(id);
+            return wasCustom;
+        }
+        if (wasCustom && Same(_settings.ChatSamplingByModel[id], cur)) return false;
+        if (!wasCustom && rec == null)
+        {
+            // a model without its own recommendation keeps the app-wide values unless the user moved them
+            var app = _settings.EffectiveChatSampling(null, null, out _);
+            if (Same(app, cur)) return false;
+        }
+        _settings.ChatSamplingByModel[id] = cur;
+        return true;
+    }
+
+    private object ChatSamplingDto()
+    {
+        string id = ChatModelId();
+        var s = _settings.EffectiveChatSampling(id, SamplingInfoFor(id), out string source);
+        return new { modelId = id, temperature = s.Temperature, topP = s.TopP, minP = s.MinP, topK = s.TopK, repeatPenalty = s.RepeatPenalty, source };
     }
 
     // v9.0.5 Control stage on big screens: this model's forecast at every context the selector offers, with the same

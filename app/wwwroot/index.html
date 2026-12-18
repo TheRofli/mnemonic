@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>mnemonic v9.2.1</title>
-  <link rel="stylesheet" href="styles.css?v=9.2.1" />
+  <title>mnemonic v9.2.2</title>
+  <link rel="stylesheet" href="styles.css?v=9.2.2" />
 </head>
 <body>
   <div class="app-shell" id="app-shell">
@@ -392,6 +392,7 @@
           <label class="t-key" for="sys-prompt">SYSTEM PROMPT &amp; SAMPLING</label>
           <div class="sys-presets">
             <button type="button" class="m3-btn m3-tonal-pill btn-xs" id="btn-samp-code" title="Low temperature for clean code (T=0.25, Min-P=0.08, Rep=1.00, Code-Safe DRY)">Code</button>
+            <button type="button" class="m3-btn m3-tonal-pill btn-xs" id="btn-samp-model" title="This model's own recommended sampling, from its GGUF (mneme-1 and Qwen: T 1.0, min-p 0; Nanbeige: T 0.6). Your changes are kept per model">Model</button>
             <button type="button" class="m3-btn m3-tonal-pill btn-xs" id="btn-samp-balanced" title="Balanced everyday chat &amp; code (T=0.60, Min-P=0.05, Rep=1.00, Code-Safe DRY)">Balanced</button>
             <button type="button" class="m3-btn m3-tonal-pill btn-xs" id="btn-samp-creative" title="Expressive writing (T=0.85, Min-P=0.04, Rep=1.02, Code-Safe DRY)">Creative</button>
           </div>
@@ -688,7 +689,7 @@
 
             <div class="card-head" style="margin-bottom:5px">
               <span class="m3-card-title" style="margin:0">Updates</span>
-              <span class="mono cfg-free" id="cfg-cur-ver">v9.2.1</span>
+              <span class="mono cfg-free" id="cfg-cur-ver">v9.2.2</span>
             </div>
             <div class="cfg-update-status mono scroller" id="cfg-update-status">
               Ready to check github.com/TheRofli/mnemonic/releases
@@ -708,13 +709,13 @@
     </section>
   </div>
 
-  <script type="module" src="app.js?v=9.2.1"></script>
-  <script type="module" src="shell.js?v=9.2.1"></script>
-  <script type="module" src="rig.js?v=9.2.1"></script>
-  <script type="module" src="settings.js?v=9.2.1"></script>
-  <script type="module" src="vram.js?v=9.2.1"></script>
-  <script type="module" src="stage.js?v=9.2.1"></script>
-  <script type="module" src="rigx.js?v=9.2.1"></script>
-  <script type="module" src="dither.js?v=9.2.1"></script>
+  <script type="module" src="app.js?v=9.2.2"></script>
+  <script type="module" src="shell.js?v=9.2.2"></script>
+  <script type="module" src="rig.js?v=9.2.2"></script>
+  <script type="module" src="settings.js?v=9.2.2"></script>
+  <script type="module" src="vram.js?v=9.2.2"></script>
+  <script type="module" src="stage.js?v=9.2.2"></script>
+  <script type="module" src="rigx.js?v=9.2.2"></script>
+  <script type="module" src="dither.js?v=9.2.2"></script>
 </body>
 </html>

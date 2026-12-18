@@ -1,4 +1,4 @@
-// mnemonic v9.2.1 — Seamless Liquid Glass × Summer Vibe × Google Material 3 Expressive
+// mnemonic v9.2.2 — Seamless Liquid Glass × Summer Vibe × Google Material 3 Expressive
 // Zero external dependencies, safe DOM APIs only, full C# WebView2 bridge integration.
 
 const post = (payload) => {
@@ -137,11 +137,11 @@ function makeGlassGlowFilter(id, stdDev = 2.3) {
 }
 
 const GLASS_PNG_ICONS = {
-  mneme1: "icons/mneme1.png?v=9.2.1",
-  minicpm5: "icons/minicpm5.png?v=9.2.1",
-  nanbeige43: "icons/nanbeige43.png?v=9.2.1",
-  "mnemonic-safe": "icons/mnemonic-safe.png?v=9.2.1",
-  "mnemonic-overload": "icons/mnemonic-overload.png?v=9.2.1",
+  mneme1: "icons/mneme1.png?v=9.2.2",
+  minicpm5: "icons/minicpm5.png?v=9.2.2",
+  nanbeige43: "icons/nanbeige43.png?v=9.2.2",
+  "mnemonic-safe": "icons/mnemonic-safe.png?v=9.2.2",
+  "mnemonic-overload": "icons/mnemonic-overload.png?v=9.2.2",
 };
 
 // Preload all sculpted glass PNGs so OVERLOAD toggle and disc scrolling never flash a blank frame.
@@ -1193,13 +1193,19 @@ $("hero-del-btn").addEventListener("click", () => {
 
 // ==================== CHAT & BENCH WIRING ====================
 
+// v9.2.2: a slider at 0 is a value (min-p 0 is what mneme-1, Qwen4 and Qwen3.8 recommend), not a missing one
+function numOr(id, def) {
+  const v = parseFloat($(id).value);
+  return Number.isFinite(v) ? v : def;
+}
+
 function readSamplingUi() {
   const thinkEl = $("chat-think-cap");
   return {
-    temperature: parseFloat($("chat-temp").value) || 0,
-    topP: parseFloat($("chat-topp").value) || 0.95,
-    minP: parseFloat($("chat-minp").value) || 0.05,
-    repeatPenalty: parseFloat($("chat-rep").value) || 1.00,
+    temperature: numOr("chat-temp", 0.6),
+    topP: numOr("chat-topp", 0.95),
+    minP: numOr("chat-minp", 0.05),
+    repeatPenalty: numOr("chat-rep", 1.00),
     antiLoop: !!$("chk-chat-antiloop").checked,
     blockCjk: $("chk-chat-blockcjk") ? !!$("chk-chat-blockcjk").checked : true,
     reasoningBudget: thinkEl ? (parseInt(thinkEl.value, 10) || 0) : 0,
@@ -1213,7 +1219,13 @@ function updateSamplingBadges() {
   $("chat-minp-val").textContent = s.minP.toFixed(2);
   $("chat-rep-val").textContent = s.repeatPenalty.toFixed(2);
   const thinkTag = s.reasoningBudget > 0 ? ` \u00b7 think ${Math.round(s.reasoningBudget / 1024)}K` : "";
-  $("chat-samp-pill").textContent = `T ${s.temperature.toFixed(2)} \u00b7 minP ${s.minP.toFixed(2)} \u00b7 rep ${s.repeatPenalty.toFixed(2)} \u00b7 ${s.antiLoop ? "DRY ON" : "DRY OFF"}${thinkTag}`;
+  // v9.2.2: the sampling is the chatting model's own: its recommended one ("model") or the user's ("custom")
+  const cs = state.chatSampling;
+  const topK = cs && cs.topK > 0 ? ` \u00b7 top-k ${cs.topK}` : "";
+  const src = cs ? (cs.source === "model" ? " \u00b7 model" : cs.source === "custom" ? " \u00b7 custom" : "") : "";
+  $("chat-samp-pill").textContent = `T ${s.temperature.toFixed(2)}${topK} \u00b7 minP ${s.minP.toFixed(2)} \u00b7 rep ${s.repeatPenalty.toFixed(2)} \u00b7 ${s.antiLoop ? "DRY ON" : "DRY OFF"}${thinkTag}${src}`;
+  const mb = $("btn-samp-model");
+  if (mb) mb.classList.toggle("active", !!cs && cs.source === "model");
 }
 
 let sampSaveTimer = null;
@@ -1248,10 +1260,13 @@ function applySamplingPreset(temp, topP, minP, rep, antiLoop) {
 function hydrateChatSamplingFromSettings() {
   const cfg = state.settings;
   if (!cfg) return;
-  if (typeof cfg.chatTemperature === "number") $("chat-temp").value = String(cfg.chatTemperature);
-  if (typeof cfg.chatTopP === "number") $("chat-topp").value = String(cfg.chatTopP);
-  if (typeof cfg.chatMinP === "number") $("chat-minp").value = String(cfg.chatMinP);
-  if (typeof cfg.chatRepeatPenalty === "number") $("chat-rep").value = String(cfg.chatRepeatPenalty);
+  // v9.2.2: the four sampling sliders show the chatting model's own sampling (state.chatSampling), not one for all models
+  const cs = state.chatSampling;
+  const src = cs || { temperature: cfg.chatTemperature, topP: cfg.chatTopP, minP: cfg.chatMinP, repeatPenalty: cfg.chatRepeatPenalty };
+  if (typeof src.temperature === "number") $("chat-temp").value = String(src.temperature);
+  if (typeof src.topP === "number") $("chat-topp").value = String(src.topP);
+  if (typeof src.minP === "number") $("chat-minp").value = String(src.minP);
+  if (typeof src.repeatPenalty === "number") $("chat-rep").value = String(src.repeatPenalty);
   if (typeof cfg.chatAntiLoop === "boolean") $("chk-chat-antiloop").checked = cfg.chatAntiLoop;
   if (typeof cfg.chatBlockCjk === "boolean" && $("chk-chat-blockcjk")) $("chk-chat-blockcjk").checked = cfg.chatBlockCjk;
   if (typeof cfg.chatReasoningBudget === "number" && $("chat-think-cap")) {
@@ -1267,6 +1282,7 @@ $("btn-sys-toggle").addEventListener("click", () => $("sys-drawer").classList.to
 $("chat-samp-pill").addEventListener("click", () => $("sys-drawer").classList.toggle("hidden"));
 $("btn-samp-code").addEventListener("click", () => applySamplingPreset(0.25, 0.90, 0.08, 1.00, true));
 $("btn-samp-balanced").addEventListener("click", () => applySamplingPreset(0.60, 0.95, 0.05, 1.00, true));
+if ($("btn-samp-model")) $("btn-samp-model").addEventListener("click", () => post({ cmd: "reset_chat_sampling" }));
 $("btn-samp-creative").addEventListener("click", () => applySamplingPreset(0.85, 0.95, 0.04, 1.02, true));
 for (const id of ["chat-temp", "chat-topp", "chat-minp", "chat-rep"]) {
   $(id).addEventListener("input", scheduleSaveSampling);
@@ -2710,6 +2726,7 @@ if (window.chrome?.webview) {
           state.hardware = msg.hardware;
           state.rig = msg.rig || null;
           state.settings = msg.settings;
+          state.chatSampling = msg.chatSampling || null;
           if (msg.defaultModelsDir) state.defaultModelsDir = msg.defaultModelsDir;
           state.catalog = msg.catalog || [];
           state.customModels = msg.customModels || [];
