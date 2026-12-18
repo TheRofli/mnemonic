@@ -3,6 +3,19 @@
 What changed in each version of `mnemonic`, newest first. Installers and checksums for every version are on the
 [Releases](https://github.com/TheRofli/mnemonic/releases) page; the app updates itself from there (CFG → *Updates*).
 
+## v9.2.4 - The VRAM Slider Comes Back
+
+*2026-12-18*
+
+**The OVERLOAD VRAM slider no longer disappears.** At its left end it gives the model 1 GB, too little for
+Qwen3.8-Flash-Next even to stream its weights, so GPU Assist turned off and the slider hid with it: the model stayed on
+the CPU with no way to give the VRAM back. Now the slider stays while a ceiling is set and says *too little for this
+model: it runs on the CPU, move right*.
+
+**Reset cap clears the OVERLOAD ceiling too.** The Config button reset only the VRAM cap Windows had imposed.
+
+The engine is v9.2.0's, unchanged.
+
 ## v9.2.3 - More VRAM Never Means a Slower Plan
 
 *2026-12-18*

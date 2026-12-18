@@ -36,7 +36,10 @@ function fmt(mib) { return `${(mib / 1024).toFixed(1)} GB`; }
 function render() {
   const s = st.settings;
   const g = st.plan?.gpu;
-  const show = !!s?.overloadMode && !!g && g.available && g.totalMib >= 3000;
+  // v9.2.4: a ceiling too small for the model turns its GPU plan off; the slider stays so the VRAM can be given back
+  // (it used to hide with the plan, and the model stayed on the CPU for good)
+  const capSet = (s?.overloadVramCapMib || 0) > 0;
+  const show = !!s?.overloadMode && !!g && g.totalMib >= 3000 && (g.available || capSet);
   row.classList.toggle("hidden", !show);
   if (!show || st.dragging) return;
   // the card's own OVERLOAD ceiling (~92%), not the plan's max, which already includes the user's cap
@@ -52,7 +55,9 @@ function render() {
 function paint(cap, max) {
   const g = st.plan?.gpu;
   val.textContent = cap > 0 && cap < max ? `${fmt(cap)} of ${fmt(g?.totalMib || max)}` : `auto · up to ${fmt(max)}`;
-  subL.textContent = g ? `plan uses ${fmt(g.estVramMib || 0)}${g.mode === "mec" && g.cacheMib ? ` · expert cache ${fmt(g.cacheMib)}` : ""}` : "";
+  subL.textContent = !g ? ""
+    : !g.available ? "too little for this model: it runs on the CPU, move right"
+    : `plan uses ${fmt(g.estVramMib || 0)}${g.mode === "mec" && g.cacheMib ? ` · expert cache ${fmt(g.cacheMib)}` : ""}`;
   subR.textContent = "RAM: automatic";
   const pct = ((Number(range.value) - Number(range.min)) / Math.max(1, Number(range.max) - Number(range.min))) * 100;
   range.style.setProperty("--fill", `${pct.toFixed(1)}%`);

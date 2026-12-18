@@ -246,6 +246,8 @@ public sealed class BridgeController : IDisposable
                     _settings.GpuVramCapMib = 0;
                     _settings.GpuVramCapUtc = DateTime.MinValue;
                     _sessionGpuVramCapMib = 0;
+                    // v9.2.4: the OVERLOAD slider's ceiling too (a ceiling below the model's need locked GPU Assist)
+                    _settings.OverloadVramCapMib = 0;
                     _settings.Save(_settingsPath);
                     PushFullState();
                     PushToast("ok", "GPU VRAM cap reset — using full detected VRAM.");
