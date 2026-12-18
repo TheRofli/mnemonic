@@ -93,11 +93,14 @@ spends 2.9 ms per routed expert, 2.0 of them on the GPU: about 9 ms of a k = 10 
 waits, and the rest of its idle time to syncs and the host (inflated here, as the build waits for the GPU after every
 graph). `llama-bench` (tg128, the same plan) gives 20.36 ± 2.28 tok/s, the server's speed, so the server adds nothing.
 
-**Two more Qwen3.8 plans, measured and not shipped** (the app's 16K plan + MTP, `bench_v9`, generation / prompt tok/s). A
+**More Qwen3.8 plans, measured and not shipped** (the app's 16K plan + MTP, `bench_v9`, generation / prompt tok/s). A
 smaller physical batch leaves the banks more VRAM: `-ub 2048` (the app's) banks 3,215 MiB, 25.91 / 558, 25.77 / 558;
 `-ub 1024` 3,484 MiB, 25.97 / 393, 25.84 / 392; `-ub 512` 3,619 MiB, 26.83 / 242, 26.78 / 242. The 9 CPU layers' experts in
 plain RAM (`--no-host`) with 6 threads: 26.24 / 453, 26.23 / 454, 26.22 / 451 against the app's 25.83 / 557, 26.11 / 558,
-26.02 / 556. Neither is worth the prompt speed it costs.
+26.02 / 556. Neither is worth the prompt speed it costs. Two more knobs stay as they are: the experts of 7 CPU layers
+instead of 9 give 26.09 / 551 and 25.98 / 552 against 25.92 / 558 and 25.82 / 555, and with 5 the pinned memory runs out
+at load. The expert cache's swaps (tuned on Qwen4) against static banks: 25.95, 25.88 by default, 25.99, 25.63 static,
+25.48, 25.22 with faster swaps (window 4, 16 a layer, 256 a tick), 25.85, 26.09 with a longer usage memory (decay 0.98).
 
 **Qwen4's MTP block on the CPU** (the app's 16K plans, MTP, two runs each): `UD-Q4_K_XL` pinned 74.06 / 1,012, 73.43 /
 1,011, on the CPU 70.45 / 992, 71.78 / 1,000; `UD-Q3_K_XL` pinned 80.58 / 1,193, 80.28 / 1,193, on the CPU 77.50 /
