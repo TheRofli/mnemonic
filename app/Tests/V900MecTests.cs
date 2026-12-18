@@ -52,9 +52,20 @@ public sealed class V900MecTests
         Assert.True(p.Gpu.ExpertCache);
         Assert.InRange(p.Gpu.CacheMib, 3000, 9000);
         Assert.True(p.Gpu.EstVramMib <= 11000);
-        // exact: no tail-skip modes, no tail env
-        Assert.Equal("lossless", p.Mode);
-        Assert.False(p.BalancedSupported);
+        // exact expert routing in either mode: no tail-skip env; v9.2.3: a Turbo / Fast request runs Fast's KV cache when it is
+        // offered (another KV type than Exact's, forecast faster), else Exact
+        Assert.False(p.TurboSupported);
+        if (p.Mode == "balanced")
+        {
+            Assert.True(p.BalancedSupported);
+            Assert.Equal(p.Gpu.KvType, p.BalancedKvType);
+            Assert.True(p.EstimatedBalancedTokPerSec > p.EstimatedLosslessTokPerSec);
+        }
+        else
+        {
+            Assert.Equal("lossless", p.Mode);
+            Assert.False(p.BalancedSupported);
+        }
         Assert.DoesNotContain(p.EnvVars.Keys, k => k.StartsWith("LLAMA_MOE_TAIL", StringComparison.Ordinal));
         Assert.Equal(p.Gpu.CacheMib.ToString(), p.EnvVars["LLAMA_MEC_MIB"]);
         var args = p.BuildServerArgs("127.0.0.1", 11435).ToList();

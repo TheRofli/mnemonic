@@ -3,6 +3,24 @@
 Every number in the [README](../README.md) and where it comes from. All runs on one PC: AMD Ryzen 7 5800XT (8 cores),
 80 GB DDR4-3200, Samsung 970 EVO Plus NVMe, NVIDIA RTX 4070 SUPER 12 GB (Vulkan), Windows 11. Tokens per second.
 
+## v9.2.3: what the KV cache type costs in OVERLOAD
+
+mneme-1 Preview `Q4_K_exps`, OVERLOAD layer hybrid, the app's own plans on the v9.2.0 engine. A 32K context filled with
+30,720 tokens of text, then 160 tokens greedy; two runs per arm in alternating order (`bench_v9.py`, depth runs).
+
+| VRAM ceiling | Mode | KV cache | Expert layers in VRAM | Batch | Generation | Prompt |
+|---|---|---|---:|---:|---:|---:|
+| none | Exact | `q8_0` | 27 / 27 | 2048 | 128.9, 133.1 | 4,537, 4,672 |
+| none | for comparison | `q8_0/q4_0` | 27 / 27 | 2048 | 130.1, 132.0 | 4,099, 4,057 |
+| 8.75 GB | Exact | `q8_0` | 26 / 27 | 1024 | 111.8, 116.8 | 3,900, 4,024 |
+| 8.75 GB | Fast | `q8_0/q4_0` | 27 / 27 | 512 | **127.3, 132.8** | 1,920, 1,774 |
+
+With every layer in VRAM the KV type made no difference to generation (131.0 against 131.1 on average) and `q8_0/q4_0`
+read prompts 11% slower. The forecast had counted the cache by its bytes (115.4 against 123.7); since v9.2.3 it costs the
+same for every type, and a smaller cache pays only by the expert layers or banks it frees: the last row, one layer more,
++14% generation. The same runs at 16K are left out: their texts diverged and only the `q8_0/q4_0` runs drafted (78
+drafted tokens, 64 accepted).
+
 ## v9.2.0: page caps that grow with the context, the second drive as an accelerator, where Qwen3.8's misses go
 
 **mnemo-kv at 128K.** mneme-1 Preview `Q4_K_exps`, 128K context filled with text, then 512 tokens teacher-forced against

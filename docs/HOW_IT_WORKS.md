@@ -56,6 +56,13 @@ All modes run on the same file; switch any time.
 | **Balanced** | Fast | the weakest experts of a token skipped, under 1% perplexity | daily chat, long documents |
 | **Turbo** | CLI only | rarely used experts skipped too, under 3% perplexity | the most speed from little RAM |
 
+In OVERLOAD's MAX (expert layers or the expert cache on the GPU) every expert runs exactly in both modes. There Exact
+keeps the most precise KV cache that fits (`q8_0`; `f16` next to the expert cache up to 32K) and Fast takes a smaller one
+(`q8_0` for `f16`, or `q8_0` keys with `q4_0` values) where the VRAM it frees holds one more expert layer or more cached
+experts and that forecasts more than 3% faster. The cache type alone does not change generation speed: mneme-1 `Q4_K` with every layer in
+VRAM, 30K of 32K filled, 131.0 tok/s with `q8_0` and 131.1 with `q8_0/q4_0`. KL divergence against `f16` on MiniCPM5 at
+8K: 0.003 for `q8_0`, 0.021 for `q8_0/q4_0`.
+
 ---
 
 # Details by version

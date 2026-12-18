@@ -3,6 +3,41 @@
 What changed in each version of `mnemonic`, newest first. Installers and checksums for every version are on the
 [Releases](https://github.com/TheRofli/mnemonic/releases) page; the app updates itself from there (CFG → *Updates*).
 
+## v9.2.3 - More VRAM Never Means a Slower Plan
+
+*2026-12-18*
+
+**In OVERLOAD, Exact keeps the precise KV cache and Fast takes a smaller one where it frees a layer.** OVERLOAD's MAX
+used to take whichever plan put the most expert layers in VRAM, and the KV cache type came with it. So a few MiB more
+VRAM could swap `q8_0/q4_0` for `q8_0` at the same layers, and the forecast fell: mneme-1 Preview `Q4_K` at 32K, VRAM
+slider 8.8 to 9.0 GB, 123.7 to 115.4 t/s. Now:
+
+- **Exact** runs the most precise KV cache that fits, `q8_0` (`f16` next to the expert cache up to 32K), never
+  `q8_0/q4_0`. More VRAM goes to more expert layers or cached experts.
+- **Fast** runs every expert exactly too and takes a smaller cache where the VRAM it frees holds one more expert layer or
+  more cached experts, if that forecasts over 3% faster. Its button names the cache (*KV 8/4-bit*). Where the smaller
+  cache frees nothing that pays, Fast is off, as before.
+
+mneme-1 Preview `Q4_K`, 32K context filled to 30K, two runs each:
+
+| VRAM ceiling | Mode | KV cache | Expert layers in VRAM | Generation | Prompt |
+| --- | --- | --- | ---: | ---: | ---: |
+| 8.75 GB | Exact | `q8_0` | 26 / 27 | 111.8, 116.8 | 3,900, 4,024 |
+| 8.75 GB | Fast | `q8_0/q4_0` | 27 / 27 | **127.3, 132.8** | 1,920, 1,774 |
+| none | Exact | `q8_0` | 27 / 27 | 128.9, 133.1 | 4,537, 4,672 |
+
+**The forecast no longer charges a KV cache by its bytes.** With every layer in VRAM, `q8_0/q4_0` generated as fast as
+`q8_0` (131.1 against 131.0 t/s) where the forecast said 123.7 against 115.4. The slider's drop above was this mistake:
+both plans held all 27 layers. Plans in the layer hybrid and the expert cache now forecast the same for every cache
+type, so `q8_0` and `f16` plans forecast higher than before, the more so the longer the context (mneme-1 `Q4_K` with
+every layer in VRAM at 32K: 115.4 to 123.7 t/s, measured 131).
+
+In Exact a tight VRAM budget can now be slower than in v9.2.2, which took `q8_0/q4_0` to fit one more layer: the first
+row above, where v9.2.2 ran the second. Fast keeps that speed. KV quality against `f16` (MiniCPM5, 8K): KL divergence
+0.003 for `q8_0`, 0.021 for `q8_0/q4_0`. More in [Benchmarks](docs/BENCHMARKS.md).
+
+The engine is v9.2.0's, unchanged.
+
 ## v9.2.2 - Each Model Chats With Its Own Sampling
 
 *2026-12-18*

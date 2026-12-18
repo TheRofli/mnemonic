@@ -22,8 +22,8 @@ the same answer as the plain model. Any Vulkan GPU helps; none is required. Free
 
 | Download | Size | |
 |---|---:|---|
-| [`mnemonic-setup-v9.2.2.exe`](https://github.com/TheRofli/mnemonic/releases/latest) | 158 MB | Installer for Windows 10 and 11, x64 |
-| [`mnemonic-win64-v9.2.2.zip`](https://github.com/TheRofli/mnemonic/releases/latest) | 110 MB | Portable, nothing to install |
+| [`mnemonic-setup-v9.2.3.exe`](https://github.com/TheRofli/mnemonic/releases/latest) | 158 MB | Installer for Windows 10 and 11, x64 |
+| [`mnemonic-win64-v9.2.3.zip`](https://github.com/TheRofli/mnemonic/releases/latest) | 110 MB | Portable, nothing to install |
 
 [SHA-256 checksums](https://github.com/TheRofli/mnemonic/releases/latest) · [Build from source](engine/README.md) · [mnemo-kv](https://github.com/TheRofli/mnemo-kv), its long-context KV cache
 
@@ -66,7 +66,9 @@ columns a context filled with text.
 | **NVMe** | the other experts, read when a token needs them | not read while it generates |
 
 **Exact** is bit-exact: a cache hit and a miss run the same kernel, so the answer does not depend on what the cache
-holds. **Fast** skips each token's weakest experts (under 1% perplexity). Long contexts go through
+holds. **Fast** skips each token's weakest experts (under 1% perplexity); in OVERLOAD, where every expert runs on the GPU
+exactly, it takes a smaller KV cache instead where that frees VRAM for one more expert layer or more cached experts.
+Long contexts go through
 [mnemo-kv](https://github.com/TheRofli/mnemo-kv), which keeps a capped set of KV pages per layer in RAM and the rest on
 NVMe. More in [How it works](docs/HOW_IT_WORKS.md).
 

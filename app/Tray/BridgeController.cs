@@ -1995,6 +1995,7 @@ public sealed class BridgeController : IDisposable
             useNr = p.UseNr,
             mode = p.Mode,
             balancedSupported = p.BalancedSupported,
+            balancedKvType = p.BalancedKvType,
             turboSupported = p.TurboSupported,
             turboMinRamGib = p.TurboMinRamGib,
             prefetchMode = p.PrefetchMode,

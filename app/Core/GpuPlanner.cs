@@ -566,7 +566,7 @@ public static class GpuPlanner
     public static GpuPlan Plan(GgufModelInfo info, GpuInfo? gpu, bool enabled, int preset, int ctxSize, int prefillThreads,
         bool vulkanEngineFound, bool mnemoKv = false, int capMib = 0, bool selfMtp = false, bool engineKvSplit = false,
         bool engineKvGpu = false, bool kvGpuModeOk = true, bool overload = false, bool allowHybrid = true,
-        bool engineMec = false, bool mecRamOk = false)
+        bool engineMec = false, bool mecRamOk = false, bool fastKv = false, Func<GpuPresetInfo, double>? decodeTps = null)
     {
         if (!vulkanEngineFound) return GpuPlan.Locked("ENGINE WITHOUT VULKAN");
         if (gpu == null) return GpuPlan.Locked("NO VULKAN GPU");
@@ -693,7 +693,7 @@ public static class GpuPlanner
             // v8.1: no extra token_embd budget when 100% of MoE layers fit: llama.cpp keeps the input embeddings on the CPU
             // anyway (measured: mneme-1 Q3 all layers 7475 MiB vs 26 layers 7354), so the whole model fits sooner; it matters:
             // mneme-1 Q4 all in VRAM 161-166 tok/s vs 92 with 4 expert layers on the CPU.
-            GpuPresetInfo? best = null;
+            var cands = new List<GpuPresetInfo>();
             foreach (var (kv, ub) in maxOrder)
             {
                 int denseV = DenseVramMib(info, ctxSize, ub, kv) + mtpMib;
@@ -702,12 +702,13 @@ public static class GpuPlanner
                 int layers = Math.Min(moeLayers, (int)Math.Floor(spare / layerMib));
                 if (layers < 1) continue;
                 int totalV = (int)Math.Ceiling(denseV + layers * layerMib);
-                if (best == null || layers > best.ExpertLayers)
-                {
-                    best = new(3, "max", "hybrid", ub, totalV, layers, true, "", KvType: kv, HeadOnGpu: true, KvOnGpu: true);
-                }
+                cands.Add(new(3, "max", "hybrid", ub, totalV, layers, true, "", KvType: kv, HeadOnGpu: true, KvOnGpu: true));
             }
-            return best;
+            // v9.2.3: Exact takes the most precise KV cache that fits (q8_0 before q8_0/q4_0), then the most expert layers, then
+            // the larger batch; Fast the fastest at this context, which a smaller cache is only by the layers it frees. Before, the
+            // most layers won and the KV type followed: a few MiB more VRAM swapped q8_0/q4_0 for q8_0 at the same 27 layers of
+            // mneme-1 Q4 at 32K (8.8 -> 9.0 GB), and the forecast, which then charged the cache by its bytes, fell 123.7 -> 115.4.
+            return fastKv && decodeTps != null ? PickFastest(cands, decodeTps) : PickPrecise(cands);
         }
         GpuPresetInfo? TryOverloadMec()
         {
@@ -720,11 +721,11 @@ public static class GpuPlanner
             // tok/s, generation 54.9 / 51.8 in 2K-token turns (47.7 / 47.8 on ten short prompts); 128K at 120K ub 512 / 2048
             // (4640 / 3700 MiB) prompt 336 / 736, generation 41.3 / 38.0. The largest batch that keeps MecUbKeep of the banks.
             int ubWanted = ctxSize <= 32768 ? 2048 : MecLongCtxUbatch;
-            foreach (string kv in kvOrder)
+            GpuPresetInfo? MecWith(string kv)
             {
                 double CacheAt(int ub) => Math.Floor((room - MecDenseVramMib(info, ctxSize, ub, kv, mtpMib)) / 32.0) * 32.0;
                 double base512 = CacheAt(512);
-                if (base512 < MecMinFraction * routedMib) continue;
+                if (base512 < MecMinFraction * routedMib) return null;
                 int ubChosen = 512;
                 foreach (int ub in new[] { 2048, 1024 })
                 {
@@ -735,6 +736,18 @@ public static class GpuPlanner
                 int denseV = MecDenseVramMib(info, ctxSize, ubChosen, kv, mtpMib);
                 return new(3, "max", "mec", ubChosen, (int)Math.Ceiling(denseV + cache), 0, true, "", KvType: kv, HeadOnGpu: true,
                     KvOnGpu: true, CacheMib: (int)cache);
+            }
+            if (fastKv && decodeTps != null)
+            {
+                // v9.2.3 Fast: every KV type the cache can sit next to, the fastest at this context (a smaller KV leaves more banks)
+                var fastOrder = ctxSize <= 32768 ? new[] { "f16", "q8_0", "q8_0/q4_0" } : new[] { "q8_0", "q8_0/q4_0" };
+                var cands = fastOrder.Select(MecWith).Where(x => x != null).Select(x => x!).ToList();
+                return PickFastest(cands, decodeTps);
+            }
+            foreach (string kv in kvOrder)
+            {
+                var p = MecWith(kv);
+                if (p != null) return p;
             }
             return null;
         }
@@ -775,6 +788,45 @@ public static class GpuPlanner
             chosen.Index, chosen.ExpertLayers, moeLayers, presets, capMib, KvType: chosen.KvType,
             DenseLayers: chosen.DenseLayers, HeadOnGpu: chosen.HeadOnGpu, KvOnGpu: chosen.KvOnGpu, KvGpuLayers: chosen.KvGpuLayers,
             MtpOff: chosen.MtpOff, KvGpuSparse: chosen.KvGpuSparse, CacheMib: chosen.CacheMib);
+    }
+
+    /// <summary>v9.2.3: precision of a KV cache type, most precise first.</summary>
+    public static int KvPrecisionRank(string kv) => kv switch { "f16" => 0, "q8_0" => 1, "q8_0/q4_0" => 2, _ => 3 };
+
+    /// <summary>
+    /// v9.2.3 Fast keeps the most precise candidate forecast within 3% of the fastest: a smaller KV cache must buy more than
+    /// that (a layer, or banks) to be taken. Fast can lose at most these 3% when more VRAM brings a more precise candidate
+    /// into the window.
+    /// </summary>
+    public const double FastKvTieFrac = 0.97;
+
+    /// <summary>Exact: the most precise KV type among the candidates, then the most expert layers, then the larger batch.</summary>
+    public static GpuPresetInfo? PickPrecise(IReadOnlyList<GpuPresetInfo> cands)
+    {
+        GpuPresetInfo? best = null;
+        foreach (var c in cands)
+        {
+            if (best == null) { best = c; continue; }
+            int r = KvPrecisionRank(c.KvType), rb = KvPrecisionRank(best.KvType);
+            if (r < rb || (r == rb && (c.ExpertLayers > best.ExpertLayers
+                || (c.ExpertLayers == best.ExpertLayers && c.Ubatch > best.Ubatch))))
+            {
+                best = c;
+            }
+        }
+        return best;
+    }
+
+    /// <summary>
+    /// Fast: the candidates forecast within FastKvTieFrac of the fastest, and among those the precise pick (the most precise
+    /// KV type, then the most layers, then the larger batch).
+    /// </summary>
+    public static GpuPresetInfo? PickFastest(IReadOnlyList<GpuPresetInfo> cands, Func<GpuPresetInfo, double> decodeTps)
+    {
+        if (cands.Count == 0) return null;
+        var scored = cands.Select(c => (C: c, Tps: decodeTps(c))).ToList();
+        double top = scored.Max(x => x.Tps);
+        return PickPrecise(scored.Where(x => x.Tps >= top * FastKvTieFrac).Select(x => x.C).ToList());
     }
 
     /// <summary>Plan of another (lower) preset of the same list, e.g. when the model does not fit in RAM for max.</summary>
@@ -1011,7 +1063,9 @@ public static class GpuPlanner
         double missMs = (1.0 - h) * perTokMib / 1024.0 / MecPcieGibs(tflops) * 1000.0;
         // the KV scan at its plain bandwidth cost here (Qwen4 UD-Q4_K_XL 128K q8_0 KV, 4.6 GB banks, MTP n=2: 49.1 tok/s at
         // 120K vs 57.6 at 16K with 6.2 GB banks; the dense-mode x2.5 calibration forecast 34)
-        double kvMs = KvMib(info, ctxSize, kvType) / 1024.0 / memGibs * 1000.0;
+        // v9.2.3: at the q8_0 cost whatever the cache type (it was fitted on q8_0; the type did not change decode speed where it
+        // was measured, see RunPlanCalculator.PredictHybridGpuTps): a smaller cache pays only by the banks it frees
+        double kvMs = KvMib(info, ctxSize, "q8_0") / 1024.0 / memGibs * 1000.0;
         double opsMs = 0.09 * Math.Max(1, info.NLayer) * Math.Clamp(35.5 / Math.Max(1.0, tflops), 1.0, 3.0);
         return new MecDecodeSplit(denseMs, bankMs, missMs, kvMs, opsMs, cpuMs, h);
     }

@@ -46,7 +46,8 @@ public sealed record EngineRunPlan(
     bool SelfMtp = false,      // draft-mtp against the model's own MTP block (no -md): shares its embeddings and LM head
     int MtpUbatch = 0,         // physical batch of the MTP context (its compute buffer scales with it)
     bool Overload = false,     // v8.0 OVERLOAD: uncapped VRAM/RAM ceilings with all mnemonic optimizations active
-    int MecCpuLayers = 0       // v9.1 expert cache: the last N layers keep their experts on the CPU (shared GPU memory full)
+    int MecCpuLayers = 0,      // v9.1 expert cache: the last N layers keep their experts on the CPU (shared GPU memory full)
+    string BalancedKvType = "" // v9.2.3 OVERLOAD MAX: the KV cache type Fast runs with ("" = Fast is the tail-skip, or none)
 )
 {
     /// <summary>"off" | "stream" (prompt weights streamed through a small VRAM budget) | "dense" (non-expert layers + KV on the GPU).</summary>
@@ -401,6 +402,12 @@ public static class RunPlanCalculator
 {
     public const int MnemoKvAutoThreshold = 16384;
 
+    /// <summary>
+    /// v9.2.3: in OVERLOAD's MAX (the layer hybrid and the expert cache) Exact runs the most precise KV cache that fits and Fast
+    /// the fastest at the chosen context, with exact expert routing in both. Fast is offered there only when it runs another KV
+    /// type than Exact and forecasts faster (GpuPlanner.FastKvTieFrac decides when a smaller KV is worth it); else the plan is
+    /// Exact's, as before.
+    /// </summary>
     public static EngineRunPlan Compute(
         GgufModelInfo info,
         HardwareInfo host,
@@ -424,6 +431,61 @@ public static class RunPlanCalculator
         string? secondaryModelsDir = null,
         bool allowExpertCache = true)
     {
+        string want = AppSettings.ValidateMode(mode);
+        bool wantFast = want != "lossless";
+        var plan = ComputeCore(info, host, ramTargetGib, want, ctxSize, draftPath, engineDir, threadsOverride, mnemoKvEnabled,
+            mnemoKvRamFrac, mnemoKvDir, isInstalled, gpu, gpuEnabled, gpuPreset, gpuCapMib, presetForecasts, lockedPresets, overload,
+            secondaryModelsDir, allowExpertCache, fastKv: wantFast);
+        if (!overload || plan.GpuMode is not ("hybrid" or "mec")) return plan;
+        var alt = ComputeCore(info, host, ramTargetGib, wantFast ? "lossless" : "balanced", ctxSize, draftPath, engineDir,
+            threadsOverride, mnemoKvEnabled, mnemoKvRamFrac, mnemoKvDir, isInstalled, gpu, gpuEnabled, gpuPreset, gpuCapMib,
+            presetForecasts && wantFast, lockedPresets, overload, secondaryModelsDir, allowExpertCache, fastKv: !wantFast);
+        var exact = wantFast ? alt : plan;
+        var fast = wantFast ? plan : alt;
+        bool fastPays = fast.GpuMode is "hybrid" or "mec" && exact.Gpu != null && fast.Gpu != null
+            && fast.Gpu.KvType != exact.Gpu.KvType
+            && fast.EstimatedTokPerSec > exact.EstimatedTokPerSec;
+        if (!fastPays)
+        {
+            return exact.Mode == "lossless" ? exact : exact with { Mode = "lossless", BalancedSupported = false, TurboSupported = false };
+        }
+        var active = wantFast ? fast : exact;
+        return active with
+        {
+            Mode = wantFast ? "balanced" : "lossless",
+            BalancedSupported = true,
+            TurboSupported = false,
+            EstimatedLosslessTokPerSec = exact.EstimatedTokPerSec,
+            EstimatedBalancedTokPerSec = fast.EstimatedTokPerSec,
+            EstimatedTurboTokPerSec = fast.EstimatedTokPerSec,
+            BalancedKvType = fast.Gpu!.KvType,
+        };
+    }
+
+    private static EngineRunPlan ComputeCore(
+        GgufModelInfo info,
+        HardwareInfo host,
+        double ramTargetGib,
+        string mode,
+        int ctxSize,
+        string? draftPath,
+        string engineDir,
+        int? threadsOverride = null,
+        bool mnemoKvEnabled = true,
+        double mnemoKvRamFrac = 0.20,
+        string? mnemoKvDir = null,
+        bool isInstalled = true,
+        GpuInfo? gpu = null,
+        bool gpuEnabled = false,
+        int gpuPreset = 1,
+        int gpuCapMib = 0,
+        bool presetForecasts = true,
+        int lockedPresets = 0,   // presets (bit = index) whose partial generate was found no faster than the CPU path
+        bool overload = false,
+        string? secondaryModelsDir = null,
+        bool allowExpertCache = true,
+        bool fastKv = false)
+    {
         mode = AppSettings.ValidateMode(mode);
         ctxSize = AppSettings.ValidateContextSize(ctxSize);
         mnemoKvRamFrac = AppSettings.ValidateMnemoKvRamFraction(mnemoKvRamFrac);
@@ -445,6 +507,8 @@ public static class RunPlanCalculator
         // cache into VRAM (stock F16 KV + flash attention on the GPU, so mnemo-kv, a CPU kernel, is off in that mode).
         bool preferNoompEarly = info.Arch is "flint" or "minicpm5_moe" || (info.IsNarrowExperts && (info.DenseBytes < 1300L * 1024 * 1024));
         string vulkanSrv = ResolveVulkanServer(engineDir, preferNoompEarly);
+        // v9.2.3: Fast ranks OVERLOAD MAX's KV choices by the decode forecasts below (the layer hybrid's and the expert cache's)
+        Func<GpuPresetInfo, double>? rankTps = fastKv && gpu != null ? MaxDecodeRanker(info, host, gpu, ctxSize, draftPath) : null;
         var gpuPlan = GpuPlanner.Plan(info, gpu, gpuEnabled, gpuPreset, ctxSize, Math.Max(2, host.LogicalCores / 2), File.Exists(vulkanSrv),
             mnemoKvActive, gpuCapMib, selfMtp: SelfMtpSupported(info),
             engineKvSplit: File.Exists(vulkanSrv) && EngineCapabilities.HasAsciiFlag(vulkanSrv, "LLAMA_KV_GPU_LAYERS"),
@@ -452,7 +516,7 @@ public static class RunPlanCalculator
             kvGpuModeOk: mode != "lossless" || info.Arch == "nanbeige",
             overload: overload, allowHybrid: true,
             engineMec: allowExpertCache && File.Exists(vulkanSrv) && EngineCapabilities.HasAsciiFlag(vulkanSrv, MecVar),
-            mecRamOk: MecRamOk(info, host));
+            mecRamOk: MecRamOk(info, host), fastKv: fastKv, decodeTps: rankTps);
         gpuPlan = GpuPlanner.WithLockedPresets(gpuPlan, info, gpuPreset, lockedPresets, PartialDenseNoGainLock);
         // the chosen resident preset had no room for the built-in MTP next to its layers: it runs without it
         bool mtpOffByGpu = gpuPlan.Enabled && gpuPlan.ResidentLayers && gpuPlan.MtpOff;
@@ -635,7 +699,7 @@ public static class RunPlanCalculator
                         engineKvSplit: File.Exists(vulkanSrv) && EngineCapabilities.HasAsciiFlag(vulkanSrv, "LLAMA_KV_GPU_LAYERS"),
                         engineKvGpu: File.Exists(vulkanSrv) && EngineCapabilities.HasAsciiFlag(vulkanSrv, GpuSparseKvVar),
                         kvGpuModeOk: mode != "lossless" || info.Arch == "nanbeige",
-                        overload: true, allowHybrid: false);
+                        overload: true, allowHybrid: false, fastKv: fastKv, decodeTps: rankTps);
                     gpuPlan = GpuPlanner.WithLockedPresets(gpuPlan, info, gpuPreset, lockedPresets, PartialDenseNoGainLock);
                     mnemoKvActive = gpuPlan.KvInVram ? false : baseMnemoKv;
                     kvBytes = gpuPlan.KvInVram
@@ -657,9 +721,10 @@ public static class RunPlanCalculator
         // lock Balanced/Turbo so the UI never shows identical redundant modes.
         if (gpuPlan.Mode is "hybrid" or "mec")
         {
+            // v9.2.3: no tail-skip here; Fast is the fastest KV cache instead, and Compute offers it when it pays
             balancedSupported = false;
             turboSupported = false;
-            mode = "lossless";
+            mode = fastKv ? "balanced" : "lossless";
         }
 
         // v7.0.0: keep the whole mnemo-kv cache in RAM whenever it fits without starving the expert pool:
@@ -1512,9 +1577,9 @@ public static class RunPlanCalculator
         {
             // v9.0.1: the expert cache only where it beats the plan without it. A 4 GB laptop GPU (GTX 1650 Ti, 16 GB RAM)
             // got 1.1 GB of banks for mneme-1 Q3, forecast 19.3 tok/s against the layer hybrid's 27+.
-            var noCache = Compute(info, host, ramTargetGib, mode, ctxSize, draftPath, engineDir, threadsOverride, mnemoKvEnabled,
+            var noCache = ComputeCore(info, host, ramTargetGib, mode, ctxSize, draftPath, engineDir, threadsOverride, mnemoKvEnabled,
                 mnemoKvRamFrac, mnemoKvDir, isInstalled, gpu, gpuEnabled, gpuPreset, gpuCapMib, presetForecasts, lockedPresets,
-                overload, secondaryModelsDir, allowExpertCache: false);
+                overload, secondaryModelsDir, allowExpertCache: false, fastKv: fastKv);
             if (noCache.EstimatedTokPerSec > result.EstimatedTokPerSec)
             {
                 return noCache;
@@ -1525,17 +1590,17 @@ public static class RunPlanCalculator
         {
             // a few GPU blocks (and, with the KV cache in VRAM, mnemo-kv off for the CPU blocks too) may not pay: keep partial
             // generate only where it beats the CPU path clearly
-            var cpuPath = Compute(info, host, ramTargetGib, mode, ctxSize, draftPath, engineDir, threadsOverride, mnemoKvEnabled,
+            var cpuPath = ComputeCore(info, host, ramTargetGib, mode, ctxSize, draftPath, engineDir, threadsOverride, mnemoKvEnabled,
                 mnemoKvRamFrac, mnemoKvDir, isInstalled, gpu, gpuEnabled: false, gpuPreset: gpuPreset, gpuCapMib: gpuCapMib,
-                presetForecasts: false, overload: overload, secondaryModelsDir: secondaryModelsDir);
+                presetForecasts: false, overload: overload, secondaryModelsDir: secondaryModelsDir, fastKv: fastKv);
             if (result.EstimatedTokPerSec < cpuPath.EstimatedTokPerSec * PartialDenseMinGain)
             {
                 // v9.0: a plan that keeps its preset although it is locked (the RAM pass picks GENERATE again for a model that does
                 // not fit in RAM, e.g. Qwen3.8-Flash-Next 125B in Safe) recursed until the stack overflowed: take the CPU path
                 if ((lockedPresets & (1 << gpuPlan.Preset)) != 0) return cpuPath;
-                return Compute(info, host, ramTargetGib, mode, ctxSize, draftPath, engineDir, threadsOverride, mnemoKvEnabled,
+                return ComputeCore(info, host, ramTargetGib, mode, ctxSize, draftPath, engineDir, threadsOverride, mnemoKvEnabled,
                     mnemoKvRamFrac, mnemoKvDir, isInstalled, gpu, gpuEnabled, gpuPreset, gpuCapMib, presetForecasts,
-                    lockedPresets | (1 << gpuPlan.Preset), overload: overload, secondaryModelsDir: secondaryModelsDir);
+                    lockedPresets | (1 << gpuPlan.Preset), overload: overload, secondaryModelsDir: secondaryModelsDir, fastKv: fastKv);
             }
         }
 
@@ -1550,9 +1615,9 @@ public static class RunPlanCalculator
                 foreach (int c in new[] { 65536, 32768, 16384, 8192, 4096 })
                 {
                     if (c >= ctxSize) continue;
-                    var shorter = Compute(info, host, ramTargetGib, mode, c, draftPath, engineDir, threadsOverride, mnemoKvEnabled,
+                    var shorter = ComputeCore(info, host, ramTargetGib, mode, c, draftPath, engineDir, threadsOverride, mnemoKvEnabled,
                         mnemoKvRamFrac, mnemoKvDir, isInstalled, gpu, gpuEnabled: true, gpuPreset: locked.Index, gpuCapMib: gpuCapMib,
-                        presetForecasts: false, overload: overload, secondaryModelsDir: secondaryModelsDir);
+                        presetForecasts: false, overload: overload, secondaryModelsDir: secondaryModelsDir, fastKv: fastKv);
                     if (shorter.Gpu?.Preset == locked.Index) return locked with { Lock = $"CONTEXT ≤{c / 1024}K" };
                 }
                 return locked.Lock.StartsWith("CONTEXT", StringComparison.Ordinal)
@@ -1567,9 +1632,9 @@ public static class RunPlanCalculator
                 }
                 var alt = gpuPlan.Enabled && pr.Index == gpuPlan.Preset
                     ? result
-                    : Compute(info, host, ramTargetGib, mode, ctxSize, draftPath, engineDir, threadsOverride, mnemoKvEnabled, mnemoKvRamFrac,
+                    : ComputeCore(info, host, ramTargetGib, mode, ctxSize, draftPath, engineDir, threadsOverride, mnemoKvEnabled, mnemoKvRamFrac,
                         mnemoKvDir, isInstalled, gpu, gpuEnabled: true, gpuPreset: pr.Index, gpuCapMib: gpuCapMib, presetForecasts: false,
-                        overload: overload, secondaryModelsDir: secondaryModelsDir);
+                        overload: overload, secondaryModelsDir: secondaryModelsDir, fastKv: fastKv);
                 var g = alt.Gpu;
                 if (g == null || g.Preset != pr.Index)
                 {
@@ -2024,6 +2089,40 @@ public static class RunPlanCalculator
     }
 
     /// <summary>
+    /// v9.2.3: decode forecast of an OVERLOAD MAX candidate at the full context, to rank Fast's KV choices: the layer hybrid by
+    /// PredictHybridGpuTps, the expert cache by GpuPlanner.EstimateMecDecodeMs, with what Compute uses for them (RAM bandwidth,
+    /// the architecture factor, the built-in MTP's gain when every expert layer is in VRAM).
+    /// </summary>
+    public static Func<GpuPresetInfo, double> MaxDecodeRanker(GgufModelInfo info, HardwareInfo host, GpuInfo gpu, int ctxSize,
+        string? draftPath)
+    {
+        double bw = HostBandwidthGbs(host, MeasuredRig);
+        double tf = GpuPlanner.EstimateTflops(gpu.Name, gpu.TotalMib);
+        bool selfMtp = SelfMtpSupported(info);
+        bool hasDraft = !selfMtp && !string.IsNullOrWhiteSpace(draftPath) && !(info.Arch == "lfm2moe" && ctxSize >= 32768);
+        bool qwenMtp = info.Arch == "qwen4exp" && (selfMtp || hasDraft);
+        double baseArchEff = info.Arch switch
+        {
+            "minicpm5_moe" => 1.03,
+            "lfm2moe" => hasDraft ? 0.92 : 0.74,
+            "flint" => 0.95,
+            "qwen4exp" => 0.90,
+            _ => hasDraft ? 1.12 : 1.0,
+        };
+        int mecCpu = Math.Max(0, MecCpuLayers(info, host));
+        return p =>
+        {
+            if (p.Mode == "mec")
+            {
+                return 1000.0 / Math.Max(1e-3, GpuPlanner.EstimateMecDecodeMs(info, p.CacheMib, tf, ctxSize, p.KvType, mecCpu, bw));
+            }
+            double f = p.ExpertLayers / (double)Math.Max(1, GpuPlanner.MoeLayersOf(info));
+            double gain = qwenMtp && f >= 0.999 ? (selfMtp ? QwenMtpGpuGainSelf(ctxSize) : QwenMtpGpuGainDraft) : 1.0;
+            return PredictHybridGpuTps(info, bw, baseArchEff, gain, f, tf, ctxSize, p.KvType).NetTps;
+        };
+    }
+
+    /// <summary>
     /// Unified first-principles decode model for GPU hybrid mode (identical across all MoE models):
     ///   - CPU routed-expert read + CPU↔GPU handoff scale linearly with (1 - f), the fraction of MoE layers left on CPU.
     ///   - GPU dense weights, GPU routed experts (f * activeRouted / 42% Vulkan MUL_MAT_ID bandwidth), Vulkan per-layer
@@ -2044,7 +2143,10 @@ public static class RunPlanCalculator
         // Qwen4 Q3 23/41 47 (53). v8.0.8 used 0.42 / 0.14 ms, fitted to runs that had silently spilled to shared memory.
         double gpuRoutedMs = f * activeRoutedGib / (memGbs * 0.75) * 1000.0;
         double kernelFloorMs = 0.09 * Math.Max(1, info.NLayer);
-        double kvGpuMs = HybridKvScanCalib * GpuPlanner.KvMib(info, ctxSize, kvType) / 1024.0 / memGbs * 1000.0;
+        // v9.2.3: the scan costs the same whatever the cache type (the x2.5 was fitted on q8_0/q4_0 cells): mneme-1 Q4, all 27
+        // layers, 30K of 32K filled, q8_0 131.0 tok/s and q8_0/q4_0 131.1 (two runs each), where the byte count forecast 115.4
+        // and 123.7; MiniCPM5 at 8K decoded f16, q8_0 and q8_0/q4_0 equally fast. A smaller cache pays only by the layers it frees.
+        double kvGpuMs = HybridKvScanCalib * GpuPlanner.KvMib(info, ctxSize, "q8_0/q4_0") / 1024.0 / memGbs * 1000.0;
 
         double gain = Math.Max(1.0, mtpGpuGain);
         double baseMs = Math.Max(5.0, (cpuRoutedMs + handoffMs + denseGpuMs + gpuRoutedMs + kernelFloorMs) / gain);

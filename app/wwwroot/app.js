@@ -1,4 +1,4 @@
-// mnemonic v9.2.2 — Seamless Liquid Glass × Summer Vibe × Google Material 3 Expressive
+// mnemonic v9.2.3 — Seamless Liquid Glass × Summer Vibe × Google Material 3 Expressive
 // Zero external dependencies, safe DOM APIs only, full C# WebView2 bridge integration.
 
 const post = (payload) => {
@@ -137,11 +137,11 @@ function makeGlassGlowFilter(id, stdDev = 2.3) {
 }
 
 const GLASS_PNG_ICONS = {
-  mneme1: "icons/mneme1.png?v=9.2.2",
-  minicpm5: "icons/minicpm5.png?v=9.2.2",
-  nanbeige43: "icons/nanbeige43.png?v=9.2.2",
-  "mnemonic-safe": "icons/mnemonic-safe.png?v=9.2.2",
-  "mnemonic-overload": "icons/mnemonic-overload.png?v=9.2.2",
+  mneme1: "icons/mneme1.png?v=9.2.3",
+  minicpm5: "icons/minicpm5.png?v=9.2.3",
+  nanbeige43: "icons/nanbeige43.png?v=9.2.3",
+  "mnemonic-safe": "icons/mnemonic-safe.png?v=9.2.3",
+  "mnemonic-overload": "icons/mnemonic-overload.png?v=9.2.3",
 };
 
 // Preload all sculpted glass PNGs so OVERLOAD toggle and disc scrolling never flash a blank frame.
@@ -1979,7 +1979,10 @@ function updateModeButtons(mode, plan) {
     $("mode-lossless").classList.toggle("active", effMode !== "balanced" && effMode !== "turbo");
     balBtn.classList.toggle("active", effMode === "balanced" || effMode === "turbo");
     turBtn.classList.toggle("active", effMode === "turbo");
-    if (plan && plan.arch === "nanbeige") balSub.textContent = `C4 + safe${balTps}`;
+    // v9.2.3: in OVERLOAD's MAX Fast is the fastest KV cache (exact expert routing), not the expert tail-skip
+    const kvBits = { "f16": "16-bit", "q8_0": "8-bit", "q8_0/q4_0": "8/4-bit" };
+    if (plan && plan.balancedKvType) balSub.textContent = `KV ${kvBits[plan.balancedKvType] || plan.balancedKvType}${balTps}`;
+    else if (plan && plan.arch === "nanbeige") balSub.textContent = `C4 + safe${balTps}`;
     else if (plan && plan.arch === "qwen4exp") balSub.textContent = `<1% loss${balTps}`;
     else balSub.textContent = `~1% loss${balTps}`;
 
