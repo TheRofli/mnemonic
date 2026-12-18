@@ -93,6 +93,11 @@ spends 2.9 ms per routed expert, 2.0 of them on the GPU: about 9 ms of a k = 10 
 waits, and the rest of its idle time to syncs and the host (inflated here, as the build waits for the GPU after every
 graph). `llama-bench` (tg128, the same plan) gives 20.36 ± 2.28 tok/s, the server's speed, so the server adds nothing.
 
+The same profile for Qwen4 `UD-Q4_K_XL` (the app's 16K plan without MTP: 54.96 and 56.77 tok/s, 48.72 and 46.84 in the
+profiling build): 21.4 ms per token, the GPU busy for 16.6 of them, 6.7 ms in dense products, 3.6 gathering misses,
+2.3 in expert products in VRAM and 3.4 ms in 1,736 ops of under 4 µs each (2,805 ops per token in all). With no CPU
+layers, the GPU waits for the host the other ~4.8 ms (fewer in the release build, which does not stop after each graph).
+
 **More Qwen3.8 plans, measured and not shipped** (the app's 16K plan + MTP, `bench_v9`, generation / prompt tok/s). A
 smaller physical batch leaves the banks more VRAM: `-ub 2048` (the app's) banks 3,215 MiB, 25.91 / 558, 25.77 / 558;
 `-ub 1024` 3,484 MiB, 25.97 / 393, 25.84 / 392; `-ub 512` 3,619 MiB, 26.83 / 242, 26.78 / 242. The 9 CPU layers' experts in
