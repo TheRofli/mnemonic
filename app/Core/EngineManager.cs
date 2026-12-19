@@ -65,6 +65,9 @@ public sealed class EngineManager : IDisposable
     private readonly HttpClient _gateHttp = new() { Timeout = TimeSpan.FromSeconds(120) };
     private Win32JobObject? _serverJob;
     private Process? _serverProc;
+    private string? _serverBinary;
+    // v9.3.2: what the last stopped engine held (pid, MiB pinned host memory and VRAM, the adapter's usage before the kill)
+    private (int Pid, double SharedMib, double DedicatedMib, double AdapterShared, double AdapterDedicated, DateTime At)? _pendingRelease;
 
     /// <summary>CFG toggle (AppSettings.IdleBoost); read on every IdleBoost poll, so switching it applies immediately.</summary>
     public bool IdleBoostEnabled { get; set; } = true;
@@ -141,7 +144,8 @@ public sealed class EngineManager : IDisposable
         await _lifecycleGate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            StopServerUnlocked();
+            await StopServerOrderlyUnlockedAsync().ConfigureAwait(false);
+            await WaitForEngineMemoryReleaseAsync(plan.BinaryServerPath, modelId, port, ct).ConfigureAwait(false);
 
             if (!File.Exists(plan.BinaryServerPath))
             {
@@ -176,6 +180,7 @@ public sealed class EngineManager : IDisposable
             {
                 _serverJob = job;
                 _serverProc = proc;
+                _serverBinary = plan.BinaryServerPath;
                 _monitorCts = monCts;
             }
 
@@ -248,7 +253,7 @@ public sealed class EngineManager : IDisposable
             // lift the zero-lag mask + EcoQoS while nobody is using the PC (see IdleBoost)
             _ = Task.Run(() => IdleBoost.RunAsync(proc, plan, () => IdleBoostEnabled, null, monCts.Token));
             // GPU Assist: give the GPU back to games / other apps while the user works there (see GpuIdleBoost)
-            if (plan.GpuMode != "off")
+            if (plan.GpuIdleBoostApplies)
             {
                 _ = Task.Run(() => GpuIdleBoost.RunAsync(proc, port, () => GpuIdleBoostEnabled, null, _gateHttp, monCts.Token));
             }
@@ -282,12 +287,152 @@ public sealed class EngineManager : IDisposable
         await _lifecycleGate.WaitAsync().ConfigureAwait(false);
         try
         {
-            StopServerUnlocked();
+            await StopServerOrderlyUnlockedAsync().ConfigureAwait(false);
         }
         finally
         {
             _lifecycleGate.Release();
         }
+    }
+
+    /// <summary>
+    /// v9.3.2: a new engine starts only once Windows has freed what the previous one held. Its experts sit in host memory
+    /// pinned for the GPU (Qwen4 ~14 GB) next to its VRAM, and Windows frees both some time after the process is gone. A
+    /// launch during that (a new VRAM ceiling, another context or model, a relaunch after a spill, an update) held two
+    /// engines' pinned memory at once: 28 GB, and the whole desktop froze for minutes (19.12, Qwen4 OVERLOAD + MTP).
+    /// Waits until the adapter's shared and dedicated usage drop back by what the engine held, and until no other
+    /// mnemonic engine (same folder) runs; at most 90 s.
+    /// </summary>
+    private async Task WaitForEngineMemoryReleaseAsync(string enginePath, string modelId, int port, CancellationToken ct)
+    {
+        (int Pid, double SharedMib, double DedicatedMib, double AdapterShared, double AdapterDedicated, DateTime At)? pend;
+        lock (_lock) pend = _pendingRelease;
+        string? engineDir = Path.GetDirectoryName(Path.GetFullPath(enginePath));
+        var sw = Stopwatch.StartNew();
+        bool told = false;
+        while (sw.Elapsed < TimeSpan.FromSeconds(90) && !ct.IsCancellationRequested)
+        {
+            bool othersAlive = OtherEnginesAlive(engineDir);
+            bool released = true;
+            if (pend is { } p)
+            {
+                var own = GpuMemoryProbe.ReadProcess(p.Pid);
+                bool procGone = own is null || own.Value.SharedMib + own.Value.DedicatedMib < 64;
+                double? shr = GpuMemoryProbe.ReadAdapterSharedUsedMib();
+                double? ded = GpuMemoryProbe.ReadAdapterDedicatedUsedMib();
+                bool shrDown = shr is null || p.AdapterShared < 0 || shr.Value <= p.AdapterShared - p.SharedMib * 0.85 + 256;
+                bool dedDown = ded is null || p.AdapterDedicated < 0 || ded.Value <= p.AdapterDedicated - p.DedicatedMib * 0.85 + 256;
+                released = procGone && shrDown && dedDown;
+            }
+            if (released && !othersAlive) break;
+            if (!told && sw.ElapsedMilliseconds > 400)
+            {
+                told = true;
+                UpdateTelemetry(new EngineTelemetry("loading", port, modelId, Current.ModelName, 0, 0, 0, 0, 0,
+                    "Waiting for Windows to free the previous engine's memory..."));
+            }
+            await Task.Delay(250, ct).ConfigureAwait(false);
+        }
+        lock (_lock) _pendingRelease = null;
+    }
+
+    /// <summary>v9.3.2: what Windows has to free once this engine is gone (see WaitForEngineMemoryReleaseAsync).</summary>
+    private void RecordPendingRelease(Process proc)
+    {
+        try
+        {
+            lock (_lock) if (_pendingRelease is { } p && p.Pid == proc.Id) return;
+            var mem = GpuMemoryProbe.ReadProcess(proc.Id);
+            if (mem is { } m && m.SharedMib + m.DedicatedMib > 512)
+            {
+                var rec = (proc.Id, m.SharedMib, m.DedicatedMib, GpuMemoryProbe.ReadAdapterSharedUsedMib() ?? -1,
+                    GpuMemoryProbe.ReadAdapterDedicatedUsedMib() ?? -1, DateTime.UtcNow);
+                lock (_lock) _pendingRelease = rec;
+            }
+        }
+        catch { }
+    }
+
+    /// <summary>
+    /// v9.3.2: asks the engine to exit in order (POST /mnemo/exit, engine 1.0.1): it frees its model, context, VRAM and the
+    /// host memory pinned for the GPU itself, and the process ends. Killing it instead left Windows to tear down ~14 GB of
+    /// pinned memory at once, which stalled the whole PC for 14.5 s (Qwen4, OVERLOAD), and for ~2 min when a new engine was
+    /// loading at the same time; the orderly exit took 2 s and nothing on the desktop waited. Falls back to the kill after
+    /// <paramref name="waitSec"/> s, or at once for an engine without the endpoint.
+    /// </summary>
+    private async Task StopEngineProcessAsync(Process proc, string? binaryPath, int port, double waitSec = 20.0)
+    {
+        try
+        {
+            if (proc.HasExited) return;
+            RecordPendingRelease(proc);
+            // the route's name is too short to show in the binary (clang builds it in registers), so the app asks: an
+            // engine without it (before 1.0.1) answers 404 at once and is killed as before
+            bool exiting = false;
+            if (port > 0)
+            {
+                try
+                {
+                    using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+                    using var body = new StringContent("{}", Encoding.UTF8, "application/json");
+                    using var resp = await _gateHttp.PostAsync($"http://127.0.0.1:{port}/mnemo/exit", body, cts.Token).ConfigureAwait(false);
+                    exiting = resp.IsSuccessStatusCode;
+                }
+                catch { }
+            }
+            if (exiting)
+            {
+                var sw = Stopwatch.StartNew();
+                while (!proc.HasExited && sw.Elapsed.TotalSeconds < waitSec) await Task.Delay(100).ConfigureAwait(false);
+            }
+            if (!proc.HasExited)
+            {
+                proc.Kill(entireProcessTree: true);
+                proc.WaitForExit(5000);
+            }
+        }
+        catch { }
+    }
+
+    private async Task StopServerOrderlyUnlockedAsync(double waitSec = 20.0)
+    {
+        Process? proc;
+        string? bin;
+        CancellationTokenSource? cts;
+        lock (_lock)
+        {
+            proc = _serverProc;
+            bin = _serverBinary;
+            cts = _monitorCts;
+        }
+        if (proc != null && !proc.HasExited)
+        {
+            // the monitors (GPU IdleBoost, IdleBoost) stop first, so nothing talks to the engine while it exits
+            try { cts?.Cancel(); } catch { }
+            UpdateTelemetry(Current with { LastLogLine = "Stopping the engine..." });
+            await StopEngineProcessAsync(proc, bin, Current.Port, waitSec).ConfigureAwait(false);
+        }
+        StopServerUnlocked();
+    }
+
+    /// <summary>Another mnemonic engine (a llama-server from the same folder) still runs or is still being torn down.</summary>
+    private bool OtherEnginesAlive(string? engineDir)
+    {
+        if (string.IsNullOrEmpty(engineDir)) return false;
+        int own;
+        lock (_lock) own = _serverProc is { } sp && !sp.HasExited ? sp.Id : -1;
+        foreach (var p in Process.GetProcesses())
+        {
+            try
+            {
+                if (p.Id == own || !p.ProcessName.StartsWith("llama-server", StringComparison.OrdinalIgnoreCase)) continue;
+                string? dir = Path.GetDirectoryName(p.MainModule?.FileName ?? "");
+                if (dir != null && string.Equals(Path.GetFullPath(dir), engineDir, StringComparison.OrdinalIgnoreCase)) return true;
+            }
+            catch { }
+            finally { p.Dispose(); }
+        }
+        return false;
     }
 
     private void StopServerUnlocked()
@@ -311,8 +456,9 @@ public sealed class EngineManager : IDisposable
         {
             if (proc != null && !proc.HasExited)
             {
+                RecordPendingRelease(proc);
                 proc.Kill(entireProcessTree: true);
-                proc.WaitForExit(3000);
+                proc.WaitForExit(5000);
             }
         }
         catch { }
@@ -381,6 +527,7 @@ public sealed class EngineManager : IDisposable
             await StopServerAsync().ConfigureAwait(false);
         }
 
+        await WaitForEngineMemoryReleaseAsync(plan.BinaryServerPath, Current.ModelId, Current.Port, ct).ConfigureAwait(false);
         var (availGib, memLoadPct) = HardwareProbe.ReadMemoryNow();
         // v9.0.3 Bench v2: is the PC idle? Other programs on the CPU make every number lower than the planner's
         double cpuBusyPct = CpuBusyPct(1000);
@@ -680,15 +827,7 @@ public sealed class EngineManager : IDisposable
         }
         finally
         {
-            try
-            {
-                if (!proc.HasExited)
-                {
-                    proc.Kill(entireProcessTree: true);
-                    proc.WaitForExit(5000);
-                }
-            }
-            catch { }
+            await StopEngineProcessAsync(proc, plan.BinaryServerPath, port).ConfigureAwait(false);
             if (plan.EnvVars.TryGetValue("LLAMA_MNEMO_KV_DIR", out var kvDir)) CleanupStaleKvSlabs(kvDir);
         }
     }
@@ -843,9 +982,18 @@ public sealed class EngineManager : IDisposable
         }
     }
 
+    private int _disposed;
+
     public void Dispose()
     {
-        StopServerAsync().GetAwaiter().GetResult();
+        // v9.3.2: once only; a second call (the updater, then the tray) hit the disposed gate and crashed the app
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        try
+        {
+            _lifecycleGate.Wait(TimeSpan.FromSeconds(5));
+            Task.Run(() => StopServerOrderlyUnlockedAsync(waitSec: 10.0)).GetAwaiter().GetResult();
+        }
+        catch { }
         _healthHttp.Dispose();
         _gateHttp.Dispose();
         _lifecycleGate.Dispose();

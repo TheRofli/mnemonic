@@ -53,6 +53,16 @@ public sealed record EngineRunPlan(
     /// <summary>"off" | "stream" (prompt weights streamed through a small VRAM budget) | "dense" (non-expert layers + KV on the GPU).</summary>
     public string GpuMode => Gpu?.Mode ?? "off";
 
+    /// <summary>v9.3.2: the engine runs a second context next to the model's (its own MTP head, or a draft model).</summary>
+    public bool HasDraftContext => SelfMtp || !string.IsNullOrEmpty(DraftPath);
+
+    /// <summary>
+    /// v9.3.2: GPU IdleBoost may switch this engine's GPU work off and on. Not for the expert cache (OVERLOAD keeps the model
+    /// on the GPU on purpose, and a switch only rebuilt its buffers), and not with a draft context: engine 1.0.0 shares the
+    /// scheduler with it and a switch aborts the engine (GGML_ASSERT in llama_context::sched_reserve).
+    /// </summary>
+    public bool GpuIdleBoostApplies => GpuMode is "stream" or "dense" or "hybrid" && !HasDraftContext;
+
     /// <summary>The LM head on the GPU device (GGML_VK_VISIBLE_DEVICES leaves the planned card as Vulkan0).</summary>
     public const string HeadOnGpuPattern = @"^output\.weight=Vulkan0";
 
@@ -901,7 +911,14 @@ public static class RunPlanCalculator
             // headroom, LLAMA_MEC_RESERVE_MIB) is asked for more than the plan: it takes what fits on this PC right now.
             // Qwen4 UD-Q4_K_XL + MTP, 16K: asked 7200, cut to 6473 MiB, 73.5 tok/s vs 66.7-68.3 with the planned 5600
             int mecAsk = gpuPlan.CacheMib;
-            if (EngineCapabilities.HasAsciiFlag(srvBin, MecGuardVar))
+            if (gpuPlan.CapMib > 0)
+            {
+                // v9.3.2: under a VRAM ceiling (the OVERLOAD slider, or what Windows gave the engine last time) the banks stay
+                // inside it: the compute buffers grow ~450 MiB past the plan with the first long prompt. Qwen4 e6 Q3, 64K,
+                // slider 4608 MiB: asked plan + 1 GiB, the engine held 5176 MiB loaded and 6046 MiB after a 5K prompt
+                mecAsk = Math.Max(Math.Min(gpuPlan.CacheMib, 256), gpuPlan.CacheMib - MecCapMarginMib);
+            }
+            else if (EngineCapabilities.HasAsciiFlag(srvBin, MecGuardVar))
             {
                 int routedMib = (int)Math.Ceiling(info.RoutedBytes / (1024.0 * 1024.0));
                 mecAsk = Math.Max(mecAsk, Math.Min(mecAsk + MecGuardExtraMib, routedMib));
@@ -1905,6 +1922,8 @@ public static class RunPlanCalculator
     public const string MecGuardVar = "LLAMA_MEC_RESERVE_MIB";
     /// <summary>v9.1.1: what the plan asks beyond its own estimate when the engine guards the banks.</summary>
     public const int MecGuardExtraMib = 1024;
+    /// <summary>v9.3.2: what the expert cache leaves of its plan under a VRAM ceiling, for the compute buffers' growth.</summary>
+    public const int MecCapMarginMib = 448;
     public const string MecExpertsPattern = "exps=Vulkan0_Sysmem";
     // MTP n=2 over no draft with the expert cache (v9.1, 16K, 2K prompts, median of 3): Qwen4 UD-Q4_K_XL 51.5 -> 68.4 tok/s,
     // Qwen3.8-Flash-Next UD-Q2_K_XL with its shared head 20.8 -> 26.2 (v9.0: 1.09 from 53.0 -> 57.6 before the GDN fusion)

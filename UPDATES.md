@@ -3,6 +3,31 @@
 What changed in each version of `mnemonic`, newest first. Installers and checksums for every version are on the
 [Releases](https://github.com/TheRofli/mnemonic/releases) page; the app updates itself from there (Settings → *Updates*).
 
+## v9.3.2 - No freeze when the engine stops
+
+*2026-12-19*
+
+- **The PC no longer freezes when the engine stops or restarts.** In OVERLOAD the expert cache keeps the model's
+  experts in RAM, locked for the GPU (Qwen4: 14 GB, which Task Manager counts as shared GPU memory). The app used to
+  kill the engine, and Windows then released all of that memory at once: the whole PC stopped for about 15 s, and for
+  minutes when the next engine was already loading (after moving the VRAM slider, changing the context or the model,
+  or an update), because two engines held it together. Now the app asks the engine to exit, the engine frees its
+  memory itself (in 2 s on an RTX 4070 SUPER with Qwen4 Q3, and no thread on the PC waited longer than 0.7 s), and
+  the next engine starts only once Windows has the memory back. Meanwhile Control reads "Waiting for Windows to free
+  the previous engine's memory".
+- **The VRAM slider holds in OVERLOAD.** The expert cache was given 1 GB more than its plan, so with the slider at
+  4.5 GB the engine took 5.1 GB once loaded and 5.9 GB after a long prompt. Under the slider it now takes its plan
+  less a margin: 3.9 GB at most over a 5K-token prompt and 8 replies. Its VRAM bank is smaller than before, and so
+  is the speed (Qwen4 Q3 at 64K, one run each: 33-41 tok/s against 51-65), so for the old speed set the slider to
+  about 6 GB, which is what the engine used before.
+- **No engine crash when you switch to another window.** GPU IdleBoost gives the GPU back while you work in another
+  app; with Qwen4's MTP or a draft model the engine aborted on that switch. mnemonic (engine) 1.0.1 takes it, and the
+  app now switches only where it frees VRAM: weights streamed to the GPU, without the expert cache, MTP or a draft
+  model.
+- **No app crash on update.** The app closed the engine twice while updating and crashed; it closes it once.
+- mnemonic (engine) 1.0.1: `POST /mnemo/exit` and the GPU switch on a shared scheduler
+  ([engine/README.md](engine/README.md)).
+
 ## v9.3.1 - Saved models in the Hub, a steadier Control
 
 *2026-12-19*

@@ -3,11 +3,24 @@
 The inference engine of `mnemonic`: `llama.cpp` with the MoE expert streaming, the expert cache, `mnemo-kv` and the
 models and kernels below. `llama-server --version` and the server's `/props` (`engine`) name the build.
 
+## 1.0.1 (app v9.3.2)
+
+- `llama.cpp-752103e95-mnemonic-engine-1.0.1.patch` - the whole engine as one `git diff --binary` against upstream
+  `llama.cpp` `752103e95`, every source file included; it replaces the 1.0.0 patch. Apply it alone: the patches and
+  files further down are the v9 engine on `401563f` (`b12499`).
+- `--version`: `mnemonic-engine 1.0.1 (llama.cpp 752103e95)`.
+- `POST /mnemo/exit` answers `{"exiting":true}` and shuts the server down as Ctrl+C does: the engine frees its model,
+  its contexts, VRAM and the host memory pinned for the GPU itself. The app stops the engine this way. Killed instead,
+  an engine holding Qwen4's experts pinned for the GPU (14 GB, OVERLOAD) left Windows to release that memory at once,
+  and the whole PC stopped for 14.5 s (a high-priority thread did not run for 14471 ms); with the orderly exit the
+  engine was gone in 1.8-2.0 s and that thread never waited longer than 0.7 s.
+- `POST /mnemo/gpu` (GPU IdleBoost) on a context whose scheduler is shared with an MTP or draft context aborted the
+  engine (`GGML_ASSERT` in `sched_new`). With a shared scheduler it now switches op offload on that scheduler and
+  keeps its buffers: 50 switches 1-4 s apart over 15 replies, no crash.
+
 ## 1.0.0 (app v9.3.0): rebased onto `llama.cpp` `752103e95`
 
-- `llama.cpp-752103e95-mnemonic-engine-1.0.0.patch` - the whole engine as one `git diff --binary` against upstream
-  `llama.cpp` `752103e95`, every source file included. Apply it alone: the patches and files further down are the v9
-  engine on `401563f` (`b12499`).
+- The engine became one patch against upstream `llama.cpp` `752103e95` (now the 1.0.1 patch above).
 - `--version`: `mnemonic-engine 1.0.0 (llama.cpp 752103e95)`.
 - Deferred MTP catch-up (`LLAMA_MTP_DEFER`, default on, `0` restores the old order): the rows of a verify batch that
   the MTP head still has to see are kept on the host and decoded inside the next draft step instead of a step of their
@@ -35,7 +48,7 @@ models and kernels below. `llama-server --version` and the server's `/props` (`e
 git clone https://github.com/ggml-org/llama.cpp
 cd llama.cpp
 git checkout 752103e95
-git apply --whitespace=nowarn ..\engine\llama.cpp-752103e95-mnemonic-engine-1.0.0.patch
+git apply --whitespace=nowarn ..\engine\llama.cpp-752103e95-mnemonic-engine-1.0.1.patch
 cmake -S . -B build-clang-vulkan -G Ninja -DCMAKE_BUILD_TYPE=Release `
   -DCMAKE_C_COMPILER=clang-cl.exe -DCMAKE_CXX_COMPILER=clang-cl.exe -DCMAKE_LINKER=lld-link.exe `
   -DBUILD_SHARED_LIBS=OFF -DGGML_NATIVE=OFF -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON -DGGML_BMI2=ON `

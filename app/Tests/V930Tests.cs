@@ -34,8 +34,8 @@ public sealed class V930Tests
     [Fact]
     public void Config_Names_The_Engine()
     {
-        Assert.Equal("v9.3.1", AppSettings.AppVersion);
-        Assert.Equal("mnemonic (engine) 1.0.0", AppSettings.EngineName);
+        Assert.Equal("v9.3.2", AppSettings.AppVersion);
+        Assert.Equal("mnemonic (engine) 1.0.1", AppSettings.EngineName);
         string html = File.ReadAllText(Path.Combine(Root, "wwwroot", "index.html"));
         string js = File.ReadAllText(Path.Combine(Root, "wwwroot", "app.js"));
         Assert.Contains("id=\"cfg-engine-ver\"", html);

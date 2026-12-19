@@ -84,14 +84,19 @@ public static class GpuMemoryProbe
     /// When <paramref name="expectedTotalMib"/> is provided, matches the discrete GPU's DXGI LUID(s) so multi-GPU laptops
     /// never confuse an iGPU's usage with the discrete card's usage.
     /// </summary>
-    public static double? ReadAdapterDedicatedUsedMib(int expectedTotalMib = 0)
+    public static double? ReadAdapterDedicatedUsedMib(int expectedTotalMib = 0) => ReadAdapterMib("Dedicated Usage", expectedTotalMib);
+
+    /// <summary>v9.3.2: adapter-wide shared GPU memory in use (MiB): host memory pinned for the GPU, as Task Manager shows it.</summary>
+    public static double? ReadAdapterSharedUsedMib(int expectedTotalMib = 0) => ReadAdapterMib("Shared Usage", expectedTotalMib);
+
+    private static double? ReadAdapterMib(string counterName, int expectedTotalMib)
     {
         if (!OperatingSystem.IsWindows()) return null;
         IntPtr query = IntPtr.Zero;
         try
         {
             if (PdhOpenQueryW(null, IntPtr.Zero, out query) != 0) return null;
-            if (PdhAddEnglishCounterW(query, @"\GPU Adapter Memory(*)\Dedicated Usage", IntPtr.Zero, out var dedicated) != 0) return null;
+            if (PdhAddEnglishCounterW(query, $@"\GPU Adapter Memory(*)\{counterName}", IntPtr.Zero, out var dedicated) != 0) return null;
             if (PdhCollectQueryData(query) != 0) return null;
             var prefixes = GetMatchingAdapterLuidPrefixes(expectedTotalMib);
             return MaxAdapterBytes(dedicated, prefixes) is double bytes ? bytes / (1024.0 * 1024.0) : null;
