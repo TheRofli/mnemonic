@@ -3,6 +3,62 @@
 Every number in the [README](../README.md) and where it comes from. All runs on one PC: AMD Ryzen 7 5800XT (8 cores),
 80 GB DDR4-3200, Samsung 970 EVO Plus NVMe, NVIDIA RTX 4070 SUPER 12 GB (Vulkan), Windows 11. Tokens per second.
 
+## v9.3.0: Mnemonic (Engine) 1.0.0 on llama.cpp `752103e95`
+
+The engine moved from `llama.cpp` `401563f` (`b12499`) to `752103e95` with every mnemonic part carried over (one patch,
+[engine](../engine/README.md)), plus the changes in the last table.
+
+**Quality.** `llama-perplexity` on 8 x 512 tokens of the evaluation text, KL divergence against the logits of a
+reference run:
+
+| Model | Measure | v9.2.0 engine | 1.0.0 |
+|---|---|---:|---:|
+| Qwen4-35B-A3B `UD-Q4_K_XL`, GPU | KLD against the CPU reference (v9.2.0, CPU) | 0.0260 (same top token 91.5%) | 0.0254 (91.1%) |
+| | perplexity (CPU reference 5.7835) | 5.7829 | 5.7585 |
+| Qwen4 `UD-Q4_K_XL`, CPU | perplexity / KLD against v9.2.0 on the CPU | 5.7835 | 5.7404 / 0.0200 |
+| mneme-1 Preview `Q3_K_M` | perplexity / KLD against v9.2.0 | 8.517 | 8.503 / 0.0033 |
+| Nanbeige4.3-3B `Q4_K_M` | perplexity / KLD against v9.2.0 | 8.084 | 8.060 / 0.0019 |
+
+On the GPU the new engine is as close to the CPU reference as v9.2.0's. Each engine is deterministic: a second run of
+the same engine gives KL divergence 0 and the same tokens. The perplexity estimate on 8 chunks is good to about +/-0.33.
+
+`test-backend-ops` (Vulkan, release build): 27,247 of 27,250 pass. The three misses are tolerance misses in ops no
+mnemonic model uses: `CONV_2D` (error 0.0011 against 0.0005) and two `f8_e4m3` matmul epilogues (0.00054 and 0.00057).
+
+**Speed.** RTX 4070 SUPER, Ryzen 7 5800XT, 80 GB DDR4-3200, the app's own plans, OVERLOAD unless the row says *Safe*;
+v9.2.0's engine against 1.0.0 in alternating order, median of three runs, tokens per second (generation / prompt):
+
+| Model | Plan | Context | v9.2.0 | 1.0.0 |  |
+|---|---|---|---:|---:|---|
+| Qwen4-35B-A3B `UD-Q4_K_XL` + MTP | OVERLOAD | 16K, 12 prompts | 70.2 / 1,024 | **74.1** / 1,049 | +5.6% |
+| Qwen4-35B-A3B `UD-Q3_K_XL` + MTP | OVERLOAD | 16K, 12 prompts | 82.6 / 1,213 | **90.4** / 1,246 | +9.4% |
+| Qwen4-35B-A3B `UD-Q4_K_XL`, no MTP | OVERLOAD | 16K, 4 prompts | 55.4 / 1,072 | **61.3** / 1,112 | +10.7% |
+| Qwen4-35B-A3B `UD-Q4_K_XL` + MTP | OVERLOAD | 128K, filled to 120K | **55.3** / 769 | 53.2 / **863** | -3.9%, prompt +12.3% |
+| Qwen4-35B-A3B `UD-Q3_K_XL` + MTP | OVERLOAD | 128K, filled to 120K | 71.8 / 895 | **81.3** / **982** | +13.2% |
+| Qwen3.8-Flash-Next `UD-Q2_K_XL` + MTP | OVERLOAD | 16K | 25.5 / 517 | **28.1** / 532 | +10.3%, two runs |
+| mneme-1 Preview `Q3_K_M` | OVERLOAD | 16K, 4 prompts | 150.1 / 6,654 | **184.1** / 7,034 | +22.6% |
+| mneme-1 Preview `Q4_K` | OVERLOAD | 32K, filled to 30K | 132.1 / 4,650 | **135.4** / 4,827 | +2.5% |
+| Nanbeige4.3-3B `Q4_K_M` + DFlash2 | OVERLOAD | 32K | 106.2 / 4,858 | **133.8** / 4,942 | +26% |
+| Qwen4-35B-A3B `UD-Q4_K_XL` + MTP | Safe | 16K, 2 prompts | 19.7 / 430 | **21.4** / 441 | +8.9% |
+| Qwen4-35B-A3B `Q3_K` (e6) + MTP | Safe | 16K, 2 prompts | 35.4 / 564 | **35.8** / 583 | +1.2% |
+
+Qwen3.8-Flash-Next was measured with two runs each, on 1.0.0 before its last two changes (the prompt graph order and
+the dense flash attention below). At 128K the answers are the same tokens on both engines; a 120K prompt and 160 tokens
+took 159 s with v9.2.0 and 142 s with 1.0.0 for `UD-Q4_K_XL`.
+
+**What did and did not pay.** Qwen4 `UD-Q4_K_XL` + MTP at 16K unless the row says otherwise:
+
+| Change | Result |
+|---|---|
+| Deferred MTP catch-up (`LLAMA_MTP_DEFER`) | +2.8% with 2 drafts, +3.7% with 3; same tokens |
+| Expert-cache uploads from pinned memory (`LLAMA_MEC_PIN`) | host time per decode step 1.39 -> 0.06 ms; Q4 67.1 -> 69.5, Q3 86.0 -> 90.3; same tokens |
+| Prompt graphs in their own order (`GGML_VK_GRAPH_OPTIMIZE_MAX_ROWS`, default 64) | mneme-1 Q4 32K prompt ~470 -> ~4,800 tok/s in the runs where the reordering hit (most of them), the same tokens; 12 prompts: Q4 73.5 -> 74.1, Q3 89.8 -> 90.4 |
+| Flash attention's dense path instead of the sparse one (`GGML_VK_FA_SPARSE`, off) | 128K filled to 120K, expert-cache headroom 1100 MiB: Q3 39.5 with the sparse path and upstream's graph order, 63.1 and 82.3 with the sparse path alone (banks partly pushed out of VRAM), 81.3 dense; Q4 53.2 dense, no spill in 5 runs each, the same tokens. Keeping the sparse path took a 1.2 GB larger headroom and gave Q3 77.4, Q4 52.9. 16K and 32K: within noise |
+| Gather each missed expert once per verify batch | same tokens, no change (66.9 against 66.9): the bank already holds the experts that neighbouring tokens share |
+| MTP head over the first 98,304 token ids only | +2.2% Q4, +3.2% Q3 on English, but only ~46% of Russian and ~49% of Chinese tokens fall in that range: not shipped |
+| Expert-cache window 16 or 24 instead of 8, 4 swaps per layer, no swaps | within 1%, or slower (no swaps: -3.8% once the uploads are pinned): defaults kept |
+| llama.cpp's own MoE cache (`-cmoe --moe-cache-fit`) on Vulkan | 6.0 tok/s: the expert cache stays |
+
 ## v9.2.3: what the KV cache type costs in OVERLOAD
 
 mneme-1 Preview `Q4_K_exps`, OVERLOAD layer hybrid, the app's own plans on the v9.2.0 engine. A 32K context filled with

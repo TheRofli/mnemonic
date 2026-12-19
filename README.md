@@ -22,8 +22,8 @@ the same answer as the plain model. Any Vulkan GPU helps; none is required. Free
 
 | Download | Size | |
 |---|---:|---|
-| [`mnemonic-setup-v9.2.4.exe`](https://github.com/TheRofli/mnemonic/releases/latest) | 158 MB | Installer for Windows 10 and 11, x64 |
-| [`mnemonic-win64-v9.2.4.zip`](https://github.com/TheRofli/mnemonic/releases/latest) | 110 MB | Portable, nothing to install |
+| [`mnemonic-setup-v9.3.0.exe`](https://github.com/TheRofli/mnemonic/releases/latest) | 143 MB | Installer for Windows 10 and 11, x64 |
+| [`mnemonic-win64-v9.3.0.zip`](https://github.com/TheRofli/mnemonic/releases/latest) | 95 MB | Portable, nothing to install |
 
 [SHA-256 checksums](https://github.com/TheRofli/mnemonic/releases/latest) · [Build from source](engine/README.md) · [mnemo-kv](https://github.com/TheRofli/mnemo-kv), its long-context KV cache
 
@@ -37,17 +37,17 @@ the same answer as the plain model. Any Vulkan GPU helps; none is required. Free
 
 | Model | File | Context | Generation | Prompt |
 |---|---|---|---:|---:|
-| Qwen4-35B-A3B (57B) | `UD-Q4_K_XL` 35.2 GB | 16K | **74.1** | 1,012 |
-| | | 128K, filled to 120K | **56.2** | 771 |
-| | `UD-Q3_K_XL` 30.9 GB | 16K | **80.7** | 1,192 |
-| | | 128K, filled to 120K | **72.2** | 913 |
-| Qwen3.8-Flash-Next (125B) | `UD-Q2_K_XL` 79.6 GB + MTP head | 16K | **26.4** | 551 |
-| mneme-1 Preview (15B-A2.5B) | `Q3_K_M` 7.7 GB | 16K | **157.1** | |
-| Nanbeige4.3-3B + DFlash2 | `Q4_K_M` 3.3 GB | 32K | **110.8** | |
+| Qwen4-35B-A3B (57B) | `UD-Q4_K_XL` 35.2 GB | 16K | **74.1** | 1,049 |
+|  |  | 128K, filled to 120K | **53.2** | 863 |
+|  | `UD-Q3_K_XL` 30.9 GB | 16K | **90.4** | 1,246 |
+|  |  | 128K, filled to 120K | **81.3** | 982 |
+| Qwen3.8-Flash-Next (125B) | `UD-Q2_K_XL` 79.6 GB + MTP head | 16K | **28.1** | 532 |
+| mneme-1 Preview (15B-A2.5B) | `Q3_K_M` 7.7 GB | 16K | **184.1** | 7,034 |
+| Nanbeige4.3-3B + DFlash2 | `Q4_K_M` 3.3 GB | 32K | **133.8** | 4,942 |
 
 **16 GB of RAM, no GPU.** The same PC with the model streamed from a Samsung 970 EVO Plus (direct I/O, no file cache)
-and only the RAM its plan takes. Fast mode, tokens per second; *short* is a 2K-token prompt at 4K context, the other
-columns a context filled with text.
+and only the RAM its plan takes. Fast mode (not offered in v9.3.0), tokens per second; *short* is a 2K-token prompt at
+4K context, the other columns a context filled with text.
 
 | Model | RAM used | Short | 32K | 128K |
 |---|---:|---:|---:|---:|
@@ -55,7 +55,7 @@ columns a context filled with text.
 | MiniCPM5-15B-A2.5B, `Q4_K` 8.0 GB | 5.9–6.0 GB | 21.7 | 19.0 | 15.3 |
 | mneme-1 Preview, `Q4_K` 8.0 GB | 5.9–6.0 GB | 20.5 | 18.3 | 14.7 |
 
-<sub>Measured with v9.2.0 (Qwen4 at 128K), v9.1.1 (Qwen4 at 16K, Qwen3.8), v9.0.1 (the other gaming-PC rows) and v7.0–v7.2 (16 GB). Every run, prompt speeds and GPU Assist: [Benchmarks](docs/BENCHMARKS.md).</sub>
+<sub>Measured with v9.3.0 (the gaming PC; Qwen4 at 16K over 12 prompts) and v7.0–v7.2 (16 GB). Every run, prompt speeds and GPU Assist: [Benchmarks](docs/BENCHMARKS.md).</sub>
 
 ## How it works
 
@@ -66,17 +66,16 @@ columns a context filled with text.
 | **NVMe** | the other experts, read when a token needs them | not read while it generates |
 
 **Exact** is bit-exact: a cache hit and a miss run the same kernel, so the answer does not depend on what the cache
-holds. **Fast** skips each token's weakest experts (under 1% perplexity); in OVERLOAD, where every expert runs on the GPU
-exactly, it takes a smaller KV cache instead where that frees VRAM for one more expert layer or more cached experts.
-Long contexts go through
+holds. v9.3.0 runs every model in Exact; Fast, which skipped each token's weakest experts (under 1% perplexity), is off
+in this version. Long contexts go through
 [mnemo-kv](https://github.com/TheRofli/mnemo-kv), which keeps a capped set of KV pages per layer in RAM and the rest on
 NVMe. More in [How it works](docs/HOW_IT_WORKS.md).
 
 ## Use it
 
-One installer: five curated models ready to download, a chat, a benchmark that reports the median of three runs, a
-machine passport that measures your RAM and drives, and a planner that fits each model to this PC. **Ctrl+K** reaches
-everything.
+One installer: five curated models ready to download, any GGUF model from Hugging Face through the **Hub** tab, a chat,
+a benchmark that reports the median of three runs, a machine passport that measures your RAM and drives, and a planner
+that fits each model to this PC. **Ctrl+K** reaches everything.
 
 An OpenAI-compatible API runs on **`http://127.0.0.1:11435/v1`** for Continue, Cline, Roo Code, OpenCode, Open WebUI and
 Cursor.

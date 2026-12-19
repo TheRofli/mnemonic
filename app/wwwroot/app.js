@@ -1,4 +1,4 @@
-// mnemonic v9.2.4 — Seamless Liquid Glass × Summer Vibe × Google Material 3 Expressive
+// mnemonic v9.3.0 — Seamless Liquid Glass × Summer Vibe × Google Material 3 Expressive
 // Zero external dependencies, safe DOM APIs only, full C# WebView2 bridge integration.
 
 const post = (payload) => {
@@ -137,11 +137,11 @@ function makeGlassGlowFilter(id, stdDev = 2.3) {
 }
 
 const GLASS_PNG_ICONS = {
-  mneme1: "icons/mneme1.png?v=9.2.4",
-  minicpm5: "icons/minicpm5.png?v=9.2.4",
-  nanbeige43: "icons/nanbeige43.png?v=9.2.4",
-  "mnemonic-safe": "icons/mnemonic-safe.png?v=9.2.4",
-  "mnemonic-overload": "icons/mnemonic-overload.png?v=9.2.4",
+  mneme1: "icons/mneme1.png?v=9.3.0",
+  minicpm5: "icons/minicpm5.png?v=9.3.0",
+  nanbeige43: "icons/nanbeige43.png?v=9.3.0",
+  "mnemonic-safe": "icons/mnemonic-safe.png?v=9.3.0",
+  "mnemonic-overload": "icons/mnemonic-overload.png?v=9.3.0",
 };
 
 // Preload all sculpted glass PNGs so OVERLOAD toggle and disc scrolling never flash a blank frame.
@@ -343,7 +343,7 @@ window.addEventListener("resize", () => {
 function switchTab(tab) {
   // v9.1: the Models tab is gone (select, quant and download live on Control's orbit; Rig compares every model)
   if (tab === "models") tab = "ctrl";
-  if (!["ctrl", "chat", "bench", "rig", "cfg"].includes(tab)) tab = "ctrl";
+  if (!["ctrl", "chat", "hub", "bench", "rig", "cfg"].includes(tab)) tab = "ctrl";
   state.activeTab = tab;
   document.querySelectorAll(".nav-tab").forEach((btn) => {
     const active = btn.dataset.tab === tab;
@@ -361,6 +361,9 @@ function switchTab(tab) {
       syncThumb("#ctx-track", ".ctx-btn.active", "ctx-thumb");
       updateSplitSliderVisual();
     });
+  } else if (tab === "hub") {
+    window.mnemonicHub?.onHubShown();
+    $("hub-query")?.focus();
   } else if (tab === "rig") {
     renderRigTab();
   } else if (tab === "chat") {
@@ -2730,6 +2733,8 @@ if (window.chrome?.webview) {
           state.rig = msg.rig || null;
           state.settings = msg.settings;
           state.chatSampling = msg.chatSampling || null;
+          // v9.3: one mode (Exact) for now; the Exact/Fast switch comes back when the bridge offers Fast again
+          $("mode-group").classList.toggle("hidden", msg.fastModeAvailable !== true);
           if (msg.defaultModelsDir) state.defaultModelsDir = msg.defaultModelsDir;
           state.catalog = msg.catalog || [];
           state.customModels = msg.customModels || [];
@@ -2748,6 +2753,7 @@ if (window.chrome?.webview) {
           state.lastUpdate = msg.lastUpdateCheck || null;
           if (msg.version) {
             $("cfg-cur-ver").textContent = msg.version;
+            if (msg.engineName) $("cfg-engine-ver").textContent = msg.engineName;
           }
           $("btn-run-bench").disabled = !!msg.isBenchmarking;
           $("btn-cancel-bench").classList.toggle("hidden", !msg.isBenchmarking);

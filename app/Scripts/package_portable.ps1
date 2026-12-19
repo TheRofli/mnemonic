@@ -3,7 +3,7 @@
 # bundled .prof hot-expert profiles, and all 4 verified VC++/OpenMP runtime DLLs (checked via llvm-objdump -p!).
 $ErrorActionPreference = "Stop"
 
-$Version         = "v9.2.4"
+$Version         = "v9.3.0"
 $RepoRoot        = Resolve-Path (Join-Path $PSScriptRoot "..\..")
 $OutDir          = Join-Path $RepoRoot "dist\mnemonic-win64"
 $ZipPath         = Join-Path $RepoRoot "dist\mnemonic-win64-$Version.zip"
@@ -14,6 +14,10 @@ $EngineDir       = Join-Path $OutDir "engine"
 $AppCsproj       = Join-Path $RepoRoot "app\Mnemonic.App.csproj"
 $InstallerCsproj = Join-Path $RepoRoot "app\Installer\Mnemonic.Installer.csproj"
 $ObjDump         = Join-Path $RepoRoot "tools\llvm\bin\llvm-objdump.exe"
+# Mnemonic (Engine) sources: MNEMONIC_ENGINE_SRC, else the engine worktree next to the repo, else third_party\llama.cpp
+$EngineSrc = $env:MNEMONIC_ENGINE_SRC
+if (-not $EngineSrc) { $EngineSrc = Join-Path (Split-Path $RepoRoot -Parent) "mnemonic-engine-next" }
+if (-not (Test-Path $EngineSrc)) { $EngineSrc = Join-Path $RepoRoot "third_party\llama.cpp" }
 
 Write-Host "=== 1. Cleaning $OutDir ==="
 if (Test-Path $OutDir) {
@@ -25,19 +29,19 @@ Write-Host "=== 2. Publishing self-contained .NET 9 mnemonic.exe (win-x64) ==="
 dotnet publish $AppCsproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=false -p:DebugType=none -p:DebugSymbols=false -o $OutDir
 if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed with exit code $LASTEXITCODE" }
 
-Write-Host "=== 3. Copying patched $Version C++ engine binaries (with mnemo-kv) ==="
+Write-Host "=== 3. Copying the Mnemonic (Engine) binaries from $EngineSrc ==="
 $BinMap = @(
-    @{ Src = "third_party\llama.cpp\build-mnemo-noomp\bin\llama-server.exe";   Dst = "llama-server-noomp.exe" },
-    @{ Src = "third_party\llama.cpp\build-mnemo-noomp\bin\llama-cli.exe";      Dst = "llama-cli-noomp.exe" },
-    @{ Src = "third_party\llama.cpp\build-mnemo-noomp\bin\llama-quantize.exe"; Dst = "llama-quantize.exe" },
-    @{ Src = "third_party\llama.cpp\build-mnemo-clang\bin\llama-server.exe";   Dst = "llama-server-clang.exe" },
-    @{ Src = "third_party\llama.cpp\build-mnemo-clang\bin\llama-cli.exe";      Dst = "llama-cli-clang.exe" },
-    # v6.7 GPU Assist (Vulkan): same two profiles built with -DGGML_VULKAN=ON; they need only the GPU driver's vulkan-1.dll
-    @{ Src = "third_party\llama.cpp\build-mnemo-vulkan\bin\llama-server.exe";        Dst = "llama-server-noomp-vulkan.exe" },
-    @{ Src = "third_party\llama.cpp\build-mnemo-clang-vulkan\bin\llama-server.exe";  Dst = "llama-server-clang-vulkan.exe" }
+    @{ Src = "build-rel-noomp\bin\llama-server.exe";   Dst = "llama-server-noomp.exe" },
+    @{ Src = "build-rel-noomp\bin\llama-cli.exe";      Dst = "llama-cli-noomp.exe" },
+    @{ Src = "build-rel-noomp\bin\llama-quantize.exe"; Dst = "llama-quantize.exe" },
+    @{ Src = "build-rel-clang\bin\llama-server.exe";   Dst = "llama-server-clang.exe" },
+    @{ Src = "build-rel-clang\bin\llama-cli.exe";      Dst = "llama-cli-clang.exe" },
+    # GPU Assist (Vulkan): the same two profiles built with -DGGML_VULKAN=ON; they need only the GPU driver's vulkan-1.dll
+    @{ Src = "build-rel-vulkan\bin\llama-server.exe";        Dst = "llama-server-noomp-vulkan.exe" },
+    @{ Src = "build-rel-clang-vulkan\bin\llama-server.exe";  Dst = "llama-server-clang-vulkan.exe" }
 )
 foreach ($b in $BinMap) {
-    $srcFull = Join-Path $RepoRoot $b.Src
+    $srcFull = Join-Path $EngineSrc $b.Src
     if (-not (Test-Path $srcFull)) { throw "Missing engine binary: $srcFull" }
     Copy-Item -Force $srcFull (Join-Path $EngineDir $b.Dst)
 }

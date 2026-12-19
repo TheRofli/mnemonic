@@ -5,7 +5,7 @@ using Mnemonic.App.Core;
 
 namespace Mnemonic.App.Tray;
 
-public sealed class BridgeController : IDisposable
+public sealed partial class BridgeController : IDisposable
 {
     private static readonly JsonSerializerOptions CamelJson = new()
     {
@@ -425,6 +425,14 @@ public sealed class BridgeController : IDisposable
                             PushToast("error", $"Invalid GGUF: {ex.Message}");
                         }
                     }
+                    break;
+
+                case "hf_search":
+                case "hf_repo":
+                case "hf_download":
+                case "hf_cancel":
+                case "hf_remove":
+                    _ = HandleHfAsync(cmd, root);
                     break;
 
                 case "download_model":
@@ -887,7 +895,7 @@ public sealed class BridgeController : IDisposable
             }
             var liveGpu = GetLiveGpuInfo();
             return RunPlanCalculator.Compute(
-                info, _hardware, ramTargetGib, mode, ctxSize, draftPath, _engineDir, _settings.ThreadsOverride,
+                info, _hardware, ramTargetGib, AppSettings.EffectiveMode(mode), ctxSize, draftPath, _engineDir, _settings.ThreadsOverride,
                 _settings.MnemoKvEnabled, _settings.MnemoKvRamFraction, _settings.ModelsDir, isInstalled,
                 liveGpu, effectiveGpuEnabled, effectiveGpuPreset, effCapMib,
                 overload: _settings.OverloadMode, secondaryModelsDir: _settings.SecondaryModelsDir);
@@ -1620,6 +1628,8 @@ public sealed class BridgeController : IDisposable
         {
             @event = "state",
             version = AppSettings.AppVersion,
+            fastModeAvailable = AppSettings.FastModeAvailable,
+            engineName = AppSettings.EngineName,
             defaultModelsDir = AppSettings.SuggestedDefaultModelsDir(),
             initialTab = tabToSend,
             hardware = _hardware,
@@ -1750,13 +1760,13 @@ public sealed class BridgeController : IDisposable
             // the very plan the hero shows, so Control, the stage curve and Rig never disagree
             // v9.2.1: Fast (balanced), the fastest mode the app offers; Turbo had no button since v9.0
             var safePlan = RunPlanCalculator.Compute(
-                info, _hardware, 0.0, "balanced", rigCtx, draftPath, _engineDir, _settings.ThreadsOverride,
+                info, _hardware, 0.0, AppSettings.EffectiveMode("balanced"), rigCtx, draftPath, _engineDir, _settings.ThreadsOverride,
                 _settings.MnemoKvEnabled, _settings.MnemoKvRamFraction, _settings.ModelsDir, cat.IsInstalled,
                 _gpu, hasDiscreteGpu, 3, gpuCapMib: 0,
                 overload: false, secondaryModelsDir: _settings.SecondaryModelsDir);
 
             var ovPlan = RunPlanCalculator.Compute(
-                info, _hardware, 0.0, "balanced", rigCtx, draftPath, _engineDir, _settings.ThreadsOverride,
+                info, _hardware, 0.0, AppSettings.EffectiveMode("balanced"), rigCtx, draftPath, _engineDir, _settings.ThreadsOverride,
                 _settings.MnemoKvEnabled, _settings.MnemoKvRamFraction, _settings.ModelsDir, cat.IsInstalled,
                 _gpu, hasDiscreteGpu, 3, gpuCapMib: 0,
                 overload: true, secondaryModelsDir: _settings.SecondaryModelsDir);

@@ -72,7 +72,9 @@ public sealed class ModelProfile
 
 public sealed class AppSettings
 {
-    public const string AppVersion = "v9.2.4";
+    public const string AppVersion = "v9.3.0";
+    // the engine the app ships: our core (expert cache, layer hybrid, mnemo-kv, MTP drafting) on llama.cpp
+    public const string EngineName = "Mnemonic (Engine) 1.0.0";
     public const string GitHubRepo = "TheRofli/mnemonic";
     public const int DefaultApiPort = 11435;
     public const int DefaultContextSize = 4096;
@@ -191,6 +193,16 @@ public sealed class AppSettings
     /// </summary>
     public static string ValidateUserMode(string? mode) =>
         string.Equals(ValidateMode(mode), "lossless", StringComparison.Ordinal) ? "lossless" : "balanced";
+
+    /// <summary>
+    /// v9.3 Mnemonic (Engine): the app runs one mode, Exact. Fast (expert tail-skip, the faster KV cache in OVERLOAD) stays in
+    /// the planner and its tests and comes back with the engine work: true brings the button back. The saved mode is kept as
+    /// it is, so a user's Fast returns with it.
+    /// </summary>
+    public const bool FastModeAvailable = false;
+
+    /// <summary>The mode the plans run in: the saved mode while Fast is offered, Exact otherwise.</summary>
+    public static string EffectiveMode(string? mode) => FastModeAvailable ? ValidateUserMode(mode) : "lossless";
 
     public static int ValidateContextSize(int ctx) =>
         (ctx >= 512 && ctx <= 262144) ? ctx : DefaultContextSize;

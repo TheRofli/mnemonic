@@ -1,4 +1,54 @@
-# `mnemonic` C++ Engine (`ggml-moe-ssd v6.1` + `mnemo-kv v5.2`)
+# Mnemonic (Engine)
+
+The inference engine of `mnemonic`: `llama.cpp` with the MoE expert streaming, the expert cache, `mnemo-kv` and the
+models and kernels below. `llama-server --version` and the server's `/props` (`engine`) name the build.
+
+## 1.0.0 (app v9.3.0): rebased onto `llama.cpp` `752103e95`
+
+- `llama.cpp-752103e95-mnemonic-engine-1.0.0.patch` - the whole engine as one `git diff --binary` against upstream
+  `llama.cpp` `752103e95`, every source file included. Apply it alone: the patches and files further down are the v9
+  engine on `401563f` (`b12499`).
+- `--version`: `mnemonic-engine 1.0.0 (llama.cpp 752103e95)`.
+- Deferred MTP catch-up (`LLAMA_MTP_DEFER`, default on, `0` restores the old order): the rows of a verify batch that
+  the MTP head still has to see are kept on the host and decoded inside the next draft step instead of a step of their
+  own. Same tokens.
+- The expert cache uploads its slot and miss maps and its use clock from pinned memory (`LLAMA_MEC_PIN`, default on,
+  `0` restores pageable uploads). From pageable memory every upload ended in a full device sync, one per layer whose
+  bank changed. Same tokens.
+- Vulkan flash attention's sparse path is off (`GGML_VK_FA_SPARSE=1` turns it on). Over a 128K context it needed about
+  1.2 GB more VRAM while the prompt was read, after the expert cache had filled VRAM, and Qwen4 `UD-Q3_K_XL` + MTP fell
+  to 39.5 tok/s. With the dense path the expert cache keeps its 1100 MiB headroom and its planned banks, and at 16K
+  and 32K the two paths are within noise.
+- Vulkan keeps the node order of prompt-sized graphs (attention or matrix products of 64 rows or more); upstream
+  reorders every graph. Reordered, mneme-1 Q4's prompt graph at 32K took ~800 MB more VRAM from the driver and, in most
+  runs, read the prompt ~10 times slower past 20K tokens. Generation steps are still reordered.
+  `GGML_VK_GRAPH_OPTIMIZE_MAX_ROWS=N` sets the limit (0: reorder every graph).
+- Profiles, all off by default: `LLAMA_STEP_PROF=1` splits a server generation step (draft, decode, speculative
+  bookkeeping, sampling); `LLAMA_DECODE_PROF=N` splits `llama_decode` of each context every N calls (preparation,
+  expert-cache tick, graph build or reuse, inputs, submit, output, sync); the expert cache's stats line gives its host
+  time per decode step.
+- Vulkan pipelines are compiled when first used, so a model's first load takes 2-4 s longer than with the v9 engine.
+
+### Build (Windows x64, LLVM `clang-cl` + Ninja, Vulkan SDK for the GPU builds)
+
+```powershell
+git clone https://github.com/ggml-org/llama.cpp
+cd llama.cpp
+git checkout 752103e95
+git apply --whitespace=nowarn ..\engine\llama.cpp-752103e95-mnemonic-engine-1.0.0.patch
+cmake -S . -B build-clang-vulkan -G Ninja -DCMAKE_BUILD_TYPE=Release `
+  -DCMAKE_C_COMPILER=clang-cl.exe -DCMAKE_CXX_COMPILER=clang-cl.exe -DCMAKE_LINKER=lld-link.exe `
+  -DBUILD_SHARED_LIBS=OFF -DGGML_NATIVE=OFF -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON -DGGML_BMI2=ON `
+  -DGGML_LLAMAFILE=ON -DLLAMA_BUILD_UI=OFF -DLLAMA_OPENSSL=OFF -DLLAMA_CURL=OFF -DLLAMA_BUILD_EXAMPLES=OFF `
+  -DLLAMA_BUILD_MTMD=OFF -DGGML_OPENMP=ON -DGGML_VULKAN=ON
+cmake --build build-clang-vulkan --target llama-server
+```
+
+The app ships four profiles: `-DGGML_OPENMP=ON -DGGML_VULKAN=ON` (`llama-server-clang-vulkan.exe`),
+`-DGGML_OPENMP=OFF -DGGML_VULKAN=ON` (`llama-server-noomp-vulkan.exe`), `-DGGML_OPENMP=ON` (`llama-server-clang.exe`)
+and `-DGGML_OPENMP=OFF` (`llama-server-noomp.exe`).
+
+## v9: the engine on `llama.cpp` `401563f` (`b12499`)
 
 Source files and patches implementing Win32 Direct I/O IOCP MoE expert streaming, Cache-Aware Runtime Turbo Tail-Skip, Prefill-LFU warmup, `MiniCPM5-15B-A2.5B` (`minicpm5_moe`), `Nanbeige4.3-3B` + `DFlash2` CMR + Speculative Cascades, `kq256` (`Q4_K`/`Q3_K`/`Q6_K`), and integrated `mnemo-kv v5.2` (generalized Vulkan GPU Sparse Attention across 5 head-group profiles, multi-token `n=1..8` speculative verification, per-layer `HostStore` slices up to 256K, `K8V4`, Score-Adaptive pruning, Native QSA + MTP) atop `llama.cpp` (`b12499`).
 

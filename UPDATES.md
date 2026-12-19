@@ -3,6 +3,69 @@
 What changed in each version of `mnemonic`, newest first. Installers and checksums for every version are on the
 [Releases](https://github.com/TheRofli/mnemonic/releases) page; the app updates itself from there (CFG → *Updates*).
 
+## v9.3.0 - Mnemonic (Engine) 1.0.0 and the Hub
+
+*2026-12-19*
+
+**A new engine: Mnemonic (Engine) 1.0.0.** The engine is now mnemonic's code on llama.cpp `752103e95` (2026-12-18), 372
+upstream commits past the `401563f` (`b12499`, 2026-11-18) base of the v9 engines, with every part carried over: the
+expert cache, SSD streaming, mnemo-kv, the models and kernels. Config shows its name and version. Same PC and plans,
+v9.2.0's engine against the new one in alternating order, median of three runs, generation in tokens per second:
+
+| Model | Context | v9.2.0 | 1.0.0 |
+|---|---|---:|---:|
+| Qwen4-35B-A3B `UD-Q4_K_XL` + MTP | 16K, 12 prompts | 70.2 | **74.1** |
+| Qwen4-35B-A3B `UD-Q3_K_XL` + MTP | 16K, 12 prompts | 82.6 | **90.4** |
+| Qwen4-35B-A3B `UD-Q4_K_XL`, no MTP | 16K | 55.4 | **61.3** |
+| Qwen4-35B-A3B `UD-Q4_K_XL` + MTP | 128K, filled to 120K | **55.3** | 53.2 |
+| Qwen4-35B-A3B `UD-Q3_K_XL` + MTP | 128K, filled to 120K | 71.8 | **81.3** |
+| Qwen3.8-Flash-Next `UD-Q2_K_XL` + MTP | 16K | 25.5 | **28.1** |
+| mneme-1 Preview `Q3_K_M` | 16K | 150.1 | **184.1** |
+| mneme-1 Preview `Q4_K` | 32K, filled | 132.1 | **135.4** |
+| Nanbeige4.3-3B + DFlash2 | 32K | 106.2 | **133.8** |
+| Safe: Qwen4-35B-A3B `UD-Q4_K_XL` + MTP | 16K | 19.7 | **21.4** |
+| Safe: Qwen4-35B-A3B `Q3_K` (e6) + MTP | 16K | 35.4 | **35.8** |
+
+**Qwen4 with MTP drafts is faster.** Over 12 prompts `UD-Q4_K_XL` + MTP generates 5.6% faster and `UD-Q3_K_XL`
+9.4%. The new engine rounds a little differently (KL divergence 0.025 against a CPU reference, v9.2.0's GPU path
+0.026), so a greedy answer can take another turn, and MTP drafts some texts better than others: on a single prompt the
+gain can be larger or smaller.
+
+Three engine changes did most of it (the same tokens before and after each):
+
+- **The expert cache no longer stops the GPU to swap.** It uploaded the new bank maps from ordinary memory, and every
+  such upload waited for the GPU: about 10 ms each time it swapped experts, every 8 decode steps. From pinned memory the
+  upload is queued ahead of the next step: Q4 67.1 -> 69.5 tok/s, Q3 86.0 -> 90.3.
+- **MTP catches up inside the next draft.** The tokens the MTP head has not seen yet are decoded together with its next
+  draft instead of in a step of their own: +2.8%.
+- **Prompts run in their own order.** The new llama.cpp reorders every GPU graph so that more of it runs at once. For a
+  prompt on Vulkan that took up to 800 MB more VRAM and, in most runs, made mneme-1 read a 32K prompt ten times slower
+  past 20K tokens. Prompt graphs now keep their order; generation steps are still reordered.
+
+**Long contexts.** The new llama.cpp has a sparse path for flash attention that, over a long context, took about 1.2 GB
+more VRAM while the prompt was read, after the expert cache had filled VRAM: Qwen4 `UD-Q3_K_XL` + MTP at 128K fell to
+39.5 tok/s. The engine uses the dense path, as v9.2.0 did. At 128K filled to 120K, `UD-Q3_K_XL` generates 13%
+faster than with v9.2.0 and reads the prompt 10% faster; `UD-Q4_K_XL` generates 4% slower but reads the
+prompt 12% faster, so a 120K prompt and its answer finish sooner unless the answer runs past 23,000 tokens.
+
+**Exact only.** Fast is off in this version: every model runs Exact, bit-exact for its engine, and the mode switch on
+Control is gone; the context row takes its place. A model saved in Fast opens in Exact.
+
+**Hub: models from Hugging Face.** A new tab searches the GGUF models on Hugging Face (the most downloaded first) and
+lists each repository's quants with their size and where they run on this PC: *Fits in VRAM*, *GPU + RAM*, *CPU, in RAM*,
+*Experts from SSD* (a MoE larger than RAM), *Too large* or *Not enough disk*. *Download* fetches a quant into
+`<models>\hf\<owner>\<repo>`, resumes after *Pause* or a lost connection, and checks each file's SHA-256 against
+Hugging Face. A downloaded quant joins the Control slider like a curated model and gets a plan of its own; a vision
+projector under 2 GB comes with it. *Remove* deletes the files. Repositories that need an account open on the website.
+
+**Other changes**
+
+- The engine compiles its Vulkan pipelines when it first needs them: a model's first load takes 2-4 s longer.
+- `--version` and `/props` name the engine: `mnemonic-engine 1.0.0 (llama.cpp 752103e95)`. The whole engine is one
+  patch against llama.cpp in [engine](engine/README.md).
+
+More in [Benchmarks](docs/BENCHMARKS.md).
+
 ## v9.2.4 - The VRAM Slider Comes Back
 
 *2026-12-18*

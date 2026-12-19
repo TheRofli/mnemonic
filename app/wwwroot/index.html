@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>mnemonic v9.2.4</title>
-  <link rel="stylesheet" href="styles.css?v=9.2.4" />
+  <title>mnemonic v9.3.0</title>
+  <link rel="stylesheet" href="styles.css?v=9.3.0" />
 </head>
 <body>
   <div class="app-shell" id="app-shell">
@@ -62,6 +62,10 @@
         <button type="button" class="nav-tab" role="tab" aria-selected="false" data-tab="chat" id="tab-chat">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
           Chat
+        </button>
+        <button type="button" class="nav-tab" role="tab" aria-selected="false" data-tab="hub" id="tab-hub">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v12m0 0l-4.5-4.5M12 15l4.5-4.5"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
+          Hub
         </button>
         <button type="button" class="nav-tab" role="tab" aria-selected="false" data-tab="bench" id="tab-bench">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20V10M18 20V4M6 20v-4"/></svg>
@@ -264,7 +268,7 @@
         <!-- Frosted Glass M3 Expressive Control Deck -->
         <section class="m3-deck" id="ram-card">
           <!-- Row 1: M3 Expressive Connected Mode Group -->
-          <div class="m3-connected-group" id="mode-group" role="group" aria-label="Inference quality mode">
+          <div class="m3-connected-group hidden" id="mode-group" role="group" aria-label="Inference quality mode">
             <button type="button" class="m3-btn m3-conn-btn mode-pill active" data-mode="lossless" id="mode-lossless">
               <span class="m3-conn-title">
                 <svg class="m3-conn-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><polyline points="20 6 9 17 4 12"/></svg>
@@ -511,6 +515,19 @@
       </section>
     </section>
 
+    <!-- ==================== TAB: HUB (v9.3 Hugging Face, hf.js) ==================== -->
+    <section class="tab-panel hub-panel" id="panel-hub" role="tabpanel" aria-labelledby="tab-hub">
+      <form class="m3-card hub-search" id="hub-form" role="search">
+        <input class="hub-input" id="hub-query" type="search" placeholder="Search GGUF models on Hugging Face" aria-label="Search Hugging Face" autocomplete="off" spellcheck="false">
+        <button type="submit" class="m3-btn m3-tonal-pill primary-tint btn-sm">Search</button>
+        <span class="hub-status mono" id="hub-status" aria-live="polite"></span>
+      </form>
+      <div class="hub-grid">
+        <section class="m3-card hub-results" id="hub-results" aria-label="Repositories"></section>
+        <section class="m3-card hub-repo" id="hub-repo" aria-label="Quants of the repository"></section>
+      </div>
+    </section>
+
     <!-- ==================== TAB 4: RIG & MULTI-SSD COMPATIBILITY ADVISOR ==================== -->
     <section class="tab-panel rig-panel" id="panel-rig" role="tabpanel" aria-labelledby="tab-rig">
       <!-- v9.0 machine passport + Analyze system (rig.js) -->
@@ -689,8 +706,9 @@
 
             <div class="card-head" style="margin-bottom:5px">
               <span class="m3-card-title" style="margin:0">Updates</span>
-              <span class="mono cfg-free" id="cfg-cur-ver">v9.2.4</span>
+              <span class="mono cfg-free" id="cfg-cur-ver">v9.3.0</span>
             </div>
+            <div class="cfg-engine mono" id="cfg-engine-ver" title="The engine that runs the models">Mnemonic (Engine) 1.0.0</div>
             <div class="cfg-update-status mono scroller" id="cfg-update-status">
               Ready to check github.com/TheRofli/mnemonic/releases
             </div>
@@ -709,13 +727,14 @@
     </section>
   </div>
 
-  <script type="module" src="app.js?v=9.2.4"></script>
-  <script type="module" src="shell.js?v=9.2.4"></script>
-  <script type="module" src="rig.js?v=9.2.4"></script>
-  <script type="module" src="settings.js?v=9.2.4"></script>
-  <script type="module" src="vram.js?v=9.2.4"></script>
-  <script type="module" src="stage.js?v=9.2.4"></script>
-  <script type="module" src="rigx.js?v=9.2.4"></script>
-  <script type="module" src="dither.js?v=9.2.4"></script>
+  <script type="module" src="app.js?v=9.3.0"></script>
+  <script type="module" src="shell.js?v=9.3.0"></script>
+  <script type="module" src="rig.js?v=9.3.0"></script>
+  <script type="module" src="settings.js?v=9.3.0"></script>
+  <script type="module" src="vram.js?v=9.3.0"></script>
+  <script type="module" src="stage.js?v=9.3.0"></script>
+  <script type="module" src="rigx.js?v=9.3.0"></script>
+  <script type="module" src="dither.js?v=9.3.0"></script>
+  <script type="module" src="hf.js?v=9.3.0"></script>
 </body>
 </html>

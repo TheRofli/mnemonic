@@ -48,7 +48,8 @@ v9.0.1](../UPDATES.md).
 
 ## Modes
 
-All modes run on the same file; switch any time.
+All modes run on the same file. The app of v9.3.0 runs Exact only and hides the switch; Balanced and Turbo stay in the
+engine and the CLI.
 
 | Mode | In the app | Quality | Best for |
 |---|---|---|---|
