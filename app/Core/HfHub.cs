@@ -68,10 +68,20 @@ public sealed class HfHubClient
         return json;
     }
 
-    public async Task<IReadOnlyList<HfRepoSummary>> SearchAsync(string query, CancellationToken ct)
+    /// <summary>The Hub's sort orders and the Hugging Face API field each one sorts by.</summary>
+    public static string SortField(string? sort) => (sort ?? "").Trim().ToLowerInvariant() switch
+    {
+        "trending" => "trendingScore",
+        "likes" => "likes",
+        "updated" => "lastModified",
+        "newest" => "createdAt",
+        _ => "downloads",
+    };
+
+    public async Task<IReadOnlyList<HfRepoSummary>> SearchAsync(string query, CancellationToken ct, string? sort = null)
     {
         string q = Uri.EscapeDataString((query ?? "").Trim());
-        string url = $"{Host}/api/models?search={q}&filter=gguf&sort=downloads&direction=-1&limit=40";
+        string url = $"{Host}/api/models?search={q}&filter=gguf&sort={SortField(sort)}&direction=-1&limit=40";
         return ParseSearch(await GetJsonAsync(url, ct).ConfigureAwait(false));
     }
 
@@ -221,6 +231,44 @@ public sealed class HfHubClient
         if (gib <= ramGib - 2.0) return ("ram", "CPU, in RAM");
         if (moe && gib <= host.TotalRamGib * 4.0) return ("ssd", "experts from the SSD");
         return ("too_big", $"{gib:F1} GB is too large for this PC");
+    }
+
+    /// <summary>
+    /// How well a quant of this size runs in each mode, from its size alone (the file is not on disk yet): "great",
+    /// "good", "ok", "slow" or "no", with a short reason. Safe keeps the model within 16 GB of RAM (a MoE streams the
+    /// rest of its experts from the SSD); OVERLOAD takes the RAM and the VRAM the PC has. Best names the mode to pick:
+    /// Safe when it runs as well, since it leaves the PC its memory.
+    /// </summary>
+    public static (string Safe, string SafeNote, string Overload, string OverloadNote, string Best) ModeFitOf(long totalBytes, HfHost host, bool moe)
+    {
+        double gib = totalBytes / (1024.0 * 1024 * 1024);
+        if (host.FreeDiskGib > 0 && gib + 1.0 > host.FreeDiskGib)
+            return ("no", "not enough free disk", "no", "not enough free disk", "");
+        double vram = host.VramMib / 1024.0;
+        bool gpu = vram >= 3.5;
+        double ramOv = host.TotalRamGib * 0.80;
+        const double safeRam = 16.0;
+        // a dense model reads all of its weights for each token: RAM bandwidth sets its speed
+        static (string, string) Dense(double gibInRam, string where) =>
+            gibInRam <= 4.0 ? ("good", where) : gibInRam <= 10.0 ? ("ok", where + ", reads all weights per token") : ("slow", where + ", reads all weights per token");
+
+        (string L, string N) ov;
+        if (gpu && gib + 1.5 <= vram) ov = ("great", "all in VRAM");
+        else if (gib <= ramOv + (gpu ? vram - 2.0 : 0.0))
+            ov = moe ? ("great", gpu ? "VRAM + RAM" : "all in RAM") : Dense(gib - (gpu ? vram - 2.0 : 0.0), gpu ? "VRAM + RAM" : "in RAM");
+        else if (moe && gib <= host.TotalRamGib * 4.0) ov = ("slow", "experts from the SSD");
+        else ov = ("no", "too large for this PC");
+
+        (string L, string N) safe;
+        if (gpu && gib + 1.5 <= vram) safe = ("great", "all in VRAM");
+        else if (gib <= safeRam - 2.0) safe = moe ? ("great", "all in RAM") : Dense(gib, "in RAM");
+        else if (moe && gib <= safeRam * 3.5) safe = ("ok", "hot experts in 16 GB, the rest from the SSD");
+        else if (moe && gib <= host.TotalRamGib * 4.0) safe = ("slow", "most experts from the SSD");
+        else safe = ("no", "over the 16 GB budget: use OVERLOAD");
+
+        static int Rank(string l) => l switch { "great" => 4, "good" => 3, "ok" => 2, "slow" => 1, _ => 0 };
+        string best = Rank(ov.L) > Rank(safe.L) ? "overload" : Rank(safe.L) > 0 ? "safe" : "";
+        return (safe.L, safe.N, ov.L, ov.N, best);
     }
 
     /// <summary>The download URL of a repository file (each path segment escaped).</summary>

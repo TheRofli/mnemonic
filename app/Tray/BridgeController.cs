@@ -432,6 +432,7 @@ public sealed partial class BridgeController : IDisposable
                 case "hf_download":
                 case "hf_cancel":
                 case "hf_remove":
+                case "catalog_fit":
                     _ = HandleHfAsync(cmd, root);
                     break;
 
@@ -839,6 +840,23 @@ public sealed partial class BridgeController : IDisposable
         if (useExtras) extraRoots.AddRange(_extraModelRoots);
         if (!string.IsNullOrWhiteSpace(_settings.SecondaryModelsDir)) extraRoots.Add(_settings.SecondaryModelsDir);
         _catalog = ModelCatalog.Scan(curDir, extraRoots.Count > 0 ? extraRoots : null, _settings.ModelQuants);
+
+        // v9.3.1: a model whose chosen quant is not on disk while another one is switches to the one it has (the Hub
+        // downloads any quant, and Control lists only what is downloaded); a download in progress keeps its choice
+        bool changed = false;
+        foreach (var c in _catalog)
+        {
+            if (c.IsInstalled || c.Spec.Arch == "nanbeige" || _activeDownloads.ContainsKey(c.Spec.Id)) continue;
+            string? alt = c.HasQ4Base ? "q4" : c.HasQ3 ? "q3" : c.HasQ2 ? "q2" : null;
+            if (alt == null || string.Equals(alt, c.SelectedQuant, StringComparison.OrdinalIgnoreCase)) continue;
+            _settings.ModelQuants[c.Spec.Id] = alt;
+            changed = true;
+        }
+        if (changed)
+        {
+            try { _settings.Save(_settingsPath); } catch { }
+            _catalog = ModelCatalog.Scan(curDir, extraRoots.Count > 0 ? extraRoots : null, _settings.ModelQuants);
+        }
     }
 
     private EngineRunPlan? BuildPlanFor(string modelId, double ramTargetGib, string mode, int ctxSize, bool allowPreview = false, int? capOverrideMib = null)
@@ -1630,6 +1648,16 @@ public sealed partial class BridgeController : IDisposable
             version = AppSettings.AppVersion,
             fastModeAvailable = AppSettings.FastModeAvailable,
             engineName = AppSettings.EngineName,
+            engineInfo = new
+            {
+                name = AppSettings.EngineName,
+                @base = AppSettings.EngineBase,
+                baseDate = AppSettings.EngineBaseDate,
+                // the four builds the app ships and the one the selected model's plan runs
+                builds = new[] { "llama-server-clang-vulkan.exe", "llama-server-noomp-vulkan.exe", "llama-server-clang.exe", "llama-server-noomp.exe" }
+                    .Where(f => File.Exists(Path.Combine(_engineDir, f))).ToArray(),
+                active = activePlan != null ? Path.GetFileName(activePlan.BinaryServerPath) : "",
+            },
             defaultModelsDir = AppSettings.SuggestedDefaultModelsDir(),
             initialTab = tabToSend,
             hardware = _hardware,
@@ -1843,7 +1871,7 @@ public sealed partial class BridgeController : IDisposable
                 : hasMultiSsd
                     ? (dualNvmeConfigured
                         ? $"Second SSD set: files load from both drives \u00b7 {giantQuant} \u00b7 ~{giantRam:F0} GB RAM in OVERLOAD"
-                        : $"{drives.Count} drives found: set a second SSD in Config to load from both \u00b7 {giantQuant} \u00b7 ~{giantRam:F0} GB RAM")
+                        : $"{drives.Count} drives found: set a second SSD in Settings to load from both \u00b7 {giantQuant} \u00b7 ~{giantRam:F0} GB RAM")
                     : $"{giantQuant} \u00b7 ~{giantRam:F0} GB RAM in OVERLOAD \u00b7 a second SSD shortens the load";
 
         return new

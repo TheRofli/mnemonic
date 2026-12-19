@@ -40,7 +40,11 @@ function render() {
   // (it used to hide with the plan, and the model stayed on the CPU for good)
   const capSet = (s?.overloadVramCapMib || 0) > 0;
   const show = !!s?.overloadMode && !!g && g.totalMib >= 3000 && (g.available || capSet);
-  row.classList.toggle("hidden", !show);
+  // v9.3.1: on a PC whose card can take the expert cache the row keeps its place in Safe too (invisible), so the deck
+  // has one height in both modes and nothing above it moves when the mode changes
+  const reserve = !show && !!g && g.totalMib >= 3000;
+  row.classList.toggle("hidden", !show && !reserve);
+  row.classList.toggle("is-vacant", reserve);
   if (!show || st.dragging) return;
   // the card's own OVERLOAD ceiling (~92%), not the plan's max, which already includes the user's cap
   const max = Math.max(2048, Math.floor((g.totalMib * 0.92) / 256) * 256);

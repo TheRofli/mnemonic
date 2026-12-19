@@ -1,4 +1,4 @@
-// mnemonic v9.3.0 — Seamless Liquid Glass × Summer Vibe × Google Material 3 Expressive
+// mnemonic v9.3.1 — Seamless Liquid Glass × Summer Vibe × Google Material 3 Expressive
 // Zero external dependencies, safe DOM APIs only, full C# WebView2 bridge integration.
 
 const post = (payload) => {
@@ -136,12 +136,16 @@ function makeGlassGlowFilter(id, stdDev = 2.3) {
   return f;
 }
 
+// v9.3.1: the Hub draws the same emblems (hf.js is a module of its own)
+window.mnemonicEmblem = (id, size, floating, overload) => createLiquidGlassEmblem(id, size, floating, overload);
+window.mnemonicSelectedModel = () => state.settings?.selectedModelId || "";
+
 const GLASS_PNG_ICONS = {
-  mneme1: "icons/mneme1.png?v=9.3.0",
-  minicpm5: "icons/minicpm5.png?v=9.3.0",
-  nanbeige43: "icons/nanbeige43.png?v=9.3.0",
-  "mnemonic-safe": "icons/mnemonic-safe.png?v=9.3.0",
-  "mnemonic-overload": "icons/mnemonic-overload.png?v=9.3.0",
+  mneme1: "icons/mneme1.png?v=9.3.1",
+  minicpm5: "icons/minicpm5.png?v=9.3.1",
+  nanbeige43: "icons/nanbeige43.png?v=9.3.1",
+  "mnemonic-safe": "icons/mnemonic-safe.png?v=9.3.1",
+  "mnemonic-overload": "icons/mnemonic-overload.png?v=9.3.1",
 };
 
 // Preload all sculpted glass PNGs so OVERLOAD toggle and disc scrolling never flash a blank frame.
@@ -477,9 +481,18 @@ if (window.ResizeObserver && document.getElementById("disc-viewport")) {
   new ResizeObserver(discRelayout).observe(document.getElementById("disc-viewport"));
 }
 
+// v9.3.1: Control lists the models on this PC (and one being downloaded); the rest live in the Hub's Saved list.
+// With nothing downloaded yet it shows the catalog, so a first start is not empty.
+function catalogOnDisk(m) {
+  return !!(m.isInstalled || m.hasQ4Base || m.hasQ3 || m.hasQ2 || m.isDownloading ||
+    (state.downloads && state.downloads[m.id] && /downloading|optimizing/.test(state.downloads[m.id].stage || "")));
+}
 function getAllDiscItems() {
   const out = [];
-  for (const m of state.catalog || []) {
+  const cat = state.catalog || [];
+  const local = cat.filter(catalogOnDisk);
+  const shown = local.length > 0 || (state.customModels || []).length > 0 ? local : cat;
+  for (const m of shown) {
     out.push({ kind: "catalog", id: m.id, displayName: m.displayName, data: m });
   }
   for (const cm of state.customModels || []) {
@@ -693,7 +706,11 @@ function renderDiscFrame() {
     const y = horiz ? -Math.min(dist * dist * 7, 30) : dist * 84;
     const x = horiz ? dist * spX : 16 - Math.min(dist * dist * 8.5, 34);
     const scale = horiz ? Math.max(0.74, 1 - absD * 0.1) : Math.max(0.72, 1 - absD * 0.12);
-    const opacity = Math.max(0, 1 - Math.pow(absD / (horiz ? 3.1 : 2.55), horiz ? 1.7 : 1.55));
+    // v9.3.1: two on each side at most, and with few models no model twice (an even count gets its extra one on the right)
+    const sideL = Math.min(2, Math.floor((n - 1) / 2)), sideR = Math.min(2, Math.ceil((n - 1) / 2));
+    const lim = dist < 0 ? sideL : sideR;
+    const edgeFade = absD <= lim ? 1 : Math.max(0, Math.min(1, (lim + 0.6 - absD) / 0.6));
+    const opacity = edgeFade * Math.max(0, 1 - Math.pow(absD / (horiz ? 3.1 : 2.55), horiz ? 1.7 : 1.55));
 
     s.el.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0) scale(${scale.toFixed(3)})`;
     s.el.style.opacity = opacity.toFixed(3);
@@ -758,6 +775,11 @@ function syncDiscToSelectedModel() {
 
   const selId = state.settings?.selectedModelId || "minicpm5";
   const wantIdx = disc.items.findIndex((it) => it.id.toLowerCase() === selId.toLowerCase());
+  // v9.3.1: the selected model was deleted (it left Control): select the first model that is here
+  if (wantIdx < 0 && !disc.dragging && disc.lastAutoSelect !== disc.items[0].id) {
+    disc.lastAutoSelect = disc.items[0].id;
+    post({ cmd: "select_model", modelId: disc.items[0].id });
+  }
   if (wantIdx >= 0 && !disc.dragging) {
     const animatingToSame = disc.target !== null && mod(Math.round(disc.target), n) === wantIdx;
     const curIdx = mod(Math.round(disc.pos), n);
@@ -917,6 +939,8 @@ $("btn-default-dir").addEventListener("click", () => post({ cmd: "reset_default_
 $("btn-open-dir").addEventListener("click", () => post({ cmd: "open_models_folder" }));
 $("btn-pick-sec-dir").addEventListener("click", () => post({ cmd: "pick_secondary_models_dir" }));
 $("btn-rig-pick-sec").addEventListener("click", () => post({ cmd: "pick_secondary_models_dir" }));
+$("btn-about-engine").addEventListener("click", () => post({ cmd: "open_url", url: "https://github.com/TheRofli/mnemonic/tree/main/engine" }));
+$("btn-about-repo").addEventListener("click", () => post({ cmd: "open_url", url: "https://github.com/TheRofli/mnemonic" }));
 $("btn-clear-sec-dir").addEventListener("click", () => post({ cmd: "clear_secondary_models_dir" }));
 if ($("btn-mirror-model")) $("btn-mirror-model").addEventListener("click", () => post({ cmd: "mirror_model_to_secondary" }));
 if ($("btn-remove-sec-copy")) $("btn-remove-sec-copy").addEventListener("click", () => post({ cmd: "remove_secondary_copy" }));
@@ -1375,139 +1399,61 @@ function renderAll() {
 }
 
 function renderRigTab() {
+  // v9.3.1: Rig speaks of this PC only (the Hub says how each model runs here); this draws its storage card
   const r = state.rig;
   if (!r) return;
-
-  $("rig-tier-badge").textContent = r.rigTier || "SYSTEM";
-  $("rig-cpu-chip").textContent = `${(r.cpuShort || "CPU").replace(/\s+\d+-Core$/i, "")} \u00b7 ${r.physicalCores}C/${r.logicalCores}T`;
-  $("rig-ram-chip").textContent = `${r.availRamGib.toFixed(0)}/${r.totalRamGib.toFixed(0)}G ${r.ddrLabel || "DDR4"}`;
-  const shortGpu = (r.gpuName || "CPU Only").replace(/^NVIDIA\s+GeForce\s+/i, "").replace(/^AMD\s+Radeon\s+/i, "");
-  $("rig-gpu-chip").textContent = r.hasDiscreteGpu ? `${shortGpu} \u00b7 ${r.gpuVramGib.toFixed(0)}G` : "CPU Only";
-
   const drives = Array.isArray(r.drives) ? r.drives : [];
+  const cal = state.rigCalibration;
+  const speedOf = (root) => {
+    const hits = (cal?.ssd || []).filter((x) => (x.drive || "").toUpperCase() === (root || "").toUpperCase());
+    return hits.length ? Math.max(...hits.map((x) => x.mBps || 0)) : 0;
+  };
+  const maxSpeed = Math.max(3500, ...drives.map((d) => speedOf(d.root)));
   $("rig-storage-sum").textContent = drives.length >= 2
-    ? `${drives.length} SSDs \u00b7 ${r.totalFreeGib.toFixed(0)} GB free`
+    ? `${drives.length} drives \u00b7 ${r.totalFreeGib.toFixed(0)} GB free`
     : `${r.totalFreeGib.toFixed(0)} GB free`;
 
   const drivesRow = $("rig-drives-row");
   drivesRow.replaceChildren();
+  const mk = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
   for (const d of drives) {
-    const chip = document.createElement("div");
-    chip.className = "rig-drive-chip" + (d.isPrimaryModels || d.isSecondaryModels ? " is-models" : "");
-    const top = document.createElement("div");
-    top.className = "rig-drive-top";
-    const nm = document.createElement("span");
-    nm.className = "rig-drive-name mono";
-    const roleTag = d.isPrimaryModels ? " \u00b7 Primary" : (d.isSecondaryModels ? " \u00b7 2nd Split" : "");
-    nm.textContent = `${d.root}${roleTag}`;
-    const med = document.createElement("span");
-    med.className = "rig-drive-media mono";
-    med.textContent = d.mediaType || "SSD";
-    top.append(nm, med);
+    const chip = mk("div", "rig-drive-chip" + (d.isPrimaryModels || d.isSecondaryModels ? " is-models" : ""));
+    const top = mk("div", "rig-drive-top");
+    const role = d.isPrimaryModels ? "models" : (d.isSecondaryModels ? "2nd SSD" : "");
+    const nm = mk("span", "rig-drive-name mono", d.label ? `${d.root} ${d.label}` : d.root);
+    const tags = mk("span", "rig-drive-tags");
+    if (role) tags.append(mk("span", "rig-drive-role", role));
+    tags.append(mk("span", "rig-drive-media mono", d.mediaType || "SSD"));
+    top.append(nm, tags);
 
-    const free = document.createElement("div");
-    free.className = "rig-drive-free mono";
-    free.textContent = `${d.freeGib.toFixed(0)} / ${d.totalGib.toFixed(0)} GB free`;
-
-    const bar = document.createElement("div");
-    bar.className = "rig-drive-bar";
-    const fill = document.createElement("div");
-    fill.className = "rig-drive-fill";
-    const usedPct = d.totalGib > 0 ? Math.max(4, Math.min(100, ((d.totalGib - d.freeGib) / d.totalGib) * 100)) : 50;
+    const usedPct = d.totalGib > 0 ? Math.max(2, Math.min(100, ((d.totalGib - d.freeGib) / d.totalGib) * 100)) : 50;
+    const fillRow = mk("div", "rig-drive-line");
+    fillRow.append(mk("span", "rig-drive-k", "Used"));
+    const bar = mk("div", "rig-drive-bar");
+    const fill = mk("div", "rig-drive-fill" + (usedPct > 92 ? " is-full" : ""));
     fill.style.width = `${usedPct.toFixed(0)}%`;
     bar.append(fill);
+    fillRow.append(bar, mk("span", "rig-drive-v mono", `${d.freeGib.toFixed(0)} GB free`));
 
-    chip.append(top, free, bar);
+    const sp = speedOf(d.root);
+    const spRow = mk("div", "rig-drive-line");
+    spRow.append(mk("span", "rig-drive-k", "Read"));
+    const sbar = mk("div", "rig-drive-bar rig-drive-speed");
+    const sfill = mk("div", "rig-drive-fill");
+    sfill.style.width = sp > 0 ? `${Math.max(3, Math.min(100, (sp / maxSpeed) * 100)).toFixed(0)}%` : "0%";
+    sbar.append(sfill);
+    spRow.append(sbar, mk("span", "rig-drive-v mono", sp > 0 ? `${(sp / 1000).toFixed(1)} GB/s` : "not measured"));
+    chip.title = `${d.root} ${d.mediaType || ""}: ${d.freeGib.toFixed(0)} of ${d.totalGib.toFixed(0)} GB free${sp > 0 ? `, reads ${(sp / 1000).toFixed(2)} GB/s (Analyze system)` : ""}`;
+    chip.append(top, fillRow, spRow);
     drivesRow.append(chip);
   }
-
-  const grid = $("rig-models-grid");
-  grid.replaceChildren();
-  const models = Array.isArray(r.models) ? r.models : [];
-  const maxTps = Math.max(30, ...models.map((m) => Math.max(m.safeTps || 0, m.overloadTps || 0)));
-  const rigCtxK = Math.round((r.ctx || state.plan?.contextSize || 16384) / 1024);
-
-  for (const m of models) {
-    const card = document.createElement("button");
-    card.type = "button";
-    card.className = "rig-model-card";
-    card.title = `Select ${m.name} on Control`;
-    card.addEventListener("click", () => {
-      post({ cmd: "select_model", modelId: m.id });
-      switchTab("ctrl");
-    });
-
-    const head = document.createElement("div");
-    head.className = "rig-mc-head";
-    const ico = document.createElement("div");
-    ico.className = "rig-mc-icon";
-    ico.append(createLiquidGlassEmblem(m.id, 38, false));
-
-    const meta = document.createElement("div");
-    meta.className = "rig-mc-meta";
-    const trow = document.createElement("div");
-    trow.className = "rig-mc-title-row";
-    const nm = document.createElement("span");
-    nm.className = "rig-mc-name";
-    nm.textContent = m.name;
-    const badge = document.createElement("span");
-    const vCls = m.verdict === "IDEAL" ? "pill-green" : (m.verdict === "GREAT" ? "pill-cyan" : "pill-amber");
-    badge.className = `pill ${vCls} mono`;
-    badge.textContent = m.verdict;
-    trow.append(nm, badge);
-
-    const sub = document.createElement("div");
-    sub.className = "rig-mc-sub";
-    sub.textContent = m.note;
-    meta.append(trow, sub);
-    head.append(ico, meta);
-
-    const bars = document.createElement("div");
-    bars.className = "rig-bars mono";
-    const mkBar = (lbl, val, cls) => {
-      const row = document.createElement("div");
-      row.className = "rig-bar-row";
-      const l = document.createElement("span");
-      l.className = "rig-bar-lbl";
-      l.textContent = lbl;
-      const tr = document.createElement("div");
-      tr.className = "rig-bar-track";
-      const fl = document.createElement("div");
-      fl.className = `rig-bar-fill ${cls}`;
-      fl.style.width = `${Math.max(8, Math.min(100, (val / maxTps) * 100)).toFixed(0)}%`;
-      tr.append(fl);
-      const v = document.createElement("span");
-      v.className = "rig-bar-val";
-      // v9.1: same forecast and context as Control (no "~113.3 t/s" wrapping in narrow cards)
-      v.textContent = val >= 20 ? `${val.toFixed(0)} t/s` : `${val.toFixed(1)} t/s`;
-      v.title = `${val.toFixed(1)} tokens per second at ${rigCtxK}K context, forecast`;
-      row.append(l, tr, v);
-      return row;
-    };
-    bars.append(mkBar("16GB Safe", m.safeTps, "rig-bar-safe"), mkBar("OVERLOAD", m.overloadTps, "rig-bar-ov"));
-
-    const foot = document.createElement("div");
-    foot.className = "rig-mc-foot mono";
-    const fLeft = document.createElement("span");
-    fLeft.textContent = `${m.recQuant} \u00b7 ${rigCtxK}K ctx \u00b7 ${m.diskGib.toFixed(1)} GB${m.isInstalled ? " \u00b7 Ready" : ""}`;
-    const fRight = document.createElement("span");
-    fRight.textContent = m.overloadVramGib > 0 ? `VRAM ${m.overloadVramGib.toFixed(1)}G` : `RAM ${m.safeRamGib.toFixed(1)}G`;
-    foot.append(fLeft, fRight);
-
-    card.append(head, bars, foot);
-    grid.append(card);
-  }
-
-  const g = r.giantOverload;
-  if (g) {
-    $("rig-giant-title").textContent = g.title;
-    const gv = $("rig-giant-verdict");
-    gv.textContent = g.verdict;
-    gv.className = `pill ${g.dualNvmeConfigured ? "pill-green" : (g.multiSsd ? "pill-cyan" : "pill-amber")} mono`;
-    $("rig-giant-tps").textContent = `Est. ${g.estTps}`;
-    $("rig-giant-note").textContent = g.note;
-    $("btn-rig-pick-sec").textContent = g.dualNvmeConfigured ? "Change 2nd SSD" : "Set 2nd SSD";
-  }
+  const dual = !!state.settings?.secondaryModelsDir;
+  $("rig-storage-note").textContent = dual
+    ? "Model files load from both SSDs."
+    : drives.length >= 2 ? "A second SSD can share the reads of big models." : "";
+  const pick = $("btn-rig-pick-sec");
+  pick.textContent = dual ? "Change 2nd SSD" : "Set 2nd SSD";
+  pick.classList.toggle("hidden", drives.length < 2 && !dual);
 }
 
 function renderSetupWizard() {
@@ -1610,7 +1556,7 @@ function renderHeroModel() {
   $("hero-title").textContent = cat ? cat.displayName : (custom ? custom.displayName : (state.plan?.modelName || "Select a model"));
   $("hero-desc").textContent = cat
     ? cat.subtitle
-    : (custom ? custom.path : "Drag the circular disc or add a local GGUF in Config");
+    : (custom ? custom.path : "Drag the circular disc or add a local GGUF in Settings");
 
   const optTag = $("hero-opt-tag");
   if (cat && cat.isOptimizedE5) {
@@ -1625,10 +1571,11 @@ function renderHeroModel() {
 
   // Inline 1-Click Quant Switch (hidden for local GGUFs and for Nanbeige in OVERLOAD where GPU is automatic)
   const qSeg = $("quant-seg");
+  qSeg.classList.remove("hidden");
   if (!cat || (cat.isDenseGpu && state.settings?.overloadMode)) {
-    qSeg.classList.add("hidden");
+    qSeg.classList.add("is-vacant");
   } else {
-    qSeg.classList.remove("hidden");
+    qSeg.classList.remove("is-vacant");
     const q0 = $("q-btn-0");
     const q1 = $("q-btn-1");
     // v9.1: a third quant where the catalog has one (Qwen3.8-Flash-Next UD-Q2_K_XL: the expert cache fits)
@@ -1659,6 +1606,15 @@ function renderHeroModel() {
         : asPublished ? "UD-Q3" : ((state.settings?.autoE5 !== false) ? "Q3 \u00b7 E6" : "Q3");
       q1.disabled = false;
       q1.classList.toggle("active", cat.quant === "q3");
+      // v9.3.1: the Hub downloads any quant, so the switch offers the quants on disk; before any is, all of them
+      const anyOnDisk = !!(cat.hasQ4Base || cat.hasQ3 || cat.hasQ2);
+      const show = anyOnDisk
+        ? { q4: !!cat.hasQ4Base, q3: !!cat.hasQ3, q2: hasQ2 && !!cat.hasQ2 }
+        : { q4: true, q3: true, q2: hasQ2 };
+      q0.classList.toggle("hidden", !show.q4);
+      q1.classList.toggle("hidden", !show.q3);
+      q2.classList.toggle("hidden", !show.q2);
+      qSeg.classList.toggle("is-vacant", (show.q4 ? 1 : 0) + (show.q3 ? 1 : 0) + (show.q2 ? 1 : 0) <= 1);
     }
     void qSeg.offsetWidth;
     syncThumb("#quant-seg", ".quant-seg-btn.active", "quant-thumb");
@@ -1752,10 +1708,11 @@ function renderGpuBudget(p) {
 
   // Per-model GPU glass toggle on Hero Transport Dock (hidden for Nanbeige & hidden in OVERLOAD where GPU is auto-full)
   const heroGpuChip = $("hero-gpu-chip");
+  heroGpuChip.classList.remove("hidden");
   if (!p || p.arch === "nanbeige" || p.overload || !g || !g.available) {
-    heroGpuChip.classList.add("hidden");
+    heroGpuChip.classList.add("is-vacant");   // v9.3.1: keeps its place, so the delete button does not move
   } else {
-    heroGpuChip.classList.remove("hidden");
+    heroGpuChip.classList.remove("is-vacant");
     heroGpuChip.classList.toggle("is-on", on);
     const pShort = GPU_PILL_SHORT[g.preset] || "GPU";
     const vCompact = g.estVramMib >= 1000 ? `${(g.estVramMib / 1024).toFixed(1)}G` : `${Math.round(g.estVramMib)}M`;
@@ -1766,7 +1723,7 @@ function renderGpuBudget(p) {
         ? `Hybrid ${g.gpuExpertLayers}L \u00b7 ${vCompact}`
         : `${pShort} \u00b7 ${formatVram(g.estVramMib)}`)
       : "CPU Only";
-    const capNote = g.capMib > 0 ? ` \u00b7 VRAM cap ~${(g.capMib / 1024).toFixed(1)} GB (reset in Config)` : "";
+    const capNote = g.capMib > 0 ? ` \u00b7 VRAM cap ~${(g.capMib / 1024).toFixed(1)} GB (reset in Settings)` : "";
     heroGpuChip.title = on
       ? `GPU Assist ${GPU_PRESET_TITLES[g.preset] || "ON"} (${formatVram(g.estVramMib)} VRAM) — click to switch to CPU Only${capNote}`
       : "GPU Assist OFF for this model — click to enable";
@@ -1809,7 +1766,7 @@ function renderGpuBudget(p) {
     eff.className = "gp-eff mono";
     if (!x.available) eff.textContent = x.lockReason || "LOCKED";
     else if (x.mode === "stream") eff.textContent = `prompt ~${Math.round(x.promptTps)} t/s`;
-    else if (x.mode === "mec") eff.textContent = `Cache ${(x.cacheMib / 1024).toFixed(1)}G \u00b7 ~${x.decodeTps.toFixed(0)} t/s`;
+    else if (x.mode === "mec") eff.textContent = Number(x.cacheMib) > 0 ? `Cache ${(x.cacheMib / 1024).toFixed(1)}G \u00b7 ~${x.decodeTps.toFixed(0)} t/s` : `Expert cache \u00b7 ~${x.decodeTps.toFixed(0)} t/s`;
     else if (x.mode === "hybrid" && x.expertLayers > 0) eff.textContent = `Hybrid ${x.expertLayers}L \u00b7 ~${x.decodeTps.toFixed(0)} t/s`;
     else eff.textContent = `gen ~${x.decodeTps.toFixed(1)} t/s`;
     const kvLabel = KV_LABELS[x.kvType] || "KV";
@@ -2022,7 +1979,8 @@ function renderPlan() {
     const inGpu = p.gpu && p.gpu.enabled && (p.gpu.mode === "dense" || p.gpu.mode === "hybrid" || p.gpu.mode === "mec");
     if (p.overload) {
       if (p.gpu && p.gpu.mode === "mec") {
-        $("sl-locked-title").textContent = `OVERLOAD Auto \u00b7 Expert cache ${(p.gpu.cacheMib / 1024).toFixed(1)} GB VRAM (${formatVram(p.gpu.estVramMib)}) + ${p.ramTargetGib.toFixed(1)} GB RAM`;
+        const cacheGib = Number(p.gpu.cacheMib) > 0 ? `${(p.gpu.cacheMib / 1024).toFixed(1)} GB ` : "";
+    $("sl-locked-title").textContent = `OVERLOAD Auto \u00b7 Expert cache ${cacheGib}VRAM (${formatVram(p.gpu.estVramMib)}) + ${p.ramTargetGib.toFixed(1)} GB RAM`;
         $("sl-locked-sub").textContent = "Zero SSD I/O \u00b7 exact";
         $("ram-min-lbl").textContent = "Hot experts on GPU";
         $("ram-break").textContent = "Auto max VRAM + pinned RAM";
@@ -2707,13 +2665,21 @@ function renderBenchResult(r) {
   $("btn-cancel-bench").classList.add("hidden");
   $("bench-wavy").classList.add("hidden");
   // v9.0.3 Bench v2: median of the measured runs, their range, the warm-up run and the time to the first token
-  const range = r.runs > 1 ? ` \u00b7 ${r.genTpsMin.toFixed(1)}\u2013${r.genTpsMax.toFixed(1)}, median of ${r.runs}` : "";
-  const warm = r.runs > 1 && r.firstRunGenTps > 0 ? ` \u00b7 1st run ${r.firstRunGenTps.toFixed(1)}` : "";
-  $("b-gen").textContent = `${r.genTps.toFixed(2)} tok/s${range}${warm}`;
-  const ttft = r.ttftMs > 0 ? ` \u00b7 first token ${(r.ttftMs / 1000).toFixed(2)} s` : "";
-  $("b-prompt").textContent = `${r.promptTps.toFixed(1)} tok/s${ttft}`;
-  $("b-ws").textContent = `${r.peakWsGib.toFixed(2)} GiB`;
-  $("b-ui").textContent = `${r.ui.maxMs.toFixed(1)} ms (${r.ui.over16Ms} drops)`;
+  // v9.3.1: a big number with its unit; the range, warm-up and first token on the line under it
+  const big = (id, value, unit) => {
+    const n = $(id);
+    n.replaceChildren(document.createTextNode(value), Object.assign(document.createElement("small"), { textContent: ` ${unit}` }));
+  };
+  big("b-gen", r.genTps.toFixed(1), "tok/s");
+  const range = r.runs > 1 ? `${r.genTpsMin.toFixed(1)}\u2013${r.genTpsMax.toFixed(1)}, median of ${r.runs}` : "one run";
+  const warm = r.runs > 1 && r.firstRunGenTps > 0 ? ` \u00b7 warm-up ${r.firstRunGenTps.toFixed(1)}` : "";
+  $("b-gen-sub").textContent = `${range}${warm}`;
+  big("b-prompt", r.promptTps >= 100 ? r.promptTps.toFixed(0) : r.promptTps.toFixed(1), "tok/s");
+  $("b-prompt-sub").textContent = r.ttftMs > 0 ? `first token in ${(r.ttftMs / 1000).toFixed(2)} s` : "";
+  big("b-ws", r.peakWsGib.toFixed(1), "GiB");
+  $("b-ws-sub").textContent = r.ramTargetGib > 0 ? `plan: ${r.ramTargetGib.toFixed(1)} GB` : "";
+  big("b-ui", r.ui.maxMs.toFixed(1), "ms");
+  $("b-ui-sub").textContent = r.ui.over16Ms > 0 ? `${r.ui.over16Ms} frames over 16.6 ms` : "no frame over 16.6 ms";
   $("b-moe-raw").textContent = (r.moeLines || []).join("\n") + `\n\n${r.markdownRow}`;
 }
 
@@ -2731,6 +2697,7 @@ if (window.chrome?.webview) {
         case "state":
           state.hardware = msg.hardware;
           state.rig = msg.rig || null;
+          state.rigCalibration = msg.rigCalibration || state.rigCalibration || null;
           state.settings = msg.settings;
           state.chatSampling = msg.chatSampling || null;
           // v9.3: one mode (Exact) for now; the Exact/Fast switch comes back when the bridge offers Fast again
@@ -2754,6 +2721,14 @@ if (window.chrome?.webview) {
           if (msg.version) {
             $("cfg-cur-ver").textContent = msg.version;
             if (msg.engineName) $("cfg-engine-ver").textContent = msg.engineName;
+          if (msg.engineInfo) {
+            const ei = msg.engineInfo;
+            $("cfg-about-ver").textContent = (ei.name || "").replace(/^mnemonic \(engine\)\s*/i, "") || "1.0.0";
+            $("cfg-about-base").textContent = `${ei.base || "llama.cpp"}${ei.baseDate ? ` (${ei.baseDate})` : ""}`;
+            const short = (f) => (f || "").replace(/^llama-server-?/, "").replace(/\.exe$/i, "").replace(/^$/, "cpu").replace("clang", "openmp");
+            $("cfg-about-active").textContent = ei.active ? short(ei.active) : "no model selected";
+            $("cfg-about-builds").textContent = Array.isArray(ei.builds) && ei.builds.length ? ei.builds.map(short).join(" \u00b7 ") : "none found";
+          }
           }
           $("btn-run-bench").disabled = !!msg.isBenchmarking;
           $("btn-cancel-bench").classList.toggle("hidden", !msg.isBenchmarking);

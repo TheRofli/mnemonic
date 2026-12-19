@@ -31,8 +31,9 @@ public sealed partial class BridgeController
                 case "hf_search":
                 {
                     string q = S("query");
-                    var results = await _hf.SearchAsync(q, CancellationToken.None).ConfigureAwait(false);
-                    PostObject(new { @event = "hf_search", data = new { query = q, results } });
+                    string sort = S("sort");
+                    var results = await _hf.SearchAsync(q, CancellationToken.None, sort).ConfigureAwait(false);
+                    PostObject(new { @event = "hf_search", data = new { query = q, sort = string.IsNullOrEmpty(sort) ? "downloads" : sort, results } });
                     break;
                 }
                 case "hf_repo":
@@ -52,6 +53,9 @@ public sealed partial class BridgeController
                 case "hf_remove":
                     HfRemove(S("id"), S("quant"));
                     break;
+                case "catalog_fit":
+                    PushCatalogFit(S("id"));
+                    break;
             }
         }
         catch (Exception ex)
@@ -64,6 +68,7 @@ public sealed partial class BridgeController
     private void PushHfRepo(HfRepoInfo info)
     {
         string dir = HfModelsDir();
+        var host = CurrentHfHost();
         var quants = info.Quants.Select(q =>
         {
             long have = 0;
@@ -80,10 +85,12 @@ public sealed partial class BridgeController
             }
             string state = _hfDownloads.ContainsKey(HfKey(info.Id, q.Key)) ? "downloading"
                 : all ? "installed" : have > 0 ? "partial" : "none";
+            var mf = HfHubClient.ModeFitOf(q.TotalBytes, host, info.IsMoe);
             return new
             {
                 key = q.Key, label = q.Label, totalBytes = q.TotalBytes, parts = q.Files.Count,
                 fit = q.Fit, fitNote = q.FitNote, state, haveBytes = have,
+                safe = mf.Safe, safeNote = mf.SafeNote, overload = mf.Overload, overloadNote = mf.OverloadNote, best = mf.Best,
             };
         }).ToList();
         PostObject(new
@@ -155,6 +162,89 @@ public sealed partial class BridgeController
             PushHfRepo(info);
             PushFullState();
         }
+    }
+
+    /// <summary>
+    /// v9.3.1 Hub "Saved": each quant of a curated model with what is on disk and the planner's own forecast in Safe and
+    /// in OVERLOAD (the same plans Control runs), so the Hub can say which quant to get and in which mode it runs best.
+    /// </summary>
+    private void PushCatalogFit(string id)
+    {
+        var cat = _catalog.FirstOrDefault(c => c.Spec.Id.Equals(id, StringComparison.OrdinalIgnoreCase));
+        if (cat == null) return;
+        var spec = cat.Spec;
+        bool hasDiscreteGpu = _gpu != null && !_gpu.IsIntegrated && _gpu.TotalMib >= 3800;
+        int ctx = AppSettings.ValidateContextSize(_settings.ContextSize);
+        var drives = _hardware.Drives ?? Array.Empty<StorageDriveInfo>();
+        double maxFree = drives.Count > 0 ? drives.Max(d => d.FreeGib) : _hardware.ModelsDriveFreeGib;
+        bool dense = spec.Arch == "nanbeige";
+        bool downloading = _activeDownloads.ContainsKey(spec.Id);
+        var keys = dense ? new List<string> { hasDiscreteGpu ? "gpu" : "cpu" } : new List<string> { "q4", "q3" };
+        if (!dense && spec.Q2Files is { Count: > 0 }) keys.Add("q2");
+        static string Level(double tps) => tps >= 24 ? "great" : tps >= 12 ? "good" : tps >= 4 ? "ok" : tps > 0 ? "slow" : "no";
+        var quants = new List<object>();
+        foreach (string q in keys)
+        {
+            bool onDisk = dense ? cat.IsInstalled : q == "q4" ? cat.HasQ4Base : q == "q3" ? cat.HasQ3 : cat.HasQ2;
+            bool selected = dense || string.Equals(cat.SelectedQuant, q, StringComparison.OrdinalIgnoreCase);
+            GgufModelInfo info;
+            string? draft;
+            if (onDisk && selected && cat.IsInstalled && cat.InspectedInfo != null)
+            {
+                info = cat.InspectedInfo with { Name = spec.DisplayName };
+                draft = cat.DraftPath;
+            }
+            else
+            {
+                (info, draft) = ModelCatalog.BuildPreviewGgufInfo(spec, _settings.AutoE5, q);
+            }
+            EngineRunPlan Plan(bool ov) => RunPlanCalculator.Compute(
+                info, _hardware, 0.0, AppSettings.EffectiveMode("balanced"), ctx, draft, _engineDir, _settings.ThreadsOverride,
+                _settings.MnemoKvEnabled, _settings.MnemoKvRamFraction, _settings.ModelsDir, onDisk && selected,
+                _gpu, hasDiscreteGpu, 3, gpuCapMib: 0, overload: ov, secondaryModelsDir: _settings.SecondaryModelsDir);
+            var safe = Plan(false);
+            var ovp = Plan(true);
+            bool directQ3 = spec.Q3Files is { Count: > 0 };
+            double diskGib = q == "q3" && spec.Q3FinalDiskGib > 0 ? spec.Q3FinalDiskGib
+                : q == "q2" && spec.Q2FinalDiskGib > 0 ? spec.Q2FinalDiskGib : spec.FinalDiskGib;
+            double dlGib = q == "q3" ? (spec.Q3DownloadGib > 0 ? spec.Q3DownloadGib : spec.DownloadGib)
+                : q == "q2" ? spec.Q2DownloadGib : spec.DownloadGib;
+            // a Q3 without its own files is made here from the Q4 download, which needs the room for both for a while
+            double needGib = q == "q3" && !directQ3 ? Math.Max(diskGib, spec.PeakDiskGib) : diskGib;
+            bool diskOk = onDisk || maxFree >= needGib;
+            bool fullVram = ovp.Gpu is { Enabled: true, Mode: "hybrid" } g && g.GpuExpertLayers >= g.MoeLayers;
+            string fit = !diskOk ? "no_disk" : fullVram ? "gpu" : ovp.PoolMb <= 0 ? (ovp.Gpu is { Enabled: true } ? "overload" : "ram") : "ssd";
+            string safeLvl = diskOk ? Level(safe.EstimatedTokPerSec) : "no";
+            string ovLvl = diskOk ? Level(ovp.EstimatedTokPerSec) : "no";
+            string best = !diskOk ? "" : ovp.EstimatedTokPerSec > safe.EstimatedTokPerSec * 1.18 ? "overload" : "safe";
+            string ovVram = ovp.Gpu is { Enabled: true } og ? $"{og.EstVramMib / 1024.0:F1} GB VRAM + " : "";
+            quants.Add(new
+            {
+                key = q,
+                label = dense ? (q == "gpu" ? "GPU" : "CPU") : q.ToUpperInvariant(),
+                onDisk,
+                selected,
+                partialBytes = selected && !onDisk ? cat.PartialBytes : 0L,
+                downloading = downloading && selected,
+                downloadGib = Math.Round(dlGib, 1),
+                diskGib = Math.Round(diskGib, 1),
+                needGib = Math.Round(needGib, 1),
+                buildsLocally = q == "q3" && !directQ3,
+                fit,
+                safe = safeLvl,
+                safeTps = Math.Round(safe.EstimatedTokPerSec, 1),
+                safeNote = diskOk ? $"~{safe.EstimatedTokPerSec:F0} t/s \u00b7 {safe.RamTargetGib:F1} GB RAM{(safe.PoolMb > 0 ? ", experts from the SSD" : "")}" : $"needs ~{needGib:F0} GB free disk",
+                overload = ovLvl,
+                overloadTps = Math.Round(ovp.EstimatedTokPerSec, 1),
+                overloadNote = diskOk ? $"~{ovp.EstimatedTokPerSec:F0} t/s \u00b7 {ovVram}{ovp.RamTargetGib:F1} GB RAM" : $"needs ~{needGib:F0} GB free disk",
+                best,
+            });
+        }
+        PostObject(new
+        {
+            @event = "catalog_fit",
+            data = new { id = spec.Id, name = spec.DisplayName, subtitle = spec.Subtitle, badge = spec.Badge, dense, quants },
+        });
     }
 
     private void HfRemove(string repoId, string quantKey)

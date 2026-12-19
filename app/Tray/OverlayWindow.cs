@@ -30,6 +30,92 @@ public sealed class OverlayWindow : Form
     private bool _userSized;
     private bool _fullScreen;
     private Rectangle _restoreBounds;
+    private bool _placementRestored;
+    private static readonly string PlacementPath = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "mnemonic", "window.json");
+
+    private sealed class SavedPlacement
+    {
+        public string State { get; set; } = "normal";
+        public int X { get; set; }
+        public int Y { get; set; }
+        public int W { get; set; }
+        public int H { get; set; }
+        public bool UserSized { get; set; }
+    }
+
+    /// <summary>The bounds the window has when it is neither maximized nor full screen.</summary>
+    private Rectangle NormalBounds() =>
+        _fullScreen ? (_restoreBounds.IsEmpty ? Bounds : _restoreBounds)
+        : WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
+
+    /// <summary>Remember size, place and state, so a restart or an update opens the window as it was left.</summary>
+    public void SavePlacement()
+    {
+        try
+        {
+            if (!IsHandleCreated || WindowState == FormWindowState.Minimized) return;
+            var r = NormalBounds();
+            if (r.Width < 200 || r.Height < 200) return;
+            var p = new SavedPlacement
+            {
+                State = _fullScreen ? "fullscreen" : WindowState == FormWindowState.Maximized ? "maximized" : "normal",
+                X = r.X, Y = r.Y, W = r.Width, H = r.Height, UserSized = _userSized,
+            };
+            Directory.CreateDirectory(Path.GetDirectoryName(PlacementPath)!);
+            File.WriteAllText(PlacementPath, System.Text.Json.JsonSerializer.Serialize(p));
+        }
+        catch { }
+    }
+
+    private bool RestoreSavedPlacement()
+    {
+        try
+        {
+            if (!File.Exists(PlacementPath)) return false;
+            var p = System.Text.Json.JsonSerializer.Deserialize<SavedPlacement>(File.ReadAllText(PlacementPath));
+            if (p == null || p.W < 200 || p.H < 200) return false;
+            var r = new Rectangle(p.X, p.Y, p.W, p.H);
+            // only where a monitor still shows a good part of it
+            var screen = Screen.AllScreens.FirstOrDefault(s =>
+            {
+                var i = Rectangle.Intersect(s.WorkingArea, r);
+                return i.Width >= 200 && i.Height >= 150;
+            });
+            if (screen == null) return false;
+            _positionedOnce = true;
+            _userSized = p.UserSized || p.State != "normal";
+            if (_userSized) Bounds = r;
+            else Location = r.Location;
+            if (p.State == "maximized")
+            {
+                MaximizedBounds = screen.WorkingArea;
+                WindowState = FormWindowState.Maximized;
+            }
+            else if (p.State == "fullscreen")
+            {
+                _restoreBounds = r;
+                _fullScreen = true;
+                Bounds = screen.Bounds;
+            }
+            ApplyCornerPreference();
+            PostSizeState();
+            return true;
+        }
+        catch { return false; }
+    }
+
+    /// <summary>Rounded corners for a window on the desktop, square ones when it fills the screen.</summary>
+    private void ApplyCornerPreference()
+    {
+        if (!IsHandleCreated) return;
+        try
+        {
+            int pref = _fullScreen || WindowState == FormWindowState.Maximized ? DWMWCP_DONOTROUND : DWMWCP_ROUND;
+            _ = DwmSetWindowAttribute(Handle, DWMWA_WINDOW_CORNER_PREFERENCE, ref pref, sizeof(int));
+        }
+        catch { }
+    }
 
     public OverlayWindow(string wwwrootDir, uint wakeMessageId)
     {
@@ -98,6 +184,13 @@ public sealed class OverlayWindow : Form
             WindowState = FormWindowState.Normal;
         }
 
+        // v9.3.1: the first time, come back as the window was left (size, place, maximized or full screen)
+        if (!_placementRestored)
+        {
+            _placementRestored = true;
+            RestoreSavedPlacement();
+        }
+
         bool wantChat = string.Equals(tab, "chat", StringComparison.OrdinalIgnoreCase);
         ApplySizeMode(!wantChat, force: true);
 
@@ -106,7 +199,7 @@ public sealed class OverlayWindow : Form
             PositionNearTray();
             _positionedOnce = true;
         }
-        else
+        else if (WindowState == FormWindowState.Normal && !_fullScreen)
         {
             ClampToScreen();
         }
@@ -129,6 +222,7 @@ public sealed class OverlayWindow : Form
 
     public void HideToTray()
     {
+        SavePlacement();
         Hide();
         _disposeTimer.Stop();
         _disposeTimer.Start(); // 5s grace window -> completely disposes WebView2 (~15-25 MB idle RAM!)
@@ -240,6 +334,7 @@ public sealed class OverlayWindow : Form
         finally
         {
             _isDraggingWindow = false;
+            SavePlacement();
             // After dropping across mixed-DPI monitors (e.g. 125% 1440p <-> 100% 1080p), snap cleanly to exact DPI size!
             SyncSizeToCurrentMonitor();
             FlushDragDeferredMessages();
@@ -327,6 +422,8 @@ public sealed class OverlayWindow : Form
 
     private void PostSizeState()
     {
+        ApplyCornerPreference();
+        SavePlacement();
         string st = _fullScreen ? "fullscreen" : WindowState == FormWindowState.Maximized ? "maximized" : "normal";
         PostJson($"{{\"event\":\"window_state\",\"state\":\"{st}\"}}");
     }
@@ -478,12 +575,7 @@ public sealed class OverlayWindow : Form
     {
         base.OnHandleCreated(e);
         ApplyWindowTaskbarIcons();
-        try
-        {
-            int pref = DWMWCP_ROUND;
-            _ = DwmSetWindowAttribute(Handle, DWMWA_WINDOW_CORNER_PREFERENCE, ref pref, sizeof(int));
-        }
-        catch { }
+        ApplyCornerPreference();
     }
 
     protected override void OnDpiChanged(DpiChangedEventArgs e)
@@ -521,6 +613,7 @@ public sealed class OverlayWindow : Form
     protected override void OnResize(EventArgs e)
     {
         base.OnResize(e);
+        ApplyCornerPreference();
         // a minimum the layout is drawn for: 980 x 630 CSS px
         double s = Math.Max(1.0, GetEffectiveDpi() / 96.0);
         var min = new Size((int)(DefaultWidth * s * 0.9), (int)(DefaultHeight * s * 0.9));
@@ -536,6 +629,7 @@ public sealed class OverlayWindow : Form
 
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
+        SavePlacement();
         if (e.CloseReason == CloseReason.UserClosing)
         {
             e.Cancel = true;
@@ -578,6 +672,7 @@ public sealed class OverlayWindow : Form
     private const int WS_SYSMENU = 0x00080000;
     private const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
     private const int DWMWCP_ROUND = 2;
+    private const int DWMWCP_DONOTROUND = 1;
     private const uint MONITOR_DEFAULTTONEAREST = 2;
     private const int MDT_EFFECTIVE_DPI = 0;
     private const uint SWP_NOZORDER = 0x0004;

@@ -3,7 +3,7 @@
 Every number in the [README](../README.md) and where it comes from. All runs on one PC: AMD Ryzen 7 5800XT (8 cores),
 80 GB DDR4-3200, Samsung 970 EVO Plus NVMe, NVIDIA RTX 4070 SUPER 12 GB (Vulkan), Windows 11. Tokens per second.
 
-## v9.3.0: Mnemonic (Engine) 1.0.0 on llama.cpp `752103e95`
+## v9.3.0: mnemonic (engine) 1.0.0 on llama.cpp `752103e95`
 
 The engine moved from `llama.cpp` `401563f` (`b12499`) to `752103e95` with every mnemonic part carried over (one patch,
 [engine](../engine/README.md)), plus the changes in the last table.

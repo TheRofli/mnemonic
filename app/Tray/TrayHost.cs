@@ -13,7 +13,6 @@ public sealed class TrayHost : ApplicationContext
     private readonly NotifyIcon _notifyIcon;
     private readonly Icon _arcIcon;
     private readonly ToolStripMenuItem _startStopItem;
-    private bool _trayHintShown;
 
     public TrayHost(
         AppSettings settings,
@@ -108,14 +107,6 @@ public sealed class TrayHost : ApplicationContext
         {
             ShowTab("ctrl");
         }
-        else
-        {
-            _notifyIcon.ShowBalloonTip(
-                2500,
-                $"mnemonic {AppSettings.AppVersion}",
-                "Ready in system tray — double-click icon to open control panel.",
-                ToolTipIcon.None);
-        }
     }
 
     private void ShowTab(string tab)
@@ -143,15 +134,6 @@ public sealed class TrayHost : ApplicationContext
                 break;
             case "hide":
                 _overlay.HideToTray();
-                if (!_trayHintShown)
-                {
-                    _trayHintShown = true;
-                    _notifyIcon.ShowBalloonTip(
-                        2500,
-                        $"mnemonic {AppSettings.AppVersion}",
-                        "Minimized to system tray — click the mnemonic tray icon anytime to reopen.",
-                        ToolTipIcon.None);
-                }
                 break;
             case "ensure_fit":
                 if (!string.IsNullOrWhiteSpace(payload))

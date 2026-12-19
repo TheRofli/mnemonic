@@ -22,8 +22,8 @@ the same answer as the plain model. Any Vulkan GPU helps; none is required. Free
 
 | Download | Size | |
 |---|---:|---|
-| [`mnemonic-setup-v9.3.0.exe`](https://github.com/TheRofli/mnemonic/releases/latest) | 143 MB | Installer for Windows 10 and 11, x64 |
-| [`mnemonic-win64-v9.3.0.zip`](https://github.com/TheRofli/mnemonic/releases/latest) | 95 MB | Portable, nothing to install |
+| [`mnemonic-setup-v9.3.1.exe`](https://github.com/TheRofli/mnemonic/releases/latest) | 143 MB | Installer for Windows 10 and 11, x64 |
+| [`mnemonic-win64-v9.3.1.zip`](https://github.com/TheRofli/mnemonic/releases/latest) | 95 MB | Portable, nothing to install |
 
 [SHA-256 checksums](https://github.com/TheRofli/mnemonic/releases/latest) · [Build from source](engine/README.md) · [mnemo-kv](https://github.com/TheRofli/mnemo-kv), its long-context KV cache
 
@@ -46,7 +46,7 @@ the same answer as the plain model. Any Vulkan GPU helps; none is required. Free
 | Nanbeige4.3-3B + DFlash2 | `Q4_K_M` 3.3 GB | 32K | **133.8** | 4,942 |
 
 **16 GB of RAM, no GPU.** The same PC with the model streamed from a Samsung 970 EVO Plus (direct I/O, no file cache)
-and only the RAM its plan takes. Fast mode (not offered in v9.3.0), tokens per second; *short* is a 2K-token prompt at
+and only the RAM its plan takes. Fast mode (not offered since v9.3.0), tokens per second; *short* is a 2K-token prompt at
 4K context, the other columns a context filled with text.
 
 | Model | RAM used | Short | 32K | 128K |
@@ -66,16 +66,17 @@ and only the RAM its plan takes. Fast mode (not offered in v9.3.0), tokens per s
 | **NVMe** | the other experts, read when a token needs them | not read while it generates |
 
 **Exact** is bit-exact: a cache hit and a miss run the same kernel, so the answer does not depend on what the cache
-holds. v9.3.0 runs every model in Exact; Fast, which skipped each token's weakest experts (under 1% perplexity), is off
+holds. Since v9.3.0 every model runs in Exact; Fast, which skipped each token's weakest experts (under 1% perplexity), is off
 in this version. Long contexts go through
 [mnemo-kv](https://github.com/TheRofli/mnemo-kv), which keeps a capped set of KV pages per layer in RAM and the rest on
 NVMe. More in [How it works](docs/HOW_IT_WORKS.md).
 
 ## Use it
 
-One installer: five curated models ready to download, any GGUF model from Hugging Face through the **Hub** tab, a chat,
-a benchmark that reports the median of three runs, a machine passport that measures your RAM and drives, and a planner
-that fits each model to this PC. **Ctrl+K** reaches everything.
+One installer: five curated models to download from the **Hub**, any GGUF model from Hugging Face through its search,
+with how each quant runs here in Safe and in OVERLOAD, a chat, a benchmark that reports the median of three runs and
+keeps your last runs, a machine passport with live graphs that measures your RAM and drives, and a planner that fits
+each model to this PC. **Ctrl+K** reaches everything.
 
 An OpenAI-compatible API runs on **`http://127.0.0.1:11435/v1`** for Continue, Cline, Roo Code, OpenCode, Open WebUI and
 Cursor.

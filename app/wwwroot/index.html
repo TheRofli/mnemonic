@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>mnemonic v9.3.0</title>
-  <link rel="stylesheet" href="styles.css?v=9.3.0" />
+  <title>mnemonic v9.3.1</title>
+  <link rel="stylesheet" href="styles.css?v=9.3.1" />
 </head>
 <body>
   <div class="app-shell" id="app-shell">
@@ -77,7 +77,7 @@
         </button>
         <button type="button" class="nav-tab" role="tab" aria-selected="false" data-tab="cfg" id="tab-cfg">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-          Config
+          Settings
         </button>
       </nav>
 
@@ -191,7 +191,7 @@
       <!-- Left Pure Infinite Circular Model Disc (+ Local GGUF lives cleanly in Config!) -->
       <aside class="disc-column" aria-label="Rotary model selector">
         <div class="warn-strip hidden" id="c-drive-warn">
-          C: low on space — switch Models Folder to D: in <b>Config</b>.
+          C: low on space — switch Models Folder to D: in <b>Settings</b>.
         </div>
         <div class="disc-viewport" id="disc-viewport" tabindex="0" role="listbox" aria-label="Drag or scroll to select model">
           <div class="disc-spotlight" aria-hidden="true"></div>
@@ -467,59 +467,80 @@
 
     <!-- ==================== TAB 3: 1-CLICK BENCHMARK ==================== -->
     <section class="tab-panel scroller bench-panel" id="panel-bench" role="tabpanel" aria-labelledby="tab-bench">
-      <section class="m3-card">
-        <div class="card-head">
-          <span class="m3-card-title" style="margin:0">Standardized Hardware Benchmark</span>
-          <span class="pill pill-amber mono">n=256 &middot; ZERO-LAG AUDIT</span>
+      <!-- v9.3.1: what is tested, then the run (bench.js draws the header, the forecast and the last runs) -->
+      <section class="m3-card bench-hero">
+        <div class="bench-hero-main">
+          <div class="bench-hero-icon" id="bench-hero-icon"></div>
+          <div class="bench-hero-text">
+            <span class="bench-hero-k">Benchmark</span>
+            <span class="bench-hero-model" id="bench-hero-model">Selected model</span>
+            <div class="bench-hero-plan" id="bench-hero-plan"></div>
+          </div>
+          <div class="bench-actions">
+            <button type="button" class="m3-btn m3-tonal-pill btn-danger-soft hidden" id="btn-cancel-bench">Cancel</button>
+            <button type="button" class="m3-btn bench-run" id="btn-run-bench"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l10.5-6.5z" fill="currentColor"/></svg><span>Run benchmark</span></button>
+          </div>
         </div>
         <p class="bench-desc">
-          Runs the chat engine itself with this model's plan (CPU, SSD and GPU Assist as in chat): greedy decode tok/s, prompt tok/s, peak RAM working set, VRAM use, Windows UI frame jitter (&gt;16.6 ms drops) and the SSD cache hit rate.
+          Runs the chat engine itself with this model's plan, as in Chat: a warm-up run, then three runs of 256 greedy tokens, their median. It also records prompt speed, the time to the first token, peak RAM and how smooth Windows stays (frames over 16.6 ms).
         </p>
-        <div class="bench-actions">
-          <button type="button" class="m3-btn m3-tonal-pill primary-tint" id="btn-run-bench" style="height:38px;padding:0 20px">&#9654; Run Benchmark</button>
-          <button type="button" class="m3-btn m3-tonal-pill btn-danger-soft hidden" id="btn-cancel-bench" style="height:38px">Cancel</button>
-        </div>
         <div class="wavy-track hidden" id="bench-wavy">
           <div class="wavy-fill wavy-indeterminate"></div>
         </div>
-        <div class="bench-log mono scroller" id="bench-log">Idle — press Run Benchmark to test the currently selected model &amp; RAM allocation.</div>
+        <div class="bench-log mono scroller" id="bench-log">Idle - press Run benchmark to test the selected model with its current plan.</div>
       </section>
 
-      <section class="m3-card hidden" id="bench-results-card">
-        <div class="card-head">
-          <span class="m3-card-title" style="margin:0">Benchmark Telemetry</span>
-          <div class="cfg-row-btns">
-            <button type="button" class="m3-btn m3-tonal-pill btn-sm" id="btn-copy-md">Copy Markdown</button>
-            <button type="button" class="m3-btn m3-tonal-pill btn-sm" id="btn-save-json">Save JSON</button>
+      <div class="bench-row">
+        <section class="m3-card hidden" id="bench-results-card">
+          <div class="card-head">
+            <span class="m3-card-title" style="margin:0">Last run</span>
+            <div class="cfg-row-btns">
+              <button type="button" class="m3-btn m3-tonal-pill btn-xs" id="btn-copy-md">Copy Markdown</button>
+              <button type="button" class="m3-btn m3-tonal-pill btn-xs" id="btn-save-json">Save JSON</button>
+            </div>
           </div>
-        </div>
-        <div class="bench-grid mono">
-          <div class="b-stat">
-            <span class="t-key">DECODE SPEED</span>
-            <span class="b-big accent" id="b-gen">-- tok/s</span>
+          <div class="bench-grid mono">
+            <div class="b-stat b-stat-main">
+              <span class="t-key">Generation</span>
+              <span class="b-big accent" id="b-gen">-- tok/s</span>
+              <span class="b-sub" id="b-gen-sub"></span>
+            </div>
+            <div class="b-stat">
+              <span class="t-key">Prompt</span>
+              <span class="b-big" id="b-prompt">-- tok/s</span>
+              <span class="b-sub" id="b-prompt-sub"></span>
+            </div>
+            <div class="b-stat">
+              <span class="t-key">Peak RAM</span>
+              <span class="b-big good" id="b-ws">-- GiB</span>
+              <span class="b-sub" id="b-ws-sub"></span>
+            </div>
+            <div class="b-stat">
+              <span class="t-key">Windows smoothness</span>
+              <span class="b-big" id="b-ui">-- ms (0)</span>
+              <span class="b-sub" id="b-ui-sub"></span>
+            </div>
           </div>
-          <div class="b-stat">
-            <span class="t-key">PROMPT SPEED</span>
-            <span class="b-big" id="b-prompt">-- tok/s</span>
-          </div>
-          <div class="b-stat">
-            <span class="t-key">PEAK RAM WS</span>
-            <span class="b-big good" id="b-ws">-- GiB</span>
-          </div>
-          <div class="b-stat">
-            <span class="t-key">UI JITTER MAX / DROPS</span>
-            <span class="b-big" id="b-ui">-- ms (0)</span>
-          </div>
-        </div>
-        <pre class="bench-raw mono scroller" id="b-moe-raw"></pre>
-      </section>
+          <div class="bench-vs" id="bench-vs"></div>
+          <details class="bench-details">
+            <summary>Engine lines</summary>
+            <pre class="bench-raw mono scroller" id="b-moe-raw"></pre>
+          </details>
+        </section>
+        <section class="m3-card bench-history" id="bench-history" aria-label="Your last runs"></section>
+      </div>
     </section>
 
     <!-- ==================== TAB: HUB (v9.3 Hugging Face, hf.js) ==================== -->
     <section class="tab-panel hub-panel" id="panel-hub" role="tabpanel" aria-labelledby="tab-hub">
       <form class="m3-card hub-search" id="hub-form" role="search">
+        <div class="hub-view" id="hub-view" role="group" aria-label="Hub view">
+          <button type="button" data-view="saved" aria-pressed="true">Saved</button>
+          <button type="button" data-view="search" aria-pressed="false">Search</button>
+        </div>
         <input class="hub-input" id="hub-query" type="search" placeholder="Search GGUF models on Hugging Face" aria-label="Search Hugging Face" autocomplete="off" spellcheck="false">
-        <button type="submit" class="m3-btn m3-tonal-pill primary-tint btn-sm">Search</button>
+        <select class="hub-sort" id="hub-sort" aria-label="Sort the results"></select>
+        <button type="submit" class="m3-btn m3-tonal-pill primary-tint btn-sm" id="hub-go">Search</button>
         <span class="hub-status mono" id="hub-status" aria-live="polite"></span>
       </form>
       <div class="hub-grid">
@@ -534,39 +555,19 @@
       <section class="m3-card rig-passport" id="rig-passport" aria-label="Machine passport"></section>
       <!-- v9.1 live sensors, where a token's time goes, the learned expert map (rigx.js) -->
       <section class="m3-card rx-card rx-live" id="rig-live" aria-label="Live sensors"></section>
-      <div class="rx-duo">
+      <div class="rx-duo rx-trio">
         <section class="m3-card rx-card" id="rig-split" aria-label="Where a token's time goes"></section>
         <section class="m3-card rx-card" id="rig-map" aria-label="Expert map"></section>
+        <!-- v9.3.1: the drives, how full each one is and how fast it reads (Analyze system) -->
+        <section class="m3-card rx-card rig-storage" id="rig-storage" aria-label="Storage">
+          <div class="rx-head"><span class="rx-title">Storage</span><span class="rx-sub mono" id="rig-storage-sum">Detecting drives…</span></div>
+          <div class="rig-drives-row" id="rig-drives-row"></div>
+          <div class="rig-storage-foot">
+            <span class="rig-storage-note" id="rig-storage-note"></span>
+            <button type="button" class="m3-btn m3-tonal-pill btn-xs" id="btn-rig-pick-sec">Set 2nd SSD</button>
+          </div>
+        </section>
       </div>
-      <!-- Top Row: Hardware & Detected Multi-SSD Drives -->
-      <section class="m3-card rig-hw-card">
-        <div class="rig-hw-head">
-          <div class="rig-hw-specs">
-            <span class="pill pill-cyan mono" id="rig-tier-badge">POWER RIG</span>
-            <span class="rig-spec-chip mono" id="rig-cpu-chip">CPU</span>
-            <span class="rig-spec-chip mono" id="rig-ram-chip">RAM</span>
-            <span class="rig-spec-chip mono" id="rig-gpu-chip">GPU</span>
-          </div>
-          <span class="rig-storage-sum mono" id="rig-storage-sum">Detecting drives...</span>
-        </div>
-        <div class="rig-drives-row" id="rig-drives-row"></div>
-      </section>
-
-      <!-- Middle Grid: Curated Models Fit & Safe vs OVERLOAD Speed Matrix -->
-      <div class="rig-models-grid" id="rig-models-grid"></div>
-
-      <!-- Bottom Banner: the catalog's giant MoE (Qwen3.8-Flash-Next 125B): RAM, disk, second SSD -->
-      <section class="m3-card rig-giant-card" id="rig-giant-card">
-        <div class="rig-giant-left">
-          <div class="rig-giant-top">
-            <span class="rig-giant-title" id="rig-giant-title">Giant MoE · Qwen3.8-Flash-Next (125B)</span>
-            <span class="pill pill-amber mono" id="rig-giant-verdict">CHECKING</span>
-            <span class="rig-giant-tps mono" id="rig-giant-tps">--</span>
-          </div>
-          <div class="rig-giant-note" id="rig-giant-note">Its experts stay pinned in RAM; a second SSD shortens the load.</div>
-        </div>
-        <button type="button" class="m3-btn m3-tonal-pill primary-tint btn-sm" id="btn-rig-pick-sec">Set 2nd SSD</button>
-      </section>
     </section>
 
     <!-- ==================== TAB 5: CONFIG (ZERO SCROLLING, ZERO CLUTTER, ZERO DROPDOWNS!) ==================== -->
@@ -593,6 +594,30 @@
               </div>
               <input type="checkbox" class="m3-switch-input" id="chk-overload" />
             </label>
+          </section>
+
+          <!-- v9.3.1: what runs the models -->
+          <section class="m3-card cfg-compact cfg-about" id="cfg-about-card">
+            <div class="card-head">
+              <span class="m3-card-title" style="margin:0">mnemonic (engine)</span>
+              <span class="pill pill-cyan mono" id="cfg-about-ver">1.0.0</span>
+            </div>
+            <p class="cfg-about-text">The engine that runs every model in mnemonic: <span class="mono" id="cfg-about-base">llama.cpp 752103e95</span> with mnemonic's own parts built in.</p>
+            <div class="cfg-about-feats">
+              <span class="cfg-feat" title="OVERLOAD: the hottest experts of every layer in VRAM banks, the rest read from pinned RAM; the output is exact">Expert cache</span>
+              <span class="cfg-feat" title="Safe: the experts that do not fit in RAM are read from the NVMe with Direct I/O">SSD streaming</span>
+              <span class="cfg-feat" title="Draft tokens from the model's own MTP head, verified in one step">MTP drafts</span>
+              <span class="cfg-feat" title="Sparse KV cache for long contexts">mnemo-kv</span>
+              <span class="cfg-feat" title="Vulkan: dense layers, the KV cache and the expert cache on the GPU">Vulkan GPU Assist</span>
+            </div>
+            <div class="cfg-about-rows mono">
+              <div><span>Running</span><span id="cfg-about-active">–</span></div>
+              <div><span>Builds</span><span id="cfg-about-builds">–</span></div>
+            </div>
+            <div class="cfg-btn-row">
+              <button type="button" class="m3-btn m3-tonal-pill btn-xs" id="btn-about-engine">Engine source</button>
+              <button type="button" class="m3-btn m3-tonal-pill btn-xs" id="btn-about-repo">GitHub</button>
+            </div>
           </section>
 
           <section class="m3-card cfg-compact">
@@ -706,9 +731,9 @@
 
             <div class="card-head" style="margin-bottom:5px">
               <span class="m3-card-title" style="margin:0">Updates</span>
-              <span class="mono cfg-free" id="cfg-cur-ver">v9.3.0</span>
+              <span class="mono cfg-free" id="cfg-cur-ver">v9.3.1</span>
             </div>
-            <div class="cfg-engine mono" id="cfg-engine-ver" title="The engine that runs the models">Mnemonic (Engine) 1.0.0</div>
+            <div class="cfg-engine mono" id="cfg-engine-ver" title="The engine that runs the models">mnemonic (engine) 1.0.0</div>
             <div class="cfg-update-status mono scroller" id="cfg-update-status">
               Ready to check github.com/TheRofli/mnemonic/releases
             </div>
@@ -727,14 +752,15 @@
     </section>
   </div>
 
-  <script type="module" src="app.js?v=9.3.0"></script>
-  <script type="module" src="shell.js?v=9.3.0"></script>
-  <script type="module" src="rig.js?v=9.3.0"></script>
-  <script type="module" src="settings.js?v=9.3.0"></script>
-  <script type="module" src="vram.js?v=9.3.0"></script>
-  <script type="module" src="stage.js?v=9.3.0"></script>
-  <script type="module" src="rigx.js?v=9.3.0"></script>
-  <script type="module" src="dither.js?v=9.3.0"></script>
-  <script type="module" src="hf.js?v=9.3.0"></script>
+  <script type="module" src="app.js?v=9.3.1"></script>
+  <script type="module" src="shell.js?v=9.3.1"></script>
+  <script type="module" src="rig.js?v=9.3.1"></script>
+  <script type="module" src="settings.js?v=9.3.1"></script>
+  <script type="module" src="vram.js?v=9.3.1"></script>
+  <script type="module" src="stage.js?v=9.3.1"></script>
+  <script type="module" src="rigx.js?v=9.3.1"></script>
+  <script type="module" src="dither.js?v=9.3.1"></script>
+  <script type="module" src="hf.js?v=9.3.1"></script>
+  <script type="module" src="bench.js?v=9.3.1"></script>
 </body>
 </html>

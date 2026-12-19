@@ -1,13 +1,41 @@
 # Updates
 
 What changed in each version of `mnemonic`, newest first. Installers and checksums for every version are on the
-[Releases](https://github.com/TheRofli/mnemonic/releases) page; the app updates itself from there (CFG → *Updates*).
+[Releases](https://github.com/TheRofli/mnemonic/releases) page; the app updates itself from there (Settings → *Updates*).
 
-## v9.3.0 - Mnemonic (Engine) 1.0.0 and the Hub
+## v9.3.1 - Saved models in the Hub, a steadier Control
 
 *2026-12-19*
 
-**A new engine: Mnemonic (Engine) 1.0.0.** The engine is now mnemonic's code on llama.cpp `752103e95` (2026-12-18), 372
+- **The Hub has Saved and Search.** Saved lists the five mnemonic models, downloaded or not, and the Hugging Face
+  models downloaded here; each quant is downloaded, resumed or removed there. Search sorts by downloads, trend, likes,
+  last update or creation date.
+- **How each quant runs on this PC.** Every quant shows Safe and OVERLOAD with a verdict (great, good, works, slow,
+  won't run), and the Hub names the best quant and mode. For the mnemonic models the verdict is the planner's forecast
+  in tokens per second, the one Control shows; for Hugging Face files it comes from their size and this PC's RAM, VRAM
+  and free disk.
+- **Control lists what is on disk.** The model ring shows the downloaded models only, at most two on each side of the
+  selected one. The quant switch appears only when more than one quant of the model is downloaded, and a model whose
+  chosen quant was deleted switches to the one it has.
+- **Nothing moves when you switch between Safe and OVERLOAD.** The bottom panel keeps one height, and the launch,
+  GPU and delete buttons keep their places. The OVERLOAD line no longer reads "Expert cache NaN GB" for a quant that
+  is not downloaded.
+- **The window.** It reopens at the size, place and state it had, after an update too. Maximized and full screen have
+  square corners. Closing it hides it to the tray without a notification.
+- **Rig is about this PC.** The passport, live graphs of CPU, RAM, VRAM and GPU load, where a token's time goes, the
+  expert map, and each drive's free space and measured read speed, on one screen without scrolling. Which models fit
+  is now in the Hub.
+- **Settings** (formerly Config) has a card for mnemonic (engine): its version, its llama.cpp base, the build the
+  selected model runs and the builds installed.
+- **Bench** shows what it will test (model, mode, context, GPU, forecast), the result against the forecast with the
+  range of its runs, and a chart of your last runs on this PC.
+- Scrollbars match the app. The engine is the same as in v9.3.0, named mnemonic (engine) 1.0.0.
+
+## v9.3.0 - mnemonic (engine) 1.0.0 and the Hub
+
+*2026-12-19*
+
+**A new engine: mnemonic (engine) 1.0.0.** The engine is now mnemonic's code on llama.cpp `752103e95` (2026-12-18), 372
 upstream commits past the `401563f` (`b12499`, 2026-11-18) base of the v9 engines, with every part carried over: the
 expert cache, SSD streaming, mnemo-kv, the models and kernels. Config shows its name and version. Same PC and plans,
 v9.2.0's engine against the new one in alternating order, median of three runs, generation in tokens per second:

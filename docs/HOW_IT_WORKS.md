@@ -95,7 +95,7 @@ When a `20–45 GB` GGUF model spills out of RAM, stock `llama.cpp` and `mmap`-b
 
 ## 3. GPU Assist (Optional, a Slice of VRAM)
 
-`mnemonic` runs on the CPU alone. With a discrete Vulkan GPU (any vendor), the CFG screen offers four presets. Each has a
+`mnemonic` runs on the CPU alone. With a discrete Vulkan GPU (any vendor), Settings offers four presets. Each has a
 ceiling well below the card's size, so the desktop, 3D work or a game keep the rest of the card:
 
 | Preset | Ceiling | What the GPU does |

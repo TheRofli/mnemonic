@@ -3,7 +3,7 @@
 # bundled .prof hot-expert profiles, and all 4 verified VC++/OpenMP runtime DLLs (checked via llvm-objdump -p!).
 $ErrorActionPreference = "Stop"
 
-$Version         = "v9.3.0"
+$Version         = "v9.3.1"
 $RepoRoot        = Resolve-Path (Join-Path $PSScriptRoot "..\..")
 $OutDir          = Join-Path $RepoRoot "dist\mnemonic-win64"
 $ZipPath         = Join-Path $RepoRoot "dist\mnemonic-win64-$Version.zip"
@@ -14,7 +14,7 @@ $EngineDir       = Join-Path $OutDir "engine"
 $AppCsproj       = Join-Path $RepoRoot "app\Mnemonic.App.csproj"
 $InstallerCsproj = Join-Path $RepoRoot "app\Installer\Mnemonic.Installer.csproj"
 $ObjDump         = Join-Path $RepoRoot "tools\llvm\bin\llvm-objdump.exe"
-# Mnemonic (Engine) sources: MNEMONIC_ENGINE_SRC, else the engine worktree next to the repo, else third_party\llama.cpp
+# mnemonic (engine) sources: MNEMONIC_ENGINE_SRC, else the engine worktree next to the repo, else third_party\llama.cpp
 $EngineSrc = $env:MNEMONIC_ENGINE_SRC
 if (-not $EngineSrc) { $EngineSrc = Join-Path (Split-Path $RepoRoot -Parent) "mnemonic-engine-next" }
 if (-not (Test-Path $EngineSrc)) { $EngineSrc = Join-Path $RepoRoot "third_party\llama.cpp" }
@@ -29,7 +29,7 @@ Write-Host "=== 2. Publishing self-contained .NET 9 mnemonic.exe (win-x64) ==="
 dotnet publish $AppCsproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=false -p:DebugType=none -p:DebugSymbols=false -o $OutDir
 if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed with exit code $LASTEXITCODE" }
 
-Write-Host "=== 3. Copying the Mnemonic (Engine) binaries from $EngineSrc ==="
+Write-Host "=== 3. Copying the mnemonic (engine) binaries from $EngineSrc ==="
 $BinMap = @(
     @{ Src = "build-rel-noomp\bin\llama-server.exe";   Dst = "llama-server-noomp.exe" },
     @{ Src = "build-rel-noomp\bin\llama-cli.exe";      Dst = "llama-cli-noomp.exe" },
@@ -94,10 +94,11 @@ mnemonic $Version — Portable Pure-CPU + NVMe Direct I/O MoE + mnemo-kv Launche
    - Detects your CPU, RAM, DDR4/DDR5 clock speed, and recommended zero-lag threads.
    - Confirms your NVMe Models & Cache folder (defaults to D:\mnemonic-models when D: exists).
    - Enables 20/80 NVMe mnemo-kv automatically at >=16K context (compact RAM KV at 4K) and Auto E5 compression.
-3. Click INITIALIZE mnemonic, pick one of the 4 curated models (Qwen4 57B, mneme-1 Preview, MiniCPM5-15B, or Nanbeige4.3-3B),
-   adjust the RAM slider, and click LAUNCH ENGINE.
+3. Click INITIALIZE mnemonic, then download a model in the Hub: Saved lists the curated models (Qwen4 57B, mneme-1 Preview,
+   MiniCPM5-15B, Nanbeige4.3-3B, Qwen3.8-Flash-Next) with how each quant runs on this PC; Search finds any GGUF model.
+   Pick it in Control and press the launch button.
 4. After first-run setup, mnemonic starts cleanly in the system tray at low idle RAM (0 background WebView2 processes).
-   Double-click the 'm' tray icon to open CTRL, CHAT, BENCH (1-click hardware report), or CFG (KV Cache Tier, API port, GitHub Auto-Updates).
+   Double-click the 'm' tray icon to open Control, Chat, Hub, Bench, Rig or Settings (KV cache tier, API port, updates).
 
 OpenAI-compatible local API endpoint: http://127.0.0.1:11435/v1/chat/completions
 Zero Python, zero Visual Studio, and zero GPU required.

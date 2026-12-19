@@ -1,4 +1,4 @@
-# Mnemonic (Engine)
+# mnemonic (engine)
 
 The inference engine of `mnemonic`: `llama.cpp` with the MoE expert streaming, the expert cache, `mnemo-kv` and the
 models and kernels below. `llama-server --version` and the server's `/props` (`engine`) name the build.

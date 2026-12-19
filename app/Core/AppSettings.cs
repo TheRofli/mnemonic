@@ -72,9 +72,12 @@ public sealed class ModelProfile
 
 public sealed class AppSettings
 {
-    public const string AppVersion = "v9.3.0";
+    public const string AppVersion = "v9.3.1";
     // the engine the app ships: our core (expert cache, layer hybrid, mnemo-kv, MTP drafting) on llama.cpp
-    public const string EngineName = "Mnemonic (Engine) 1.0.0";
+    public const string EngineName = "mnemonic (engine) 1.0.0";
+    /// <summary>v9.3.1: the upstream llama.cpp commit the engine is built on, and its date.</summary>
+    public const string EngineBase = "llama.cpp 752103e95";
+    public const string EngineBaseDate = "2026-12-18";
     public const string GitHubRepo = "TheRofli/mnemonic";
     public const int DefaultApiPort = 11435;
     public const int DefaultContextSize = 4096;
