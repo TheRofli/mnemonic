@@ -99,7 +99,7 @@ index aace505..fdafed6 100644
          {"--numa"}, "TYPE",
          "attempt optimizations that help on some NUMA systems\n"
 diff --git a/common/build-info.cpp.in b/common/build-info.cpp.in
-index f194348..823d5c3 100644
+index f194348..5f18e06 100644
 --- a/common/build-info.cpp.in
 +++ b/common/build-info.cpp.in
 @@ -29,7 +29,13 @@ const char * llama_build_info(void) {
@@ -108,7 +108,7 @@ index f194348..823d5c3 100644
  
 +// the mnemonic engine and the llama.cpp release it sits on
 +const char * mnemonic_engine_version(void) {
-+    return "mnemonic-engine 1.0.3 (llama.cpp 752103e95)";
++    return "mnemonic-engine 1.0.4 (llama.cpp 752103e95)";
 +}
 +
  void llama_print_build_info(const char * llama_version, FILE * stream) {
@@ -8349,10 +8349,10 @@ index bf14ad6..83afa07 100644
  
 diff --git a/src/llama-mec.cpp b/src/llama-mec.cpp
 new file mode 100644
-index 0000000..c8e8fa7
+index 0000000..9eb2665
 --- /dev/null
 +++ b/src/llama-mec.cpp
-@@ -0,0 +1,914 @@
+@@ -0,0 +1,948 @@
 +#include "llama-mec.h"
 +
 +#include "llama-impl.h"
@@ -8463,6 +8463,23 @@ index 0000000..c8e8fa7
 +};
 +
 +static std::mutex g_mec_mutex;
++static std::map<ggml_backend_dev_t, size_t> g_free_at_load;
++
++void llama_mec_note_load_start() {
++    std::lock_guard<std::mutex> lock(g_mec_mutex);
++    if (!g_free_at_load.empty() || getenv("LLAMA_MEC_CAP_MIB") == nullptr) {
++        return;
++    }
++    for (size_t i = 0; i < ggml_backend_dev_count(); ++i) {
++        ggml_backend_dev_t dev = ggml_backend_dev_get(i);
++        if (ggml_backend_dev_type(dev) != GGML_BACKEND_DEVICE_TYPE_GPU) {
++            continue;
++        }
++        size_t vfree = 0, vtotal = 0;
++        ggml_backend_dev_memory(dev, &vfree, &vtotal);
++        g_free_at_load[dev] = vfree;
++    }
++}
 +static std::map<const llama_model *, std::unique_ptr<llama_mec>> g_mec;
 +static std::map<const llama_model *, bool> g_mec_tried;
 +
@@ -8630,6 +8647,23 @@ index 0000000..c8e8fa7
 +        }
 +        LLAMA_LOG_INFO("%s: device memory %.0f MiB free of %.0f MiB before the banks, reserve %.0f MiB\n", __func__,
 +            vfree/1048576.0, vtotal/1048576.0, headroom_mib >= 0.0 ? reserve_mib : -1.0);
++        // a ceiling on all the VRAM this engine holds (the app's VRAM slider): what it holds before the banks is the free
++        // memory when the model started to load less the free memory now. After the banks it took another 490-520 MiB
++        // (Qwen4 with MTP, 16K and 64K): its compute buffers reserved again with the banks in the graph, the draft
++        // context, the first prompt; the reserve covers them with the prompt copy of the largest expert tensor
++        const char * capv = getenv("LLAMA_MEC_CAP_MIB");
++        auto it_load = g_free_at_load.find(mec->dev);
++        if (capv != nullptr && atof(capv) > 0.0 && it_load != g_free_at_load.end() && vfree > 0) {
++            const char * crv = getenv("LLAMA_MEC_CAP_RESERVE_MIB");
++            const double cap_reserve_mib = (crv ? atof(crv) : 512.0) + copy_bytes/1048576.0;
++            const double held_mib = it_load->second > vfree ? (it_load->second - vfree)/1048576.0 : 0.0;
++            const double room_mib = std::max(0.0, atof(capv) - held_mib - cap_reserve_mib);
++            LLAMA_LOG_WARN("%s: VRAM ceiling %.0f MiB: the engine holds %.0f MiB before the banks, reserve %.0f MiB, banks "
++                "up to %.0f MiB\n", __func__, atof(capv), held_mib, cap_reserve_mib, room_mib);
++            if (budget > (size_t) (room_mib*1048576.0)) {
++                budget = (size_t) (room_mib*1048576.0);
++            }
++        }
 +        if (headroom_mib >= 0.0 && vtotal > 0 && vfree > 0) {
 +            const size_t reserve = (size_t) (reserve_mib*1048576.0);
 +            const size_t cap = vfree > reserve ? vfree - reserve : 0;
@@ -9269,10 +9303,10 @@ index 0000000..c8e8fa7
 +}
 diff --git a/src/llama-mec.h b/src/llama-mec.h
 new file mode 100644
-index 0000000..e363d4b
+index 0000000..7f886c8
 --- /dev/null
 +++ b/src/llama-mec.h
-@@ -0,0 +1,48 @@
+@@ -0,0 +1,50 @@
 +#pragma once
 +
 +// mnemo expert cache (MEC): the routed experts stay in pinned system memory that the GPU reads over PCIe (Vulkan0_Sysmem,
@@ -9292,6 +9326,8 @@ index 0000000..e363d4b
 +
 +// creates the cache of a model once (idempotent), returns nullptr if it is off or no layer qualifies
 +llama_mec * llama_mec_init(const llama_model & model);
++// the free memory of every GPU device when the first model starts to load (LLAMA_MEC_CAP_MIB measures the engine by it)
++void llama_mec_note_load_start();
 +const llama_mec * llama_mec_get(const llama_model & model);
 +void llama_mec_free(const llama_model & model);
 +
@@ -12036,6 +12072,26 @@ index 8359f75..8e34a1b 100644
          if (!params->dry_run && (weight.idx != cur_split && params->keep_split)) {
              close_ofstream();
              new_ofstream(weight.idx);
+diff --git a/src/llama.cpp b/src/llama.cpp
+index cee6a7d..9671c83 100644
+--- a/src/llama.cpp
++++ b/src/llama.cpp
+@@ -10,6 +10,7 @@
+ #include "llama-model-loader.h"
+ #include "llama-model-saver.h"
+ #include "llama-model.h"
++#include "llama-mec.h"
+ 
+ #include "ggml.h"
+ #include "ggml-cpp.h"
+@@ -328,6 +329,7 @@ static std::pair<int, llama_model *> llama_model_load(struct gguf_context * meta
+         if (!ok) {
+             return {-1, nullptr};
+         }
++        llama_mec_note_load_start();
+ 
+         auto * model = dynamic_cast<llama_model_base *>(model_ptr.get());
+         if (model == nullptr) {
 diff --git a/src/mnemo_kv/avx2_kernels.cpp b/src/mnemo_kv/avx2_kernels.cpp
 new file mode 100644
 index 0000000..dac2cd0

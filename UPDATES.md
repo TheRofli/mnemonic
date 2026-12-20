@@ -3,6 +3,21 @@
 What changed in each version of `mnemonic`, newest first. Installers and checksums for every version are on the
 [Releases](https://github.com/TheRofli/mnemonic/releases) page; the app updates itself from there (Settings → *Updates*).
 
+## v9.3.8 - Full speed under the VRAM slider
+
+*2026-12-21*
+
+- **A VRAM limit no longer leaves a gigabyte of it empty.** Under a limit (the OVERLOAD slider, or the VRAM Windows
+  gave the engine last time) the expert cache was given its planned size less 448 MiB, and the plan already counted
+  400-800 MiB more for everything else than the engine used: up to 1.3 GB of the limit stayed unused. The engine now
+  gets the limit itself, measures what it holds before the cache and gives the cache the rest. RTX 4070 SUPER, Qwen4:
+  - e6 Q3 at 64K under a 4.5 GB limit: 52.5 tok/s instead of 43.4 (the cache 1.2 GB instead of 0.5);
+  - UD-Q4_K_XL at 16K under 6 GB: 45.3 tok/s instead of 38.3; under 8 GB: 51.8 instead of 47.7.
+
+  The engine stays under the limit: at most 4524 of 4608 MiB, 6046 of 6144 and 7973 of 8192 with prompts of 8K
+  tokens.
+- Engine 1.0.4 ([engine/README.md](engine/README.md)).
+
 ## v9.3.7 - Faster replies after short messages
 
 *2026-12-21*

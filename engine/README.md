@@ -3,11 +3,26 @@
 The inference engine of `mnemonic`: `llama.cpp` with the MoE expert streaming, the expert cache, `mnemo-kv` and the
 models and kernels below. `llama-server --version` and the server's `/props` (`engine`) name the build.
 
+## 1.0.4 (app v9.3.8)
+
+- `llama.cpp-752103e95-mnemonic-engine-1.0.4.patch` - the whole engine as one `git diff --binary` against upstream
+  `llama.cpp` `752103e95`, every source file included; it replaces the 1.0.3 patch. Apply it alone: the patches and
+  files further down are the v9 engine on `401563f` (`b12499`).
+- `--version`: `mnemonic-engine 1.0.4 (llama.cpp 752103e95)`.
+- `LLAMA_MEC_CAP_MIB`: a ceiling on all the VRAM the engine holds. The engine notes the free memory of every GPU when
+  the model starts to load; the expert cache's banks then take at most the ceiling less what the engine holds before
+  them (that free memory less the free memory at that point) less `LLAMA_MEC_CAP_RESERVE_MIB` (default 512) and the
+  prompt copy of the largest expert tensor. After the banks the engine took another 490-520 MiB (its compute buffers
+  reserved again with the banks in the graph, the MTP draft context, the first prompt). RTX 4070 SUPER, Qwen4, 3 short
+  turns, 2 interleaved rounds, against the app's former ask (the plan's banks less 448 MiB):
+  - e6 Q3, 64K, ceiling 4608 MiB: banks 480 -> 1236 MiB, 43.4 -> 52.5 tok/s, VRAM peak 3776 -> 4524 MiB;
+  - UD-Q4_K_XL, 16K, ceiling 6144 MiB: 38.3 -> 45.3 tok/s, VRAM peak 5007 -> 6046 MiB;
+  - UD-Q4_K_XL, 16K, ceiling 8192 MiB: banks 3232 -> 4212 MiB, 47.7 -> 51.8 tok/s, VRAM peak 6995 -> 7973 MiB.
+
+  The peaks are the whole GPU's use less the idle desktop's, with prompts of 8K tokens.
+
 ## 1.0.3 (app v9.3.7)
 
-- `llama.cpp-752103e95-mnemonic-engine-1.0.3.patch` - the whole engine as one `git diff --binary` against upstream
-  `llama.cpp` `752103e95`, every source file included; it replaces the 1.0.2 patch. Apply it alone: the patches and
-  files further down are the v9 engine on `401563f` (`b12499`).
 - `--version`: `mnemonic-engine 1.0.3 (llama.cpp 752103e95)`.
 - A split prompt logs its selected experts per token, as a prompt read in system memory does, and the prompt
   rebalance counts them per token. Counted per ubatch, many experts tied at the top and twice as many were swapped in.
@@ -64,7 +79,7 @@ models and kernels below. `llama-server --version` and the server's `/props` (`e
 
 ## 1.0.0 (app v9.3.0): rebased onto `llama.cpp` `752103e95`
 
-- The engine became one patch against upstream `llama.cpp` `752103e95` (now the 1.0.3 patch above).
+- The engine became one patch against upstream `llama.cpp` `752103e95` (now the 1.0.4 patch above).
 - `--version`: `mnemonic-engine 1.0.0 (llama.cpp 752103e95)`.
 - Deferred MTP catch-up (`LLAMA_MTP_DEFER`, default on, `0` restores the old order): the rows of a verify batch that
   the MTP head still has to see are kept on the host and decoded inside the next draft step instead of a step of their
@@ -92,7 +107,7 @@ models and kernels below. `llama-server --version` and the server's `/props` (`e
 git clone https://github.com/ggml-org/llama.cpp
 cd llama.cpp
 git checkout 752103e95
-git apply --whitespace=nowarn ..\engine\llama.cpp-752103e95-mnemonic-engine-1.0.3.patch
+git apply --whitespace=nowarn ..\engine\llama.cpp-752103e95-mnemonic-engine-1.0.4.patch
 cmake -S . -B build-clang-vulkan -G Ninja -DCMAKE_BUILD_TYPE=Release `
   -DCMAKE_C_COMPILER=clang-cl.exe -DCMAKE_CXX_COMPILER=clang-cl.exe -DCMAKE_LINKER=lld-link.exe `
   -DBUILD_SHARED_LIBS=OFF -DGGML_NATIVE=OFF -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON -DGGML_BMI2=ON `

@@ -961,7 +961,18 @@ public static class RunPlanCalculator
             // headroom, LLAMA_MEC_RESERVE_MIB) is asked for more than the plan: it takes what fits on this PC right now.
             // Qwen4 UD-Q4_K_XL + MTP, 16K: asked 7200, cut to 6473 MiB, 73.5 tok/s vs 66.7-68.3 with the planned 5600
             int mecAsk = gpuPlan.CacheMib;
-            if (gpuPlan.CapMib > 0)
+            if (gpuPlan.CapMib > 0 && EngineCapabilities.HasAsciiFlag(srvBin, MecCapVar))
+            {
+                // v9.3.8 (engine 1.0.4): under a VRAM ceiling the engine gets the ceiling itself. It measures what it holds
+                // before the banks (the free VRAM when the model started to load less the free VRAM then) and fits the banks
+                // under the ceiling with a reserve for what comes after them. The plan's estimate of the rest ran 400-800 MiB
+                // high, and the 448 MiB margin came on top: Qwen4 e6 Q3, 64K, slider 4608 MiB, banks 480 -> 1236 MiB;
+                // Qwen4 UD-Q4_K_XL, 16K, 8192 MiB: 3232 -> 4212 MiB
+                env[MecCapVar] = gpuPlan.CapMib.ToString(CultureInfo.InvariantCulture);
+                int routedMib = (int)Math.Ceiling(info.RoutedBytes / (1024.0 * 1024.0));
+                mecAsk = Math.Max(mecAsk, Math.Min(mecAsk + MecGuardExtraMib, routedMib));
+            }
+            else if (gpuPlan.CapMib > 0)
             {
                 // v9.3.2: under a VRAM ceiling (the OVERLOAD slider, or what Windows gave the engine last time) the banks stay
                 // inside it: the compute buffers grow ~450 MiB past the plan with the first long prompt. Qwen4 e6 Q3, 64K,
@@ -1980,6 +1991,8 @@ public static class RunPlanCalculator
     public const int MecGuardExtraMib = 1024;
     /// <summary>v9.3.2: what the expert cache leaves of its plan under a VRAM ceiling, for the compute buffers' growth.</summary>
     public const int MecCapMarginMib = 448;
+    /// <summary>v9.3.8: the engine's VRAM ceiling for all it holds; it fits the banks under it (engine 1.0.4).</summary>
+    public const string MecCapVar = "LLAMA_MEC_CAP_MIB";
     /// <summary>v9.3.6: the engine's folder for the Vulkan shaders it compiles (engine 1.0.2).</summary>
     public const string ShaderCacheVar = "GGML_VK_SHADER_CACHE";
     public static readonly string ShaderCacheDir = Path.Combine(
