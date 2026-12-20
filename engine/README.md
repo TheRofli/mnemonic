@@ -3,11 +3,40 @@
 The inference engine of `mnemonic`: `llama.cpp` with the MoE expert streaming, the expert cache, `mnemo-kv` and the
 models and kernels below. `llama-server --version` and the server's `/props` (`engine`) name the build.
 
+## 1.0.2 (app v9.3.6)
+
+- `llama.cpp-752103e95-mnemonic-engine-1.0.2.patch` - the whole engine as one `git diff --binary` against upstream
+  `llama.cpp` `752103e95`, every source file included; it replaces the 1.0.1 patch. Apply it alone: the patches and
+  files further down are the v9 engine on `401563f` (`b12499`).
+- `--version`: `mnemonic-engine 1.0.2 (llama.cpp 752103e95)`.
+- Short prompts on the expert cache (`LLAMA_MEC_SPLIT=N`, off by default; the app sets 8). A prompt of 9 to 127
+  tokens read every expert it selected in system memory over PCIe, and ran at 40-45 tok/s on Qwen4. Now it runs in
+  ubatches of N tokens, which take the decode path: cached experts are read in the VRAM banks, only the missed ones are
+  gathered. `LLAMA_MEC_SPLIT_MAX` bounds it (default `LLAMA_MEC_PROMPT_COPY`, 128); longer prompts keep the layer copy.
+  The experts such a prompt used are counted per ubatch, and the first decode step after it moves the most used into
+  the banks, as after a prompt read in system memory. 8 short chat turns (25-120 tokens), 160 tokens each, mean tok/s:
+
+  | Model | Prompt | Generation |
+  |---|---|---|
+  | Qwen4 UD-Q4_K_XL + MTP | 43.7 -> 75.3 | 65.3 -> 66.1 |
+  | gpt-oss-20b MXFP4 | 58.6 -> 138.1 | 87.3 -> 85.6 |
+  | GLM-4.7-Flash UD-Q4_K_XL | 34.9 -> 61.9 | 49.8 -> 49.7 |
+  | NemoChonk-Nano-95B-A7B UD-Q4_K_XL | 30.1 -> 34.8 | 23.3 -> 24.7 |
+
+  The output changes as with any smaller ubatch: Qwen4's KLD against the same run at `-ub 512` is 0.019 over 8 x 512
+  tokens, as for a model fully on the GPU with no expert cache at `-ub 8` (0.018).
+- A long prompt ends in such a short batch too (what is left past each 2048 tokens), and it is split the same way.
+  Qwen4 UD-Q4_K_XL + MTP, 12 turns of 2K tokens: prompt 1040 -> 1229 tok/s, generation 73.2 tok/s (73.1-74.1 before).
+- With `LLAMA_MEC_SPLIT` the warmup also runs batches of 1 to 8 tokens. A split prompt ends in a batch of any width,
+  and the first prompt of each new width built its Vulkan pipelines: a 35-token prompt took 0.78 s instead of 0.52 s,
+  and 3-4 s with a newly installed engine. GLM-4.7-Flash, 8 short chat turns: prompt 62 -> 71 tok/s, none below 64.
+- `GGML_VK_SHADER_CACHE=<folder>` keeps the SPIR-V that the engine compiles at run time, one file per shader, keyed by the
+  preprocessed source and the compile settings (the app sets `%LOCALAPPDATA%\mnemonic\shader-cache`). Every start
+  compiled its pipelines again: GLM-4.7-Flash, 58 pipelines in 1.6-1.7 s, nearly all of it in Shaderc, the same on the
+  second start. From the cache they take 0.1 s, and the model loads in 10.3 s instead of 12.8 s.
+
 ## 1.0.1 (app v9.3.2)
 
-- `llama.cpp-752103e95-mnemonic-engine-1.0.1.patch` - the whole engine as one `git diff --binary` against upstream
-  `llama.cpp` `752103e95`, every source file included; it replaces the 1.0.0 patch. Apply it alone: the patches and
-  files further down are the v9 engine on `401563f` (`b12499`).
 - `--version`: `mnemonic-engine 1.0.1 (llama.cpp 752103e95)`.
 - `POST /mnemo/exit` answers `{"exiting":true}` and shuts the server down as Ctrl+C does: the engine frees its model,
   its contexts, VRAM and the host memory pinned for the GPU itself. The app stops the engine this way. Killed instead,
@@ -20,7 +49,7 @@ models and kernels below. `llama-server --version` and the server's `/props` (`e
 
 ## 1.0.0 (app v9.3.0): rebased onto `llama.cpp` `752103e95`
 
-- The engine became one patch against upstream `llama.cpp` `752103e95` (now the 1.0.1 patch above).
+- The engine became one patch against upstream `llama.cpp` `752103e95` (now the 1.0.2 patch above).
 - `--version`: `mnemonic-engine 1.0.0 (llama.cpp 752103e95)`.
 - Deferred MTP catch-up (`LLAMA_MTP_DEFER`, default on, `0` restores the old order): the rows of a verify batch that
   the MTP head still has to see are kept on the host and decoded inside the next draft step instead of a step of their
@@ -48,7 +77,7 @@ models and kernels below. `llama-server --version` and the server's `/props` (`e
 git clone https://github.com/ggml-org/llama.cpp
 cd llama.cpp
 git checkout 752103e95
-git apply --whitespace=nowarn ..\engine\llama.cpp-752103e95-mnemonic-engine-1.0.1.patch
+git apply --whitespace=nowarn ..\engine\llama.cpp-752103e95-mnemonic-engine-1.0.2.patch
 cmake -S . -B build-clang-vulkan -G Ninja -DCMAKE_BUILD_TYPE=Release `
   -DCMAKE_C_COMPILER=clang-cl.exe -DCMAKE_CXX_COMPILER=clang-cl.exe -DCMAKE_LINKER=lld-link.exe `
   -DBUILD_SHARED_LIBS=OFF -DGGML_NATIVE=OFF -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON -DGGML_BMI2=ON `

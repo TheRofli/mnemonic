@@ -99,7 +99,7 @@ index aace505..fdafed6 100644
          {"--numa"}, "TYPE",
          "attempt optimizations that help on some NUMA systems\n"
 diff --git a/common/build-info.cpp.in b/common/build-info.cpp.in
-index f194348..be226e3 100644
+index f194348..7b7e539 100644
 --- a/common/build-info.cpp.in
 +++ b/common/build-info.cpp.in
 @@ -29,7 +29,13 @@ const char * llama_build_info(void) {
@@ -108,7 +108,7 @@ index f194348..be226e3 100644
  
 +// the mnemonic engine and the llama.cpp release it sits on
 +const char * mnemonic_engine_version(void) {
-+    return "mnemonic-engine 1.0.1 (llama.cpp 752103e95)";
++    return "mnemonic-engine 1.0.2 (llama.cpp 752103e95)";
 +}
 +
  void llama_print_build_info(const char * llama_version, FILE * stream) {
@@ -128,10 +128,39 @@ index 531097d..4439445 100644
  
  void llama_print_build_info(const char *, FILE * = stderr);
 diff --git a/common/common.cpp b/common/common.cpp
-index a218874..7e1da7a 100644
+index a218874..9b15f97 100644
 --- a/common/common.cpp
 +++ b/common/common.cpp
-@@ -2186,7 +2186,9 @@ struct llama_model_params common_model_params_to_llama(common_params & params) {
+@@ -2007,6 +2007,28 @@ common_init_result_ptr common_init_from_params(common_params & params, bool mode
+             std::vector<float> zeros;
+             common_batch_set_zero_state(batch, model, zeros);
+             llama_process(lctx, LLAMA_PROCESS_TYPE_DECODE, batch.get());
++
++            // mnemonic expert cache with short prompts split (LLAMA_MEC_SPLIT): batches of 1-8 tokens take the decode path,
++            // and Vulkan builds the pipelines of each batch width when that width first runs. A short prompt ends in a
++            // batch of any width, so the first prompts of a chat paid 0.3-0.4 s for each new width (GLM-4.7-Flash: a
++            // 35-token prompt in 0.78 s instead of 0.52 s, and 3-4 s right after an engine update). They are built here,
++            // before the first request; with GGML_VK_SHADER_CACHE that costs no load time.
++            const char * mec_mib   = getenv("LLAMA_MEC_MIB");
++            const char * mec_split = getenv("LLAMA_MEC_SPLIT");
++            if (mec_mib != nullptr && atof(mec_mib) > 0.0 && mec_split != nullptr && atoi(mec_split) > 0) {
++                const int n_max = std::min(8, std::max(1, (int) params.n_batch));
++                for (int n = 1; n <= n_max; ++n) {
++                    if (n == (int) tmp.size()) {
++                        continue;
++                    }
++                    llama_memory_clear(llama_get_memory(lctx), true);
++                    std::vector<llama_token> w((size_t) n, tmp[0]);
++                    common_batch bw = common_batch_get_one(lctx, w);
++                    std::vector<float> zw;
++                    common_batch_set_zero_state(bw, model, zw);
++                    llama_process(lctx, LLAMA_PROCESS_TYPE_DECODE, bw.get());
++                }
++            }
+         }
+         llama_memory_clear(llama_get_memory(lctx), true);
+         llama_synchronize(lctx);
+@@ -2186,7 +2208,9 @@ struct llama_model_params common_model_params_to_llama(common_params & params) {
      mparams.progress_callback           = params.load_progress_callback;
      mparams.progress_callback_user_data = params.load_progress_callback_user_data;
      mparams.no_alloc                    = params.no_alloc;
@@ -5433,6 +5462,170 @@ index a5126ac..f934fd8 100644
  };
  
  struct vk_op_ssm_scan_push_constants {
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan-shaderc.cpp b/ggml/src/ggml-vulkan/ggml-vulkan-shaderc.cpp
+index 4f4b981..c3842b6 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan-shaderc.cpp
++++ b/ggml/src/ggml-vulkan/ggml-vulkan-shaderc.cpp
+@@ -6,10 +6,13 @@
+ #include <spirv-tools/libspirv.h>
+ #endif
+ 
++#include <cstdio>
++#include <cstdlib>
+ #include <cstring>
+ #include <memory>
+ #include <sstream>
+ #include <string>
++#include <vector>
+ 
+ namespace {
+ 
+@@ -49,8 +52,77 @@ private:
+     }
+ };
+ 
++// mnemonic: compiled SPIR-V kept on disk (GGML_VK_SHADER_CACHE, a folder), keyed by the preprocessed source and the compile
++// settings, so that a later start reads it instead of running Shaderc again. GLM-4.7-Flash on an RTX 4070 SUPER compiled
++// 58 pipelines in 1.56 s at every start, 50-115 ms for the first pipeline of each shader, nearly all of it in Shaderc
++// (vkCreateShaderModule + vkCreateComputePipeline took under 1 ms), and a chat paid it again for each new batch width.
++const char * shader_cache_dir() {
++    static const char * dir = [] {
++        const char * d = getenv("GGML_VK_SHADER_CACHE");
++        return d != nullptr && d[0] != '\0' ? d : nullptr;
++    }();
++    return dir;
++}
++
++uint64_t fnv1a(uint64_t h, const void * p, size_t n) {
++    const unsigned char * b = static_cast<const unsigned char *>(p);
++    for (size_t i = 0; i < n; ++i) {
++        h ^= b[i];
++        h *= 0x100000001b3ULL;
++    }
++    return h;
++}
++
++std::string shader_cache_path(uint64_t key) {
++    char name[40];
++    snprintf(name, sizeof(name), "%016llx.spv", (unsigned long long) key);
++    std::string p = shader_cache_dir();
++    if (!p.empty() && p.back() != '/' && p.back() != '\\') {
++        p += '/';
++    }
++    return p + name;
++}
++
++bool shader_cache_read(uint64_t key, std::vector<uint32_t> & words) {
++    FILE * f = fopen(shader_cache_path(key).c_str(), "rb");
++    if (f == nullptr) {
++        return false;
++    }
++    std::vector<uint32_t> w;
++    uint32_t buf[4096];
++    size_t n;
++    while ((n = fread(buf, sizeof(uint32_t), 4096, f)) > 0) {
++        w.insert(w.end(), buf, buf + n);
++    }
++    fclose(f);
++    // a SPIR-V module: magic number, then at least the rest of the 5-word header
++    if (w.size() < 5 || w[0] != 0x07230203u) {
++        return false;
++    }
++    words.swap(w);
++    return true;
++}
++
++void shader_cache_write(uint64_t key, const uint32_t * words, size_t count) {
++    const std::string path = shader_cache_path(key);
++    // threads compile in parallel: one temporary file each (the address of this frame)
++    const std::string tmp = path + "." + std::to_string(reinterpret_cast<uintptr_t>(&count)) + ".tmp";
++    FILE * f = fopen(tmp.c_str(), "wb");
++    if (f == nullptr) {
++        return;
++    }
++    const bool ok = fwrite(words, sizeof(uint32_t), count, f) == count;
++    if (fclose(f) != 0 || !ok) {
++        std::remove(tmp.c_str());
++        return;
++    }
++    std::remove(path.c_str());
++    std::rename(tmp.c_str(), path.c_str());
++}
++
+ shaderc::SpvCompilationResult compile_variant(size_t size, const char * data, std::string & error,
+-                                      const char * epilogue, size_t epilogue_size, size_t n_slots) {
++                                      const char * epilogue, size_t epilogue_size, size_t n_slots,
++                                      std::vector<uint32_t> * cached = nullptr) {
+     // The generator writes a header line followed by one NAME=VALUE macro per line.
+     std::istringstream recipe(std::string(data, size));
+     std::string name, filename;
+@@ -76,13 +148,16 @@ shaderc::SpvCompilationResult compile_variant(size_t size, const char * data, st
+     shaderc::CompileOptions options;
+     options.SetTargetEnvironment(shaderc_target_env_vulkan, spv16 ? shaderc_env_version_vulkan_1_3 : shaderc_env_version_vulkan_1_2);
+     options.SetTargetSpirv(spv16 ? shaderc_spirv_version_1_6 : shaderc_spirv_version_1_5);
++    int settings = spv16 ? 1 : 0; // what besides the source decides the SPIR-V, for the cache key
+     // spirv-opt workarounds for CM1 (#10734), BF16 (#15344), RoPE (#16860), and SPV_VALVE_mixed_float_dot_product.
+     if (name.find("_cm1") == std::string::npos && name.find("bf16") == std::string::npos &&
+         name.find("rope") == std::string::npos && name.find("_dot2") == std::string::npos) {
+         options.SetOptimizationLevel(shaderc_optimization_level_performance);
++        settings |= 2;
+     }
+ #ifdef GGML_VULKAN_SHADER_DEBUG_INFO
+     options.SetGenerateDebugInfo();
++    settings |= 4;
+ #endif
+     options.SetIncluder(std::make_unique<shader_includer>(epilogue, epilogue_size));
+     for (std::string line; std::getline(recipe, line);) {
+@@ -105,6 +180,21 @@ shaderc::SpvCompilationResult compile_variant(size_t size, const char * data, st
+         source_size = fused_source.size();
+     }
+ 
++    // the preprocessed source holds every include and macro, so an edited shader or recipe gets a new key
++    uint64_t key = 0;
++    if (cached != nullptr && shader_cache_dir() != nullptr) {
++        auto pre = compiler.PreprocessGlsl(source, source_size, shaderc_compute_shader, filename.c_str(), options);
++        if (pre.GetCompilationStatus() == shaderc_compilation_status_success) {
++            static const char tag[] = "mnemonic-spirv-cache-1";
++            key = fnv1a(0xcbf29ce484222325ULL, tag, sizeof(tag));
++            key = fnv1a(key, pre.cbegin(), (size_t) (pre.cend() - pre.cbegin()));
++            key = fnv1a(key, &settings, sizeof(settings));
++            if (shader_cache_read(key, *cached)) {
++                return {};
++            }
++        }
++    }
++
+     auto result = compiler.CompileGlslToSpv(source, source_size, shaderc_compute_shader, filename.c_str(), options);
+     if (result.GetCompilationStatus() != shaderc_compilation_status_success) {
+         error = "Shaderc failed to compile " + name + " (" + filename + "): " + result.GetErrorMessage();
+@@ -122,6 +212,9 @@ shaderc::SpvCompilationResult compile_variant(size_t size, const char * data, st
+         return {};
+     }
+ #endif
++    if (key != 0) {
++        shader_cache_write(key, result.cbegin(), (size_t) (result.cend() - result.cbegin()));
++    }
+     return result;
+ }
+ 
+@@ -130,10 +223,13 @@ shaderc::SpvCompilationResult compile_variant(size_t size, const char * data, st
+ void ggml_vk_compile_shader_variant(size_t size, const char * data, const char * epilogue, size_t epilogue_size, size_t n_slots,
+                                     void (*receive)(void *, const uint32_t *, size_t, const char *), void * user) {
+     std::string error;
+-    auto result = compile_variant(size, data, error, epilogue, epilogue_size, n_slots);
+-    if (error.empty()) {
+-        receive(user, result.cbegin(), result.cend() - result.cbegin(), nullptr);
+-    } else {
++    std::vector<uint32_t> cached;
++    auto result = compile_variant(size, data, error, epilogue, epilogue_size, n_slots, &cached);
++    if (!error.empty()) {
+         receive(user, nullptr, 0, error.c_str());
++    } else if (!cached.empty()) {
++        receive(user, cached.data(), cached.size(), nullptr);
++    } else {
++        receive(user, result.cbegin(), result.cend() - result.cbegin(), nullptr);
+     }
+ }
 diff --git a/ggml/src/ggml-vulkan/ggml-vulkan-types.h b/ggml/src/ggml-vulkan/ggml-vulkan-types.h
 index 2c04a27..2c4be1e 100644
 --- a/ggml/src/ggml-vulkan/ggml-vulkan-types.h
@@ -6674,7 +6867,7 @@ index 426c487..ec2a6d0 100644
      set_target_properties(llama PROPERTIES POSITION_INDEPENDENT_CODE ON)
      target_compile_definitions(llama PRIVATE LLAMA_BUILD)
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index ec6e84e..ec7f7ca 100644
+index ec6e84e..42e4173 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
 @@ -10,6 +10,7 @@
@@ -6957,7 +7150,20 @@ index ec6e84e..ec7f7ca 100644
      const auto & vocab   = model.vocab;
      const auto & hparams = model.hparams;
  
-@@ -2679,6 +2855,9 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
+@@ -2567,8 +2743,11 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
+ 
+     llama_memory_context_ptr mctx;
+ 
++    // mnemonic expert cache: a short prompt runs in decode-sized ubatches that read the banks (see llama_mec_ubatch)
++    const uint32_t n_ubatch_mec = embd_all ? cparams.n_ubatch : llama_mec_ubatch(model, n_tokens_all, cparams.n_ubatch);
++
+     while (true) {
+-        mctx = memory->init_batch(*balloc, cparams.n_ubatch, embd_all);
++        mctx = memory->init_batch(*balloc, n_ubatch_mec, embd_all);
+         if (!mctx) {
+             return -2;
+         }
+@@ -2679,6 +2858,9 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
  
          ggml_status status;
  
@@ -6967,7 +7173,7 @@ index ec6e84e..ec7f7ca 100644
          const auto * res = process_ubatch(ubatch, ctx_type_to_graph_type(cparams.ctx_type), mctx.get(), status);
  
          if (!res) {
-@@ -5084,6 +5263,14 @@ bool llama_get_causal_attn(const llama_context * ctx) {
+@@ -5084,6 +5266,14 @@ bool llama_get_causal_attn(const llama_context * ctx) {
      return ctx->get_causal_attn();
  }
  
@@ -8139,10 +8345,10 @@ index bf14ad6..83afa07 100644
  
 diff --git a/src/llama-mec.cpp b/src/llama-mec.cpp
 new file mode 100644
-index 0000000..5042fb7
+index 0000000..95e69b6
 --- /dev/null
 +++ b/src/llama-mec.cpp
-@@ -0,0 +1,820 @@
+@@ -0,0 +1,891 @@
 +#include "llama-mec.h"
 +
 +#include "llama-impl.h"
@@ -8189,6 +8395,16 @@ index 0000000..5042fb7
 +    // prompt ubatches of at least this many tokens copy each layer's experts to the device once (get_rows of the raw
 +    // bytes) and multiply there; smaller ones read the experts in system memory directly (0: always direct)
 +    int64_t prompt_copy_min = 128;
++    // short prompts (max_tokens < n < split_max) in ubatches of `split` tokens that read the banks (0: off). A split
++    // ubatch k records its uses with the clock -k, which the window rebalance never counts as a decode use; the next tick
++    // reads them back and counts, per expert, the split ubatches that used it, and the first decode step after the prompt
++    // runs the prompt rebalance on these counts. Without that rebalance the banks held 63-65% of the experts used in short
++    // chat turns instead of 68-72% (GLM-4.7-Flash). Marking every expert the prompt used once (no counts) swapped
++    // 900-1400 experts per prompt and cost Qwen4 generation 4%
++    int64_t split     = 0;
++    int64_t split_max = -1; // -1: prompt_copy_min
++    bool    split_active = false; // the current batch is a split prompt (set per decode call)
++    int64_t split_k      = 0;     // the last split ubatch, whose uses the next tick counts (0: none)
 +    ggml_tensor * arange = nullptr; // I32 [n_expert]: 0 .. n_expert-1
 +    size_t  bank_bytes = 0;
 +    int64_t n_expert   = 0;
@@ -8306,6 +8522,8 @@ index 0000000..5042fb7
 +        mec->max_tokens = std::max<int64_t>(1, atoll(v));
 +    }
 +    if (const char * v = getenv("LLAMA_MEC_PROMPT_COPY")) { mec->prompt_copy_min = std::max<int64_t>(0, atoll(v)); }
++    if (const char * v = getenv("LLAMA_MEC_SPLIT"))      { mec->split = std::max<int64_t>(0, atoll(v)); }
++    if (const char * v = getenv("LLAMA_MEC_SPLIT_MAX"))  { mec->split_max = std::max<int64_t>(0, atoll(v)); }
 +    if (const char * v = getenv("LLAMA_MEC_DYNAMIC"))    { mec->dynamic = atoi(v) != 0; }
 +    if (const char * v = getenv("LLAMA_MEC_GATHER"))     { mec->gather = atoi(v) != 0; }
 +    if (const char * v = getenv("LLAMA_MEC_WINDOW"))     { mec->window = std::max<int64_t>(1, atoll(v)); }
@@ -8855,6 +9073,35 @@ index 0000000..5042fb7
 +    mec->prompt_seen  = true;
 +}
 +
++// the experts that the last split ubatch used: those whose last use carries its clock, -split_k
++static void mec_read_split_uses(llama_mec * mec, ggml_backend_t backend) {
++    ggml_backend_synchronize(backend);
++    ggml_backend_tensor_get(mec->last_used, mec->last_used_host.data(), 0, ggml_nbytes(mec->last_used));
++    const float k = -(float) mec->split_k;
++    for (size_t il = 0; il < mec->layers.size(); ++il) {
++        if (!mec->layers[il].cached) {
++            continue;
++        }
++        const float * lu = mec->last_used_host.data() + il*mec->n_expert;
++        auto & cnt = mec->prompt_count[il];
++        for (size_t e = 0; e < cnt.size(); ++e) {
++            if (lu[e] == k) {
++                cnt[e] += 1.0f;
++            }
++        }
++    }
++    mec->prompt_seen = true;
++}
++
++static void mec_set_clock(llama_mec * mec, ggml_backend_t backend) {
++    if (mec->clock_pin != nullptr) {
++        *mec->clock_pin = mec->clock_value;
++        ggml_backend_tensor_set_async(backend, mec->clock, mec->clock_pin, 0, sizeof(float));
++    } else {
++        ggml_backend_tensor_set_async(backend, mec->clock, &mec->clock_value, 0, sizeof(float));
++    }
++}
++
 +// first decode step after a prompt: half of each score comes from the prompt's expert counts, then one large swap
 +static void mec_rebalance_prompt(llama_mec * mec, ggml_backend_t backend) {
 +    ggml_init_params vp = { 8*ggml_tensor_overhead(), nullptr, true };
@@ -8897,10 +9144,26 @@ index 0000000..5042fb7
 +    if (mec->plog_pending > 0) {
 +        mec_read_prompt_log(mec);
 +    }
++    if (mec->split_k > 0) {
++        mec_read_split_uses(mec, backend);
++    }
 +    if (n_tokens > mec->max_tokens) {
++        mec->split_k = 0;
 +        mec->plog_pending = std::min<int64_t>(mec->n_used*n_tokens, mec->plog->ne[0]);
 +        return true;
 +    }
++    if (mec->split_active) {
++        mec->split_k++;
++        mec->clock_value = -(float) mec->split_k;
++        mec_set_clock(mec, backend);
++        return true;
++    }
++    if (mec->split_k != 0 || mec->clock_value < 0.0f) {
++        // after a split prompt the clock reads -k: give it back the last step, which the window rebalance below takes
++        // as the start of its window (a negative start counted every expert ever used as used in that window)
++        mec->clock_value = (float) mec->steps;
++    }
++    mec->split_k = 0;
 +    if (mec->prompt_seen) {
 +        mec_rebalance_prompt(mec, backend);
 +    }
@@ -8910,15 +9173,29 @@ index 0000000..5042fb7
 +        mec_rebalance(mec, backend);
 +    }
 +    mec->clock_value = (float) mec->steps;
-+    if (mec->clock_pin != nullptr) {
-+        *mec->clock_pin = mec->clock_value;
-+        ggml_backend_tensor_set_async(backend, mec->clock, mec->clock_pin, 0, sizeof(float));
-+    } else {
-+        ggml_backend_tensor_set_async(backend, mec->clock, &mec->clock_value, 0, sizeof(float));
-+    }
++    mec_set_clock(mec, backend);
 +    mec->stat_ticks++;
 +    mec->stat_t_tick += ggml_time_us() - t0;
 +    return true;
++}
++
++uint32_t llama_mec_ubatch(const llama_model & model, uint32_t n_tokens, uint32_t n_ubatch) {
++    llama_mec * mec = nullptr;
++    {
++        std::lock_guard<std::mutex> lock(g_mec_mutex);
++        auto it = g_mec.find(&model);
++        mec = it != g_mec.end() ? it->second.get() : nullptr;
++    }
++    if (mec == nullptr || mec->split <= 0) {
++        return n_ubatch;
++    }
++    const int64_t hi = mec->split_max >= 0 ? mec->split_max : mec->prompt_copy_min;
++    if ((int64_t) n_tokens <= mec->max_tokens || (int64_t) n_tokens >= hi) {
++        mec->split_active = false;
++        return n_ubatch;
++    }
++    mec->split_active = true;
++    return (uint32_t) std::min<int64_t>(n_ubatch, std::min(mec->split, mec->max_tokens));
 +}
 +
 +ggml_tensor * llama_mec_bank(const llama_mec * mec, const ggml_tensor * w) {
@@ -8965,10 +9242,10 @@ index 0000000..5042fb7
 +}
 diff --git a/src/llama-mec.h b/src/llama-mec.h
 new file mode 100644
-index 0000000..fc668ff
+index 0000000..8be3ad2
 --- /dev/null
 +++ b/src/llama-mec.h
-@@ -0,0 +1,41 @@
+@@ -0,0 +1,46 @@
 +#pragma once
 +
 +// mnemo expert cache (MEC): the routed experts stay in pinned system memory that the GPU reads over PCIe (Vulkan0_Sysmem,
@@ -8999,6 +9276,11 @@ index 0000000..fc668ff
 +// before each ubatch: advances the use clock and, every few decode steps, swaps the hottest missed experts into the banks
 +// (async copies on `backend`, ahead of the next graph). Returns false if backend is not the device of the cache.
 +bool llama_mec_tick(const llama_model & model, ggml_backend_t backend, int64_t n_tokens);
++
++// the ubatch size for a batch of n_tokens: a short prompt (more tokens than LLAMA_MEC_MAX_TOKENS, fewer than
++// LLAMA_MEC_SPLIT_MAX, default LLAMA_MEC_PROMPT_COPY) runs in ubatches of LLAMA_MEC_SPLIT tokens (0: off), which read the
++// banks and gather only their missed experts, instead of reading every selected expert in system memory over PCIe
++uint32_t llama_mec_ubatch(const llama_model & model, uint32_t n_tokens, uint32_t n_ubatch);
 +
 +// the bank of expert tensor w, nullptr if w is not cached
 +ggml_tensor * llama_mec_bank(const llama_mec * mec, const ggml_tensor * w);

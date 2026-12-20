@@ -1013,6 +1013,11 @@ public sealed class EngineManager : IDisposable
         foreach (var k in toRemove) psi.Environment.Remove(k);
 
         foreach (var kv in envOverrides) psi.Environment[kv.Key] = kv.Value;
+        // v9.3.6: the engine writes its compiled shaders only into a folder that exists
+        if (envOverrides.TryGetValue(RunPlanCalculator.ShaderCacheVar, out var shaderDir) && !string.IsNullOrWhiteSpace(shaderDir))
+        {
+            try { Directory.CreateDirectory(shaderDir); } catch { }
+        }
         return psi;
     }
 

@@ -3,6 +3,20 @@
 What changed in each version of `mnemonic`, newest first. Installers and checksums for every version are on the
 [Releases](https://github.com/TheRofli/mnemonic/releases) page; the app updates itself from there (Settings → *Updates*).
 
+## v9.3.6 - Short prompts twice as fast
+
+*2026-12-21*
+
+- **A short message reaches its first token about twice as fast on the expert cache.** A prompt of 9 to 127 tokens
+  read every expert it chose in system memory; it now runs in steps of 8 tokens that read the experts the cache holds
+  in VRAM. 8 short chat turns, RTX 4070 SUPER: Qwen4 UD-Q4_K_XL reads them at 75 tok/s instead of 44, gpt-oss-20b at
+  138 instead of 59, GLM-4.7-Flash at 71 instead of 35. Generation speed is unchanged. Longer prompts are read
+  faster too when their last part is short (Qwen4, 2K-token prompts: 1229 tok/s instead of 1040).
+- **Models load about 2.5 s faster from the second start on.** The engine keeps the GPU shaders it compiles in
+  `%LOCALAPPDATA%\mnemonic\shader-cache` instead of compiling them again at every start (GLM-4.7-Flash: 10.3 s instead
+  of 12.8 s). The first reply no longer stops for shaders it had not needed yet.
+- Engine 1.0.2 ([engine/README.md](engine/README.md)).
+
 ## v9.3.5 - NemoChonk at 22 tok/s
 
 *2026-12-21*

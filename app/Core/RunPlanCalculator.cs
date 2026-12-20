@@ -882,6 +882,13 @@ public static class RunPlanCalculator
         if (gpuPlan.Mode != "off")
         {
             env["GGML_VK_VISIBLE_DEVICES"] = gpuPlan.DeviceIndex.ToString(CultureInfo.InvariantCulture);
+            if (EngineCapabilities.HasAsciiFlag(srvBin, ShaderCacheVar))
+            {
+                // v9.3.6 (engine 1.0.2): the engine keeps the Vulkan shaders it compiles on disk. GLM-4.7-Flash on an RTX 4070
+                // SUPER compiled 58 pipelines in 1.6 s at every start, in 0.1 s from the cache: the model loaded in 10.3 s
+                // instead of 12.8 s. The folder is made when the engine starts.
+                env[ShaderCacheVar] = ShaderCacheDir;
+            }
         }
         if (gpuPlan.Mode == "dense" && !gpuPlan.KvOnGpu)
         {
@@ -978,6 +985,12 @@ public static class RunPlanCalculator
                 : BundledProfile(engineDir, info, stem, mec: true);
             if (start != null) env["LLAMA_MEC_PROF"] = start;
             if (learned != null && isInstalled) env["LLAMA_MEC_PROF_OUT"] = learned;
+            // v9.3.6 (engine 1.0.2): a prompt of 9-127 tokens runs in ubatches of 8 that read the banks, instead of reading every
+            // expert it selects in system memory. 8 short chat turns: prompt Qwen4 UD-Q4_K_XL + MTP 43.7 -> 75.3 tok/s,
+            // gpt-oss-20b 58.6 -> 138, GLM-4.7-Flash 34.9 -> 70.6 (the engine's warmup builds every batch width); generation
+            // 65.3 -> 66.1, 87.3 -> 85.6, 49.8 -> 49.7
+            if (EngineCapabilities.HasAsciiFlag(srvBin, MecSplitVar))
+                env[MecSplitVar] = MecSplitTokens.ToString(CultureInfo.InvariantCulture);
         }
 
         // v6.5: Hot-expert .prof pre-pinning + automatic per-model learning on SSD streaming mode
@@ -1967,6 +1980,14 @@ public static class RunPlanCalculator
     public const int MecGuardExtraMib = 1024;
     /// <summary>v9.3.2: what the expert cache leaves of its plan under a VRAM ceiling, for the compute buffers' growth.</summary>
     public const int MecCapMarginMib = 448;
+    /// <summary>v9.3.6: the engine's folder for the Vulkan shaders it compiles (engine 1.0.2).</summary>
+    public const string ShaderCacheVar = "GGML_VK_SHADER_CACHE";
+    public static readonly string ShaderCacheDir = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "mnemonic", "shader-cache");
+    /// <summary>v9.3.6: the engine variable that runs short prompts in decode-sized ubatches on the banks (engine 1.0.2).</summary>
+    public const string MecSplitVar = "LLAMA_MEC_SPLIT";
+    /// <summary>v9.3.6: their ubatch; 4 and 16 (with a 16-token decode path) were slower on Qwen4.</summary>
+    public const int MecSplitTokens = 8;
     public const string MecExpertsPattern = "exps=Vulkan0_Sysmem";
     // MTP n=2 over no draft with the expert cache (v9.1, 16K, 2K prompts, median of 3): Qwen4 UD-Q4_K_XL 51.5 -> 68.4 tok/s,
     // Qwen3.8-Flash-Next UD-Q2_K_XL with its shared head 20.8 -> 26.2 (v9.0: 1.09 from 53.0 -> 57.6 before the GDN fusion)
