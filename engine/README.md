@@ -3,11 +3,26 @@
 The inference engine of `mnemonic`: `llama.cpp` with the MoE expert streaming, the expert cache, `mnemo-kv` and the
 models and kernels below. `llama-server --version` and the server's `/props` (`engine`) name the build.
 
+## 1.0.3 (app v9.3.7)
+
+- `llama.cpp-752103e95-mnemonic-engine-1.0.3.patch` - the whole engine as one `git diff --binary` against upstream
+  `llama.cpp` `752103e95`, every source file included; it replaces the 1.0.2 patch. Apply it alone: the patches and
+  files further down are the v9 engine on `401563f` (`b12499`).
+- `--version`: `mnemonic-engine 1.0.3 (llama.cpp 752103e95)`.
+- A split prompt logs its selected experts per token, as a prompt read in system memory does, and the prompt
+  rebalance counts them per token. Counted per ubatch, many experts tied at the top and twice as many were swapped in.
+  6 short chat turns (64 tokens each), packaged 1.0.2 and 1.0.3 interleaved, 3 rounds each, generation tok/s:
+  gpt-oss-20b 78.3 -> 82.5, GLM-4.7-Flash 49.0 -> 50.0, Qwen4 UD-Q4_K_XL + MTP 67.7 -> 68.6 (NemoChonk 23.8 -> 24.1,
+  one round). Their prompts are 0-5% slower (gpt-oss 167 -> 158 tok/s, Qwen4 85.9 -> 81.6, GLM 75.5 -> 75.4): the
+  banks keep less of the previous prompt.
+- Below `LLAMA_MEC_PROMPT_COPY`, a batch copies its layers instead of splitting when its split ubatches would gather
+  more experts than the copy reads (the distinct experts of an ubatch under uniform routing, times the miss share of the
+  recent decode windows, against all experts of a layer). granite-4.0-h-small (72 experts, 10 used) copies from about
+  25 tokens: prompts of 60-83 tokens 34.1 -> 46.5 tok/s. The other models keep splitting, as measured faster for them
+  (copy from 16 tokens vs split: Qwen4 49 vs 82 tok/s, GLM 61 vs 75, gpt-oss 112 vs 157, NemoChonk 27 vs 39).
+
 ## 1.0.2 (app v9.3.6)
 
-- `llama.cpp-752103e95-mnemonic-engine-1.0.2.patch` - the whole engine as one `git diff --binary` against upstream
-  `llama.cpp` `752103e95`, every source file included; it replaces the 1.0.1 patch. Apply it alone: the patches and
-  files further down are the v9 engine on `401563f` (`b12499`).
 - `--version`: `mnemonic-engine 1.0.2 (llama.cpp 752103e95)`.
 - Short prompts on the expert cache (`LLAMA_MEC_SPLIT=N`, off by default; the app sets 8). A prompt of 9 to 127
   tokens read every expert it selected in system memory over PCIe, and ran at 40-45 tok/s on Qwen4. Now it runs in
@@ -49,7 +64,7 @@ models and kernels below. `llama-server --version` and the server's `/props` (`e
 
 ## 1.0.0 (app v9.3.0): rebased onto `llama.cpp` `752103e95`
 
-- The engine became one patch against upstream `llama.cpp` `752103e95` (now the 1.0.2 patch above).
+- The engine became one patch against upstream `llama.cpp` `752103e95` (now the 1.0.3 patch above).
 - `--version`: `mnemonic-engine 1.0.0 (llama.cpp 752103e95)`.
 - Deferred MTP catch-up (`LLAMA_MTP_DEFER`, default on, `0` restores the old order): the rows of a verify batch that
   the MTP head still has to see are kept on the host and decoded inside the next draft step instead of a step of their
@@ -77,7 +92,7 @@ models and kernels below. `llama-server --version` and the server's `/props` (`e
 git clone https://github.com/ggml-org/llama.cpp
 cd llama.cpp
 git checkout 752103e95
-git apply --whitespace=nowarn ..\engine\llama.cpp-752103e95-mnemonic-engine-1.0.2.patch
+git apply --whitespace=nowarn ..\engine\llama.cpp-752103e95-mnemonic-engine-1.0.3.patch
 cmake -S . -B build-clang-vulkan -G Ninja -DCMAKE_BUILD_TYPE=Release `
   -DCMAKE_C_COMPILER=clang-cl.exe -DCMAKE_CXX_COMPILER=clang-cl.exe -DCMAKE_LINKER=lld-link.exe `
   -DBUILD_SHARED_LIBS=OFF -DGGML_NATIVE=OFF -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON -DGGML_BMI2=ON `

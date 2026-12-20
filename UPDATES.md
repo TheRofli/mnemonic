@@ -3,6 +3,18 @@
 What changed in each version of `mnemonic`, newest first. Installers and checksums for every version are on the
 [Releases](https://github.com/TheRofli/mnemonic/releases) page; the app updates itself from there (Settings → *Updates*).
 
+## v9.3.7 - Faster replies after short messages
+
+*2026-12-21*
+
+- **Replies after a short message are faster on the expert cache.** After a short prompt the cache now keeps the
+  experts the prompt used most rather than every expert it touched. 6 short chat turns, RTX 4070 SUPER, generation:
+  gpt-oss-20b 82.5 tok/s instead of 78.3, GLM-4.7-Flash 50.0 instead of 49.0, Qwen4 UD-Q4_K_XL 68.6 instead of 67.7.
+  The short prompts themselves read up to 5% slower.
+- **granite-4.0-h-small reads short prompts 36% faster** (60-83 tokens: 46.5 tok/s instead of 34.1). For models whose
+  short prompts touch most of their experts, the engine now copies them to the GPU in one pass.
+- Engine 1.0.3 ([engine/README.md](engine/README.md)).
+
 ## v9.3.6 - Short prompts twice as fast
 
 *2026-12-21*

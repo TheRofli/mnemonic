@@ -99,7 +99,7 @@ index aace505..fdafed6 100644
          {"--numa"}, "TYPE",
          "attempt optimizations that help on some NUMA systems\n"
 diff --git a/common/build-info.cpp.in b/common/build-info.cpp.in
-index f194348..7b7e539 100644
+index f194348..823d5c3 100644
 --- a/common/build-info.cpp.in
 +++ b/common/build-info.cpp.in
 @@ -29,7 +29,13 @@ const char * llama_build_info(void) {
@@ -108,7 +108,7 @@ index f194348..7b7e539 100644
  
 +// the mnemonic engine and the llama.cpp release it sits on
 +const char * mnemonic_engine_version(void) {
-+    return "mnemonic-engine 1.0.2 (llama.cpp 752103e95)";
++    return "mnemonic-engine 1.0.3 (llama.cpp 752103e95)";
 +}
 +
  void llama_print_build_info(const char * llama_version, FILE * stream) {
@@ -7204,7 +7204,7 @@ index 7d6d326..42d05fb 100644
              ggml_threadpool_t threadpool,
              ggml_threadpool_t threadpool_batch);
 diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
-index 167a136..a3bb1a8 100644
+index 167a136..57b07e8 100644
 --- a/src/llama-graph.cpp
 +++ b/src/llama-graph.cpp
 @@ -1,8 +1,10 @@
@@ -7303,14 +7303,14 @@ index 167a136..a3bb1a8 100644
 +    if (inp_attn->self_v_idxs && inp_attn->self_v_idxs->buffer) {
 +        mctx->get_attn()->set_input_v_idxs(inp_attn->self_v_idxs, ubatch);
 +    }
- 
--    // kv_rows and the mask stay unallocated if all attention layers have their own (e.g. qwen4exp QSA)
--    mctx->get_attn()->set_input_attn_mask(inp_attn->self_attn_mask, ubatch, cparams.causal_attn);
++
 +    // kv_rows and the mask stay unallocated if all attention layers have their own (e.g. qwen4exp QSA or mnemo-kv)
 +    if (inp_attn->self_attn_mask.raw && inp_attn->self_attn_mask.raw->buffer) {
 +        mctx->get_attn()->set_input_attn_mask(inp_attn->self_attn_mask, ubatch, cparams.causal_attn);
 +    }
-+
+ 
+-    // kv_rows and the mask stay unallocated if all attention layers have their own (e.g. qwen4exp QSA)
+-    mctx->get_attn()->set_input_attn_mask(inp_attn->self_attn_mask, ubatch, cparams.causal_attn);
 +    if (inp_attn->self_mnemo_pos && inp_attn->self_mnemo_pos->buffer && ubatch && ubatch->pos && ubatch->n_tokens > 0) {
 +        int32_t meta[2] = { static_cast<int32_t>(ubatch->pos[0]), static_cast<int32_t>(ubatch->n_tokens) };
 +        ggml_backend_tensor_set(inp_attn->self_mnemo_pos, meta, 0, sizeof(meta));
@@ -7567,7 +7567,7 @@ index 167a136..a3bb1a8 100644
      //call early so that topk-moe can be used
      ggml_build_forward_expand(gf, weights);
  
-@@ -2628,6 +2870,20 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
+@@ -2628,6 +2870,24 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
      const llama_moe_cache_lookup cache = moe_cache == nullptr ? llama_moe_cache_lookup{} :
          moe_cache->build_lookup(*this, { il, up_exps, gate_exps, down_exps, gate_up_exps, weight_before_ffn, up_exps_b || gate_exps_b || gate_up_exps_b }, selected_experts);
  
@@ -7575,8 +7575,9 @@ index 167a136..a3bb1a8 100644
 +    ggml_tensor * mec_slots = nullptr;
 +    ggml_tensor * mec_miss  = nullptr;
 +    ggml_tensor * mec_upd   = nullptr;
++    ggml_tensor * mec_log   = nullptr;
 +    const bool use_mec = moe_cache == nullptr && !weight_before_ffn &&
-+        llama_mec_lookup(llama_mec_get(model), ctx0, il, selected_experts, &mec_slots, &mec_miss, &mec_upd);
++        llama_mec_lookup(llama_mec_get(model), ctx0, il, selected_experts, &mec_slots, &mec_miss, &mec_upd, &mec_log);
 +    if (use_mec) {
 +        cb(mec_slots, "ffn_moe_mec_slots", il);
 +        cb(mec_miss,  "ffn_moe_mec_miss",  il);
@@ -7584,11 +7585,14 @@ index 167a136..a3bb1a8 100644
 +    if (mec_upd) {
 +        ggml_build_forward_expand(gf, mec_upd); // use record: clock of the last use (decode) or the prompt log (prefill)
 +    }
++    if (mec_log) {
++        ggml_build_forward_expand(gf, mec_log); // the prompt log of a split prompt ubatch
++    }
 +
      cur = ggml_reshape_3d(ctx0, cur, n_embd, 1, n_tokens);
  
      if (weight_before_ffn) {
-@@ -2774,8 +3030,22 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
+@@ -2774,8 +3034,22 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
          llm_graph_amax_src1 amax_src1 = { nullptr, nullptr };
  
          if (use_amax) {
@@ -7613,7 +7617,7 @@ index 167a136..a3bb1a8 100644
          }
  
          ggml_tensor * experts = build_lora_mm_id(down_exps, cur, ids, mm_ids, cached, il); // [n_embd, n_expert_used, n_tokens]
-@@ -2788,13 +3058,21 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
+@@ -2788,13 +3062,21 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
          return experts;
      };
  
@@ -7636,7 +7640,7 @@ index 167a136..a3bb1a8 100644
      if (down_exps_b) {
          experts = ggml_add_id(ctx0, experts, down_exps_b, selected_experts);
          cb(experts, "ffn_moe_down_biased", il);
-@@ -3343,6 +3621,20 @@ ggml_tensor * llm_graph_context::build_attn_mha(
+@@ -3343,6 +3625,20 @@ ggml_tensor * llm_graph_context::build_attn_mha(
          if (v_scale) {
              cur = ggml_mul(ctx0, cur, v_scale);
          }
@@ -7657,7 +7661,7 @@ index 167a136..a3bb1a8 100644
      } else {
          // add the bias to the mask
          if (bias) {
-@@ -3420,8 +3712,9 @@ ggml_tensor * llm_graph_context::build_attn_mha(
+@@ -3420,8 +3716,9 @@ ggml_tensor * llm_graph_context::build_attn_mha(
          // recombine streams
          cur = ggml_cont_2d(ctx0, cur, cur->ne[0]*cur->ne[1], cur->ne[2]*cur->ne[3]);
  
@@ -7668,7 +7672,7 @@ index 167a136..a3bb1a8 100644
              ggml_backend_sched_set_tensor_backend(sched, cur, backend_cpu);
          }
      }
-@@ -3532,6 +3825,11 @@ static std::unique_ptr<llm_graph_input_attn_kv> build_attn_inp_kv_impl(
+@@ -3532,6 +3829,11 @@ static std::unique_ptr<llm_graph_input_attn_kv> build_attn_inp_kv_impl(
          inp->self_v_idxs = mctx_cur->build_input_v_idxs(ctx0, ubatch);
  
          inp->self_attn_mask = build_attn_inp_attn_mask(ctx0, mctx_cur, ubatch, cparams);
@@ -7680,7 +7684,7 @@ index 167a136..a3bb1a8 100644
      }
  
      inp->self_k_rot = mctx_cur->get_k_rot();
-@@ -3602,34 +3900,43 @@ ggml_tensor * llm_graph_context::build_attn(
+@@ -3602,34 +3904,43 @@ ggml_tensor * llm_graph_context::build_attn(
      ggml_build_forward_expand(gf, v_cur);
      ggml_build_forward_expand(gf, k_cur);
  
@@ -7746,7 +7750,7 @@ index 167a136..a3bb1a8 100644
  
      if (inp->self_v_rot[il]) {
          cur = llama_mul_mat_hadamard(ctx0, cur, inp->self_v_rot[il]);
-@@ -3893,34 +4200,44 @@ static ggml_tensor * build_attn_iswa_impl(
+@@ -3893,34 +4204,44 @@ static ggml_tensor * build_attn_iswa_impl(
          ggml_build_forward_expand(gf, v_cur);
      }
  
@@ -7812,7 +7816,7 @@ index 167a136..a3bb1a8 100644
  
      if (v_rot) {
          cur = llama_mul_mat_hadamard(ctx0, cur, v_rot);
-@@ -4176,6 +4493,11 @@ llm_graph_input_attn_kv_iswa * llm_graph_context::build_attn_inp_kv_iswa() const
+@@ -4176,6 +4497,11 @@ llm_graph_input_attn_kv_iswa * llm_graph_context::build_attn_inp_kv_iswa() const
          inp->self_v_idxs = mctx_cur->get_base()->build_input_v_idxs(ctx0, ubatch);
  
          inp->self_attn_mask = build_attn_inp_attn_mask(ctx0, mctx_cur->get_base(), ubatch, cparams);
@@ -8345,10 +8349,10 @@ index bf14ad6..83afa07 100644
  
 diff --git a/src/llama-mec.cpp b/src/llama-mec.cpp
 new file mode 100644
-index 0000000..95e69b6
+index 0000000..c8e8fa7
 --- /dev/null
 +++ b/src/llama-mec.cpp
-@@ -0,0 +1,891 @@
+@@ -0,0 +1,914 @@
 +#include "llama-mec.h"
 +
 +#include "llama-impl.h"
@@ -8396,15 +8400,20 @@ index 0000000..95e69b6
 +    // bytes) and multiply there; smaller ones read the experts in system memory directly (0: always direct)
 +    int64_t prompt_copy_min = 128;
 +    // short prompts (max_tokens < n < split_max) in ubatches of `split` tokens that read the banks (0: off). A split
-+    // ubatch k records its uses with the clock -k, which the window rebalance never counts as a decode use; the next tick
-+    // reads them back and counts, per expert, the split ubatches that used it, and the first decode step after the prompt
-+    // runs the prompt rebalance on these counts. Without that rebalance the banks held 63-65% of the experts used in short
-+    // chat turns instead of 68-72% (GLM-4.7-Flash). Marking every expert the prompt used once (no counts) swapped
-+    // 900-1400 experts per prompt and cost Qwen4 generation 4%
++    // ubatch records its uses with the clock -1, which no window counts as a decode use, and logs its selected experts
++    // like a prompt read in system memory; the first decode step after the prompt runs the prompt rebalance on these
++    // counts per token. Without that rebalance the banks held 63-65% of the experts used in short chat turns instead of
++    // 68-72% (GLM-4.7-Flash). Counts per ubatch instead of per token (ties at the top) cost Qwen4 and gpt-oss-20b
++    // generation 5% in short turns; marking every expert the prompt used once swapped 900-1400 experts per prompt and
++    // cost Qwen4 4%
 +    int64_t split     = 0;
-+    int64_t split_max = -1; // -1: prompt_copy_min
++    int64_t split_max = -1; // -1: prompt_copy_min, or below it the layer copy when it reads fewer experts (copy_now)
 +    bool    split_active = false; // the current batch is a split prompt (set per decode call)
-+    int64_t split_k      = 0;     // the last split ubatch, whose uses the next tick counts (0: none)
++    // the current batch copies its layers although shorter than prompt_copy_min: its split ubatches would gather more
++    // experts than the copy reads. granite-4.0-h-small (72 experts, 10 used, 60% hits), 60-83 tokens: 44.7 tok/s copied,
++    // 34.1 split; Qwen4, GLM-4.7-Flash, gpt-oss-20b and NemoChonk read their short prompts faster split
++    bool    copy_now  = false;
++    float   hit_ema   = -1.0f; // share of the experts used in a decode window that the banks held (-1: no window yet)
 +    ggml_tensor * arange = nullptr; // I32 [n_expert]: 0 .. n_expert-1
 +    size_t  bank_bytes = 0;
 +    int64_t n_expert   = 0;
@@ -8436,8 +8445,10 @@ index 0000000..95e69b6
 +    // prefill: the selected experts of each large ubatch are logged (F32 ids), counted on the host, and the first decode
 +    // step after a prompt reorders the banks to the prompt's experts in one large swap
 +    ggml_tensor * plog = nullptr;      // F32 [n_used*plog_tokens, n_layer]
++    ggml_tensor * slog = nullptr;      // F32 [n_used*max_tokens, n_layer]: the same for a split ubatch, a small readback
 +    int64_t plog_tokens  = 2048;
 +    int64_t plog_pending = 0;          // ids per layer to read at the next tick
++    bool    plog_split   = false;      // the pending log is a split ubatch's (read after a device sync)
 +    bool    prompt_seen  = false;
 +    int64_t n_used       = 0;
 +    std::vector<float> plog_host;
@@ -8718,14 +8729,16 @@ index 0000000..95e69b6
 +    }
 +
 +    if (mec->dynamic) {
-+        ggml_init_params dp = { 4*ggml_tensor_overhead(), nullptr, true };
++        ggml_init_params dp = { 5*ggml_tensor_overhead(), nullptr, true };
 +        mec->ctx_dyn.reset(ggml_init(dp));
 +        mec->last_used = ggml_new_tensor_2d(mec->ctx_dyn.get(), GGML_TYPE_F32, 1, (int64_t) n_layer*n_expert);
 +        mec->clock     = ggml_new_tensor_2d(mec->ctx_dyn.get(), GGML_TYPE_F32, 1, 1);
 +        mec->plog      = ggml_new_tensor_2d(mec->ctx_dyn.get(), GGML_TYPE_F32, mec->n_used*mec->plog_tokens, (int64_t) n_layer);
++        mec->slog      = ggml_new_tensor_2d(mec->ctx_dyn.get(), GGML_TYPE_F32, mec->n_used*mec->max_tokens, (int64_t) n_layer);
 +        ggml_set_name(mec->last_used, "mec.last_used");
 +        ggml_set_name(mec->clock, "mec.clock");
 +        ggml_set_name(mec->plog, "mec.prompt_log");
++        ggml_set_name(mec->slog, "mec.split_log");
 +        mec->buf_dyn.reset(ggml_backend_alloc_ctx_tensors_from_buft(mec->ctx_dyn.get(), dev_buft));
 +        if (!mec->buf_dyn) {
 +            mec->dynamic = false;
@@ -8876,8 +8889,12 @@ index 0000000..95e69b6
 +    g_mec_tried.erase(&model);
 +}
 +
-+bool llama_mec_lookup(const llama_mec * mec, ggml_context * ctx, int il, ggml_tensor * selected_experts, ggml_tensor ** slots, ggml_tensor ** miss, ggml_tensor ** upd) {
++bool llama_mec_lookup(const llama_mec * mec, ggml_context * ctx, int il, ggml_tensor * selected_experts, ggml_tensor ** slots, ggml_tensor ** miss, ggml_tensor ** upd,
++        ggml_tensor ** upd_log) {
 +    *upd = nullptr;
++    if (upd_log != nullptr) {
++        *upd_log = nullptr;
++    }
 +    if (mec == nullptr || il < 0 || (size_t) il >= mec->layers.size() || !mec->layers[il].cached) {
 +        return false;
 +    }
@@ -8906,6 +8923,12 @@ index 0000000..95e69b6
 +        ggml_tensor * dst  = ggml_view_2d(ctx, mec->last_used, 1, mec->n_expert, mec->last_used->nb[1], (size_t) il*mec->n_expert*mec->last_used->nb[1]);
 +        ggml_tensor * rows = ggml_repeat_4d(ctx, mec->clock, 1, n_used*n_tokens, 1, 1);
 +        *upd = ggml_set_rows(ctx, dst, rows, ids);
++        // a split prompt ubatch also logs its selected experts, as a prompt read in system memory does, for the prompt
++        // rebalance by counts per token (a decode step that reuses this graph writes a log nobody reads)
++        if (upd_log != nullptr && mec->split_active && mec->slog != nullptr && n_used == mec->n_used) {
++            const int64_t n_rec = std::min<int64_t>(n_used*n_tokens, mec->slog->ne[0]);
++            *upd_log = ggml_cpy(ctx, ggml_view_1d(ctx, ids, n_rec, 0), ggml_view_1d(ctx, mec->slog, n_rec, (size_t) il*mec->slog->nb[1]));
++        }
 +    }
 +    return true;
 +}
@@ -9018,6 +9041,7 @@ index 0000000..95e69b6
 +    ggml_init_params vp = { 8*ggml_tensor_overhead(), nullptr, true };
 +    ggml_context_ptr vctx(ggml_init(vp));
 +    int32_t swaps_left = mec->max_swaps_tick;
++    int64_t w_used = 0, w_cached = 0;
 +    for (size_t il = 0; il < mec->layers.size(); ++il) {
 +        auto & ml = mec->layers[il];
 +        if (!ml.cached) {
@@ -9029,8 +9053,8 @@ index 0000000..95e69b6
 +            const bool used = lu[e] > since;
 +            ml.score[e] = ml.score[e]*mec->decay + (used ? 1.0f : 0.0f);
 +            if (used) {
-+                mec->stat_used++;
-+                mec->stat_used_cached += ml.slot_of[e] >= 0;
++                w_used++;
++                w_cached += ml.slot_of[e] >= 0;
 +            }
 +        }
 +        if (swaps_left > 0) {
@@ -9038,6 +9062,12 @@ index 0000000..95e69b6
 +            swaps_left -= mec_swap_layer(mec, backend, vctx.get(), ml, std::min(mec->max_swaps_layer, swaps_left));
 +            mec->stat_t_swap += ggml_time_us() - ts;
 +        }
++    }
++    mec->stat_used        += w_used;
++    mec->stat_used_cached += w_cached;
++    if (w_used > 0) {
++        const float h = (float) w_cached/(float) w_used;
++        mec->hit_ema = mec->hit_ema < 0.0f ? h : 0.8f*mec->hit_ema + 0.2f*h;
 +    }
 +    mec->stat_windows++;
 +    if (mec->stat_windows % 64 == 0) {
@@ -9052,10 +9082,10 @@ index 0000000..95e69b6
 +    }
 +}
 +
-+// the selected experts of the last prompt ubatch, logged by its graph
-+static void mec_read_prompt_log(llama_mec * mec) {
-+    ggml_backend_tensor_get(mec->plog, mec->plog_host.data(), 0, ggml_nbytes(mec->plog));
-+    const int64_t row = mec->plog->ne[0];
++// the selected experts of the last prompt ubatch, logged by its graph (plog, or slog for a split ubatch)
++static void mec_read_prompt_log(llama_mec * mec, const ggml_tensor * log) {
++    ggml_backend_tensor_get(log, mec->plog_host.data(), 0, ggml_nbytes(log));
++    const int64_t row = log->ne[0];
 +    for (size_t il = 0; il < mec->layers.size(); ++il) {
 +        if (!mec->layers[il].cached) {
 +            continue;
@@ -9071,26 +9101,6 @@ index 0000000..95e69b6
 +    }
 +    mec->plog_pending = 0;
 +    mec->prompt_seen  = true;
-+}
-+
-+// the experts that the last split ubatch used: those whose last use carries its clock, -split_k
-+static void mec_read_split_uses(llama_mec * mec, ggml_backend_t backend) {
-+    ggml_backend_synchronize(backend);
-+    ggml_backend_tensor_get(mec->last_used, mec->last_used_host.data(), 0, ggml_nbytes(mec->last_used));
-+    const float k = -(float) mec->split_k;
-+    for (size_t il = 0; il < mec->layers.size(); ++il) {
-+        if (!mec->layers[il].cached) {
-+            continue;
-+        }
-+        const float * lu = mec->last_used_host.data() + il*mec->n_expert;
-+        auto & cnt = mec->prompt_count[il];
-+        for (size_t e = 0; e < cnt.size(); ++e) {
-+            if (lu[e] == k) {
-+                cnt[e] += 1.0f;
-+            }
-+        }
-+    }
-+    mec->prompt_seen = true;
 +}
 +
 +static void mec_set_clock(llama_mec * mec, ggml_backend_t backend) {
@@ -9142,28 +9152,29 @@ index 0000000..95e69b6
 +        return true;
 +    }
 +    if (mec->plog_pending > 0) {
-+        mec_read_prompt_log(mec);
-+    }
-+    if (mec->split_k > 0) {
-+        mec_read_split_uses(mec, backend);
++        if (mec->plog_split) {
++            ggml_backend_synchronize(backend);
++        }
++        mec_read_prompt_log(mec, mec->plog_split ? mec->slog : mec->plog);
 +    }
 +    if (n_tokens > mec->max_tokens) {
-+        mec->split_k = 0;
++        mec->plog_split   = false;
 +        mec->plog_pending = std::min<int64_t>(mec->n_used*n_tokens, mec->plog->ne[0]);
 +        return true;
 +    }
 +    if (mec->split_active) {
-+        mec->split_k++;
-+        mec->clock_value = -(float) mec->split_k;
++        // the uses of a split ubatch carry the clock -1, which no window counts; its graph logs the selected experts
++        mec->plog_split   = true;
++        mec->plog_pending = std::min<int64_t>(mec->n_used*n_tokens, mec->slog->ne[0]);
++        mec->clock_value  = -1.0f;
 +        mec_set_clock(mec, backend);
 +        return true;
 +    }
-+    if (mec->split_k != 0 || mec->clock_value < 0.0f) {
-+        // after a split prompt the clock reads -k: give it back the last step, which the window rebalance below takes
++    if (mec->clock_value < 0.0f) {
++        // after a split prompt the clock reads -1: give it back the last step, which the window rebalance below takes
 +        // as the start of its window (a negative start counted every expert ever used as used in that window)
 +        mec->clock_value = (float) mec->steps;
 +    }
-+    mec->split_k = 0;
 +    if (mec->prompt_seen) {
 +        mec_rebalance_prompt(mec, backend);
 +    }
@@ -9190,12 +9201,27 @@ index 0000000..95e69b6
 +        return n_ubatch;
 +    }
 +    const int64_t hi = mec->split_max >= 0 ? mec->split_max : mec->prompt_copy_min;
++    mec->copy_now = false;
 +    if ((int64_t) n_tokens <= mec->max_tokens || (int64_t) n_tokens >= hi) {
 +        mec->split_active = false;
 +        return n_ubatch;
 +    }
++    const int64_t s = std::min(mec->split, mec->max_tokens);
++    if (mec->split_max < 0 && mec->gather && mec->prompt_copy_min > 0 && mec->n_expert > 0 && mec->n_used > 0) {
++        // experts read per layer: split, the missed ones among the distinct experts of each ubatch (as if routing were
++        // uniform), from the hit share of the last decode windows; copied, all of them once
++        const double e_all = (double) mec->n_expert;
++        const double hit   = mec->hit_ema >= 0.0f ? (double) mec->hit_ema : 0.6;
++        const double uniq  = e_all*(1.0 - std::pow(1.0 - (double) mec->n_used/e_all, (double) s));
++        const double split_reads = (double) ((n_tokens + s - 1)/s)*uniq*(1.0 - hit);
++        if (split_reads > e_all) {
++            mec->split_active = false;
++            mec->copy_now     = true;
++            return n_ubatch;
++        }
++    }
 +    mec->split_active = true;
-+    return (uint32_t) std::min<int64_t>(n_ubatch, std::min(mec->split, mec->max_tokens));
++    return (uint32_t) std::min<int64_t>(n_ubatch, s);
 +}
 +
 +ggml_tensor * llama_mec_bank(const llama_mec * mec, const ggml_tensor * w) {
@@ -9210,7 +9236,8 @@ index 0000000..95e69b6
 +static constexpr int32_t LLAMA_MEC_POS_IDS_MAGIC = 0x4D454331;
 +
 +ggml_tensor * llama_mec_mul_mat_prompt(const llama_mec * mec, ggml_context * ctx, ggml_tensor * w, ggml_tensor * cur, ggml_tensor * ids) {
-+    if (mec == nullptr || !mec->gather || mec->prompt_copy_min <= 0 || mec->arange == nullptr || ids->ne[1] < mec->prompt_copy_min) {
++    if (mec == nullptr || !mec->gather || mec->prompt_copy_min <= 0 || mec->arange == nullptr ||
++        (ids->ne[1] < mec->prompt_copy_min && !(mec->copy_now && ids->ne[1] > mec->max_tokens))) {
 +        return nullptr;
 +    }
 +    auto it = mec->alias_of.find(w);
@@ -9242,10 +9269,10 @@ index 0000000..95e69b6
 +}
 diff --git a/src/llama-mec.h b/src/llama-mec.h
 new file mode 100644
-index 0000000..8be3ad2
+index 0000000..e363d4b
 --- /dev/null
 +++ b/src/llama-mec.h
-@@ -0,0 +1,46 @@
+@@ -0,0 +1,48 @@
 +#pragma once
 +
 +// mnemo expert cache (MEC): the routed experts stay in pinned system memory that the GPU reads over PCIe (Vulkan0_Sysmem,
@@ -9271,7 +9298,9 @@ index 0000000..8be3ad2
 +// the slot and miss ids of the selected experts of layer il for this ubatch, false if the layer does not read the banks
 +// slots: [n_expert_used, n_tokens] bank slot or -1, miss: [n_expert_used, n_tokens] expert or -1
 +// upd: the op that records the use of the selected experts (add it to the graph), nullptr if the cache is static
-+bool llama_mec_lookup(const llama_mec * mec, ggml_context * ctx, int il, ggml_tensor * selected_experts, ggml_tensor ** slots, ggml_tensor ** miss, ggml_tensor ** upd);
++// upd_log: in a split prompt ubatch, the op that logs the selected experts for the prompt rebalance (add it too)
++bool llama_mec_lookup(const llama_mec * mec, ggml_context * ctx, int il, ggml_tensor * selected_experts, ggml_tensor ** slots, ggml_tensor ** miss, ggml_tensor ** upd,
++        ggml_tensor ** upd_log = nullptr);
 +
 +// before each ubatch: advances the use clock and, every few decode steps, swaps the hottest missed experts into the banks
 +// (async copies on `backend`, ahead of the next graph). Returns false if backend is not the device of the cache.
