@@ -982,8 +982,14 @@ public static class RunPlanCalculator
             }
             else if (EngineCapabilities.HasAsciiFlag(srvBin, MecGuardVar))
             {
+                // v9.4.0: all routed experts; the engine takes what fits (the free VRAM after its compute buffers less 1100
+                // MiB and the prompt copy). The plan's banks + 1024 MiB held some models well below that, RTX 4070 SUPER, 16K,
+                // 3 short turns, median of 2 interleaved rounds: GLM-4.7-Flash UD-Q4_K_XL banks 6048 -> 7411 MiB, 54.0 -> 61.0
+                // tok/s (after an 8K-token prompt 33.8 -> 37.2); gpt-oss-20b 7200 -> 7923, 93.6 -> 98.1 (after 8K 55.4 -> 68.6,
+                // the prompt 1168 -> 2169 tok/s); Qwen3-30B-A3B UD-Q4_K_XL 6752 -> 7278, 78.4 -> 83.0. Qwen4, granite-4.0-h-small
+                // and NemoChonk were cut at the free VRAM already. GPU peaks 10.4-11.2 GB of 12 with 8K-token prompts
                 int routedMib = (int)Math.Ceiling(info.RoutedBytes / (1024.0 * 1024.0));
-                mecAsk = Math.Max(mecAsk, Math.Min(mecAsk + MecGuardExtraMib, routedMib));
+                mecAsk = Math.Max(mecAsk, routedMib);
             }
             env[MecVar] = mecAsk.ToString(CultureInfo.InvariantCulture);
             // the banks start from the model's learned profile (written next to the model by the engine every 64 x 8 tokens),

@@ -45,7 +45,8 @@ public sealed class V911Tests
         _out.WriteLine($"plan {cache} MiB, asked plain {plain.EnvVars[RunPlanCalculator.MecVar]} guarded {guarded.EnvVars[RunPlanCalculator.MecVar]}");
         Assert.Equal(plain.Gpu!.CacheMib, cache);
         Assert.Equal(cache.ToString(), plain.EnvVars[RunPlanCalculator.MecVar]);
-        Assert.Equal(Math.Min(cache + RunPlanCalculator.MecGuardExtraMib, routed).ToString(), guarded.EnvVars[RunPlanCalculator.MecVar]);
+        // v9.4.0: all routed experts; the engine cuts the banks to what fits
+        Assert.Equal(routed.ToString(), guarded.EnvVars[RunPlanCalculator.MecVar]);
         // the forecast stays the plan's own: the engine may find less room on another PC
         Assert.Equal(plain.EstimatedTokPerSec, guarded.EstimatedTokPerSec);
     }

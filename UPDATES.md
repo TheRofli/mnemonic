@@ -3,6 +3,22 @@
 What changed in each version of `mnemonic`, newest first. Installers and checksums for every version are on the
 [Releases](https://github.com/TheRofli/mnemonic/releases) page; the app updates itself from there (Settings → *Updates*).
 
+## v9.4.0 - More of the expert cache in VRAM
+
+*2026-12-21*
+
+- **The expert cache takes all the VRAM that is safe to use.** The app asked the engine for its planned cache plus
+  1 GB, and for some models that stayed well below what the engine would have taken (the free VRAM after its buffers,
+  less 1.1 GB). It now asks for every expert and the engine stops at that line. RTX 4070 SUPER, 16K, 3 short turns:
+  - GLM-4.7-Flash: 61.0 tok/s instead of 54.0 (cache 7.2 GB instead of 5.9); after an 8K-token prompt 37.2 instead of
+    33.8;
+  - gpt-oss-20b: 98.1 instead of 93.6; after an 8K-token prompt 68.6 instead of 55.4, and that prompt read at 2169
+    tok/s instead of 1168;
+  - Qwen3-30B-A3B-Instruct-2507: 83.0 instead of 78.4.
+
+  Qwen4, granite-4.0-h-small and NemoChonk already filled the VRAM and are unchanged. The GPU's memory in use stayed at
+  10.4-11.2 GB of 12 with 8K-token prompts.
+
 ## v9.3.9 - The VRAM limit holds on long prompts
 
 *2026-12-21*
