@@ -3,6 +3,27 @@
 What changed in each version of `mnemonic`, newest first. Installers and checksums for every version are on the
 [Releases](https://github.com/TheRofli/mnemonic/releases) page; the app updates itself from there (Settings → *Updates*).
 
+## v9.3.3 - NemoChonk loads, weak PCs measured right
+
+*2026-12-20*
+
+- **NemoChonk-Nano-95B and other models with most of their weights in the GPU's host memory load again.** In OVERLOAD
+  the engine failed at about 14 s with "device lost". The app asked Windows to keep the RAM target in the engine's
+  working set, and that reservation came out of the same physical memory as the 46.5 GB the GPU had pinned. A GPU plan
+  no longer gets that hint: its weights are pinned already. CPU plans keep it.
+- **A failed launch says why.** The message shows the engine's first error line instead of "exiting due to model
+  loading error", and the engine's log is saved to `%LOCALAPPDATA%\mnemonic\logs\engine-last.log`.
+- **Analyze system measures RAM right on busy PCs.** A 16 GB laptop with other programs open reported 330.6 GB/s, seven
+  times what its dual-channel DDR4-2933 can deliver (46.9 GB/s), and the planner then promised it 30% too much speed.
+  The reading threads now time themselves, the result is the median of three, readings above the memory's peak are
+  ignored (in calibrations saved before too), and a busy CPU is noted.
+- **Bench runs ask different questions.** All runs used one prompt, so the later ones repeated the first answer and
+  the n-gram drafts copied it: 5.4 tok/s in the warm-up, 8.4 in the last run. Each run now asks something else, and
+  the result is what a chat gets.
+- **Smaller fixes.** The power plan's name is read in Unicode (a Russian Windows showed it in mojibake). A second drive
+  letter for the same volume (subst) is listed once. Hovering over the RAM line in Control says how much more memory
+  would hold all of a MoE model's experts.
+
 ## v9.3.2 - No freeze when the engine stops
 
 *2026-12-19*

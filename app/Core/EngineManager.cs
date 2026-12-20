@@ -76,6 +76,11 @@ public sealed class EngineManager : IDisposable
     public bool GpuIdleBoostEnabled { get; set; } = true;
     private CancellationTokenSource? _monitorCts;
     private string _lastStderrLine = "";
+    // v9.3.3: the engine's first error line (its "E" lines, the generic "failed to load" ones aside) and its last lines,
+    // kept to explain a failed launch and written to logs\engine-last.log
+    private string _firstErrorLine = "";
+    private readonly Queue<string> _logTail = new();
+    private const int LogTailLines = 600;
     private string? _lastMnemoKvDir;
     private EngineTelemetry _current = new("stopped", AppSettings.DefaultApiPort, "", "", 0, 0, 0, 0, 0, "Engine idle");
 
@@ -161,6 +166,8 @@ public sealed class EngineManager : IDisposable
             lock (_lock)
             {
                 _lastStderrLine = "";
+                _firstErrorLine = "";
+                _logTail.Clear();
                 if (plan.EnvVars.TryGetValue("LLAMA_MNEMO_KV_DIR", out var kvDir) && !string.IsNullOrWhiteSpace(kvDir))
                 {
                     _lastMnemoKvDir = kvDir;
@@ -204,8 +211,13 @@ public sealed class EngineManager : IDisposable
                     // Flush async stderr callbacks so we report the real failure line
                     try { proc.WaitForExit(1000); } catch { }
                     string detail;
-                    lock (_lock) detail = string.IsNullOrWhiteSpace(_lastStderrLine) ? _current.LastLogLine : _lastStderrLine;
-                    string errMsg = $"Engine exited prematurely (code {proc.ExitCode}): {detail}";
+                    lock (_lock)
+                    {
+                        detail = !string.IsNullOrWhiteSpace(_firstErrorLine) ? _firstErrorLine
+                            : string.IsNullOrWhiteSpace(_lastStderrLine) ? _current.LastLogLine : _lastStderrLine;
+                    }
+                    string? logPath = SaveEngineLog(plan, proc.ExitCode);
+                    string errMsg = $"Engine exited prematurely (code {proc.ExitCode}): {detail}" + (logPath != null ? $" (log: {logPath})" : "");
                     StopServerUnlocked();
                     UpdateTelemetry(Current with { State = "error", LastLogLine = errMsg });
                     throw new InvalidOperationException(errMsg);
@@ -510,7 +522,8 @@ public sealed class EngineManager : IDisposable
         Action<string>? onProgress,
         CancellationToken ct,
         bool applyProcessPolicy = true,
-        int runs = 3)
+        int runs = 3,
+        IReadOnlyList<string>? runPrompts = null)
     {
         // v8.1.2: the benchmark runs the chat engine itself (llama-server with the plan's own arguments), not llama-cli.
         // The package ships CPU builds of llama-cli only, so a GPU Assist plan fell back to the CPU binary, its -ngl 99 was
@@ -648,9 +661,12 @@ public sealed class EngineManager : IDisposable
             jitter.Start();
             await Task.Delay(120, ct).ConfigureAwait(false);
             var sw = Stopwatch.StartNew();
-            string body = JsonSerializer.Serialize(new Dictionary<string, object>
+            // v9.3.3: each run asks something else (runPrompts, in turn). With one prompt every run generated the same answer and
+            // the n-gram drafts of the later runs copied it: a laptop went from 62% of drafts accepted in the warm-up to 92% in
+            // the third run, 5.4 -> 8.4 tok/s, where a chat gets the first figure
+            string BodyFor(int ri) => JsonSerializer.Serialize(new Dictionary<string, object>
             {
-                ["messages"] = new[] { new { role = "user", content = prompt } },
+                ["messages"] = new[] { new { role = "user", content = runPrompts is { Count: > 0 } ? runPrompts[ri % runPrompts.Count] : prompt } },
                 ["max_tokens"] = nGen,
                 ["temperature"] = 0,
                 ["seed"] = 42,
@@ -668,6 +684,7 @@ public sealed class EngineManager : IDisposable
                 {
                     onProgress?.Invoke(ri == 0 ? $"Run 1 of {total} (warm-up)..." : $"Run {ri + 1} of {total}...");
                 }
+                string body = BodyFor(ri);
                 var swRun = Stopwatch.StartNew();
                 var genTask = Task.Run(async () =>
                 {
@@ -832,8 +849,47 @@ public sealed class EngineManager : IDisposable
         }
     }
 
+    /// <summary>The engine's error line: a line of level E that says what went wrong (not only that loading failed).</summary>
+    public static bool IsCauseLine(string line)
+    {
+        string t = line.Trim();
+        var m = System.Text.RegularExpressions.Regex.Match(t, @"^\d+\.\d+\.\d+\.\d+ E (.*)$");
+        string body = m.Success ? m.Groups[1].Value : t;
+        if (!m.Success && !body.Contains("error", StringComparison.OrdinalIgnoreCase)) return false;
+        return !(body.Contains("exiting due to model loading error", StringComparison.Ordinal)
+            || body.Contains("failed to load model", StringComparison.Ordinal)
+            || body.StartsWith("llama_model_load_from_file_impl", StringComparison.Ordinal));
+    }
+
+    private string? SaveEngineLog(EngineRunPlan plan, int exitCode)
+    {
+        try
+        {
+            string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "mnemonic", "logs");
+            Directory.CreateDirectory(dir);
+            string path = Path.Combine(dir, "engine-last.log");
+            string[] tail;
+            lock (_lock) tail = _logTail.ToArray();
+            var sb = new StringBuilder();
+            sb.AppendLine($"{DateTime.Now:yyyy-MM-dd HH:mm:ss} {AppSettings.AppVersion} exit code {exitCode}");
+            sb.AppendLine(plan.BinaryServerPath + " " + string.Join(' ', plan.BuildServerArgs("127.0.0.1", 0)));
+            foreach (var kv in plan.EnvVars) sb.AppendLine($"{kv.Key}={kv.Value}");
+            sb.AppendLine();
+            foreach (string l in tail) sb.AppendLine(l);
+            File.WriteAllText(path, sb.ToString());
+            return path;
+        }
+        catch { return null; }
+    }
+
     private void HandleServerLogLine(string line, bool isStderr)
     {
+        lock (_lock)
+        {
+            _logTail.Enqueue(line);
+            while (_logTail.Count > LogTailLines) _logTail.Dequeue();
+            if (string.IsNullOrEmpty(_firstErrorLine) && IsCauseLine(line)) _firstErrorLine = line.Trim();
+        }
         if (isStderr)
         {
             lock (_lock) _lastStderrLine = line.Trim();
@@ -952,7 +1008,11 @@ public sealed class EngineManager : IDisposable
         }
         catch { }
 
-        Win32JobObject.ApplyZeroLagProcessQoS(proc, enableEcoQoS: false, targetRamGib: plan.RamTargetGib, totalRamGib: plan.Host.TotalRamGib);
+        // v9.3.3: a GPU plan gets no working-set floor. Its host-side weights sit in the GPU's pinned memory, resident by
+        // itself, and the floor is charged to the same physical pages: NemoChonk-Nano-95B in OVERLOAD (46.5 GB pinned, a
+        // 37.9 GB floor on an 80 GB PC) lost the GPU while loading ("ggml_vulkan: device lost"), and loaded without it
+        Win32JobObject.ApplyZeroLagProcessQoS(proc, enableEcoQoS: false,
+            targetRamGib: plan.GpuMode == "off" ? plan.RamTargetGib : 0.0, totalRamGib: plan.Host.TotalRamGib);
         Win32JobObject.SetEcoQoS(proc, enabled: false);
     }
 

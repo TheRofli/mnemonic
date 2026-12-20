@@ -1,4 +1,4 @@
-// mnemonic v9.3.2 — Seamless Liquid Glass × Summer Vibe × Google Material 3 Expressive
+// mnemonic v9.3.3 — Seamless Liquid Glass × Summer Vibe × Google Material 3 Expressive
 // Zero external dependencies, safe DOM APIs only, full C# WebView2 bridge integration.
 
 const post = (payload) => {
@@ -141,11 +141,11 @@ window.mnemonicEmblem = (id, size, floating, overload) => createLiquidGlassEmble
 window.mnemonicSelectedModel = () => state.settings?.selectedModelId || "";
 
 const GLASS_PNG_ICONS = {
-  mneme1: "icons/mneme1.png?v=9.3.2",
-  minicpm5: "icons/minicpm5.png?v=9.3.2",
-  nanbeige43: "icons/nanbeige43.png?v=9.3.2",
-  "mnemonic-safe": "icons/mnemonic-safe.png?v=9.3.2",
-  "mnemonic-overload": "icons/mnemonic-overload.png?v=9.3.2",
+  mneme1: "icons/mneme1.png?v=9.3.3",
+  minicpm5: "icons/minicpm5.png?v=9.3.3",
+  nanbeige43: "icons/nanbeige43.png?v=9.3.3",
+  "mnemonic-safe": "icons/mnemonic-safe.png?v=9.3.3",
+  "mnemonic-overload": "icons/mnemonic-overload.png?v=9.3.3",
 };
 
 // Preload all sculpted glass PNGs so OVERLOAD toggle and disc scrolling never flash a blank frame.
@@ -2049,6 +2049,14 @@ function renderPlan() {
     $("ram-break").textContent = `Dense+KV ${denseG.toFixed(1)}G \u00b7 Hot MoE ${cacheG.toFixed(1)}G (${pctStr})`;
     $("ram-plateau-lbl").textContent = `${p.ramMaxGib.toFixed(1)} GB all-in-RAM`;
   }
+
+  // v9.3.3: what more memory would buy (a 16 GB laptop with other programs open held 22% of MiniCPM5's experts in RAM and
+  // spent a quarter of each token waiting for the SSD)
+  const needGib = p.ramMaxGib - p.ramTargetGib;
+  $("ram-break").title = (p.isMoe && p.poolMb > 0 && needGib > 0.3)
+    ? `${p.cachePct.toFixed(0)}% of the experts are in RAM; the rest is read from the SSD. ${needGib.toFixed(1)} GB more ` +
+      `for the model holds all of them: close other programs${p.overload ? "" : " and raise the RAM slider"}, then start the model again.`
+    : "";
 
   updateModeButtons(p.mode, p);
 

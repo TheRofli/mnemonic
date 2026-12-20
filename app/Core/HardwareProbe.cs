@@ -201,6 +201,39 @@ public static class HardwareProbe
     /// <summary>v9.2: fixed volumes smaller than this are not listed as drives.</summary>
     public const long MinModelDriveBytes = 8L << 30;
 
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool GetVolumeInformationW(string root, System.Text.StringBuilder? name, int nameSize, out uint serial,
+        out uint maxComponent, out uint flags, System.Text.StringBuilder? fileSystem, int fileSystemSize);
+
+    private static uint VolumeSerial(string root)
+    {
+        try { return GetVolumeInformationW(root, null, 0, out uint s, out _, out _, null, 0) ? s : 0u; }
+        catch { return 0u; }
+    }
+
+    /// <summary>
+    /// v9.3.3: drive letters on one volume (a subst or a second letter of the same partition) are one drive: the first is
+    /// kept, or the one holding the models. A laptop listed Z: as a second 336.6 GB SSD with D:'s free space. Serial 0
+    /// (unknown) is never merged.
+    /// </summary>
+    public static IReadOnlyList<StorageDriveInfo> MergeSameVolume(IReadOnlyList<(StorageDriveInfo Drive, uint Serial)> drives)
+    {
+        var list = new List<StorageDriveInfo>();
+        var at = new Dictionary<uint, int>();
+        foreach (var (d, serial) in drives)
+        {
+            if (serial != 0 && at.TryGetValue(serial, out int i))
+            {
+                var kept = list[i];
+                if ((d.IsPrimaryModels || d.IsSecondaryModels) && !(kept.IsPrimaryModels || kept.IsSecondaryModels)) list[i] = d;
+                continue;
+            }
+            if (serial != 0) at[serial] = list.Count;
+            list.Add(d);
+        }
+        return list;
+    }
+
     public static IReadOnlyList<StorageDriveInfo> ProbeDrives(string? primaryDir = null, string? secondaryDir = null)
     {
         var mediaByLetter = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -240,7 +273,7 @@ public static class HardwareProbe
         try { if (!string.IsNullOrWhiteSpace(primaryDir)) priRoot = Path.GetPathRoot(Path.GetFullPath(primaryDir)); } catch { }
         try { if (!string.IsNullOrWhiteSpace(secondaryDir)) secRoot = Path.GetPathRoot(Path.GetFullPath(secondaryDir)); } catch { }
 
-        var list = new List<StorageDriveInfo>();
+        var list = new List<(StorageDriveInfo, uint)>();
         try
         {
             foreach (var di in DriveInfo.GetDrives())
@@ -256,11 +289,11 @@ public static class HardwareProbe
                 string media = mediaByLetter.TryGetValue(root, out var m) ? m : "SSD";
                 bool isPri = !string.IsNullOrWhiteSpace(priRoot) && root.Equals(priRoot, StringComparison.OrdinalIgnoreCase);
                 bool isSec = !string.IsNullOrWhiteSpace(secRoot) && root.Equals(secRoot, StringComparison.OrdinalIgnoreCase);
-                list.Add(new StorageDriveInfo(root, lbl, media, totalG, freeG, isPri, isSec));
+                list.Add((new StorageDriveInfo(root, lbl, media, totalG, freeG, isPri, isSec), VolumeSerial(root)));
             }
         }
         catch { }
-        return list;
+        return MergeSameVolume(list);
     }
 
     /// <summary>Available physical RAM and memory load right now (the HardwareInfo snapshot is taken at app start).</summary>

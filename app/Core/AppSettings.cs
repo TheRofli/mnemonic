@@ -72,7 +72,7 @@ public sealed class ModelProfile
 
 public sealed class AppSettings
 {
-    public const string AppVersion = "v9.3.2";
+    public const string AppVersion = "v9.3.3";
     // the engine the app ships: our core (expert cache, layer hybrid, mnemo-kv, MTP drafting) on llama.cpp
     public const string EngineName = "mnemonic (engine) 1.0.1";
     /// <summary>v9.3.1: the upstream llama.cpp commit the engine is built on, and its date.</summary>

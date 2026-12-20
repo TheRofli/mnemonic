@@ -4,6 +4,7 @@ using System.Management;
 using System.Numerics;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
+using System.Text;
 
 namespace Mnemonic.App.Core;
 
@@ -33,10 +34,23 @@ public sealed record RigCalibration(
     double ComputeGflops1TEco,
     IReadOnlyList<SsdReadPoint> Ssd,
     IReadOnlyList<StorageDriveInfo> Drives,
-    IReadOnlyList<string> Notes);
+    IReadOnlyList<string> Notes,
+    double BackgroundCpuPct = -1,
+    double PeakRamGbs = 0);
 
 public static class RigCalibrator
 {
+    /// <summary>v9.3.3: a bandwidth reading above this share of the memory's peak (channels x 8 bytes x MT/s) is a broken one.</summary>
+    public const double PeakTolerance = 1.2;
+
+    /// <summary>Most the memory can deliver: channels x 8 bytes x the slowest module's MT/s, in GB/s; 0 when unknown.</summary>
+    public static double TheoreticalPeakGbs(IReadOnlyList<MemoryModuleInfo>? modules, int channels)
+    {
+        if (modules == null || modules.Count == 0 || channels <= 0) return 0;
+        int mts = modules.Select(m => m.ConfiguredMhz > 0 ? m.ConfiguredMhz : m.SpeedMhz).Where(v => v > 0).DefaultIfEmpty(0).Min();
+        return mts > 0 ? Math.Round(channels * 8.0 * mts / 1000.0, 1) : 0;
+    }
+
     public static RigCalibration Run(HardwareInfo host, IEnumerable<string> sampleFiles, Action<string>? progress, CancellationToken ct)
     {
         var notes = new List<string>();
@@ -45,6 +59,11 @@ public static class RigCalibrator
         int channels = GuessChannels(modules);
         var (src, pct) = ProbePower();
         string plan = ProbePowerPlan();
+        // v9.3.3: what else runs while we measure (a laptop measured 4-19 GB/s with 75% of its CPU taken by other programs)
+        progress?.Invoke("Background load...");
+        double busy = EngineManager.CpuBusyPct(1000);
+        if (busy > 25.0)
+            notes.Add($"Other programs kept the CPU {busy:F0}% busy while measuring, so bandwidth and compute may read low: close them and run Analyze system again");
 
         var bw = new List<RamBandwidthPoint>();
         var counts = new SortedSet<int> { 1, 2, Math.Max(1, host.PhysicalCores / 2), host.PhysicalCores, host.LogicalCores };
@@ -63,6 +82,10 @@ public static class RigCalibrator
         bw.Add(new RamBandwidthPoint(2, true, Math.Round(ReadBandwidth(buf, 2, eco: true), 1)));
         buf = null!;
         GC.Collect();
+        double peak = TheoreticalPeakGbs(modules, channels);
+        int broken = peak > 0 ? bw.Count(p => p.GBps > peak * PeakTolerance) : 0;
+        if (broken > 0)
+            notes.Add($"{broken} bandwidth reading(s) above what this memory can deliver ({peak:F1} GB/s) are ignored");
 
         progress?.Invoke("Single-core compute...");
         double gf = Math.Round(Gflops(eco: false), 1);
@@ -90,7 +113,8 @@ public static class RigCalibrator
         return new RigCalibration(
             DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture), AppSettings.AppVersion, RuntimeInformation.OSDescription,
             host.CpuName, host.PhysicalCores, host.LogicalCores, host.TotalRamGib, host.AvailRamGib,
-            modules, channels, src, pct, plan, bw, gf, gfEco, ssd, host.Drives ?? Array.Empty<StorageDriveInfo>(), notes);
+            modules, channels, src, pct, plan, bw, gf, gfEco, ssd, host.Drives ?? Array.Empty<StorageDriveInfo>(), notes,
+            busy, peak);
     }
 
     public static IReadOnlyList<MemoryModuleInfo> ProbeModules()
@@ -140,11 +164,53 @@ public static class RigCalibrator
         catch { return ("unknown", -1); }
     }
 
-    private static string ProbePowerPlan()
+    [DllImport("powrprof.dll")] private static extern uint PowerGetActiveScheme(IntPtr root, out IntPtr scheme);
+    [DllImport("powrprof.dll")] private static extern uint PowerReadFriendlyName(IntPtr root, IntPtr scheme, IntPtr subGroup, IntPtr setting, byte[]? buffer, ref uint size);
+    [DllImport("kernel32.dll")] private static extern IntPtr LocalFree(IntPtr mem);
+    [DllImport("kernel32.dll")] private static extern uint GetOEMCP();
+
+    /// <summary>
+    /// The active power plan's name as Windows shows it. v9.3.3: read through the power API, in Unicode. powercfg prints in
+    /// the console's OEM code page, which was read as ANSI, so a Russian Windows reported its balanced plan in mojibake;
+    /// powercfg stays the fallback, read in that code page.
+    /// </summary>
+    public static string ProbePowerPlan()
     {
         try
         {
-            var psi = new ProcessStartInfo("powercfg", "/getactivescheme") { RedirectStandardOutput = true, UseShellExecute = false, CreateNoWindow = true };
+            if (PowerGetActiveScheme(IntPtr.Zero, out IntPtr scheme) == 0 && scheme != IntPtr.Zero)
+            {
+                try
+                {
+                    uint size = 0;
+                    PowerReadFriendlyName(IntPtr.Zero, scheme, IntPtr.Zero, IntPtr.Zero, null, ref size);
+                    if (size > 0 && size < 4096)
+                    {
+                        var name = new byte[size];
+                        if (PowerReadFriendlyName(IntPtr.Zero, scheme, IntPtr.Zero, IntPtr.Zero, name, ref size) == 0)
+                        {
+                            string s = Encoding.Unicode.GetString(name, 0, (int)Math.Min(size, (uint)name.Length)).TrimEnd('\0').Trim();
+                            if (s.Length > 0) return s;
+                        }
+                    }
+                }
+                finally { LocalFree(scheme); }
+            }
+        }
+        catch { }
+        try
+        {
+            Encoding oem = Encoding.Default;
+            try
+            {
+                Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+                oem = Encoding.GetEncoding((int)GetOEMCP());
+            }
+            catch { }
+            var psi = new ProcessStartInfo("powercfg", "/getactivescheme")
+            {
+                RedirectStandardOutput = true, UseShellExecute = false, CreateNoWindow = true, StandardOutputEncoding = oem,
+            };
             using var p = Process.Start(psi)!;
             string o = p.StandardOutput.ReadToEnd();
             p.WaitForExit(5000);
@@ -165,15 +231,21 @@ public static class RigCalibrator
         try { SetThreadInformation(GetCurrentThread(), 3 /* ThreadPowerThrottling */, ref st, (uint)Marshal.SizeOf<THREAD_POWER_THROTTLING_STATE>()); } catch { }
     }
 
-    /// <summary>GB/s of a streaming read (AVX2 xor-reduce) of the buffer split across threads, best of 3 x ~0.4 s.</summary>
+    /// <summary>
+    /// GB/s of a streaming read (AVX2 xor-reduce) of the buffer split across threads, median of 3 x ~0.4 s. v9.3.3: the time
+    /// is taken by the reading threads themselves, from the first one's start to the last one's end. It was the calling
+    /// thread's stopwatch, which started late when the readers (above normal priority) took every logical CPU of a busy
+    /// laptop: 330.6 GB/s reported on dual-channel DDR4-2933 (46.9 GB/s at most), and the best of 3 kept that reading.
+    /// </summary>
     public static double ReadBandwidth(ulong[] buf, int threads, bool eco)
     {
-        double best = 0;
+        var results = new List<double>();
         for (int rep = 0; rep < 3; rep++)
         {
             long total = 0;
             var barrier = new Barrier(threads + 1);
-            var sw = new Stopwatch();
+            var starts = new long[threads];
+            var ends = new long[threads];
             var ths = new Thread[threads];
             long chunk = buf.Length / threads / 4 * 4;
             ulong sink = 0;
@@ -187,13 +259,18 @@ public static class RigCalibrator
                     barrier.SignalAndWait();
                     long done = 0;
                     var acc = Vector256<ulong>.Zero;
-                    var tsw = Stopwatch.StartNew();
-                    while (tsw.ElapsedMilliseconds < 400)
+                    long t0 = Stopwatch.GetTimestamp();
+                    long stopAt = t0 + Stopwatch.Frequency * 2 / 5;
+                    long now;
+                    do
                     {
                         for (int i = 0; i + 3 < span.Length; i += 4)
                             acc ^= span[i] ^ span[i + 1] ^ span[i + 2] ^ span[i + 3];
                         done += (long)span.Length * 32;
-                    }
+                        now = Stopwatch.GetTimestamp();
+                    } while (now < stopAt);
+                    starts[ti] = t0;
+                    ends[ti] = now;
                     Interlocked.Add(ref total, done);
                     Interlocked.Exchange(ref sink, acc.GetElement(0));
                     barrier.SignalAndWait();
@@ -201,13 +278,14 @@ public static class RigCalibrator
                 ths[t].Start();
             }
             barrier.SignalAndWait();
-            sw.Start();
             barrier.SignalAndWait();
-            sw.Stop();
             foreach (var th in ths) th.Join();
-            best = Math.Max(best, total / sw.Elapsed.TotalSeconds / 1e9);
+            double secs = (ends.Max() - starts.Min()) / (double)Stopwatch.Frequency;
+            if (secs > 0) results.Add(total / secs / 1e9);
         }
-        return best;
+        if (results.Count == 0) return 0;
+        results.Sort();
+        return results[results.Count / 2];
     }
 
     /// <summary>Single-thread FMA throughput (8 independent AVX2 chains), GFLOP/s, ~0.3 s.</summary>

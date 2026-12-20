@@ -83,10 +83,14 @@ public static class RigStore
     public static double MeasuredRamGbs(RigCalibration? rig)
     {
         if (rig?.RamBandwidth == null) return 0.0;
+        // v9.3.3: a reading above what the memory can deliver is a broken one (330.6 GB/s on dual-channel DDR4-2933, whose
+        // peak is 46.9): it is skipped, also in a calibration saved by an older version
+        double peak = RigCalibrator.TheoreticalPeakGbs(rig.Modules, rig.ChannelsGuess);
         double best = 0.0;
         foreach (var p in rig.RamBandwidth)
         {
-            if (!p.EcoQoS && p.GBps > best) best = p.GBps;
+            if (p.EcoQoS || (peak > 0 && p.GBps > peak * RigCalibrator.PeakTolerance)) continue;
+            if (p.GBps > best) best = p.GBps;
         }
         return best;
     }

@@ -16,6 +16,15 @@ public sealed partial class BridgeController : IDisposable
     private const string DefaultBenchPrompt =
         "Explain in detail how modern NVMe SSDs implement wear leveling, garbage collection, over-provisioning, and FTL mapping tables, and how random 4KB read latency differs from 256KB sequential queue depth 8 throughput under heavy host memory pressure on Windows NTFS.";
 
+    /// <summary>v9.3.3: Bench asks each run something else, of the same kind and length (the warm-up the first).</summary>
+    public static readonly string[] BenchPrompts =
+    {
+        DefaultBenchPrompt,
+        "Explain in detail how a CPU cache hierarchy works: L1, L2 and L3 sizes and latencies, cache lines, associativity, write-back policies and hardware prefetchers, and why random memory access on DDR4 can be ten times slower than a sequential scan of the same array.",
+        "Describe step by step how a modern GPU executes a matrix multiplication: warps or wavefronts, shared memory tiling, register blocking, memory coalescing and occupancy limits, and how PCIe 4.0 transfer bandwidth compares with GDDR6 bandwidth when the weights do not fit in video memory.",
+        "Explain how the Windows memory manager handles a process that maps a 20 GB file: page faults, the standby list, working set trimming, memory compression, the pagefile and prefetching, and what happens to read latency when free RAM drops below one gigabyte.",
+    };
+
     private readonly AppSettings _settings;
     private readonly string _settingsPath;
     private readonly string _engineDir;
@@ -1505,14 +1514,14 @@ public sealed partial class BridgeController : IDisposable
             catch (OperationCanceledException) { throw; }
             catch (Exception ex) { Log($"Rig calibration skipped: {ex.Message}"); }
 
-            var res = await _engine.RunBenchmarkAsync(plan, tokens, DefaultBenchPrompt, Log, cts.Token).ConfigureAwait(false);
+            var res = await _engine.RunBenchmarkAsync(plan, tokens, DefaultBenchPrompt, Log, cts.Token, runPrompts: BenchPrompts).ConfigureAwait(false);
             BenchmarkResult? raw = null;
             int allCores = Math.Max(2, _hardware.PhysicalCores);
             Log($"Same plan unthrottled: -t {allCores}, normal priority, no EcoQoS, all cores...");
             try
             {
                 raw = await _engine.RunBenchmarkAsync(plan with { Threads = allCores }, tokens, DefaultBenchPrompt, Log, cts.Token,
-                    applyProcessPolicy: false, runs: 1).ConfigureAwait(false);
+                    applyProcessPolicy: false, runs: 1, runPrompts: BenchPrompts).ConfigureAwait(false);
                 Log($"App policy: {res.GenTps:F2} tok/s (-t {res.Threads})  |  unthrottled: {raw.GenTps:F2} tok/s (-t {allCores})");
             }
             catch (OperationCanceledException) { throw; }
