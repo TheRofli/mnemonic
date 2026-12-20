@@ -3,6 +3,20 @@
 What changed in each version of `mnemonic`, newest first. Installers and checksums for every version are on the
 [Releases](https://github.com/TheRofli/mnemonic/releases) page; the app updates itself from there (Settings → *Updates*).
 
+## v9.3.9 - The VRAM limit holds on long prompts
+
+*2026-12-21*
+
+- **The expert cache now stays under a VRAM limit with long prompts too.** v9.3.8 left 512 MiB of the limit for what
+  the engine adds after the cache. With a long prompt the GPU's memory in use sometimes grows by another ~830 MiB while
+  the cache copies each layer's experts to the GPU, and Qwen4 e6 Q3 at 64K under a 4608 MiB limit reached 5220 MiB. The
+  engine now keeps 1152 MiB for it: at most 4597 of 4608 MiB in 5 runs with prompts of 8K tokens. Part of v9.3.8's
+  speed goes back, RTX 4070 SUPER, 3 short turns:
+  - Qwen4 e6 Q3 at 64K under 4.5 GB: 44.9 tok/s (v9.3.7 43.4, v9.3.8 52.5);
+  - Qwen4 UD-Q4_K_XL at 16K under 6 GB: 41.0 tok/s (38.3, 45.3); under 8 GB: 49.7 (47.7, 51.8).
+- **CPU forecasts.** Analyze system's RAM reading is compared with the reference PC, measured again the way Analyze
+  system has measured since v9.3.3: 41.0 GB/s instead of 42.0.
+
 ## v9.3.8 - Full speed under the VRAM slider
 
 *2026-12-21*

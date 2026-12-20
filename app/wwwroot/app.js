@@ -1,4 +1,4 @@
-// mnemonic v9.3.8 — Seamless Liquid Glass × Summer Vibe × Google Material 3 Expressive
+// mnemonic v9.3.9 — Seamless Liquid Glass × Summer Vibe × Google Material 3 Expressive
 // Zero external dependencies, safe DOM APIs only, full C# WebView2 bridge integration.
 
 const post = (payload) => {
@@ -141,11 +141,11 @@ window.mnemonicEmblem = (id, size, floating, overload) => createLiquidGlassEmble
 window.mnemonicSelectedModel = () => state.settings?.selectedModelId || "";
 
 const GLASS_PNG_ICONS = {
-  mneme1: "icons/mneme1.png?v=9.3.8",
-  minicpm5: "icons/minicpm5.png?v=9.3.8",
-  nanbeige43: "icons/nanbeige43.png?v=9.3.8",
-  "mnemonic-safe": "icons/mnemonic-safe.png?v=9.3.8",
-  "mnemonic-overload": "icons/mnemonic-overload.png?v=9.3.8",
+  mneme1: "icons/mneme1.png?v=9.3.9",
+  minicpm5: "icons/minicpm5.png?v=9.3.9",
+  nanbeige43: "icons/nanbeige43.png?v=9.3.9",
+  "mnemonic-safe": "icons/mnemonic-safe.png?v=9.3.9",
+  "mnemonic-overload": "icons/mnemonic-overload.png?v=9.3.9",
 };
 
 // Preload all sculpted glass PNGs so OVERLOAD toggle and disc scrolling never flash a blank frame.

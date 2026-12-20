@@ -969,6 +969,7 @@ public static class RunPlanCalculator
                 // high, and the 448 MiB margin came on top: Qwen4 e6 Q3, 64K, slider 4608 MiB, banks 480 -> 1236 MiB;
                 // Qwen4 UD-Q4_K_XL, 16K, 8192 MiB: 3232 -> 4212 MiB
                 env[MecCapVar] = gpuPlan.CapMib.ToString(CultureInfo.InvariantCulture);
+                env[MecCapReserveVar] = MecCapReserveMib.ToString(CultureInfo.InvariantCulture);
                 int routedMib = (int)Math.Ceiling(info.RoutedBytes / (1024.0 * 1024.0));
                 mecAsk = Math.Max(mecAsk, Math.Min(mecAsk + MecGuardExtraMib, routedMib));
             }
@@ -1851,9 +1852,10 @@ public static class RunPlanCalculator
     public static RigCalibration? MeasuredRig { get; set; }
 
     /// <summary>What the calibrator measures on the reference PC (Ryzen 7 5800XT, DDR4-3200 dual channel) whose live runs the CPU
-    /// anchors were fitted on, where the guess below says 30.5 GB/s (measured 2026-12-17: 34 / 42 / 40.6 / 38.2 / 35 GB/s with
-    /// 1 / 2 / 4 / 8 / 16 threads; the best counts).</summary>
-    public const double RefMeasuredRamGbs = 42.0;
+    /// anchors were fitted on, where the guess below says 30.5 GB/s; the best count is taken. v9.3.9: measured again the way
+    /// v9.3.3 measures (the readers time themselves, median of 3) on the idle PC, 2026-12-21: 14.5 / 25.2 / 41.0 / 37.8 / 35.1
+    /// GB/s with 1 / 2 / 4 / 8 / 16 threads, three rounds within 0.2 GB/s at 4 threads (42.0 from the older stopwatch).</summary>
+    public const double RefMeasuredRamGbs = 41.0;
 
     /// <summary>
     /// RAM bandwidth for the CPU-path forecasts: the DDR-speed guess, scaled by what Analyze system measured on this machine
@@ -1993,6 +1995,16 @@ public static class RunPlanCalculator
     public const int MecCapMarginMib = 448;
     /// <summary>v9.3.8: the engine's VRAM ceiling for all it holds; it fits the banks under it (engine 1.0.4).</summary>
     public const string MecCapVar = "LLAMA_MEC_CAP_MIB";
+    /// <summary>The engine's room under the ceiling for what comes after the banks (it adds the prompt copy of an expert tensor).</summary>
+    public const string MecCapReserveVar = "LLAMA_MEC_CAP_RESERVE_MIB";
+    /// <summary>
+    /// v9.3.9: 1152 MiB (the engine's default 512 passed the ceiling). After the banks the engine holds its compute buffers
+    /// reserved again, the MTP draft context and what the first prompt adds, 400-700 MiB; and with the layer copy of a long
+    /// prompt the GPU's memory in use sometimes grows another ~830 MiB without an allocation of the engine's own (Qwen4 e6 Q3
+    /// 64K: 2 of 5 runs with ~8K-token prompts, none without the copy; GLM-4.7-Flash every run; also with other programs
+    /// holding the rest of the VRAM). Qwen4 e6 Q3 64K under 4608 MiB peaked at 5220 MiB with 512, 4708 with 1024.
+    /// </summary>
+    public const int MecCapReserveMib = 1152;
     /// <summary>v9.3.6: the engine's folder for the Vulkan shaders it compiles (engine 1.0.2).</summary>
     public const string ShaderCacheVar = "GGML_VK_SHADER_CACHE";
     public static readonly string ShaderCacheDir = Path.Combine(

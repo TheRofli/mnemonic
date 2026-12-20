@@ -48,6 +48,8 @@ public sealed class V938Tests
         _out.WriteLine($"{p.GpuMode} cache {p.Gpu?.CacheMib} {string.Join(";", p.EnvVars.Select(kv => kv.Key + "=" + kv.Value))}");
         Assert.Equal("mec", p.GpuMode);
         Assert.Equal("8192", p.EnvVars[RunPlanCalculator.MecCapVar]);
+        // v9.3.9: room for what comes after the banks, the ~830 MiB a long prompt's layer copy sometimes adds included
+        Assert.Equal("1152", p.EnvVars[RunPlanCalculator.MecCapReserveVar]);
         int ask = int.Parse(p.EnvVars[RunPlanCalculator.MecVar]);
         // the plan's banks and more: the engine cuts them to what fits under the ceiling
         Assert.True(ask > p.Gpu!.CacheMib, $"ask {ask} vs plan {p.Gpu.CacheMib}");
@@ -59,6 +61,7 @@ public sealed class V938Tests
         var p = Plan(FakeEngineDir(cap: false), 16384, 8192);
         Assert.Equal("mec", p.GpuMode);
         Assert.False(p.EnvVars.ContainsKey(RunPlanCalculator.MecCapVar));
+        Assert.False(p.EnvVars.ContainsKey(RunPlanCalculator.MecCapReserveVar));
         Assert.Equal(p.Gpu!.CacheMib - RunPlanCalculator.MecCapMarginMib, int.Parse(p.EnvVars[RunPlanCalculator.MecVar]));
     }
 
