@@ -987,8 +987,12 @@ public static class GpuPlanner
     /// LLAMA_MEC_PROMPT_COPY); the copies of about two expert tensors are alive at once. Qwen4 UD-Q4_K_XL ub 2048: +354-369 MiB
     /// (the planned 5984 MiB of banks then spilled, prompts 814 tok/s; 5600 MiB: 979-1014).
     /// </summary>
-    public static int MecPromptCopyMib(GgufModelInfo info) =>
-        (int)Math.Ceiling(2.3 * info.RoutedBytes / MiB / Math.Max(1, info.MoeLayers) / 3.0);
+    public static int MecPromptCopyMib(GgufModelInfo info) => info.ExpertTensorsPerLayer == 3
+        ? (int)Math.Ceiling(2.3 * info.RoutedBytes / MiB / Math.Max(1, info.MoeLayers) / 3.0)
+        // v9.3.5: two expert tensors a block (NemoChonk's latent up / down): one of them alive at a time, +832 MiB measured at
+        // ub 2048 for 816 MiB tensors (the three-tensor formula above counted 1252)
+        : (int)Math.Ceiling(1.05 * (info.ExpertTensorsPerLayer - 1) / (double)info.ExpertTensorsPerLayer
+            * info.RoutedBytes / MiB / Math.Max(1, info.MoeLayers));
     /// <summary>
     /// Prompt speed with the cache: the streaming estimate at ub 512 (Qwen4 UD-Q4_K_XL forecast 310, measured 312-336) times
     /// the measured gain of the batch (ub 1024 1.5x: 478; ub 2048 2.25x: 746 at 16K, 736 at 120K).
@@ -1012,7 +1016,17 @@ public static class GpuPlanner
     /// rebalance). Qwen4 traces (wiki prompts, 650 steps): LRU 30% -> 89%, 50% -> 94.5%. Fitted on both measured quants (16K,
     /// 2K prompts): UD-Q4_K_XL f 0.31 forecast 50.4 vs 53.0 tok/s, UD-Q3_K_XL f 0.43 66.6 vs 62.3.
     /// </summary>
-    public static double MecHitRate(double f) => 1.0 - Math.Pow(Math.Clamp(1.0 - f, 0.0, 1.0), 4.0);
+    public static double MecHitRate(double f, double exponent = 4.0) => 1.0 - Math.Pow(Math.Clamp(1.0 - f, 0.0, 1.0), exponent);
+
+    /// <summary>
+    /// v9.3.5: how sharply a model's routing concentrates on its hot experts (the exponent of <see cref="MecHitRate"/>).
+    /// NemoChonk (512 experts, top-10) picks from a much hotter core than Qwen4: with 11% of the pinned experts in the banks
+    /// (4137 MiB over 23 expert blocks) it decoded 25.1 tok/s at 16K (median of 3, short prompts), where the Qwen4 curve
+    /// gives 37% hits and this one 69% (forecast 23.7); llama.cpp's own MoE cache measured 65% hits at 10% on the same model.
+    /// With the Qwen4 curve the cache lost to the layer hybrid (forecast 20.5, measured 19.2).
+    /// </summary>
+    public static double MecHitExponent(GgufModelInfo info) => info.Arch == "nemochonk" ? NemoChonkMecHitExponent : 4.0;
+    public const double NemoChonkMecHitExponent = 10.0;
 
     /// <summary>Host-to-GPU rate of the gather of missed experts (wide contiguous reads; 4070 SUPER PCIe 4.0 x16: ~20 GiB/s).</summary>
     public static double MecPcieGibs(double tflops) => 1.7 * EstimateStreamGibs(tflops);
@@ -1042,7 +1056,7 @@ public static class GpuPlanner
         double routedMib = routedAllMib * gpuShare;
         // the dynamic cache tops out near 90% of the experts a token picks (Qwen4 Q3 E6 with half its experts in the banks:
         // 79.5 tok/s measured, 92 forecast with the plain curve)
-        double h = Math.Min(0.90, MecHitRate(Math.Clamp(cacheMib / Math.Max(1.0, routedMib), 0.0, 1.0)));
+        double h = Math.Min(0.90, MecHitRate(Math.Clamp(cacheMib / Math.Max(1.0, routedMib), 0.0, 1.0), MecHitExponent(info)));
         double perTokMib = routedMib * Math.Max(1, info.KTrain) / Math.Max(1, info.NExperts);
         // the CPU layers: their experts at about half the RAM bandwidth, and a hand-off to the CPU and back per layer
         double cpuMs = 0.0;

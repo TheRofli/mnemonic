@@ -63,6 +63,34 @@ public sealed record EngineRunPlan(
     /// </summary>
     public bool GpuIdleBoostApplies => GpuMode is "stream" or "dense" or "hybrid" && !HasDraftContext;
 
+    /// <summary>
+    /// v9.3.5: routed experts the plan keeps in RAM for the CPU (GiB): every expert in dense mode, the earlier layers'
+    /// in the layer hybrid; 0 for the expert cache (its few CPU layers) and for the NVMe pool, whose experts are not loaded.
+    /// </summary>
+    public double CpuExpertGib
+    {
+        get
+        {
+            if (!Info.IsMoe || PoolMb > 0 || Gpu == null) return 0.0;
+            double routed = Info.RoutedBytes / (1024.0 * 1024 * 1024);
+            if (GpuMode == "dense") return routed;
+            if (GpuMode == "hybrid" && Gpu.MoeLayers > 0 && Gpu.GpuExpertLayers < Gpu.MoeLayers)
+                return routed * (Gpu.MoeLayers - Gpu.GpuExpertLayers) / Gpu.MoeLayers;
+            return 0.0;
+        }
+    }
+
+    /// <summary>
+    /// v9.3.5: --no-host when the experts kept for the CPU do not fit the shared GPU memory. Engine 1.0 (llama.cpp
+    /// llama-model-loader) puts weights overridden to the CPU into the GPU's pinned host buffer first when the model is not
+    /// memory-mapped (-lm dio); Windows gives that buffer about half the RAM, and past it the experts were read at a crawl:
+    /// NemoChonk UD-Q4_K_XL, 26 of 28 expert layers (45.4 GiB) in Vulkan_Host 1.52 tok/s, with --no-host (CPU_REPACK) 19.2.
+    /// 8.8 GiB of CPU layers next to the expert cache stayed fast there (25.1 vs 26.2 tok/s) and their prompts gain from it
+    /// (468 vs 246 tok/s at 5K), so smaller sets keep the host buffer: Qwen4 UD-Q4_K_XL GENERATE (20.4 GiB) 24.0 vs 22.4
+    /// tok/s, 6K-token prompts 603-653 vs 234 tok/s.
+    /// </summary>
+    public bool CpuExpertsNoHost => CpuExpertGib > Host.TotalRamGib * 0.5 - RunPlanCalculator.MecSplitHeapMarginGib;
+
     /// <summary>The LM head on the GPU device (GGML_VK_VISIBLE_DEVICES leaves the planned card as Vulkan0).</summary>
     public const string HeadOnGpuPattern = @"^output\.weight=Vulkan0";
 
@@ -93,6 +121,17 @@ public sealed record EngineRunPlan(
     /// -ot pattern that keeps the routed experts of layers 0 .. nLayer-gpuLayers-1 in RAM (the rest go to VRAM), and those of
     /// MTP / nextn layers after the last block, which are not planned into VRAM.
     /// </summary>
+    public static string HybridCpuExpertsPattern(GgufModelInfo info, int gpuLayers)
+    {
+        if (!info.MoeInterleaved) return HybridCpuExpertsPattern(info.NLayer, gpuLayers);
+        // v9.3.5: every expert block but the last gpuLayers (NemoChonk: blocks 38 and 39 hold no experts, so "the last two
+        // blocks in VRAM" put none there), and the blocks after the trunk as below
+        var moe = info.TrunkMoeIds;
+        int cpu = Math.Max(1, moe.Count - Math.Max(0, gpuLayers));
+        var ids = moe.Take(cpu).Concat(Enumerable.Range(Math.Max(0, info.NLayer - info.MtpLayers), 4));
+        return @"^blk\.(" + string.Join("|", ids) + @")\..*_exps=CPU";
+    }
+
     public static string HybridCpuExpertsPattern(int nLayer, int gpuLayers)
     {
         int cpuLayers = Math.Max(1, nLayer - Math.Max(0, gpuLayers));
@@ -263,7 +302,7 @@ public sealed record EngineRunPlan(
             if (Gpu.GpuExpertLayers < Gpu.MoeLayers)
             {
                 args.Add("-ot");
-                args.Add(HybridCpuExpertsPattern(Info.NLayer, Gpu.GpuExpertLayers));
+                args.Add(HybridCpuExpertsPattern(Info, Gpu.GpuExpertLayers));
             }
             AddKvCacheType(args);
         }
@@ -290,6 +329,10 @@ public sealed record EngineRunPlan(
             // --poll 0 eliminates busy-spin DWM stutter AND is faster on Direct I/O MoE!
             args.Add("--poll");
             args.Add("0");
+        }
+        if (CpuExpertsNoHost)
+        {
+            args.Add("--no-host");
         }
         if (UseNr)
         {
@@ -1987,6 +2030,16 @@ public static class RunPlanCalculator
     /// </summary>
     public static string MecCpuLayersPattern(GgufModelInfo info, int cpuLayers)
     {
+        if (info.MoeInterleaved)
+        {
+            // v9.3.5: the last cpuLayers expert blocks (NemoChonk: the last six blocks hold three of them, so the pattern over
+            // blocks pinned 25 expert layers, 40.8 GiB, past the shared GPU memory) and the MTP blocks after the trunk
+            var moe = info.TrunkMoeIds;
+            var sel = moe.Skip(Math.Max(0, moe.Count - cpuLayers))
+                .Concat(Enumerable.Range(Math.Max(0, info.NLayer - info.MtpLayers), Math.Max(0, info.MtpLayers)))
+                .Select(i => i.ToString(CultureInfo.InvariantCulture));
+            return $@"blk\.({string.Join("|", sel)})\.ffn_.*_exps=CPU";
+        }
         int last = Math.Max(0, info.NLayer - info.MtpLayers - 1);
         int first = Math.Max(0, last - cpuLayers + 1);
         var ids = Enumerable.Range(first, last - first + 1)

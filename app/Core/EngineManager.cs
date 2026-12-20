@@ -81,6 +81,7 @@ public sealed class EngineManager : IDisposable
     private string _firstErrorLine = "";
     // v9.3.4: the model buffers the engine reported (load_tensors: "<buffer> model buffer size = N MiB")
     private double _hostModelMib, _deviceModelMib;
+    private EngineRunPlan? _runningPlan; // v9.3.5: for the log of an engine that dies after it started
     public double LastHostModelMib { get { lock (_lock) return _hostModelMib; } }
     public double LastDeviceModelMib { get { lock (_lock) return _deviceModelMib; } }
     private static readonly Regex ReModelBuffer = new(@"load_tensors:\s+(\S+) model buffer size =\s*([\d.]+) MiB", RegexOptions.Compiled);
@@ -175,6 +176,7 @@ public sealed class EngineManager : IDisposable
                 _logTail.Clear();
                 _hostModelMib = 0;
                 _deviceModelMib = 0;
+                _runningPlan = plan;
                 if (plan.EnvVars.TryGetValue("LLAMA_MNEMO_KV_DIR", out var kvDir) && !string.IsNullOrWhiteSpace(kvDir))
                 {
                     _lastMnemoKvDir = kvDir;
@@ -937,7 +939,15 @@ public sealed class EngineManager : IDisposable
             {
                 if (proc.HasExited)
                 {
-                    UpdateTelemetry(Current with { State = "stopped", LastLogLine = $"Engine exited (code {proc.ExitCode})" });
+                    // v9.3.5: the cause and the log, as for a failed launch
+                    try { proc.WaitForExit(1000); } catch { }
+                    string cause;
+                    EngineRunPlan? runPlan;
+                    lock (_lock) { cause = _firstErrorLine; runPlan = _runningPlan; }
+                    string? logPath = runPlan != null ? SaveEngineLog(runPlan, proc.ExitCode) : null;
+                    string msg = $"Engine exited (code {proc.ExitCode})" + (string.IsNullOrWhiteSpace(cause) ? "" : $": {cause}")
+                        + (logPath != null ? $" (log: {logPath})" : "");
+                    UpdateTelemetry(Current with { State = "stopped", LastLogLine = msg });
                     return;
                 }
                 SampleMemory(proc);

@@ -3,6 +3,25 @@
 What changed in each version of `mnemonic`, newest first. Installers and checksums for every version are on the
 [Releases](https://github.com/TheRofli/mnemonic/releases) page; the app updates itself from there (Settings → *Updates*).
 
+## v9.3.5 - NemoChonk at 22 tok/s
+
+*2026-12-21*
+
+- **NemoChonk-Nano-95B-A7B runs on the expert cache: 22.5 tok/s instead of 1.5** (UD-Q4_K_XL, RTX 4070 SUPER, 80 GB
+  RAM, 16K context; median of 3 short prompts). Prompts of 5K tokens read at 450-490 tok/s.
+  - The model's 28 expert blocks sit among 40 (an attention block every fifth, three dense blocks first). The plans named
+    "the last N blocks", which here held fewer expert blocks than planned, so the cache would have pinned more experts
+    than Windows allows. The expert patterns now name the expert blocks themselves.
+  - Its routing keeps to a smaller set of experts than Qwen4's, so the forecast of the cache was too low and the
+    layer hybrid was picked. The forecast now uses this model's own measured curve.
+  - The VRAM estimate counts its two expert tensors per block (latent up and down), not three.
+- **Experts that do not fit Windows' shared GPU memory stay in ordinary RAM.** The engine put experts kept for the CPU
+  into the GPU's pinned host buffer, and past about half the RAM they were read at a crawl: NemoChonk's layer hybrid ran
+  at 1.5 tok/s, and at 19.2 with them in RAM. Smaller sets keep the host buffer, where the GPU reads their prompts
+  (Qwen4 GENERATE: 6K-token prompts at 600-650 tok/s there, 234 from RAM).
+- **When the engine stops after it started, the app says why**: the cause from the engine's log and where the log is
+  saved.
+
 ## v9.3.4 - NemoChonk stays up
 
 *2026-12-20*

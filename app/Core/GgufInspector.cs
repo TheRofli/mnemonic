@@ -36,9 +36,39 @@ public sealed record GgufModelInfo(
     // v9.1: the MTP block ships as a separate "shared" sidecar (Qwen3.8-Flash-Next MTP/mtp-...-shared-*.gguf: blk.N only, it
     // borrows the model's token embeddings and LM head); NLayer / MtpLayers / byte counts above already include it, and the
     // engine appends it as an extra shard (--shard) with the block count overridden
-    string? MtpShardPath = null
+    string? MtpShardPath = null,
+    // v9.3.5: the trunk blocks that hold routed experts (sorted; null = unknown) and the expert tensors of such a block
+    // (gate / up / down = 3; NemoChonk's latent experts have up and down only)
+    IReadOnlyList<int>? MoeLayerIds = null,
+    int ExpertTensorsPerLayer = 3
 )
 {
+    /// <summary>
+    /// v9.3.5: blocks without experts sit between expert blocks (NemoChonk: 28 expert blocks among 40, every fifth an
+    /// attention block, three dense blocks first). Patterns over the last N blocks then miss expert layers, so the expert
+    /// patterns of such models name the expert blocks themselves. A dense prefix alone (mneme-1: block 0) keeps the old ones.
+    /// </summary>
+    public bool MoeInterleaved
+    {
+        get
+        {
+            if (MoeLayerIds is not { Count: > 1 }) return false;
+            int trunk = NLayer - MtpLayers;
+            var ids = MoeLayerIds.Where(i => i < trunk).ToList();
+            return ids.Count > 1 && ids[^1] - ids[0] + 1 > ids.Count;
+        }
+    }
+
+    /// <summary>v9.3.5: the trunk's expert blocks in order (every trunk block when they are not known).</summary>
+    public IReadOnlyList<int> TrunkMoeIds
+    {
+        get
+        {
+            int trunk = Math.Max(0, NLayer - MtpLayers);
+            return MoeLayerIds is { Count: > 0 } ? MoeLayerIds.Where(i => i < trunk).ToList() : Enumerable.Range(0, trunk).ToList();
+        }
+    }
+
     public double RoutedPct => 100.0 * RoutedBytes / Math.Max(1L, RoutedBytes + DenseBytes);
     public bool IsMoe => NExperts > 0 && RoutedBytes > 0;
     public bool IsNarrowExperts => FfnExpDim > 0 && FfnExpDim <= 512;
@@ -346,6 +376,7 @@ public static class GgufInspector
         bool hasRouterBias = false;
         bool hasAttnNorm = false;
         var moeLayerIds = new HashSet<int>();
+        int expertTensors = 0;
 
         foreach (var (tname, dims, gtype) in tensors)
         {
@@ -371,6 +402,7 @@ public static class GgufInspector
             if (tname.Contains("_exps.", StringComparison.Ordinal))
             {
                 routedB += sz;
+                if (tname.EndsWith("_exps.weight", StringComparison.Ordinal)) expertTensors++;
                 if (mBlk.Success) moeLayerIds.Add(int.Parse(mBlk.Groups[1].Value));
                 if (ffnExpDim == 0 && dims.Length >= 2)
                 {
@@ -420,7 +452,9 @@ public static class GgufInspector
             NLoops: nLoops,
             SamplingTemp: GetDouble(kv, "general.sampling.temp", 0),
             SamplingTopK: GetInt(kv, "general.sampling.top_k", 0),
-            SamplingTopP: GetDouble(kv, "general.sampling.top_p", 0)
+            SamplingTopP: GetDouble(kv, "general.sampling.top_p", 0),
+            MoeLayerIds: moeLayerIds.Count > 0 ? moeLayerIds.OrderBy(i => i).ToList() : null,
+            ExpertTensorsPerLayer: moeLayerIds.Count > 0 ? Math.Max(1, (int)Math.Round(expertTensors / (double)moeLayerIds.Count)) : 3
         );
     }
 
