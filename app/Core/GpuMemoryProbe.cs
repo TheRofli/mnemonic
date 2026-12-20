@@ -138,6 +138,18 @@ public static class GpuMemoryProbe
     /// dense 7.5 GB, max with 11 expert layers in VRAM 4.6 GB) and dedicated usage well below the plan. Measured: 24 expert
     /// layers planned at ~8.2 GB got 6.0 GB dedicated and 3.0 GB shared (2.0 GB over the pinned weights).
     /// </summary>
+    /// <summary>
+    /// v9.3.4: the plan's VRAM and host-weight figures corrected by where the engine really put its weights (its log's
+    /// host model buffers). Weights the GPU backend cannot run stay in host memory: NemoChonk-Nano-95B's 56 MXFP4 expert
+    /// tensors left VRAM 3.4 GB under the plan and shared memory over it, which read as a spill.
+    /// </summary>
+    public static (int EstVramMib, int HostWeightsMib) AdjustForEngineBuffers(int estVramMib, int hostWeightsMib, double hostModelMib)
+    {
+        if (hostModelMib <= hostWeightsMib) return (estVramMib, hostWeightsMib);
+        int moved = (int)Math.Round(hostModelMib - hostWeightsMib);
+        return (Math.Max(256, estVramMib - moved), (int)Math.Round(hostModelMib));
+    }
+
     public static bool Spilled((double DedicatedMib, double SharedMib)? mem, int estVramMib, int hostWeightsMib) =>
         mem is { } m && m.SharedMib - hostWeightsMib > SpillSharedMib && m.DedicatedMib < estVramMib * 0.85 - 200;
 

@@ -44,7 +44,11 @@ public sealed record GgufModelInfo(
     public bool IsNarrowExperts => FfnExpDim > 0 && FfnExpDim <= 512;
     public bool SupportsBalanced => (IsMoe && KTrain >= 6) || Arch == "nanbeige";
     public int EffectiveAttnLayers => NAttnLayers > 0 ? NAttnLayers : Math.Max(1, NLayer);
-    public bool SupportsMnemoKv => EffectiveAttnLayers >= 6;
+    // v9.3.4: mnemo-kv only where it was validated. On NemoChonk (SSM layers and attention with an indexer, one KV head of
+    // 256) it aborted at its first graph (ggml.c:1923, a view past its source)
+    public static readonly HashSet<string> MnemoKvArchs = new(StringComparer.OrdinalIgnoreCase)
+        { "minicpm5_moe", "qwen4exp", "qwen3next", "nanbeige", "flint", "lfm2moe", "llama", "qwen2", "qwen3", "qwen3moe" };
+    public bool SupportsMnemoKv => EffectiveAttnLayers >= 6 && MnemoKvArchs.Contains(Arch ?? "");
 
     public long ComputeKvBytes(int ctxSize, bool useMnemoKv, double mnemoKvRamFrac, int maxRamPages = 256)
     {

@@ -79,6 +79,11 @@ public sealed class EngineManager : IDisposable
     // v9.3.3: the engine's first error line (its "E" lines, the generic "failed to load" ones aside) and its last lines,
     // kept to explain a failed launch and written to logs\engine-last.log
     private string _firstErrorLine = "";
+    // v9.3.4: the model buffers the engine reported (load_tensors: "<buffer> model buffer size = N MiB")
+    private double _hostModelMib, _deviceModelMib;
+    public double LastHostModelMib { get { lock (_lock) return _hostModelMib; } }
+    public double LastDeviceModelMib { get { lock (_lock) return _deviceModelMib; } }
+    private static readonly Regex ReModelBuffer = new(@"load_tensors:\s+(\S+) model buffer size =\s*([\d.]+) MiB", RegexOptions.Compiled);
     private readonly Queue<string> _logTail = new();
     private const int LogTailLines = 600;
     private string? _lastMnemoKvDir;
@@ -168,6 +173,8 @@ public sealed class EngineManager : IDisposable
                 _lastStderrLine = "";
                 _firstErrorLine = "";
                 _logTail.Clear();
+                _hostModelMib = 0;
+                _deviceModelMib = 0;
                 if (plan.EnvVars.TryGetValue("LLAMA_MNEMO_KV_DIR", out var kvDir) && !string.IsNullOrWhiteSpace(kvDir))
                 {
                     _lastMnemoKvDir = kvDir;
@@ -177,7 +184,8 @@ public sealed class EngineManager : IDisposable
             UpdateTelemetry(new EngineTelemetry("loading", port, modelId, plan.Info.Name, 0, 0, 0, 0, 0, $"Launching {Path.GetFileName(plan.BinaryServerPath)}..."));
 
             var job = new Win32JobObject();
-            var psi = CreateCleanProcessStartInfo(plan.BinaryServerPath, plan.BuildServerArgs("127.0.0.1", port), plan.EnvVars);
+            // v9.3.4: -lv 4 makes the engine name its model buffers (VRAM / host), which the VRAM guard reads
+            var psi = CreateCleanProcessStartInfo(plan.BinaryServerPath, plan.BuildServerArgs("127.0.0.1", port).Concat(new[] { "-lv", "4" }).ToList(), plan.EnvVars);
             var proc = Process.Start(psi) ?? throw new InvalidOperationException("Failed to start llama-server process.");
             ApplyZeroLagProcessPolicy(proc, plan);
             job.AssignProcess(proc);
@@ -849,6 +857,11 @@ public sealed class EngineManager : IDisposable
         }
     }
 
+    /// <summary>A model buffer in host memory (CPU, Vulkan_Host, Vulkan0_Sysmem), not in VRAM.</summary>
+    public static bool IsHostBuffer(string name) =>
+        name.StartsWith("CPU", StringComparison.OrdinalIgnoreCase) || name.EndsWith("_Host", StringComparison.OrdinalIgnoreCase)
+        || name.EndsWith("_Sysmem", StringComparison.OrdinalIgnoreCase);
+
     /// <summary>The engine's error line: a line of level E that says what went wrong (not only that loading failed).</summary>
     public static bool IsCauseLine(string line)
     {
@@ -889,6 +902,11 @@ public sealed class EngineManager : IDisposable
             _logTail.Enqueue(line);
             while (_logTail.Count > LogTailLines) _logTail.Dequeue();
             if (string.IsNullOrEmpty(_firstErrorLine) && IsCauseLine(line)) _firstErrorLine = line.Trim();
+            var mb = ReModelBuffer.Match(line);
+            if (mb.Success && double.TryParse(mb.Groups[2].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out double mib))
+            {
+                if (IsHostBuffer(mb.Groups[1].Value)) _hostModelMib += mib; else _deviceModelMib += mib;
+            }
         }
         if (isStderr)
         {

@@ -3,6 +3,19 @@
 What changed in each version of `mnemonic`, newest first. Installers and checksums for every version are on the
 [Releases](https://github.com/TheRofli/mnemonic/releases) page; the app updates itself from there (Settings → *Updates*).
 
+## v9.3.4 - NemoChonk stays up
+
+*2026-12-20*
+
+- **NemoChonk-Nano-95B no longer relaunches into a crash.** After it loaded, the VRAM check saw "VRAM overflowed into
+  shared memory" where there was no overflow, saved a smaller VRAM limit for a day and relaunched with a plan that the
+  engine aborted on. The model's 56 MXFP4 expert tensors are ones the Vulkan backend cannot run, so the engine keeps
+  them in host memory: 1.7 GB planned for VRAM sat in shared memory instead, which looked like a spill. The
+  engine now names its model buffers in its log, and the check reads where the weights really went.
+- **mnemo-kv only on the architectures it was tested on** (MiniCPM5 and mneme-1, Qwen4, Qwen3-Next, Nanbeige, LFM2,
+  Llama and Qwen). On NemoChonk it aborted at its first step.
+- **A VRAM limit learned by another version is measured again**, so the limit v9.3.3 saved for NemoChonk is dropped.
+
 ## v9.3.3 - NemoChonk loads, weak PCs measured right
 
 *2026-12-20*

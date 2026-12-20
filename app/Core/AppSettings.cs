@@ -72,7 +72,7 @@ public sealed class ModelProfile
 
 public sealed class AppSettings
 {
-    public const string AppVersion = "v9.3.3";
+    public const string AppVersion = "v9.3.4";
     // the engine the app ships: our core (expert cache, layer hybrid, mnemo-kv, MTP drafting) on llama.cpp
     public const string EngineName = "mnemonic (engine) 1.0.1";
     /// <summary>v9.3.1: the upstream llama.cpp commit the engine is built on, and its date.</summary>
@@ -95,6 +95,7 @@ public sealed class AppSettings
     public int GpuPreset { get; set; } = 1; // GPU Assist preset: 0 lite, 1 prompt, 2 generation, 3 max
     public int GpuVramCapMib { get; set; } = 0; // VRAM the engine really got on this PC when it last overflowed (0 = none)
     public DateTime GpuVramCapUtc { get; set; } = DateTime.MinValue; // the cap is re-measured after a day
+    public string GpuVramCapVersion { get; set; } = ""; // v9.3.4: the app version that learned the cap
     public bool GpuIdleBoost { get; set; } = true; // GPU IdleBoost: give the VRAM back while the user is at the PC
     public Dictionary<string, string> ModelQuants { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public bool MinimizeToTray { get; set; } = true;
@@ -307,6 +308,12 @@ public sealed class AppSettings
         GpuVramMb = ValidateGpuVramMb(GpuVramMb);
         GpuPreset = ValidateGpuPreset(GpuPreset);
         if (GpuVramCapMib < 0) GpuVramCapMib = 0;
+        // v9.3.4: a cap learned by another version is measured again (v9.3.3 saved one from a spill that was not one)
+        if (GpuVramCapMib > 0 && GpuVramCapVersion != AppVersion)
+        {
+            GpuVramCapMib = 0;
+            GpuVramCapUtc = DateTime.MinValue;
+        }
         if (RamTargetGib < 0 || double.IsNaN(RamTargetGib) || double.IsInfinity(RamTargetGib))
         {
             RamTargetGib = 0.0;

@@ -1362,20 +1362,23 @@ public sealed partial class BridgeController : IDisposable
         int liveFreeMib = preLaunchGpu?.FreeMib ?? 0;
         await _engine.StartServerAsync(plan, modelId, _settings.ApiPort, CancellationToken.None).ConfigureAwait(false);
         var mem = _engine.LastGpuMemory;
-        if (plan.Gpu is not { ResidentLayers: true } || !GpuMemoryProbe.Spilled(mem, plan.Gpu.EstVramMib, plan.Gpu.HostWeightsMib)) return;
+        if (plan.Gpu is not { ResidentLayers: true }) return;
+        var (estVram, hostWeights) = GpuMemoryProbe.AdjustForEngineBuffers(plan.Gpu.EstVramMib, plan.Gpu.HostWeightsMib, _engine.LastHostModelMib);
+        if (!GpuMemoryProbe.Spilled(mem, estVram, hostWeights)) return;
 
         // Re-check live free VRAM (excluding our own engine) in case another app freed or grabbed VRAM mid-load
         var postGpu = GetLiveGpuInfo(forceRefresh: true);
         if (postGpu != null && postGpu.FreeMib > 0) liveFreeMib = postGpu.FreeMib;
 
         var recovery = GpuPlanner.ComputeSpillRecovery(
-            mem!.Value.DedicatedMib, mem.Value.SharedMib, plan.Gpu.EstVramMib, plan.Gpu.HostWeightsMib,
+            mem!.Value.DedicatedMib, mem.Value.SharedMib, estVram, hostWeights,
             plan.Gpu.TotalMib, liveFreeMib, GpuIdleBoost.FullscreenAppRunning());
 
         if (recovery.PersistCap)
         {
             _settings.GpuVramCapMib = recovery.RetryCapMib;
             _settings.GpuVramCapUtc = DateTime.UtcNow;
+            _settings.GpuVramCapVersion = AppSettings.AppVersion;
             _settings.Save(_settingsPath);
             _sessionGpuVramCapMib = 0;
         }
@@ -1399,8 +1402,10 @@ public sealed partial class BridgeController : IDisposable
 
         // If a Vulkan slab-eviction step-down still hit a hard WDDM per-process budget, settle cleanly on DedicatedMib - 128.
         var retryMem = _engine.LastGpuMemory;
+        var (estVram2, hostWeights2) = fitted.Gpu is { } fg
+            ? GpuMemoryProbe.AdjustForEngineBuffers(fg.EstVramMib, fg.HostWeightsMib, _engine.LastHostModelMib) : (0, 0);
         if (recovery.LikelySlabEviction && fitted.Gpu is { ResidentLayers: true }
-            && GpuMemoryProbe.Spilled(retryMem, fitted.Gpu.EstVramMib, fitted.Gpu.HostWeightsMib))
+            && GpuMemoryProbe.Spilled(retryMem, estVram2, hostWeights2))
         {
             int hardCap = Math.Max(256, (int)(retryMem!.Value.DedicatedMib - 128));
             if (hardCap < recovery.RetryCapMib - 128)
@@ -1410,6 +1415,7 @@ public sealed partial class BridgeController : IDisposable
                 {
                     _settings.GpuVramCapMib = hardCap;
                     _settings.GpuVramCapUtc = DateTime.UtcNow;
+                    _settings.GpuVramCapVersion = AppSettings.AppVersion;
                     _settings.Save(_settingsPath);
                     _sessionGpuVramCapMib = 0;
                 }

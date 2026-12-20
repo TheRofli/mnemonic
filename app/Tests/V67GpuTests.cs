@@ -287,6 +287,7 @@ public sealed class V67GpuTests
         Assert.Equal(3, AppSettings.ValidateGpuPreset(3));
         s.GpuVramCapMib = 4900;
         s.GpuVramCapUtc = DateTime.UtcNow.AddHours(-2);
+        s.GpuVramCapVersion = AppSettings.AppVersion; // v9.3.4: a cap learned by another version is measured again
         Assert.Equal(4900, s.ActiveGpuVramCapMib(DateTime.UtcNow));
         Assert.Equal(0, s.ActiveGpuVramCapMib(DateTime.UtcNow.AddDays(2))); // re-measured after a day
         string path = Path.Combine(Path.GetTempPath(), "mnemo_v67_settings_" + Guid.NewGuid().ToString("N") + ".json");
