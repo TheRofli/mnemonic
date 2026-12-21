@@ -882,6 +882,13 @@ public static class RunPlanCalculator
         if (gpuPlan.Mode != "off")
         {
             env["GGML_VK_VISIBLE_DEVICES"] = gpuPlan.DeviceIndex.ToString(CultureInfo.InvariantCulture);
+            // v9.4.1: no Stream-K matmuls (the engine uses them only with cooperative matrix 2, i.e. on NVIDIA). On an RTX 4070
+            // SUPER with them the GPU's memory in use sometimes jumped by ~800 MiB during an ~8K-token prompt, with no
+            // allocation of the engine's own: 10 of 49 runs (mneme-1, GLM-4.7-Flash, Qwen4 e6 Q3), 0 of 51 without; turning
+            // off only the q4_K ones or only those wider than 256 columns still left jumps. Prompt and generation speed the
+            // same on 10 models (engine 1.0.4). With MTP the rounding can change the text after a long prompt, and with it
+            // how many drafts are accepted: the speed after one given prompt moved 8% either way, as on any other change.
+            env[StreamKOffVar] = "1";
             if (EngineCapabilities.HasAsciiFlag(srvBin, ShaderCacheVar))
             {
                 // v9.3.6 (engine 1.0.2): the engine keeps the Vulkan shaders it compiles on disk. GLM-4.7-Flash on an RTX 4070
@@ -2004,13 +2011,17 @@ public static class RunPlanCalculator
     /// <summary>The engine's room under the ceiling for what comes after the banks (it adds the prompt copy of an expert tensor).</summary>
     public const string MecCapReserveVar = "LLAMA_MEC_CAP_RESERVE_MIB";
     /// <summary>
-    /// v9.3.9: 1152 MiB (the engine's default 512 passed the ceiling). After the banks the engine holds its compute buffers
-    /// reserved again, the MTP draft context and what the first prompt adds, 400-700 MiB; and with the layer copy of a long
-    /// prompt the GPU's memory in use sometimes grows another ~830 MiB without an allocation of the engine's own (Qwen4 e6 Q3
-    /// 64K: 2 of 5 runs with ~8K-token prompts, none without the copy; GLM-4.7-Flash every run; also with other programs
-    /// holding the rest of the VRAM). Qwen4 e6 Q3 64K under 4608 MiB peaked at 5220 MiB with 512, 4708 with 1024.
+    /// v9.4.1: 768 MiB (v9.3.9: 1152; the engine's default is 512). After the banks the engine holds its compute buffers
+    /// reserved again, the MTP draft context and what the first prompt adds, 400-700 MiB. v9.3.9 also left room for a jump
+    /// of ~830 MiB on long prompts (Qwen4 e6 Q3 64K 2 of 5 runs, GLM-4.7-Flash often): it came only with the engine's
+    /// Stream-K shaders, now off (<see cref="StreamKOffVar"/>; 10 of 49 runs with an ~8K-token prompt with them, 0 of 51
+    /// without). With Stream-K off and an ~8K-token prompt the engine peaked 341-367 MiB under the ceiling with 768 (Qwen4 e6
+    /// Q3 64K under 4608, Qwen4 UD-Q4 16K under 6144, 7 runs each, 2 of them with an empty shader cache), 94-99 under it
+    /// with 512.
     /// </summary>
-    public const int MecCapReserveMib = 1152;
+    public const int MecCapReserveMib = 768;
+    /// <summary>v9.4.1: the engine variable that turns off its Stream-K matmul shaders (see where it is set).</summary>
+    public const string StreamKOffVar = "GGML_VK_DISABLE_STREAM_K";
     /// <summary>v9.3.6: the engine's folder for the Vulkan shaders it compiles (engine 1.0.2).</summary>
     public const string ShaderCacheVar = "GGML_VK_SHADER_CACHE";
     public static readonly string ShaderCacheDir = Path.Combine(

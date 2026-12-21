@@ -3,6 +3,22 @@
 What changed in each version of `mnemonic`, newest first. Installers and checksums for every version are on the
 [Releases](https://github.com/TheRofli/mnemonic/releases) page; the app updates itself from there (Settings → *Updates*).
 
+## v9.4.1 - No VRAM jumps on long prompts, more cache under a VRAM limit
+
+*2026-12-21*
+
+- **No more ~0.8 GB VRAM jumps on long prompts (NVIDIA).** The engine's Stream-K matrix shaders, which it uses only on
+  NVIDIA cards, sometimes made the GPU's memory in use jump by ~800 MiB while it read a long prompt, with no allocation
+  of its own. RTX 4070 SUPER, prompts of ~8K tokens: 10 of 49 runs with them (mneme-1, GLM-4.7-Flash, Qwen4 e6 Q3), 0
+  of 51 without. They are off now. Prompt and generation speed are the same on the 10 models tested.
+- **More of the expert cache under a VRAM limit.** v9.3.9 kept 1152 MiB of the limit free for that jump; now the engine
+  keeps 768 MiB. RTX 4070 SUPER, 3 short turns, 2 rounds:
+  - Qwen4 e6 Q3 at 64K under 4.5 GB: 49.9 tok/s instead of 46.0;
+  - Qwen4 UD-Q4_K_XL at 16K under 6 GB: 43.0 instead of 40.8; under 8 GB: 48.2 instead of 46.7.
+
+  With 8K-token prompts the engine stayed 341-367 MiB under the limit, also on a first run with no compiled shaders on
+  disk.
+
 ## v9.4.0 - More of the expert cache in VRAM
 
 *2026-12-21*
