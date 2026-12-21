@@ -977,8 +977,13 @@ public static class RunPlanCalculator
                 // Qwen4 UD-Q4_K_XL, 16K, 8192 MiB: 3232 -> 4212 MiB
                 env[MecCapVar] = gpuPlan.CapMib.ToString(CultureInfo.InvariantCulture);
                 env[MecCapReserveVar] = MecCapReserveMib.ToString(CultureInfo.InvariantCulture);
+                // v9.4.2: every routed expert, as without a ceiling since v9.4.0; the engine stops at the ceiling. The plan's
+                // banks + 1024 MiB held some models below it. RTX 4070 SUPER, 16K, 3 short turns, 2 interleaved rounds:
+                // GLM-4.7-Flash UD-Q4_K_XL under 8192 MiB 39.6 -> 43.2 tok/s (after an 8K-token prompt 28.2 -> 30.2);
+                // gpt-oss-20b under 6144 37.3 -> 38.4, under 8192 55.7 -> 57.6; Qwen3-30B-A3B under 8192 and Qwen4 were cut
+                // at the ceiling already. With 8K-token prompts the engine peaked 422-521 MiB under the ceiling
                 int routedMib = (int)Math.Ceiling(info.RoutedBytes / (1024.0 * 1024.0));
-                mecAsk = Math.Max(mecAsk, Math.Min(mecAsk + MecGuardExtraMib, routedMib));
+                mecAsk = Math.Max(mecAsk, routedMib);
             }
             else if (gpuPlan.CapMib > 0)
             {
