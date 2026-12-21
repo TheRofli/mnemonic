@@ -3,6 +3,27 @@
 What changed in each version of `mnemonic`, newest first. Installers and checksums for every version are on the
 [Releases](https://github.com/TheRofli/mnemonic/releases) page; the app updates itself from there (Settings → *Updates*).
 
+## v9.4.3 - The expert cache on 4-6 GB of VRAM
+
+*2026-12-21*
+
+- **The expert cache now runs under small VRAM limits where whole layers were planned.** The planner counted the
+  expert buffer of the streaming plans in the expert cache's VRAM estimate as well, next to the cache's own copy of a
+  layer's experts for a prompt, and thought the cache needed 400-760 MB more than it does. RTX 4070 SUPER, 16K, 3 short
+  turns, 2 rounds:
+  - GLM-4.7-Flash under 6 GB: 33.3 tok/s instead of 25.4 (the layer hybrid before); an 8K-token prompt reads at 966
+    tok/s instead of 729;
+  - Qwen4-35B-A3B UD-Q4_K_XL under 4.5 GB: 33.8 tok/s instead of 26.2 (dense before); an 8K-token prompt reads at 863
+    tok/s instead of 1481.
+
+  Qwen4 e6 Q3 at 64K under 4.5 GB now fits the more precise KV cache (q8_0 instead of q8_0/q4_0) and runs at 46.6
+  tok/s instead of 49.6.
+- **Under 6 GB the Qwen4 UD quants read prompts in larger batches.** The room the estimate gives back goes to a 2048-token
+  batch: an 8K-token prompt reads at 1515 tok/s instead of 856 (UD-Q3_K_XL) and at 1320 instead of 848 (UD-Q4_K_XL).
+  Short replies run about as before (45.6 against 46.8 and 40.9 against 42.5 tok/s, 2 rounds of 3 turns). UD-Q3_K_XL
+  under 4.5 GB takes the more precise f16 KV cache: prompts 617 -> 860 tok/s, replies 38.9 -> 36.5.
+- 8 GB and larger limits, and runs without a limit, plan as before.
+
 ## v9.4.2 - All of a VRAM limit for the expert cache
 
 *2026-12-21*

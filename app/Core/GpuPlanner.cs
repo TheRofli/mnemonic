@@ -976,10 +976,18 @@ public static class GpuPlanner
     /// <summary>
     /// VRAM of everything but the banks: the dense part, the MTP block, the gather buffer, and what a batch above 512 adds
     /// beyond <see cref="DenseVramMib"/> (measured, Qwen4 UD-Q4_K_XL: ub 2048 takes 264 MiB more than ub 512 at 16K f16,
-    /// 1206 MiB more at 128K q8_0).
+    /// 1206 MiB more at 128K q8_0). v9.4.3: without the expert staging of the streaming plans that
+    /// <see cref="DenseVramMib"/> counts (2.3 expert tensors): the cache copies a layer's experts for a prompt instead
+    /// (<see cref="MecPromptCopyMib"/>), so the staging was counted twice and the estimate ran 400-760 MiB high (engine 1.0.4,
+    /// what it holds before the banks: Qwen4 e6 Q3 64K q8_0/q4_0 ub 512 3288 MiB, estimate 3680 before, 3427 now; Qwen4
+    /// UD-Q4_K_XL 16K f16 ub 1024 3669 (4352, 3961), ub 2048 3749 (4512, 4121)). Under a small VRAM limit the expert cache
+    /// now fits where the plan picked whole layers, RTX 4070 SUPER, 16K, 3 short turns, 2 rounds: GLM-4.7-Flash under 6144
+    /// MiB hybrid -> cache 25.4 -> 33.3 tok/s (an 8K-token prompt 729 -> 966 tok/s); Qwen4 UD-Q4_K_XL under 4608 dense ->
+    /// cache 26.2 -> 33.8 (the 8K-token prompt 1481 -> 863); Qwen4 e6 Q3 64K under 4608 takes the more precise KV cache
+    /// q8_0 instead of q8_0/q4_0, 49.6 -> 46.6.
     /// </summary>
     public static int MecDenseVramMib(GgufModelInfo info, int ctx, int ub, string kv, int mtpMib) =>
-        DenseVramMib(info, ctx, ub, kv) + mtpMib + MecComputeMib + MecPromptCopyMib(info)
+        DenseVramMib(info, ctx, ub, kv) - (int)Math.Floor(2.3 * ExpertTensorMib(info)) + mtpMib + MecComputeMib + MecPromptCopyMib(info)
         + (ub <= 512 ? 0 : (int)Math.Ceiling((kv == "f16" ? 0.25 : 1.3) * (ub - 512) * (double)Math.Max(512, ctx) * 2.0 / MiB));
 
     /// <summary>
