@@ -87,11 +87,13 @@ Every run and setting: [Benchmarks](docs/BENCHMARKS.md#how-it-compares).</sub>
 | **RAM** | dense weights and a fixed pool of hot experts | every expert, pinned, so the GPU reads a miss over PCIe |
 | **NVMe** | the other experts, read when a token needs them | not read while it generates |
 
-**Exact** is bit-exact: a cache hit and a miss run the same kernel, so the answer does not depend on what the cache
-holds. Since v9.3.0 every model runs in Exact; Fast, which skipped each token's weakest experts (under 1% perplexity), is off
-in this version. From 16K of context the Safe plans keep the KV cache in
-[mnemo-kv](https://github.com/TheRofli/mnemo-kv): a capped set of KV pages per layer in RAM and the rest on NVMe. In
-OVERLOAD the KV cache stays in VRAM. More in [How it works](docs/HOW_IT_WORKS.md).
+**Exact** runs every expert the model picks, and a cache hit and a miss run the same kernel, so the answer does not
+depend on what the expert cache holds. Every model runs in Exact; Fast, which skipped each token's weakest experts (under
+1% perplexity), is off since v9.3.0. From 16K of context the Safe plans keep the KV cache in
+[mnemo-kv](https://github.com/TheRofli/mnemo-kv): a capped set of KV pages per layer in RAM, the rest on NVMe, and
+attention over the pages that matter most rather than all of them, so a long context there is close to full attention
+but not identical. In OVERLOAD the KV cache stays in VRAM, and every model in the tables above attends there over
+every token. More in [How it works](docs/HOW_IT_WORKS.md).
 
 ## Use it
 

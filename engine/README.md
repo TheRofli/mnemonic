@@ -122,6 +122,9 @@ and `-DGGML_OPENMP=OFF` (`llama-server-noomp.exe`).
 
 ## v9: the engine on `llama.cpp` `401563f` (`b12499`)
 
+This section and the build steps at the end describe the engine before 1.0.0. The current engine is the 1.0.4
+patch above; it carries mnemo-kv 6.0 (v9.2).
+
 Source files and patches implementing Win32 Direct I/O IOCP MoE expert streaming, Cache-Aware Runtime Turbo Tail-Skip, Prefill-LFU warmup, `MiniCPM5-15B-A2.5B` (`minicpm5_moe`), `Nanbeige4.3-3B` + `DFlash2` CMR + Speculative Cascades, `kq256` (`Q4_K`/`Q3_K`/`Q6_K`), and integrated `mnemo-kv v5.2` (generalized Vulkan GPU Sparse Attention across 5 head-group profiles, multi-token `n=1..8` speculative verification, per-layer `HostStore` slices up to 256K, `K8V4`, Score-Adaptive pruning, Native QSA + MTP) atop `llama.cpp` (`b12499`).
 
 ## Layout
@@ -186,7 +189,7 @@ Apply order: `moe_ssd_llama_b12499.patch`, `kq256_avx2.patch`, `mnemo_kv_state.p
   share of its complete pages (`LLAMA_MNEMO_KV_MAX_PAGES`), 1.5x that for the expansion cap and 1/6 for the floor,
   never below the fixed caps; 0 (the default) keeps the fixed caps.
 
-## Build from Source (Windows x64, LLVM `clang-cl` + Ninja)
+## Build the v9 engine from source (`b12499`; the current 1.0.4 build is above)
 
 **Prerequisites:** Visual Studio 2022 Build Tools (Windows SDK), LLVM `clang-cl` + `lld-link` (tested with `23.1.7`), `cmake >= 3.24`, `ninja`.
 

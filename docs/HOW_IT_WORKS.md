@@ -15,8 +15,8 @@ file on NVMe. Two plans:
   <img src="../assets/diagrams/mnemonic-where-it-lives-light.svg" alt="Where mnemonic keeps the model in the Safe plan: optional GPU Assist; dense weights, expert pool, KV cache and CPU threads in RAM; the GGUF file, cold KV pages and the prompt cache on NVMe" width="100%">
 </picture>
 
-For every token, each layer attends over the KV pages that matter, the router picks experts, the mode decides which of
-them run, and they are computed from the pool; a miss reads that one expert from NVMe.
+For every token, each layer attends over its KV cache (from 16K, the mnemo-kv pages that matter most), the router picks
+experts, and they are computed from the pool; a miss reads that one expert from NVMe.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../assets/diagrams/mnemonic-one-token-dark.svg">
@@ -48,21 +48,27 @@ v9.0.1](../UPDATES.md).
 
 ## Modes
 
-All modes run on the same file. The app of v9.3.0 runs Exact only and hides the switch; Balanced and Turbo stay in the
-engine and the CLI.
+All modes run on the same file. Since v9.3.0 the app runs every model in Exact and has no switch; Balanced and Turbo
+stay in the engine.
 
 | Mode | In the app | Quality | Best for |
 |---|---|---|---|
 | **Lossless** | Exact | every expert the model picks, bit-exact | code, multi-step reasoning |
-| **Balanced** | Fast | the weakest experts of a token skipped, under 1% perplexity | daily chat, long documents |
-| **Turbo** | CLI only | rarely used experts skipped too, under 3% perplexity | the most speed from little RAM |
+| **Balanced** | Fast, off since v9.3.0 | the weakest experts of a token skipped, under 1% perplexity | daily chat, long documents |
+| **Turbo** | engine only | rarely used experts skipped too, under 3% perplexity | the most speed from little RAM |
 
-In OVERLOAD's MAX (expert layers or the expert cache on the GPU) every expert runs exactly in both modes. There Exact
-keeps the most precise KV cache that fits (`q8_0`; `f16` next to the expert cache up to 32K) and Fast takes a smaller one
-(`q8_0` for `f16`, or `q8_0` keys with `q4_0` values) where the VRAM it frees holds one more expert layer or more cached
-experts and that forecasts more than 3% faster. The cache type alone does not change generation speed: mneme-1 `Q4_K` with every layer in
+In OVERLOAD's MAX (expert layers or the expert cache on the GPU) Exact keeps the most precise KV cache that fits:
+`f16` next to the expert cache up to 32K, else `q8_0`, and `q8_0` keys with `q4_0` values only where nothing more precise
+fits under a VRAM limit. The cache type alone does not change generation speed: mneme-1 `Q4_K` with every layer in
 VRAM, 30K of 32K filled, 131.0 tok/s with `q8_0` and 131.1 with `q8_0/q4_0`. KL divergence against `f16` on MiniCPM5 at
 8K: 0.003 for `q8_0`, 0.021 for `q8_0/q4_0`.
+
+Exact is about the experts. The KV cache is another matter: from 16K of context the Safe plans keep it in
+[mnemo-kv](https://github.com/TheRofli/mnemo-kv), which stores it as `q8_0` pages and attends over the pages that cover most of each head's attention,
+not all of them. A long context in Safe is therefore close to full attention but not identical (mnemo-kv's README gives
+its KL divergence against full attention). OVERLOAD keeps the KV cache in VRAM and attends over every token; mnemo-kv
+runs its attention on the CPU, so OVERLOAD does not use it, except for Nanbeige at long contexts, which runs mnemo-kv's
+GPU path.
 
 ---
 
@@ -74,7 +80,7 @@ When a `20–45 GB` GGUF model spills out of RAM, stock `llama.cpp` and `mmap`-b
 - Windows OS page eviction fights user-space prefetching, driving **`110K–215K` hard page faults/s**, **`8–9 GiB` Standby RAM bloat**, and **`200–338 ms` UI freezes**.
 - Worse, opening `CreateFileMapping` (`mmap`) on a file simultaneously read with `FILE_FLAG_NO_BUFFERING` forces `ntfs.sys` to serialize `QD=6` NVMe reads down to `QD=1` (`-2.4×` throughput).
 
-## 2. The `mnemonic v6.1` Direct I/O Architecture
+## 2. The Safe plan: experts from NVMe with direct I/O (since v6.1)
 
 1. **Zero-`mmap` Win32 IOCP Direct I/O (`FILE_FLAG_NO_BUFFERING | FILE_FLAG_OVERLAPPED`):**
    - 4 dedicated I/O worker threads stream cold routed experts straight from unmodified GGUF files (`3slice_QD6 == 1blob_QD2`, zero GGUF repacking) at up to **`2.36 GB/s`** with **`0` OS page-cache pollution**.
@@ -82,13 +88,13 @@ When a `20–45 GB` GGUF model spills out of RAM, stock `llama.cpp` and `mmap`-b
 2. **Fixed Pre-Touched Per-Layer LFU Pool + Prefill-LFU Warmup:**
    - Allocates a strictly bounded `VirtualAlloc` pool (`4–8 GiB` total Working Set) so Windows Standby RAM stays tiny (`8×–16×` smaller than `mmap`).
    - Bounded Prefill-LFU seeding (`[0.5..2.0]` + `0.65×` decay per ubatch) keeps prompt-tail experts hot and lets decode tokens promote quickly (`+5.2%` free lossless 4K decode on `Qwen4`).
-3. **Runtime Modes on the Exact Same `Q4` Model (`Lossless` / `Balanced` / `Turbo`):**
+3. **Runtime modes on the same `Q4` file (`Lossless` / `Balanced` / `Turbo`; since v9.3.0 the app runs only Lossless, as Exact):**
    - **Lossless:** All `k_train` experts computed, **100% SHA-256 bit-exact** (`100+` verified runs across `MiniCPM5`, `Qwen4`, `LFM2.5`, `Qwen3.6`, `Qwen3-Next-80B`).
    - **Balanced (`Dynamic Tail-Skip` + `k2 = k_train` renormalization):** Drops only low-probability router tail experts per token while preserving the exact `k_train` probability denominator (`arXiv:2609.04575`) — **`-45.4%` lower KLD** than static top-k and **`75×` lower KLD** than `Swap-MoE --expert-fixation`.
    - **Turbo (`Cache-Aware Cold Tail-Skip` on the exact same `Q4` file):** Queries the live RAM-resident expert mask (`ggml_moe_ssd_query_hot_mask`) to keep cheap RAM-cached experts while pruning cold NVMe tail misses (`Qwen4` `9.4–9.5 tok/s` with only **`+0.96%` ΔPPL**, up to `10.0 tok/s` on `Turbo-B`; `MiniCPM5` enforces `cold_min_k >= 8` for clean KLD).
 4. **Zero-Lag 50% CPU Thread Locking:**
    - Dual-channel DDR4-3200 (`~40 GB/s`) saturates at **4–5 threads** (`-t 4` `noomp --prio -1 --poll 50` on narrow experts; `-t 5` `clang-omp KMP_BLOCKTIME=1` on wide-dense/speculative models), leaving 30–50% of CPU cores free → **`0` Windows UI frame drops `> 16.6 ms`**.
-5. **Integrated [`mnemo-kv v2.1`](https://github.com/TheRofli/mnemo-kv) (`4K–256K` Sparse KV-Cache):**
+5. **[`mnemo-kv`](https://github.com/TheRofli/mnemo-kv) for the KV cache from 16K** (mnemo-kv 6.0 since v9.2; the numbers below are of v2.1, when it came in):
    - `GQA+Token-Tiled AVX2` + `K8V4` (`28 KiB` pages, `2.29×` smaller than FP16) + `Quest alpha=0.25 + (b+1)` co-fetch + Score-Adaptive pruning + Native QSA & MTP `n<=4` → **`18/18` (`100.0%`) real `16K–32K` RULER** and up to **`3.06×` faster 32K decode**.
 
 ---
