@@ -1891,6 +1891,17 @@ html.wide .rig-models-grid { grid-template-columns: repeat(auto-fill, minmax(380
 .cfg-dim { opacity: 0.28; }
 
 /* ==================== v9.0 OVERLOAD VRAM SLIDER ==================== */
+/* v9.4.4: the Auto button beside the RAM title: lit while the planner chooses */
+.ram-header .ov-auto-btn {
+  margin-left: 10px; margin-right: auto; height: 20px; padding: 0 9px; border-radius: 999px;
+  border: 1px solid var(--outline); background: rgba(255, 255, 255, 0.04); color: var(--on-surf-var);
+  font: 600 10.5px var(--font-mono); cursor: pointer; align-self: center;
+}
+.ram-header .ov-auto-btn:hover { color: var(--on-surf); background: rgba(255, 255, 255, 0.08); }
+.ram-header .ov-auto-btn.is-on { color: var(--primary); border-color: color-mix(in srgb, var(--primary) 55%, transparent); }
+.ram-header .ov-auto-btn:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.ram-header .ov-auto-btn.hidden { display: none; }
+.ov-ssd-row { margin-top: 0; }
 .ov-vram-row { display: flex; flex-direction: column; gap: 6px; margin-top: 4px; }
 .ov-vram-row.hidden { display: none; }
 .ov-vram-range {
@@ -2039,18 +2050,20 @@ html.stage .m3-deck {
   grid-area: deck;
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1.08fr);
-  grid-template-areas: "mode ram" "ctx vram" "metrics metrics" "live live";
+  grid-template-areas: "ctx ram" "ssd vram" "metrics metrics" "live live";
   column-gap: 40px;
   row-gap: 14px;
   padding: 18px 24px 16px;
 }
-html.stage #mode-group { grid-area: mode; }
-html.stage .ctx-row { grid-area: ctx; }
+/* v9.4.4: a 2x2 grid. OVERLOAD: context and RAM, then SSD and VRAM, each pair on one line. Safe (the second line only
+   keeps its place): context and RAM centred together, so neither sits higher than the other. */
+html.stage #mode-group { grid-column: 1; grid-row: 1; }
+html.stage .ctx-row { grid-area: ctx; align-self: center; }
 html.stage .ram-section { grid-area: ram; align-self: center; }
 html.stage .ov-vram-row { grid-area: vram; align-self: center; }
-html.stage .m3-deck:has(.ov-vram-row.hidden) .ram-section { grid-row: 1 / span 2; }
-/* v9.3: Exact only for now, so the context row takes the mode row too */
-html.stage .m3-deck:has(#mode-group.hidden) .ctx-row { grid-row: 1 / span 2; align-self: center; }
+html.stage .ov-vram-row.ov-ssd-row { grid-area: ssd; }
+html.stage .m3-deck:not(:has(.ov-ssd-row:not(.hidden):not(.is-vacant))) .ctx-row,
+html.stage .m3-deck:not(:has(.ov-ssd-row:not(.hidden):not(.is-vacant))) .ram-section { grid-row: 1 / span 2; }
 html.stage .metrics-strip { grid-area: metrics; }
 html.stage .live-strip { grid-area: live; }
 

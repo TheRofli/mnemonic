@@ -3,6 +3,23 @@
 What changed in each version of `mnemonic`, newest first. Installers and checksums for every version are on the
 [Releases](https://github.com/TheRofli/mnemonic/releases) page; the app updates itself from there (Settings → *Updates*).
 
+## v9.4.4 - RAM, SSD and VRAM sliders in OVERLOAD
+
+*2026-12-21*
+
+- **OVERLOAD has three sliders now: RAM, SSD and VRAM.** Before, OVERLOAD took as much RAM as was free when the plan was
+  made, so the split changed from one start to the next. Now:
+  - *RAM for the model* is how much of the model stays in RAM; the rest is read from the SSD while it runs.
+  - *SSD for the model* is the same split from the other side: moving one moves the other.
+  - *VRAM for the model* works as before.
+  - The sliders start where the planner puts them. Once you move one, the app keeps your choice for that model;
+    **Auto** gives the choice back to the planner.
+
+  Less RAM than the planner's choice means the expert cache is off and the rest of the model is read from the SSD, as
+  in Safe. Qwen4-35B-A3B UD-Q4_K_XL, 16K, RTX 4070 SUPER, 3 short replies: 52-62 tok/s with the planner's 32.9 GB of
+  RAM, 13-17 tok/s with 20 GB.
+- **Safe: the context and RAM controls sit on one line.**
+
 ## v9.4.3 - The expert cache on 4-6 GB of VRAM
 
 *2026-12-21*

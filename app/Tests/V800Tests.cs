@@ -21,7 +21,7 @@ public sealed class V800Tests
         Directory.CreateDirectory(dir);
         try
         {
-            Assert.Equal("v9.4.3", AppSettings.AppVersion);
+            Assert.Equal("v9.4.4", AppSettings.AppVersion);
 
             string path = Path.Combine(dir, "settings.json");
             File.WriteAllText(path, """
@@ -421,8 +421,8 @@ public sealed class V800Tests
         string js = File.ReadAllText(Path.Combine(appDir, "wwwroot", "app.js"));
 
         // 1. Version & zero-innerHTML security invariant
-        Assert.Contains("v9.4.3", html);
-        Assert.Contains("v9.4.3", js);
+        Assert.Contains("v9.4.4", html);
+        Assert.Contains("v9.4.4", js);
         Assert.Contains("id=\"btn-reset-gpu-cap\"", html);
         Assert.Contains("clear_gpu_cap", js);
         Assert.Contains("GPU_PILL_SHORT", js);
@@ -634,8 +634,8 @@ public sealed class V800Tests
 
         // Seamless layout & cache-busting invariants: scrollable hero column + versioned assets + DPI/auto-fit hooks
         Assert.Contains("hero-column scroller", html);
-        Assert.Contains("styles.css?v=9.4.3", html);
-        Assert.Contains("app.js?v=9.4.3", html);
+        Assert.Contains("styles.css?v=9.4.4", html);
+        Assert.Contains("app.js?v=9.4.4", html);
         Assert.Contains("index.html?v=", winCs);
         Assert.Contains("GetDpiForWindow", winCs);
         Assert.Contains("MonitorFromWindow", winCs);
@@ -1010,7 +1010,8 @@ public sealed class V800Tests
             var mnemeSpec = ModelCatalog.FindSpec("mneme1")!;
             var (mnemeQ3, _) = ModelCatalog.BuildPreviewGgufInfo(mnemeSpec, assumeE5: true, quant: "q3");
             var rtxBusyDesktop = new GpuInfo(0, "NVIDIA GeForce RTX 4070 SUPER", 11997, 9287, false);
-            var p128k = RunPlanCalculator.Compute(mnemeQ3, Host80G, 1.0, "turbo", 131072, null, eng,
+            // v9.4.4: 0 = OVERLOAD's own RAM choice (a value is its RAM slider's setting since then)
+            var p128k = RunPlanCalculator.Compute(mnemeQ3, Host80G, 0.0, "turbo", 131072, null, eng,
                 mnemoKvEnabled: true, mnemoKvRamFrac: 0.20, isInstalled: true, gpu: rtxBusyDesktop, gpuEnabled: true, gpuPreset: 3, overload: true);
             Assert.Equal("hybrid", p128k.GpuMode);
             Assert.Equal(0, p128k.PoolMb);
@@ -1019,10 +1020,10 @@ public sealed class V800Tests
             Assert.True(p128k.Gpu.GpuExpertLayers >= 14,
                 $"Expected most expert layers in VRAM, got {p128k.Gpu.GpuExpertLayers}/{p128k.Gpu.MoeLayers}");
 
-            // Regression for the WDDM 6.2 GB relaunch disaster: even when caller passes a stale ramTargetGib=2.8 GB
-            // alongside a 6100 MiB WDDM cap in OVERLOAD, OVERLOAD MUST auto-allocate RAM (zero SSD streaming!),
-            // keep hybrid GPU layers (NOT collapse to dense 0L + 16 tok/s SSD!), and report honest physical speed!
-            var pWddm6g = RunPlanCalculator.Compute(mnemeQ3, Host80G, 2.8, "turbo", 131072, null, eng,
+            // Regression for the WDDM 6.2 GB relaunch disaster: under a 6100 MiB WDDM cap OVERLOAD auto-allocates RAM (zero
+            // SSD streaming), keeps hybrid GPU layers (NOT dense 0L + 16 tok/s SSD) and reports honest physical speed. v9.4.4:
+            // a stale Safe RAM target can no longer reach it at all: OVERLOAD plans take only OVERLOAD's own RAM slider (0 = auto).
+            var pWddm6g = RunPlanCalculator.Compute(mnemeQ3, Host80G, 0.0, "turbo", 131072, null, eng,
                 mnemoKvEnabled: true, mnemoKvRamFrac: 0.20, isInstalled: true, gpu: rtxBusyDesktop, gpuEnabled: true, gpuPreset: 3, gpuCapMib: 6100, overload: true);
             Assert.Equal("hybrid", pWddm6g.GpuMode);
             Assert.Equal(0, pWddm6g.PoolMb);
@@ -1031,7 +1032,7 @@ public sealed class V800Tests
             Assert.InRange(pWddm6g.EstimatedTokPerSec, 32.0, 60.0);
             Assert.True(pWddm6g.EstimatedKvPenaltyTokPerSec > 1.0, "128K VRAM KV must report honest GPU KV scan penalty");
 
-            // Frontend invariants: OVERLOAD removes manual RAM slider, and Chat removes the empty welcome box!
+            // Frontend invariants: OVERLOAD's locked bar keeps its title where the RAM has no choice, and Chat has no empty welcome box
             string appDir = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", ".."));
             string html = File.ReadAllText(Path.Combine(appDir, "wwwroot", "index.html"));
             string js = File.ReadAllText(Path.Combine(appDir, "wwwroot", "app.js"));
@@ -1041,7 +1042,7 @@ public sealed class V800Tests
             Assert.Contains("Auto Allocation (OVERLOAD)", js);
 
             // With an empty desktop (11400 MiB free), 32K still fits 100% resident in VRAM cleanly.
-            var p32kIdle = RunPlanCalculator.Compute(mnemeQ3, Host80G, 1.0, "turbo", 32768, null, eng,
+            var p32kIdle = RunPlanCalculator.Compute(mnemeQ3, Host80G, 0.0, "turbo", 32768, null, eng,
                 mnemoKvEnabled: true, mnemoKvRamFrac: 0.20, isInstalled: true, gpu: Rtx4070S, gpuEnabled: true, gpuPreset: 3, overload: true);
             Assert.Equal("hybrid", p32kIdle.GpuMode);
             Assert.Equal(p32kIdle.Gpu!.MoeLayers, p32kIdle.Gpu.GpuExpertLayers);

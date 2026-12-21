@@ -30,6 +30,7 @@ public sealed class ModelProfile
 {
     public string? Quant { get; set; }
     public double RamTargetGib { get; set; }
+    public double OverloadRamGib { get; set; } // v9.4.4: OVERLOAD's RAM slider (0 = the planner's choice)
     public string? Mode { get; set; }
     public int ContextSize { get; set; }
     public bool? GpuEnabled { get; set; }
@@ -50,6 +51,10 @@ public sealed class ModelProfile
         if (RamTargetGib < 0 || double.IsNaN(RamTargetGib) || double.IsInfinity(RamTargetGib))
         {
             RamTargetGib = 0.0;
+        }
+        if (OverloadRamGib < 0 || double.IsNaN(OverloadRamGib) || double.IsInfinity(OverloadRamGib))
+        {
+            OverloadRamGib = 0.0;
         }
         if (!string.IsNullOrWhiteSpace(Mode))
         {
@@ -72,7 +77,7 @@ public sealed class ModelProfile
 
 public sealed class AppSettings
 {
-    public const string AppVersion = "v9.4.3";
+    public const string AppVersion = "v9.4.4";
     // the engine the app ships: our core (expert cache, layer hybrid, mnemo-kv, MTP drafting) on llama.cpp
     public const string EngineName = "mnemonic (engine) 1.0.4";
     /// <summary>v9.3.1: the upstream llama.cpp commit the engine is built on, and its date.</summary>
@@ -114,6 +119,9 @@ public sealed class AppSettings
     public Dictionary<string, double> MeasuredTps { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     // v9.0 OVERLOAD VRAM slider: the most VRAM the model may take in OVERLOAD (0 = all the card can give)
     public int OverloadVramCapMib { get; set; } = 0;
+    // v9.4.4 OVERLOAD RAM slider: the RAM the model may take in OVERLOAD (0 = the planner's choice); the rest of its experts
+    // are read from the SSD, which the SSD slider shows. Kept per model in its OVERLOAD profile.
+    public double OverloadRamGib { get; set; } = 0.0;
 
     // v8.0.8: Code-safe chat sampling defaults (rep=1.00, code-safe DRY, optional reasoning budget OFF by default)
     public double ChatTemperature { get; set; } = 0.60;
@@ -317,6 +325,10 @@ public sealed class AppSettings
         if (RamTargetGib < 0 || double.IsNaN(RamTargetGib) || double.IsInfinity(RamTargetGib))
         {
             RamTargetGib = 0.0;
+        }
+        if (OverloadRamGib < 0 || double.IsNaN(OverloadRamGib) || double.IsInfinity(OverloadRamGib))
+        {
+            OverloadRamGib = 0.0;
         }
         Theme = ValidateTheme(Theme);
         ChatTemperature = ValidateChatTemperature(ChatTemperature);

@@ -29,7 +29,32 @@ sub.append(subL, subR);
 row.append(head, range, sub);
 document.querySelector("#ram-card .ram-section")?.after(row);
 
-const st = { settings: null, plan: null, dragging: false, sendTimer: 0 };
+// v9.4.4: OVERLOAD's SSD slider, the other side of its RAM slider: what of the model is read from the NVMe drive on demand
+const ssdRow = el("div", "ov-vram-row ov-ssd-row hidden");
+const ssdHead = el("div", "ram-header");
+const ssdTitle = el("span", "ram-title", "SSD for the model");
+const ssdVal = el("span", "ram-value mono", "");
+ssdHead.append(ssdTitle, ssdVal);
+const ssdRange = el("input", "ov-vram-range");
+ssdRange.type = "range";
+ssdRange.min = "0";
+ssdRange.step = "0.1";
+ssdRange.setAttribute("aria-label", "Part of the model read from the SSD in OVERLOAD (GB)");
+const ssdSub = el("div", "ram-subline mono");
+const ssdL = el("span", "", "");
+const ssdR = el("span", "", "");
+ssdSub.append(ssdL, ssdR);
+ssdRow.append(ssdHead, ssdRange, ssdSub);
+document.querySelector("#ram-card .ram-section")?.after(ssdRow);
+
+// v9.4.4: one button gives the RAM and the VRAM back to the planner
+const autoBtn = el("button", "ov-auto-btn hidden", "Auto");
+autoBtn.type = "button";
+autoBtn.title = "The planner picks the RAM and the VRAM again";
+document.querySelector("#ram-card .ram-section .ram-header .ram-title")?.after(autoBtn);
+autoBtn.addEventListener("click", () => post({ cmd: "set_overload_auto" }));
+
+const st = { settings: null, plan: null, dragging: false, sendTimer: 0, ssdDragging: false, ssdTimer: 0 };
 
 function fmt(mib) { return `${(mib / 1024).toFixed(1)} GB`; }
 
@@ -45,6 +70,7 @@ function render() {
   const reserve = !show && !!g && g.totalMib >= 3000;
   row.classList.toggle("hidden", !show && !reserve);
   row.classList.toggle("is-vacant", reserve);
+  renderSsd(show || reserve);
   if (!show || st.dragging) return;
   // the card's own OVERLOAD ceiling (~92%), not the plan's max, which already includes the user's cap
   const max = Math.max(2048, Math.floor((g.totalMib * 0.92) / 256) * 256);
@@ -62,10 +88,67 @@ function paint(cap, max) {
   subL.textContent = !g ? ""
     : !g.available ? "too little for this model: it runs on the CPU, move right"
     : `plan uses ${fmt(g.estVramMib || 0)}${g.mode === "mec" && g.cacheMib ? ` · expert cache ${fmt(g.cacheMib)}` : ""}`;
-  subR.textContent = "RAM: automatic";
+  subR.textContent = "";
   const pct = ((Number(range.value) - Number(range.min)) / Math.max(1, Number(range.max) - Number(range.min))) * 100;
   range.style.setProperty("--fill", `${pct.toFixed(1)}%`);
 }
+
+function ssdGib(p) { return Math.max(0, (p?.ramMaxGib || 0) - (p?.ramTargetGib || 0)); }
+
+function renderSsd(keepPlace) {
+  const s = st.settings, p = st.plan;
+  const ov = !!s?.overloadMode && !!p?.overload;
+  const show = ov && !!p.isMoe && !p.ramLocked;
+  ssdRow.classList.toggle("hidden", !show && !keepPlace);
+  ssdRow.classList.toggle("is-vacant", !show && keepPlace);
+  const manual = !!p?.ramManual || (s?.overloadVramCapMib || 0) > 0;
+  autoBtn.classList.toggle("hidden", !ov);
+  autoBtn.classList.toggle("is-on", ov && !manual);
+  autoBtn.setAttribute("aria-pressed", ov && !manual ? "true" : "false");
+  if (!show || st.ssdDragging) return;
+  const max = Math.max(0, p.ramMaxGib - p.ramMinGib);
+  const min = Math.max(0, Math.min(max, p.ramMaxGib - (p.ramSliderMaxGib || p.ramMaxGib)));
+  ssdRange.min = min.toFixed(1);
+  ssdRange.max = max.toFixed(1);
+  ssdRange.value = Math.max(min, Math.min(max, ssdGib(p))).toFixed(1);
+  paintSsd(Number(ssdRange.value), true);
+}
+
+function paintSsd(gib, fromPlan) {
+  const p = st.plan;
+  const all = gib < 0.05;
+  const pct = fromPlan && p && p.poolMb > 0 ? Math.max(0, Math.min(100, 100 - (p.cachePct || 0))) : null;
+  ssdVal.textContent = all ? "none" : (pct != null ? `${gib.toFixed(1)} GB \u00b7 ${pct.toFixed(0)}% of the experts` : `${gib.toFixed(1)} GB`);
+  ssdL.textContent = all ? "the whole model in RAM" : "read on demand, direct I/O";
+  ssdR.textContent = p ? `RAM ${Math.max(0, (p.ramMaxGib || 0) - gib).toFixed(1)} GB` : "";
+  const lo = Number(ssdRange.min), hi = Number(ssdRange.max);
+  const f = hi > lo ? ((gib - lo) / (hi - lo)) * 100 : 0;
+  ssdRange.style.setProperty("--fill", `${Math.max(0, Math.min(100, f)).toFixed(1)}%`);
+}
+
+ssdRange.addEventListener("input", () => {
+  const p = st.plan;
+  if (!p) return;
+  st.ssdDragging = true;
+  const gib = Number(ssdRange.value);
+  const ram = Math.round(Math.max(p.ramMinGib, (p.ramMaxGib || 0) - gib) * 10) / 10;
+  paintSsd(gib, false);
+  window.dispatchEvent(new CustomEvent("mn-ov-ram-preview", { detail: ram }));
+  clearTimeout(st.ssdTimer);
+  st.ssdTimer = setTimeout(() => {
+    st.ssdDragging = false;
+    post({ cmd: "set_overload_ram", gib: ram });
+  }, 350);
+});
+
+// the RAM slider (app.js) moves this one while it is dragged
+window.addEventListener("mn-ov-ram", (e) => {
+  const p = st.plan;
+  if (!p || st.ssdDragging || ssdRow.classList.contains("hidden")) return;
+  const gib = Math.max(Number(ssdRange.min), Math.min(Number(ssdRange.max), (p.ramMaxGib || 0) - Number(e.detail)));
+  ssdRange.value = gib.toFixed(1);
+  paintSsd(gib, false);
+});
 
 range.addEventListener("input", () => {
   st.dragging = true;

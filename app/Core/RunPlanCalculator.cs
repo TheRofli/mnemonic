@@ -47,7 +47,9 @@ public sealed record EngineRunPlan(
     int MtpUbatch = 0,         // physical batch of the MTP context (its compute buffer scales with it)
     bool Overload = false,     // v8.0 OVERLOAD: uncapped VRAM/RAM ceilings with all mnemonic optimizations active
     int MecCpuLayers = 0,      // v9.1 expert cache: the last N layers keep their experts on the CPU (shared GPU memory full)
-    string BalancedKvType = "" // v9.2.3 OVERLOAD MAX: the KV cache type Fast runs with ("" = Fast is the tail-skip, or none)
+    string BalancedKvType = "", // v9.2.3 OVERLOAD MAX: the KV cache type Fast runs with ("" = Fast is the tail-skip, or none)
+    bool RamManual = false,       // v9.4.4: OVERLOAD's RAM was set by its slider (else the planner chose it)
+    double RamSliderMaxGib = 0.0  // v9.4.4: the most RAM OVERLOAD's slider offers: the whole model, or all the RAM there is
 )
 {
     /// <summary>"off" | "stream" (prompt weights streamed through a small VRAM budget) | "dense" (non-expert layers + KV on the GPU).</summary>
@@ -670,7 +672,7 @@ public static class RunPlanCalculator
         long computeOverhead = 320L * 1024 * 1024 + extraCtx + vulkanHostOverhead + longCtxOverhead;
         long fixedBytes = residentDense + draftBytes + kvBytes + computeOverhead;
 
-        double ramMinGib = 0, ramMaxGib = 0, targetGib = 0, fixedGibRaw = 0, turboMinRamGib = 0, cachePct = 100.0;
+        double ramMinGib = 0, ramMaxGib = 0, targetGib = 0, fixedGibRaw = 0, turboMinRamGib = 0, cachePct = 100.0, ramSliderMaxGib = 0;
         bool turboSupported = false;
         int poolMb = 0;
         for (int pass = 0; pass < 2; pass++)
@@ -699,8 +701,8 @@ public static class RunPlanCalculator
             ramMaxGib = Math.Round((fixedBytes + routedRamBytes + lazyFullRamBytes) / (1024.0 * 1024 * 1024), 2);
             if (ramMaxGib < ramMinGib) ramMaxGib = ramMinGib;
 
-            // OVERLOAD always auto-allocates RAM (no manual slider!): uses all free RAM minus a ~12% (2-4 GiB) OS/app reserve,
-            // so VRAM relaunches or model switches can NEVER starve RAM into NVMe SSD streaming and kill GPU hybrid layers!
+            // OVERLOAD auto-allocates RAM unless its slider set it (v9.4.4, ramTargetGib > 0): all free RAM minus an OS/app
+            // reserve, so VRAM relaunches or model switches never starve RAM into NVMe SSD streaming and kill the GPU layers.
             if (overload)
             {
                 // v8.1: OVERLOAD is never below Safe: the reserve is the one Safe uses for a whole-model fit (max(1.25 GiB, 8% of
@@ -708,7 +710,12 @@ public static class RunPlanCalculator
                 double osReserveGib = Math.Clamp(host.TotalRamGib * 0.08, 1.25, 3.0);
                 double autoBudgetGib = Math.Max(ramMinGib, host.AvailRamGib - osReserveGib);
                 double safeGib = HardwareProbe.ComputeRecommendedRamGib(host.TotalRamGib, host.AvailRamGib, ramMinGib, ramMaxGib);
-                targetGib = Math.Round(Math.Clamp(Math.Max(autoBudgetGib, safeGib), ramMinGib, ramMaxGib), 2);
+                // v9.4.4: the slider reaches the whole model, or all the RAM but the OS reserve on a smaller PC. The planner's
+                // own choice follows the RAM that is free right now, so it moved with every program the user had open.
+                ramSliderMaxGib = Math.Round(Math.Max(ramMinGib, Math.Min(ramMaxGib, host.TotalRamGib - osReserveGib)), 2);
+                targetGib = ramTargetGib > 0.0
+                    ? Math.Round(Math.Clamp(ramTargetGib, ramMinGib, ramSliderMaxGib), 2)
+                    : Math.Round(Math.Clamp(Math.Max(autoBudgetGib, safeGib), ramMinGib, ramMaxGib), 2);
             }
             else
             {
@@ -798,6 +805,7 @@ public static class RunPlanCalculator
                 ramMinGib = Math.Round(ramMinGib + extraGib, 2);
                 ramMaxGib = Math.Round(ramMaxGib + extraGib, 2);
                 targetGib = Math.Round(targetGib + extraGib, 2);
+                if (overload) ramSliderMaxGib = Math.Round(ramSliderMaxGib + extraGib, 2);
             }
         }
         else if (mnemoKvActive && effectiveKvRamFrac < 0.999 && poolMb > 0 && info.IsMoe && mode != "lossless")
@@ -1673,7 +1681,9 @@ public static class RunPlanCalculator
             SelfMtp: selfMtp,
             MtpUbatch: selfMtp ? QwenMtpUbatch : 0,
             Overload: overload,
-            MecCpuLayers: gpuPlan.ExpertCache ? Math.Max(0, MecCpuLayers(info, host)) : 0
+            MecCpuLayers: gpuPlan.ExpertCache ? Math.Max(0, MecCpuLayers(info, host)) : 0,
+            RamManual: overload && ramTargetGib > 0.0,
+            RamSliderMaxGib: overload ? ramSliderMaxGib : ramMaxGib
         );
 
         if (gpuPlan.ExpertCache && allowExpertCache)

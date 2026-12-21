@@ -1,4 +1,4 @@
-// mnemonic v9.4.3 — Seamless Liquid Glass × Summer Vibe × Google Material 3 Expressive
+// mnemonic v9.4.4 — Seamless Liquid Glass × Summer Vibe × Google Material 3 Expressive
 // Zero external dependencies, safe DOM APIs only, full C# WebView2 bridge integration.
 
 const post = (payload) => {
@@ -141,11 +141,11 @@ window.mnemonicEmblem = (id, size, floating, overload) => createLiquidGlassEmble
 window.mnemonicSelectedModel = () => state.settings?.selectedModelId || "";
 
 const GLASS_PNG_ICONS = {
-  mneme1: "icons/mneme1.png?v=9.4.3",
-  minicpm5: "icons/minicpm5.png?v=9.4.3",
-  nanbeige43: "icons/nanbeige43.png?v=9.4.3",
-  "mnemonic-safe": "icons/mnemonic-safe.png?v=9.4.3",
-  "mnemonic-overload": "icons/mnemonic-overload.png?v=9.4.3",
+  mneme1: "icons/mneme1.png?v=9.4.4",
+  minicpm5: "icons/minicpm5.png?v=9.4.4",
+  nanbeige43: "icons/nanbeige43.png?v=9.4.4",
+  "mnemonic-safe": "icons/mnemonic-safe.png?v=9.4.4",
+  "mnemonic-overload": "icons/mnemonic-overload.png?v=9.4.4",
 };
 
 // Preload all sculpted glass PNGs so OVERLOAD toggle and disc scrolling never flash a blank frame.
@@ -859,8 +859,14 @@ function updateSplitSliderVisual() {
   const readout = $("ram-readout");
   const isOverload = !!state.plan?.overload;
   const titleEl = $("ram-title");
-  if (titleEl) titleEl.textContent = isOverload ? "Auto Allocation (OVERLOAD)" : "RAM Allocation";
-  if (isOverload && state.plan) {
+  // v9.4.4: OVERLOAD has its own RAM slider; the planner only chooses until the user moves one
+  if (titleEl) titleEl.textContent = isOverload ? (locked ? "Auto Allocation (OVERLOAD)" : "RAM for the model") : "RAM Allocation";
+  if (isOverload && state.plan && !locked) {
+    readout.replaceChildren(
+      document.createTextNode(`${state.ramValue.toFixed(1)} GB `),
+      Object.assign(document.createElement("span"), { textContent: `/ ${totalRam.toFixed(1)} GB` })
+    );
+  } else if (isOverload && state.plan) {
     const g = state.plan.gpu;
     const vramTxt = g && g.enabled && g.estVramMib > 0 ? `${formatVram(g.estVramMib)} VRAM + ` : "";
     readout.replaceChildren(
@@ -882,6 +888,15 @@ function emitSliderPlan(val) {
   state.ramValue = val;
   updateSplitSliderVisual();
   clearTimeout(state.sliderDebounce);
+  if (state.plan?.overload) {
+    // v9.4.4: the SSD slider follows the RAM slider while it moves; the plan comes back with the new state
+    window.dispatchEvent(new CustomEvent("mn-ov-ram", { detail: val }));
+    state.sliderDebounce = setTimeout(() => {
+      if (!targetModelId || targetModelId !== state.settings?.selectedModelId) return;
+      post({ cmd: "set_overload_ram", gib: val });
+    }, 250);
+    return;
+  }
   state.sliderDebounce = setTimeout(() => {
     if (!targetModelId || targetModelId !== state.settings?.selectedModelId) return;
     post({
@@ -930,6 +945,13 @@ sliderEl.addEventListener("keydown", (e) => {
     e.preventDefault();
     emitSliderPlan(Math.max(state.ramMin, Math.round((state.ramValue - 0.2) * 10) / 10));
   }
+});
+
+// v9.4.4: the SSD slider (vram.js) is the other side of the RAM slider: RAM = the whole model - SSD
+window.addEventListener("mn-ov-ram-preview", (e) => {
+  if (draggingSlider || !state.plan?.overload) return;
+  state.ramValue = Math.max(state.ramMin, Math.min(state.ramMax, Number(e.detail) || state.ramValue));
+  updateSplitSliderVisual();
 });
 
 // ==================== CONTROLS WIRING ====================
@@ -1970,9 +1992,9 @@ function renderPlan() {
   }
 
   state.ramMin = p.ramMinGib;
-  state.ramMax = p.ramMaxGib;
+  state.ramMax = p.overload && p.ramSliderMaxGib > 0 ? p.ramSliderMaxGib : p.ramMaxGib;
   state.ramValue = p.ramTargetGib;
-  state.ramLocked = !!p.overload || !!p.ramLocked || (p.ramMaxGib - p.ramMinGib < 0.05);
+  state.ramLocked = !!p.ramLocked || (state.ramMax - state.ramMin < 0.05);
   $("plan-preview-pill").classList.toggle("hidden", p.isInstalled !== false);
 
   if (state.ramLocked) {
@@ -2055,7 +2077,7 @@ function renderPlan() {
   const needGib = p.ramMaxGib - p.ramTargetGib;
   $("ram-break").title = (p.isMoe && p.poolMb > 0 && needGib > 0.3)
     ? `${p.cachePct.toFixed(0)}% of the experts are in RAM; the rest is read from the SSD. ${needGib.toFixed(1)} GB more ` +
-      `for the model holds all of them: close other programs${p.overload ? "" : " and raise the RAM slider"}, then start the model again.`
+      `for the model holds all of them: close other programs and raise the RAM slider, then start the model again.`
     : "";
 
   updateModeButtons(p.mode, p);

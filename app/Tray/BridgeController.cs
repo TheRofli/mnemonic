@@ -331,8 +331,10 @@ public sealed partial class BridgeController : IDisposable
                         var qProf = _settings.GetOrCreateProfile(qid, _settings.OverloadMode);
                         qProf.Quant = qv;
                         qProf.RamTargetGib = 0; // re-auto-fit when switching Q4 <-> Q3 or GPU <-> CPU
+                        qProf.OverloadRamGib = 0;
                         _settings.SelectedModelId = qid;
                         _settings.RamTargetGib = 0;
+                        _settings.OverloadRamGib = 0;
                         _settings.Save(_settingsPath);
                         RefreshCatalog();
                         PushFullState();
@@ -500,6 +502,24 @@ public sealed partial class BridgeController : IDisposable
                 case "analyze_system":
                     _ = HandleAnalyzeSystemAsync();
                     break;
+                case "set_overload_ram":
+                    {
+                        // v9.4.4: OVERLOAD's RAM slider and the SSD slider tied to it (0 = the planner's choice)
+                        double gib = root.TryGetProperty("gib", out var gEl) && gEl.TryGetDouble(out double gv) ? gv : 0.0;
+                        _settings.OverloadRamGib = double.IsFinite(gib) ? Math.Clamp(gib, 0.0, 4096.0) : 0.0;
+                        SaveActiveToProfile(_settings.SelectedModelId);
+                        try { _settings.Save(_settingsPath); } catch { }
+                        PushFullState();
+                    }
+                    break;
+                case "set_overload_auto":
+                    // v9.4.4: back to the planner's RAM and the whole card's VRAM
+                    _settings.OverloadRamGib = 0.0;
+                    _settings.OverloadVramCapMib = 0;
+                    SaveActiveToProfile(_settings.SelectedModelId);
+                    try { _settings.Save(_settingsPath); } catch { }
+                    PushFullState();
+                    break;
                 case "set_overload_vram":
                     {
                         int mib = root.TryGetProperty("mib", out var vEl) && vEl.TryGetInt32(out int v) ? v : 0;
@@ -581,6 +601,7 @@ public sealed partial class BridgeController : IDisposable
         if (string.IsNullOrWhiteSpace(modelId)) return;
         var p = _settings.GetOrCreateProfile(modelId, _settings.OverloadMode);
         p.RamTargetGib = _settings.RamTargetGib;
+        if (_settings.OverloadMode) p.OverloadRamGib = _settings.OverloadRamGib;
         p.Mode = _settings.Mode;
         p.ContextSize = _settings.ContextSize;
         p.Quant = _settings.GetModelQuant(modelId);
@@ -592,6 +613,7 @@ public sealed partial class BridgeController : IDisposable
         if (p != null)
         {
             _settings.RamTargetGib = p.RamTargetGib;
+            _settings.OverloadRamGib = _settings.OverloadMode ? p.OverloadRamGib : 0.0;
             if (!string.IsNullOrWhiteSpace(p.Mode)) _settings.Mode = AppSettings.ValidateUserMode(p.Mode);
             if (p.ContextSize > 0) _settings.ContextSize = AppSettings.ValidateContextSize(p.ContextSize);
             if (!string.IsNullOrWhiteSpace(p.Quant)) _settings.ModelQuants[modelId] = AppSettings.ValidateQuant(p.Quant);
@@ -600,6 +622,7 @@ public sealed partial class BridgeController : IDisposable
         {
             // First visit in this scope (16GB SAFE or OVERLOAD): auto-fit RAM cleanly
             _settings.RamTargetGib = 0.0;
+            _settings.OverloadRamGib = 0.0;
         }
     }
 
@@ -921,8 +944,10 @@ public sealed partial class BridgeController : IDisposable
                 effCapMib = effCapMib > 0 ? Math.Min(effCapMib, _settings.OverloadVramCapMib) : _settings.OverloadVramCapMib;
             }
             var liveGpu = GetLiveGpuInfo();
+            // v9.4.4: OVERLOAD plans take OVERLOAD's own RAM slider (0 = the planner's choice), never Safe's RAM target
+            double ramArg = _settings.OverloadMode ? _settings.OverloadRamGib : ramTargetGib;
             return RunPlanCalculator.Compute(
-                info, _hardware, ramTargetGib, AppSettings.EffectiveMode(mode), ctxSize, draftPath, _engineDir, _settings.ThreadsOverride,
+                info, _hardware, ramArg, AppSettings.EffectiveMode(mode), ctxSize, draftPath, _engineDir, _settings.ThreadsOverride,
                 _settings.MnemoKvEnabled, _settings.MnemoKvRamFraction, _settings.ModelsDir, isInstalled,
                 liveGpu, effectiveGpuEnabled, effectiveGpuPreset, effCapMib,
                 overload: _settings.OverloadMode, secondaryModelsDir: _settings.SecondaryModelsDir);
@@ -2029,7 +2054,9 @@ public sealed partial class BridgeController : IDisposable
             modelName = p.Info.Name,
             arch = p.Info.Arch,
             isMoe = p.Info.IsMoe,
-            ramLocked = !p.Info.IsMoe || p.Overload,
+            // v9.4.4: OVERLOAD's RAM has a slider too, unless every expert sits in VRAM or the model has no choice to make
+            ramLocked = !p.Info.IsMoe || (p.Overload && (p.RamSliderMaxGib - p.RamMinGib < 0.05
+                || (p.Gpu != null && p.Gpu.Mode == "hybrid" && p.Gpu.GpuExpertLayers >= p.Gpu.MoeLayers))),
             nLayer = p.Info.NLayer,
             nExperts = p.Info.NExperts,
             kTrain = p.Info.KTrain,
@@ -2040,6 +2067,8 @@ public sealed partial class BridgeController : IDisposable
             ramMinGib = p.RamMinGib,
             ramMaxGib = p.RamMaxGib,
             ramTargetGib = p.RamTargetGib,
+            ramManual = p.RamManual,
+            ramSliderMaxGib = p.RamSliderMaxGib,
             fixedBytesGib = p.FixedBytesGib,
             kvBytesGib = p.KvBytesGib,
             stockKvBytesGib = p.StockKvBytesGib,
