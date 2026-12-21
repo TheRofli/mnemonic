@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/mnemonic-banner.png" alt="mnemonic, local MoE inference: a 57B MoE at 62 tok/s on a 12 GB GPU" width="100%" />
+  <img src="assets/mnemonic-banner.png" alt="mnemonic, local MoE inference: a 57B MoE at 64.9 tok/s on Vulkan (12 GB GPU, NVIDIA, AMD, Intel or CPU-only, exact GGUF)" width="100%" />
 </p>
 
 <p align="center">
@@ -16,14 +16,41 @@
 
 <br>
 
-**mnemonic** runs mixture-of-experts models that are bigger than your RAM on an ordinary Windows PC. It keeps the
-experts a chat actually uses in VRAM or RAM, reads the rest straight from the model file on your NVMe drive, and gives
-the same answer as the plain model. Any Vulkan GPU helps; none is required. Free, local and open source.
+**mnemonic** runs big mixture-of-experts models on a regular Windows PC. One Vulkan build works on any GPU — NVIDIA,
+AMD Radeon or Intel Arc — and it still runs with no GPU at all from 16 GB of RAM and an NVMe drive. It keeps the
+experts a chat uses most in VRAM or RAM, reads the rest straight from any GGUF on Hugging Face, and gives the same
+exact output as the plain model. Free, local and open source.
+
+## How it compares
+
+<p align="center">
+  <img src="assets/charts/qwen4-engines.svg" alt="Qwen4-35B-A3B UD-Q4_K_XL on one RTX 4070 SUPER. Generation: mnemonic on Vulkan 64.9 tok/s, llama.cpp on Vulkan 35.8, llama.cpp on CUDA 81.7, Strata with its Compact pack 61.3. A 6K-token prompt: 1,213, 688, 1,493 and 2,450 tok/s" width="100%" />
+</p>
+
+One PC, one 57B model, one test for every engine: 8 chat replies and a 6K-token document. Each engine sets itself up.
+
+- On Vulkan — one build for NVIDIA, AMD and Intel — mnemonic is **1.8× faster** than llama.cpp (64.9 vs 35.8 tok/s).
+- Generation is **6% faster than Strata** on CUDA (64.9 vs 61.3 tok/s) using plain GGUF files; Strata reads prompts
+  twice as fast.
+- llama.cpp's CUDA build is 26% faster on NVIDIA, but runs on NVIDIA only.
+
+| | mnemonic | [Strata](https://github.com/Niko1221/Strata) | [Basalt](https://github.com/jesdga95/basalt) | [llama.cpp](https://github.com/ggml-org/llama.cpp) |
+|---|---|---|---|---|
+| GPUs | any Vulkan GPU, one build (NVIDIA, AMD, Intel) | NVIDIA, AMD, Intel Arc, Apple; a build per backend | NVIDIA Blackwell only | all; a build per backend |
+| No GPU | yes, from 16 GB of RAM | not in its docs | no | yes |
+| Models | any GGUF from Hugging Face | its listed families, mostly as its own packs | its listed models, as its own `.basalt` packs | any GGUF |
+| Bigger than RAM | experts read from NVMe, direct I/O | a mapped mode through the OS file cache | not in its docs | mmap through the OS file cache |
+| Fits itself to the PC | a planner per model and PC | setup picks a pack and options | a config file | `--fit`, `--moe-cache-fit` |
+| A cache hit and a miss give the same result | yes | not always: by default the CPU takes a share of the work, which its docs say can change an answer slightly | not in its docs | yes, with no CPU share (the default) |
+| App | desktop app | desktop app | server with a web UI | server with a web UI |
+
+<sub>Measured on 21 December 2026 on Vulkan (RTX 4070 SUPER 12 GB); the other projects as their own READMEs and docs
+describe them in December 2026. Every run and setting: [Benchmarks](docs/BENCHMARKS.md#how-it-compares).</sub>
 
 ## Benchmarks
 
-**A gaming PC.** RTX 4070 SUPER 12 GB, Ryzen 7 5800XT, 80 GB DDR4-3200. OVERLOAD as the app plans it, exact output,
-16K context, tokens per second.
+**A gaming PC (Vulkan).** RTX 4070 SUPER 12 GB, Ryzen 7 5800XT, 80 GB DDR4-3200; same Vulkan build for NVIDIA, AMD and
+Intel. OVERLOAD as the app plans it, exact output, 16K context, tokens per second.
 
 | Model | File | Generation | Prompt |
 |---|---|---:|---:|
@@ -53,31 +80,6 @@ being measured.
 | Qwen4-35B-A3B (57B), `Q3_K` 26 GiB | 10.9–15.1 GiB | 12.5 | 14.0 | 12.2 |
 | MiniCPM5-15B-A2.5B, `Q4_K` 8.0 GiB | 5.9–6.0 GiB | 21.7 | 19.0 | 15.3 |
 | mneme-1 Preview, `Q4_K` 8.0 GiB | 5.9–6.0 GiB | 20.5 | 18.3 | 14.7 |
-
-## How it compares
-
-<p align="center">
-  <img src="assets/charts/qwen4-engines.svg" alt="Qwen4-35B-A3B UD-Q4_K_XL on one RTX 4070 SUPER. Generation: mnemonic on Vulkan 64.9 tok/s, llama.cpp on Vulkan 35.8, llama.cpp on CUDA 81.7, Strata with its Compact pack 61.3. A 6K-token prompt: 1,213, 688, 1,493 and 2,450 tok/s" width="100%" />
-</p>
-
-One PC, one model, one test for every engine: 8 chat replies and a 6K-token document. Each engine sets itself up.
-
-- On Vulkan, which runs on any GPU, mnemonic is **1.8 times as fast** as llama.cpp.
-- mnemonic generates **6% faster** than Strata; Strata reads prompts twice as fast.
-- llama.cpp's CUDA build, for NVIDIA only, is 26% faster on this card.
-
-| | mnemonic | [Strata](https://github.com/Niko1221/Strata) | [Basalt](https://github.com/jesdga95/basalt) | [llama.cpp](https://github.com/ggml-org/llama.cpp) |
-|---|---|---|---|---|
-| GPUs | any Vulkan GPU, one build | NVIDIA, AMD, Intel Arc, Apple; a build per backend | NVIDIA Blackwell only | all; a build per backend |
-| No GPU | yes, from 16 GB of RAM | not in its docs | no | yes |
-| Models | any GGUF from Hugging Face | its listed families, mostly as its own packs | its listed models, as its own `.basalt` packs | any GGUF |
-| Bigger than RAM | experts read from NVMe, direct I/O | a mapped mode through the OS file cache | not in its docs | mmap through the OS file cache |
-| Fits itself to the PC | a planner per model and PC | setup picks a pack and options | a config file | `--fit`, `--moe-cache-fit` |
-| A cache hit and a miss give the same result | yes | not always: by default the CPU takes a share of the work, which its docs say can change an answer slightly | not in its docs | yes, with no CPU share (the default) |
-| App | desktop app | desktop app | server with a web UI | server with a web UI |
-
-<sub>Measured on 21 December 2026; the other projects as their own READMEs and docs describe them in December 2026.
-Every run and setting: [Benchmarks](docs/BENCHMARKS.md#how-it-compares).</sub>
 
 ## How it works
 
