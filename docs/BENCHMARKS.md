@@ -3,6 +3,72 @@
 Every number in the [README](../README.md) and where it comes from. All runs on one PC: AMD Ryzen 7 5800XT (8 cores),
 80 GB DDR4-3200, Samsung 970 EVO Plus NVMe, NVIDIA RTX 4070 SUPER 12 GB (Vulkan), Windows 11. Tokens per second.
 
+## v9.4.3: the README numbers
+
+RTX 4070 SUPER 12 GB, Ryzen 7 5800XT, 80 GB DDR4-3200, Samsung 970 EVO Plus, Windows 11; mnemonic v9.4.3 (engine
+1.0.4), the app's own plan for each model without a VRAM limit: OVERLOAD, Exact, 16K context. One client for every model
+and engine, over the OpenAI chat API with streaming, temperature 0, no prompt reuse:
+
+- **Generation**: 8 different chat prompts, 256 new tokens each, per round; tokens after the first over the time from
+  the first to the last token. Median over all rounds (two, three for the Qwen4 UD files: 16 or 24 replies).
+- **Prompt**: two different documents of about 32,000 characters (5,837 to 6,569 tokens, by model) with a question,
+  128 new tokens; prompt tokens over the time to the first token. Median of 4 (6).
+
+The PC had a code editor and a browser open during these runs. Qwen4 thinks before it answers; its reasoning tokens
+count as generated tokens.
+
+| Model | File | Generation, median (range, replies) | Prompt, median (runs) | Generation after the prompt |
+|---|---|---:|---:|---:|
+| LFM2-8B-A1B | `Q4_K_M` 5.0 GB | 266.0 (238.9–285.7, 16) | 13,639 (4) | 263.1 |
+| mneme-1 Preview | `Q4_K` 8.6 GB | 171.1 (160.8–174.0, 16) | 6,924 (4) | 159.6 |
+| gpt-oss-20b | `MXFP4` 12.1 GB | 97.7 (94.9–107.5, 16) | 2,266 (4) | 103.3 |
+| Qwen3-30B-A3B-Instruct-2507 | `UD-Q4_K_XL` 17.7 GB | 78.5 (55.9–83.4, 16) | 1,855 (4) | 72.9 |
+| GLM-4.7-Flash | `UD-Q4_K_XL` 17.5 GB | 58.4 (52.7–62.4, 16) | 1,347 (4) | 53.7 |
+| granite-4.0-h-small | `UD-Q4_K_XL` 18.8 GB | 22.7 (22.3–25.3, 16) | 1,206 (4) | 20.5 |
+| Qwen4-35B-A3B | `Q3_K` 28.0 GB | 93.2 (73.7–109.0, 16) | 1,346 (4) | 94.1 |
+| Qwen4-35B-A3B | `UD-Q3_K_XL` 30.9 GB | 74.1 (66.6–95.1, 24) | 1,383 (6) | 82.3 |
+| Qwen4-35B-A3B | `UD-Q4_K_XL` 36.2 GB | 64.9 (53.4–77.3, 24) | 1,213 (6) | 66.0 |
+| NemoChonk-Nano-95B-A7B Preview | `UD-Q4_K_XL` 53.4 GB | 24.4 (23.4–24.8, 16) | 569 (4) | 24.6 |
+
+Sizes are bytes on disk in GB (10^9), every part of the file; the Qwen4 files hold an 11.5 GB per-layer embedding table
+in their second part. In the third round of Qwen4 `UD-Q4_K_XL`, generation after the two documents fell to 38.7 and
+40.0 tok/s at the same draft acceptance (66.0 to 67.6 in the first two rounds); the median of the last column is not
+moved by it. A slowdown like this is being looked into.
+
+**128K.** Qwen4 `UD-Q4_K_XL` with MTP, the app's 128K plan (expert cache, `q8_0` KV cache, ubatch 1024), one prompt of
+123,264 tokens and 256 new tokens, measured with v9.4.2 earlier the same day (the same engine binary and the same plan
+as v9.4.3) on an idle PC: prompt 846 tok/s, generation 46.7 / 49.8 / 49.2 tok/s (draft acceptance 0.68). Run again in the
+day with other programs on the GPU: 730.8 and 43.1. `UD-Q3_K_XL` at 128K in the day: prompt 826.0 and 885.8, generation
+38.2 and 44.8; v9.3.0 measured 81.3 on an idle PC, so this row waits for a run on an idle PC.
+
+## How it compares
+
+The same PC and client as above, Qwen4-35B-A3B, 16K context. Each engine runs as it sets itself up:
+
+| Engine | Version | Weights | Set-up |
+|---|---|---|---|
+| mnemonic | v9.4.3, engine 1.0.4, Vulkan | `UD-Q3_K_XL`, `UD-Q4_K_XL` | the app's plan: expert cache (`-ot exps=Vulkan0_Sysmem`), `-ub 2048`, f16 KV cache, MTP drafts of 2, `-t 4` |
+| llama.cpp | b13559 (`6a72ead81`), the official Windows CUDA 13.5 and Vulkan builds | the same files | `-c 16384 -fa on --moe-cache-fit --spec-type draft-mtp --spec-draft-n-max 2`; the fit chose `-cmoe -ub 4096` and a cache of 4,833 MiB (CUDA, `UD-Q4_K_XL`), 4,967 MiB (CUDA, `UD-Q3_K_XL`) and 6,639 MiB with `-ub 2048` (Vulkan) |
+| Strata | 0.2.36 desktop, its Qwen4 engine `q4-lite` 0.1.84, CUDA 13 | its Compact pack (`Qwen4-35B-A3B-Compact.strata`, 15.3 GB) and its `Q8_0` per-layer embedding table (21.8 GB) | the arguments its app wrote for this card (`--expert-cache auto --kv int8 --kv-grow --prefill 4096 --spec 2`, `STRATA_PREFILL_CPU_SHARE=auto`), without `--vision` |
+
+| Engine | Weights | Generation, median (range, replies) | Prompt, median (runs) | Generation after the prompt |
+|---|---|---:|---:|---:|
+| mnemonic | `UD-Q3_K_XL` | 74.1 (66.6–95.1, 24) | 1,383 (6) | 82.3 |
+| mnemonic | `UD-Q4_K_XL` | 64.9 (53.4–77.3, 24) | 1,213 (6) | 66.0 |
+| llama.cpp, CUDA | `UD-Q3_K_XL` | 95.3 (79.4–110.9, 16) | 1,850 (4) | 102.9 |
+| llama.cpp, CUDA | `UD-Q4_K_XL` | 81.7 (69.0–99.6, 16) | 1,493 (4) | 79.8 |
+| llama.cpp, Vulkan | `UD-Q4_K_XL` | 35.8 (8, second start) | 688 (2, second start) | 41.3 |
+| Strata | Compact pack | 61.3 (37.2–91.6, 16) | 2,450 (4) | 53.3 |
+
+llama.cpp's Vulkan build compiled its shaders during the first start (28.6 tok/s, a first prompt at 258 tok/s); the
+table keeps its second start. Basalt was not run: it needs an NVIDIA Blackwell GPU (sm_120 or sm_121), and this card is
+an Ada (sm_89).
+
+The feature table in the README is drawn from each project's own documentation: Strata's
+[README](https://github.com/Niko1221/Strata) and [DETAILS](https://github.com/Niko1221/Strata/blob/master/docs/DETAILS.md)
+and its release files (a CUDA, HIP, SYCL or Metal build per card family), Basalt's
+[README](https://github.com/jesdga95/basalt), and `llama-server --help` of b13559.
+
 ## v9.3.0: mnemonic (engine) 1.0.0 on llama.cpp `752103e95`
 
 The engine moved from `llama.cpp` `401563f` (`b12499`) to `752103e95` with every mnemonic part carried over (one patch,
