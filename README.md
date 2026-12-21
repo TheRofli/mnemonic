@@ -20,13 +20,6 @@
 experts a chat actually uses in VRAM or RAM, reads the rest straight from the model file on your NVMe drive, and gives
 the same answer as the plain model. Any Vulkan GPU helps; none is required. Free, local and open source.
 
-| Download | Size | |
-|---|---:|---|
-| [`mnemonic-setup-v9.4.3.exe`](https://github.com/TheRofli/mnemonic/releases/latest) | 143 MB | Installer for Windows 10 and 11, x64 |
-| [`mnemonic-win64-v9.4.3.zip`](https://github.com/TheRofli/mnemonic/releases/latest) | 95 MB | Portable, nothing to install |
-
-[SHA-256 checksums](https://github.com/TheRofli/mnemonic/releases/latest) · [Build from source](engine/README.md) · [mnemo-kv](https://github.com/TheRofli/mnemo-kv), its long-context KV cache
-
 ## Benchmarks
 
 **A gaming PC.** RTX 4070 SUPER 12 GB, Ryzen 7 5800XT, 80 GB DDR4-3200. OVERLOAD as the app plans it, exact output,
@@ -64,20 +57,14 @@ being measured.
 ## How it compares
 
 <p align="center">
-  <img src="assets/charts/qwen4-engines.svg" alt="Qwen4-35B-A3B on one RTX 4070 SUPER. Generation: mnemonic 74.1 (UD-Q3_K_XL) and 64.9 tok/s (UD-Q4_K_XL), llama.cpp CUDA 95.3 and 81.7, llama.cpp Vulkan 35.8, Strata with its Compact pack 61.3. A 6K-token prompt: mnemonic 1,383 and 1,213 tok/s, llama.cpp CUDA 1,850 and 1,493, llama.cpp Vulkan 688, Strata 2,450" width="100%" />
+  <img src="assets/charts/qwen4-engines.svg" alt="Qwen4-35B-A3B UD-Q4_K_XL on one RTX 4070 SUPER. Generation: mnemonic on Vulkan 64.9 tok/s, llama.cpp on Vulkan 35.8, llama.cpp on CUDA 81.7, Strata with its Compact pack 61.3. A 6K-token prompt: 1,213, 688, 1,493 and 2,450 tok/s" width="100%" />
 </p>
 
-The same PC, the same model and the same client for every engine: 8 chat replies of 256 tokens and a 6K-token
-document, timed over each engine's OpenAI API. Each engine runs as it sets itself up: mnemonic v9.4.3 with its app's
-plan, llama.cpp b13559 with `--moe-cache-fit` and MTP drafts of 2, Strata 0.2.36 with the pack and settings its app
-installed for this card, without its image encoder.
+One PC, one model, one test for every engine: 8 chat replies and a 6K-token document. Each engine sets itself up.
 
-- **On Vulkan** mnemonic generates 1.8 times as fast as llama.cpp and reads prompts 1.8 times as fast. Vulkan is the
-  one backend that runs on NVIDIA, AMD and Intel cards alike, and mnemonic ships one build for all of them.
-- **Strata** reads prompts about twice as fast. mnemonic generates 6% faster from a larger file (24.7 GB of weights
-  against Strata's 15.3 GB pack) and 21% faster from UD-Q3_K_XL.
-- **llama.cpp's CUDA build** with its own expert cache is faster on this NVIDIA card: by 26% on UD-Q4_K_XL and 29% on
-  UD-Q3_K_XL.
+- On Vulkan, which runs on any GPU, mnemonic is **1.8 times as fast** as llama.cpp.
+- mnemonic generates **6% faster** than Strata; Strata reads prompts twice as fast.
+- llama.cpp's CUDA build, for NVIDIA only, is 26% faster on this card.
 
 | | mnemonic | [Strata](https://github.com/Niko1221/Strata) | [Basalt](https://github.com/jesdga95/basalt) | [llama.cpp](https://github.com/ggml-org/llama.cpp) |
 |---|---|---|---|---|
@@ -87,7 +74,7 @@ installed for this card, without its image encoder.
 | Bigger than RAM | experts read from NVMe, direct I/O | a mapped mode through the OS file cache | not in its docs | mmap through the OS file cache |
 | Fits itself to the PC | a planner per model and PC | setup picks a pack and options | a config file | `--fit`, `--moe-cache-fit` |
 | A cache hit and a miss give the same result | yes | not always: by default the CPU takes a share of the work, which its docs say can change an answer slightly | not in its docs | yes, with no CPU share (the default) |
-| App | Windows installer: chat, model hub, benchmark | desktop app | server with a web UI | server with a web UI |
+| App | desktop app | desktop app | server with a web UI | server with a web UI |
 
 <sub>Measured on 21 December 2026; the other projects as their own READMEs and docs describe them in December 2026.
 Every run and setting: [Benchmarks](docs/BENCHMARKS.md#how-it-compares).</sub>
@@ -115,6 +102,15 @@ each model to this PC. **Ctrl+K** reaches everything.
 
 An OpenAI-compatible API runs on **`http://127.0.0.1:11435/v1`** for Continue, Cline, Roo Code, OpenCode, Open WebUI and
 Cursor.
+
+## Download
+
+| File | Size | |
+|---|---:|---|
+| [`mnemonic-setup-v9.4.3.exe`](https://github.com/TheRofli/mnemonic/releases/latest) | 143 MB | Installer for Windows 10 and 11, x64 |
+| [`mnemonic-win64-v9.4.3.zip`](https://github.com/TheRofli/mnemonic/releases/latest) | 95 MB | Portable, nothing to install |
+
+[SHA-256 checksums](https://github.com/TheRofli/mnemonic/releases/latest) · [Build from source](engine/README.md) · [mnemo-kv](https://github.com/TheRofli/mnemo-kv), its long-context KV cache
 
 <br>
 
