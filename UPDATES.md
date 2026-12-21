@@ -3,6 +3,17 @@
 What changed in each version of `mnemonic`, newest first. Installers and checksums for every version are on the
 [Releases](https://github.com/TheRofli/mnemonic/releases) page; the app updates itself from there (Settings → *Updates*).
 
+## v9.4.5 - The speed follows the RAM and SSD sliders
+
+*2026-12-21*
+
+- **The speed on the Control tab now changes when you move OVERLOAD's RAM or SSD slider.** In v9.4.4 the chart of
+  speed at each context was kept from the last plan unless the VRAM slider, the context or the model changed, so the
+  RAM and SSD sliders seemed to do nothing.
+- Less RAM than the planner's choice turns the expert cache off: the rest of the model is read from the SSD, as in
+  Safe. So the speed drops at the first step down, not little by little (Qwen4-35B-A3B UD-Q4_K_XL, 16K: 52-62 tok/s
+  with all of the model in RAM, 13-17 tok/s with 20 GB).
+
 ## v9.4.4 - RAM, SSD and VRAM sliders in OVERLOAD
 
 *2026-12-21*

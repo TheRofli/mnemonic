@@ -34,7 +34,7 @@ public sealed class V930Tests
     [Fact]
     public void Config_Names_The_Engine()
     {
-        Assert.Equal("v9.4.4", AppSettings.AppVersion);
+        Assert.Equal("v9.4.5", AppSettings.AppVersion);
         Assert.Equal("mnemonic (engine) 1.0.4", AppSettings.EngineName);
         string html = File.ReadAllText(Path.Combine(Root, "wwwroot", "index.html"));
         string js = File.ReadAllText(Path.Combine(Root, "wwwroot", "app.js"));

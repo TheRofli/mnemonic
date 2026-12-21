@@ -2023,6 +2023,8 @@ public sealed partial class BridgeController : IDisposable
             _settings.GetModelQuant(modelId), _settings.OverloadMode, _settings.GpuEnabled, _settings.GpuPreset,
             gpuProf?.GpuEnabled, gpuProf?.GpuPreset, _settings.ActiveGpuVramCapMib(DateTime.UtcNow), _sessionGpuVramCapMib,
             _settings.OverloadVramCapMib, _gpu?.Index ?? -1, _settings.MnemoKvEnabled,
+            // v9.4.5: OVERLOAD's RAM slider (and the SSD slider tied to it) changes the plan too; without it the curve stayed
+            _settings.OverloadMode ? _settings.OverloadRamGib.ToString("F2", System.Globalization.CultureInfo.InvariantCulture) : "-",
             _settings.MnemoKvRamFraction.ToString("F2", System.Globalization.CultureInfo.InvariantCulture), _settings.ThreadsOverride ?? 0,
             _hardware); // the record prints every field (RAM, measured bandwidth, drive)
         if (_ctxCurve != null && key == _ctxCurveKey) return _ctxCurve;
