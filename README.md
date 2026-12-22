@@ -93,9 +93,9 @@ being measured.
 depend on what the expert cache holds. Every model runs in Exact; Fast, which skipped each token's weakest experts (under
 1% perplexity), is off since v9.3.0. From 16K of context the Safe plans keep the KV cache in
 [mnemo-kv](https://github.com/TheRofli/mnemo-kv): a capped set of KV pages per layer in RAM, the rest on NVMe, and
-attention over the pages that matter most rather than all of them, so a long context there is close to full attention
-but not identical. In OVERLOAD the KV cache stays in VRAM, and every model in the tables above attends there over
-every token. More in [How it works](docs/HOW_IT_WORKS.md).
+attention over the pages that matter most, so a long context there is close to the model's own attention but not
+identical. In OVERLOAD the KV cache stays in VRAM and attention runs as the model defines it; Qwen4 and NemoChonk, for
+example, choose which parts of the context to read themselves. More in [How it works](docs/HOW_IT_WORKS.md).
 
 ## Use it
 

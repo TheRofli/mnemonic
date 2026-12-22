@@ -64,11 +64,12 @@ VRAM, 30K of 32K filled, 131.0 tok/s with `q8_0` and 131.1 with `q8_0/q4_0`. KL 
 8K: 0.003 for `q8_0`, 0.021 for `q8_0/q4_0`.
 
 Exact is about the experts. The KV cache is another matter: from 16K of context the Safe plans keep it in
-[mnemo-kv](https://github.com/TheRofli/mnemo-kv), which stores it as `q8_0` pages and attends over the pages that cover most of each head's attention,
-not all of them. A long context in Safe is therefore close to full attention but not identical (mnemo-kv's README gives
-its KL divergence against full attention). OVERLOAD keeps the KV cache in VRAM and attends over every token; mnemo-kv
-runs its attention on the CPU, so OVERLOAD does not use it, except for Nanbeige at long contexts, which runs mnemo-kv's
-GPU path.
+[mnemo-kv](https://github.com/TheRofli/mnemo-kv), which stores it as `q8_0` pages of 32 tokens and attends over the pages
+that cover most of each head's attention. Qwen4 selects blocks of 4 tokens itself; there mnemo-kv takes that selection,
+rounds it to whole pages and caps their number. A long context in Safe is therefore close to the model's own attention
+but not identical (mnemo-kv's README gives its KL divergence against full attention on MiniCPM5). OVERLOAD keeps the KV
+cache in VRAM and runs each model's attention as the model defines it. mnemo-kv runs its attention on the CPU, so
+OVERLOAD does not use it, except for Nanbeige at long contexts, which runs mnemo-kv's GPU path.
 
 ---
 
