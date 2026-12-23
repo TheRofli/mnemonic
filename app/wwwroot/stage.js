@@ -16,7 +16,7 @@ const LINE_COLORS = {
   default: ["#2ee6c5", "#0ea5e9"],
 };
 
-const st = { plan: null, curve: [], hardware: null, settings: null, modelId: "" };
+const st = { plan: null, curve: [], hardware: null, settings: null, modelId: "", engine: "stopped" };
 let lastDrawnModel = "";
 let raf = 0;
 
@@ -85,6 +85,16 @@ function pickContext(ctx) {
   if (btn) btn.click();
 }
 
+/** v9.5.4: the memory the red line's speed takes: RAM, VRAM, or both. */
+function missingMemory(p) {
+  if (!p) return "";
+  const gb = (x) => `${Math.max(0.1, Math.ceil(x * 10) / 10).toFixed(1)} GB`;
+  const ram = p.cacheRamNeedGib > 0 ? gb(p.cacheRamNeedGib - p.cacheRamFreeGib) : "";
+  if (p.freeTokPerSec > 0) return `${ram} more free RAM and ${gb((p.freeVramNeedMib - p.vramFreeMib) / 1024)} more VRAM`;
+  if (p.vramTokPerSec > (p.cacheTokPerSec || 0)) return `${gb((p.vramNeedMib - p.vramFreeMib) / 1024)} more free VRAM`;
+  return ram ? `${ram} more free RAM` : "";
+}
+
 function renderChart(host) {
   const curve = (st.curve || []).filter((p) => p.tps > 0);
   host.replaceChildren();
@@ -141,12 +151,19 @@ function renderChart(host) {
   // v9.5.3: the speed of the expert cache where only the free RAM is missing
   const cachePts = curve.map((p, i) => (p.cacheTps > p.tps ? [xs(i), ys(p.cacheTps)] : null)).filter(Boolean);
   if (cachePts.length > 1) svg.append(el("path", { d: monotonePath(cachePts), class: "si-cache-line" }));
-  if (curve[sel].cacheTps > curve[sel].tps && st.plan?.cacheRamNeedGib > 0) {
+  const what = missingMemory(st.plan);
+  if (curve[sel].cacheTps > curve[sel].tps && what) {
     const x = xs(sel), y = ys(curve[sel].cacheTps);
-    const anchor = sel === curve.length - 1 ? "end" : sel === 0 ? "start" : "middle";
-    const more = Math.max(0.1, Math.ceil((st.plan.cacheRamNeedGib - st.plan.cacheRamFreeGib) * 10) / 10);
+    const text = `${curve[sel].cacheTps.toFixed(1)} with ${what}`;
+    const half = text.length * 3.4;   // 13px text: keep it inside the chart
+    const tx = Math.max(padL + half, Math.min(W - 4 - half, x));
     svg.append(el("circle", { class: "si-cache-dot", cx: x, cy: y, r: 5 }));
-    svg.append(el("text", { class: "si-cache-val", x, y: y - 14, "text-anchor": anchor }, `${curve[sel].cacheTps.toFixed(1)} with ${more.toFixed(1)} GB more free RAM`));
+    // above the line over the label's whole width (the line falls to the right)
+    const lineAt = (px) => {
+      const f = Math.max(0, Math.min(curve.length - 1, (px - padL) / Math.max(1, xs(1) - xs(0)))), i = Math.min(curve.length - 2, Math.floor(f));
+      return ys(curve[i].cacheTps || 0) + (f - i) * (ys(curve[i + 1].cacheTps || 0) - ys(curve[i].cacheTps || 0));
+    };
+    svg.append(el("text", { class: "si-cache-val", x: tx, y: Math.min(y - 4, lineAt(tx - half), lineAt(tx + half)) - 10, "text-anchor": "middle" }, text));
   }
 
   curve.forEach((p, i) => {
@@ -195,7 +212,8 @@ function renderChart(host) {
 }
 
 // value = [bold part, plain part], built from DOM nodes (no markup strings)
-function lane(host, name, used, cap, value, c1, c2) {
+// v9.5.4: others = what other programs hold of it, drawn from the right end; short = it costs the plan speed (red)
+function lane(host, name, used, cap, value, c1, c2, others = 0, short = false) {
   const lbl = document.createElement("span");
   lbl.className = "si-lane-lbl";
   lbl.textContent = name;
@@ -206,11 +224,24 @@ function lane(host, name, used, cap, value, c1, c2) {
   fill.style.width = `${cap > 0 ? Math.max(0, Math.min(100, (100 * used) / cap)) : 0}%`;
   fill.style.background = `linear-gradient(90deg, ${c1}, ${c2})`;
   bar.append(fill);
+  if (others > 0 && cap > 0) {
+    const busy = document.createElement("div");
+    busy.className = `si-lane-busy${short ? " is-short" : ""}`;
+    busy.style.width = `${Math.min(100, (100 * others) / cap).toFixed(1)}%`;
+    bar.append(busy);
+    bar.title = `${others.toFixed(1)} GB of ${cap.toFixed(1)} held by other programs and Windows`;
+  }
   const val = document.createElement("span");
   val.className = "si-lane-val";
   const [strong, plain] = value;
   if (strong) { const b = document.createElement("b"); b.textContent = strong; val.append(b); }
   if (plain) val.append(document.createTextNode(plain));
+  if (short && others > 0) {
+    const red = document.createElement("span");
+    red.className = "si-lane-short";
+    red.textContent = ` \u00b7 ${others.toFixed(1)} GB held`;
+    val.append(red);
+  }
   host.append(lbl, bar, val);
 }
 
@@ -225,10 +256,15 @@ function renderLanes(host) {
   const vram = gpuOn ? g.estVramMib / 1024 : 0;
   const vramCap = g && g.totalMib > 0 ? g.totalMib / 1024 : 0;
   lane(host, "GPU", vram, vramCap,
-    gpuOn ? [vram.toFixed(1), ` of ${vramCap.toFixed(1)} GB`] : ["", vramCap > 0 ? "not used" : "no GPU found"], c1, c2);
+    gpuOn ? [vram.toFixed(1), ` of ${vramCap.toFixed(1)} GB`] : ["", vramCap > 0 ? "not used" : "no GPU found"], c1, c2,
+    p.vramFreeMib > 0 ? vramCap - p.vramFreeMib / 1024 : 0, !!p.vramHeld);
   const ramCap = st.hardware?.totalRamGib || 0;
   const ram = Math.max(0, p.ramTargetGib || 0);
-  lane(host, "RAM", ram, ramCap, [ram.toFixed(1), ` of ${ramCap.toFixed(1)} GB`], c1, c2);
+  // the free RAM is read while no engine runs: a running one would count its own model
+  const idle = st.engine === "stopped" || st.engine === "error";
+  const ramFree = st.hardware?.availRamGib || 0;
+  lane(host, "RAM", ram, ramCap, [ram.toFixed(1), ` of ${ramCap.toFixed(1)} GB`], c1, c2,
+    p.overload && idle && ramFree > 0 ? ramCap - ramFree : 0, p.cacheRamNeedGib > 0 || ram > ramFree + 0.5);
   const streams = p.isMoe && p.poolMb > 0 && p.cachePct < 99.5;
   const coldPct = streams ? 100 - p.cachePct : 0;
   lane(host, "SSD", coldPct, 100,
@@ -253,10 +289,12 @@ if (window.chrome?.webview) {
       st.hardware = msg.hardware || st.hardware;
       st.settings = msg.settings || st.settings;
       st.modelId = msg.settings?.selectedModelId || st.modelId;
+      st.engine = msg.engine?.state || st.engine;
     } else if (msg.event === "plan" && msg.modelId) {
       st.modelId = msg.modelId;
     }
     if ("plan" in msg && (msg.event === "state" || msg.event === "plan" || msg.event === "gpu")) st.plan = msg.plan;
+    if (msg.event === "engine_status" && msg.data?.state && msg.data.state !== st.engine) { st.engine = msg.data.state; schedule(); }
     if (Array.isArray(msg.ctxCurve)) st.curve = msg.ctxCurve;
     if (msg.event === "state" || msg.event === "plan" || msg.event === "gpu") schedule();
   });

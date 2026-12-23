@@ -2029,6 +2029,8 @@ public sealed partial class BridgeController : IDisposable
             // v9.4.5: OVERLOAD's RAM slider (and the SSD slider tied to it) changes the plan too; without it the curve stayed
             _settings.OverloadMode ? _settings.OverloadRamGib.ToString("F2", System.Globalization.CultureInfo.InvariantCulture) : "-",
             _settings.MnemoKvRamFraction.ToString("F2", System.Globalization.CultureInfo.InvariantCulture), _settings.ThreadsOverride ?? 0,
+            // v9.5.4: the free VRAM the plans saw; without it the curve stayed when a game or a render took the card
+            _settings.OverloadMode ? (GetLiveGpuInfo()?.FreeMib ?? 0) / 128 : -1,
             _hardware); // the record prints every field (RAM, measured bandwidth, drive)
         if (_ctxCurve != null && key == _ctxCurveKey) return _ctxCurve;
         var pts = new List<object>();
@@ -2042,7 +2044,7 @@ public sealed partial class BridgeController : IDisposable
             {
                 ctx = c,
                 tps = Math.Round(p.EstimatedTokPerSec, 1),
-                cacheTps = Math.Round(p.CacheTokPerSec, 1),
+                cacheTps = Math.Round(Math.Max(p.CacheTokPerSec, Math.Max(p.VramTokPerSec, p.FreeTokPerSec)), 1),
                 promptTps = Math.Round(p.Gpu is { Enabled: true } g ? g.EstPrefillTps : 0.0, 0),
                 gpuMode = p.GpuMode,
             });
@@ -2061,12 +2063,25 @@ public sealed partial class BridgeController : IDisposable
     private void CheckFreeRam()
     {
         var p = _shownPlan;
-        if (p is not { Overload: true } || !p.Info.IsMoe || _engine.Current.State is not ("stopped" or "error")) return;
-        double need = RunPlanCalculator.MecRamNeedGib(p.Info, _hardware);
+        if (p is not { Overload: true } || _engine.Current.State is not ("stopped" or "error")) return;
+        double need = p.Info.IsMoe ? RunPlanCalculator.MecRamNeedGib(p.Info, _hardware) : double.PositiveInfinity;
         double now = HardwareProbe.ReadMemoryNow().AvailGib;
-        if (!RamPlanChanges(p.GpuMode == "mec", p.CacheRamNeedGib > 0, need, _hardware.AvailRamGib, now)) return;
+        bool ram = RamPlanChanges(p.GpuMode == "mec", p.CacheRamNeedGib > 0, need, _hardware.AvailRamGib, now);
+        // v9.5.4: the card too: a game, a render or a model in another program takes it and gives it back
+        bool vram = p.VramFreeMib > 0 && GetLiveGpuInfo(forceRefresh: true) is { } live && VramPlanChanges(live.TotalMib, p.VramFreeMib, live.FreeMib);
+        if (!ram && !vram) return;
         _hardware = _hardware with { AvailRamGib = now };
         PushFullState();
+    }
+
+    /// <summary>
+    /// v9.5.4: whether a new reading of the free VRAM is worth a new plan: 384 MiB (three layers of an expert cache's banks), and
+    /// nothing above what an idle desktop leaves, where the plan is the same.
+    /// </summary>
+    public static bool VramPlanChanges(int totalMib, int beforeMib, int nowMib)
+    {
+        int idle = GpuPlanner.IdleFreeVramMib(totalMib);
+        return Math.Abs(Math.Min(idle, nowMib) - Math.Min(idle, beforeMib)) >= 384;
     }
 
     /// <summary>Whether a new reading of the free RAM is worth a new plan (half a GB of slack keeps it from flapping).</summary>
@@ -2107,6 +2122,14 @@ public sealed partial class BridgeController : IDisposable
             cacheTokPerSec = p.CacheTokPerSec,
             cachePromptTps = p.CachePromptTps,
             ramAskedGib = p.RamAskedGib,
+            // v9.5.4: the card next to the other programs, and what it would give without them
+            vramFreeMib = p.VramFreeMib,
+            vramLiveMaxMib = p.VramLiveMaxMib,
+            vramHeld = p.VramHeld,
+            vramNeedMib = p.VramNeedMib,
+            vramTokPerSec = p.VramTokPerSec,
+            freeVramNeedMib = p.FreeVramNeedMib,
+            freeTokPerSec = p.FreeTokPerSec,
             fixedBytesGib = p.FixedBytesGib,
             kvBytesGib = p.KvBytesGib,
             stockKvBytesGib = p.StockKvBytesGib,
@@ -2160,6 +2183,7 @@ public sealed partial class BridgeController : IDisposable
                 gpuExpertLayers = p.Gpu.GpuExpertLayers,
                 moeLayers = p.Gpu.MoeLayers,
                 capMib = p.Gpu.CapMib,
+                cacheMib = p.Gpu.CacheMib,
                 kvType = p.Gpu.KvType,
                 denseLayers = p.Gpu.DenseLayers,
                 headOnGpu = p.Gpu.HeadOnGpu,
@@ -2174,7 +2198,7 @@ public sealed partial class BridgeController : IDisposable
                     expertLayers = x.ExpertLayers, available = x.Available, lockReason = x.Lock,
                     promptTps = x.PromptTps, decodeTps = x.DecodeTps, kvType = x.KvType,
                     denseLayers = x.DenseLayers, headOnGpu = x.HeadOnGpu, kvOnGpu = x.KvOnGpu, kvGpuLayers = x.KvGpuLayers,
-                    kvGpuSparse = x.KvGpuSparse,
+                    kvGpuSparse = x.KvGpuSparse, cacheMib = x.CacheMib,
                 }).ToList(),
             },
         };

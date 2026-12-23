@@ -1923,12 +1923,23 @@ html.wide .rig-models-grid { grid-template-columns: repeat(auto-fill, minmax(380
 }
 .ov-vram-range::-webkit-slider-runnable-track {
   height: 10px; border-radius: 99px;
-  background: linear-gradient(90deg, var(--primary) 0 var(--fill), rgba(255, 255, 255, 0.09) var(--fill) 100%);
+  background: linear-gradient(90deg, var(--primary) 0 var(--fill), rgba(255, 255, 255, 0.09) var(--fill) var(--end, 100%), transparent var(--end, 100%));
 }
 .ov-vram-range::-webkit-slider-thumb {
   -webkit-appearance: none; width: 6px; height: 22px; margin-top: -6px; border-radius: 4px;
   background: #fff; box-shadow: 0 0 0 4px rgba(255, 255, 255, 0.08);
 }
+
+/* v9.5.4: the VRAM other programs hold: the RAM slider's missing part, on this track */
+.ov-range-wrap { position: relative; display: flex; }
+.ov-range-wrap .ov-vram-range { position: relative; }
+.ov-range-held {
+  position: absolute; right: 0; top: 50%; height: 12px; transform: translateY(-50%); box-sizing: border-box;
+  border-radius: 3px 7px 7px 3px; border: 1.5px dashed var(--red);
+  background: color-mix(in srgb, var(--red) 12%, transparent); pointer-events: none;
+}
+.ov-range-held.hidden { display: none; }
+.ov-vram-range.in-held::-webkit-slider-thumb { background: var(--red); }
 
 /* ==================== v9.0 CHAT: COPY / REGENERATE ==================== */
 .msg-acts { display: flex; gap: 6px; margin-top: 6px; opacity: 0; transition: opacity 160ms; }
@@ -2137,6 +2148,13 @@ html.stage .stage-insight {
   position: absolute; inset: 0 auto 0 0; border-radius: inherit;
   transition: width 520ms var(--m3-spring-spatial);
 }
+/* v9.5.4: what other programs hold, from the right end; red when it costs the plan speed */
+.si-lane-busy {
+  position: absolute; inset: 0 0 0 auto; box-sizing: border-box; border-radius: 3px 999px 999px 3px;
+  border: 1px dashed rgba(255, 255, 255, 0.3);
+}
+.si-lane-busy.is-short { border: 1.5px dashed var(--red); background: color-mix(in srgb, var(--red) 22%, transparent); }
+.si-lane-short { color: var(--red); font-weight: 600; }
 .si-lane-val { font-size: 12.5px; color: var(--on-surf-var); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .si-lane-val b { color: #ffffff; font-weight: 650; }
 

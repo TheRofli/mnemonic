@@ -3,6 +3,19 @@
 What changed in each version of `mnemonic`, newest first. Installers and checksums for every version are on the
 [Releases](https://github.com/TheRofli/mnemonic/releases) page; the app updates itself from there (Settings → *Updates*).
 
+## v9.5.4 - The VRAM slider shows who holds the card
+
+*2026-12-23*
+
+- **OVERLOAD keeps the VRAM slider when other programs hold the card.** A game, a render or another model can take so much VRAM
+  that a big model falls back to the CPU: NemoChonk 95B with 3.7 of 12 GB free was planned at 5 tok/s, the slider vanished, and
+  the page only said "GPU not used". Now the whole card stays on the slider, the part that is taken is a red dashed line, and
+  below it stands how much VRAM to free and the speed it brings.
+- **RAM and VRAM together.** When a plan waits for both, the page says how much of each it takes.
+- The GPU and RAM bars under the speed chart show what other programs hold: gray, or red when it costs speed.
+- **The plan follows the card.** When a game or a render ends, the faster plan comes by itself within a few seconds.
+- The VRAM slider's line shows the size of the expert cache again.
+
 ## v9.5.3 - The RAM slider shows what is missing
 
 *2026-12-23*

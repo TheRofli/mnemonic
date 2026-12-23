@@ -51,7 +51,7 @@ public sealed class V924Tests
     {
         string root = Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..");
         string js = File.ReadAllText(Path.Combine(root, "wwwroot", "vram.js"));
-        Assert.Contains("(g.available || capSet)", js);
+        Assert.Contains("(g.available || capSet || ", js);
         Assert.Contains("too little for this model", js);
     }
 

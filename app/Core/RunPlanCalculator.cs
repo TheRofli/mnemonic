@@ -57,7 +57,17 @@ public sealed record EngineRunPlan(
     double CacheRamFreeGib = 0.0,
     double CacheTokPerSec = 0.0,
     double CachePromptTps = 0.0,
-    double RamAskedGib = 0.0
+    double RamAskedGib = 0.0,
+    // v9.5.4 OVERLOAD: the card next to the other programs: what is free now, the most a plan may take of it, whether they hold a
+    // good part of it, and what giving it back brings: the free VRAM it takes and the forecast, for the card alone (Vram...) and
+    // together with the RAM of the expert cache (Free...). 0 = no faster plan that way.
+    int VramFreeMib = 0,
+    int VramLiveMaxMib = 0,
+    bool VramHeld = false,
+    int VramNeedMib = 0,
+    double VramTokPerSec = 0.0,
+    int FreeVramNeedMib = 0,
+    double FreeTokPerSec = 0.0
 )
 {
     /// <summary>"off" | "stream" (prompt weights streamed through a small VRAM budget) | "dense" (non-expert layers + KV on the GPU).</summary>
@@ -498,25 +508,54 @@ public static class RunPlanCalculator
         var made = ComputeModes(info, host, ramTargetGib, mode, ctxSize, draftPath, engineDir, threadsOverride, mnemoKvEnabled,
             mnemoKvRamFrac, mnemoKvDir, isInstalled, gpu, gpuEnabled, gpuPreset, gpuCapMib, presetForecasts, lockedPresets, overload,
             secondaryModelsDir, allowExpertCache);
-        // v9.5.3: the plan fell back only because other programs hold the RAM the expert cache pins: say what it would take and
-        // give. NemoChonk 95B on 80 GB with 44.4 GB free (WSL held 14) ran a layer hybrid at 18 tok/s where the cache does 37,
-        // and nothing on the screen said so.
-        if (!overload || !allowExpertCache || !gpuEnabled || gpu == null || !info.IsMoe || made.GpuMode == "mec") return made;
-        double need = MecRamNeedGib(info, host);
-        if (host.AvailRamGib >= need || need > host.TotalRamGib - MecRamSystemGib) return made;
-        var with = ComputeModes(info, host with { AvailRamGib = need + 0.01 }, 0.0, mode, ctxSize, draftPath, engineDir, threadsOverride,
-            mnemoKvEnabled, mnemoKvRamFrac, mnemoKvDir, isInstalled, gpu, gpuEnabled, gpuPreset, gpuCapMib, false, lockedPresets,
-            overload, secondaryModelsDir, allowExpertCache);
-        if (with.GpuMode != "mec" || with.EstimatedTokPerSec <= made.EstimatedTokPerSec) return made;
+        if (!overload || gpu == null || gpu.IsIntegrated || gpu.TotalMib <= 0) return made;
+        int freeMib = gpu.FreeMib > 0 ? Math.Min(gpu.FreeMib, gpu.TotalMib) : gpu.TotalMib;
+        int idleMib = GpuPlanner.IdleFreeVramMib(gpu.TotalMib);
+        bool vramShort = freeMib < idleMib - GpuPlanner.VramHeldMinMib;
+        made = made with { VramFreeMib = freeMib, VramLiveMaxMib = GpuPlanner.OverloadMaxVramMib(gpu.TotalMib, gpu.FreeMib), VramHeld = vramShort };
+        if (!gpuEnabled) return made;
+        // v9.5.3 / v9.5.4: the plan fell back only because other programs hold the RAM the expert cache pins, or the VRAM: say
+        // what it would take and give. NemoChonk 95B on 80 GB with 44.4 GB free (WSL held 14) ran a layer hybrid at 18 tok/s
+        // where the cache does 37; with 8 of the card's 12 GB held it ran on the CPU at 5, and nothing on the screen said why.
+        double need = info.IsMoe && allowExpertCache ? MecRamNeedGib(info, host) : double.PositiveInfinity;
+        bool ramShort = host.AvailRamGib < need && need <= host.TotalRamGib - MecRamSystemGib;
+        if (!ramShort && !vramShort) return made;
+        EngineRunPlan With(bool ram, bool vram) => ComputeModes(info, ram ? host with { AvailRamGib = need + 0.01 } : host,
+            ram ? 0.0 : ramTargetGib, mode, ctxSize, draftPath, engineDir, threadsOverride, mnemoKvEnabled, mnemoKvRamFrac, mnemoKvDir,
+            isInstalled, vram ? gpu with { FreeMib = idleMib } : gpu, gpuEnabled, gpuPreset, gpuCapMib, false, lockedPresets, overload,
+            secondaryModelsDir, allowExpertCache);
+        double now = made.EstimatedTokPerSec;
+        var byRam = ramShort ? With(true, false) : null;
+        if (byRam != null && (byRam.GpuMode != "mec" || byRam.EstimatedTokPerSec <= now)) byRam = null;
+        var byVram = vramShort ? With(false, true) : null;
+        if (byVram != null && byVram.EstimatedTokPerSec <= now * WorthFreeing) byVram = null;
+        var byBoth = ramShort && vramShort ? With(true, true) : null;
+        if (byBoth != null && (byBoth.GpuMode != "mec" || byBoth.EstimatedTokPerSec <= WorthFreeing
+            * Math.Max(now, Math.Max(byRam?.EstimatedTokPerSec ?? 0.0, byVram?.EstimatedTokPerSec ?? 0.0)))) byBoth = null;
+        if ((byRam ?? byBoth) is { } cache)
+        {
+            made = made with
+            {
+                CacheRamNeedGib = Math.Round(need, 1),
+                CacheRamFreeGib = Math.Round(host.AvailRamGib, 1),
+                CacheTokPerSec = cache.EstimatedTokPerSec,
+                CachePromptTps = cache.Gpu?.EstPrefillTps ?? 0.0,
+                RamAskedGib = ramTargetGib > made.RamSliderMaxGib + 0.05 ? Math.Round(need, 1) : 0.0,
+            };
+        }
+        int NeedMib(EngineRunPlan? p) => p?.Gpu is not { } g ? 0
+            : Math.Min(idleMib, (g.EstVramMib + 31) / 32 * 32 + GpuPlanner.OverloadFreeReserveMib(gpu.TotalMib));
         return made with
         {
-            CacheRamNeedGib = Math.Round(need, 1),
-            CacheRamFreeGib = Math.Round(host.AvailRamGib, 1),
-            CacheTokPerSec = with.EstimatedTokPerSec,
-            CachePromptTps = with.Gpu?.EstPrefillTps ?? 0.0,
-            RamAskedGib = ramTargetGib > made.RamSliderMaxGib + 0.05 ? Math.Round(need, 1) : 0.0,
+            VramNeedMib = NeedMib(byVram),
+            VramTokPerSec = byVram?.EstimatedTokPerSec ?? 0.0,
+            FreeVramNeedMib = NeedMib(byBoth),
+            FreeTokPerSec = byBoth?.EstimatedTokPerSec ?? 0.0,
         };
     }
+
+    /// <summary>v9.5.4: a program is worth closing for at least this much more speed.</summary>
+    public const double WorthFreeing = 1.05;
 
     /// <summary>v9.5.3: what Windows and its services keep of the RAM with every program closed, GiB.</summary>
     public const double MecRamSystemGib = 3.0;

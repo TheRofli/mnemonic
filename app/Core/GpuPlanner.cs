@@ -119,12 +119,20 @@ public static class GpuPlanner
         {
             // Leave ~6% of total (at least 640 MiB) of live free VRAM for Windows DWM/apps (v8.1: was 12.5% of free, plus an 8%
             // planning margin, both sized for the ReBAR spill that GGML_VK_DISABLE_HOST_VISIBLE_VIDMEM now prevents).
-            int freeReserve = Math.Max(640, totalGpuMib / 16);
-            int liveCeiling = Math.Max(512, (freeGpuMib - freeReserve) / 32 * 32);
+            int liveCeiling = Math.Max(512, (freeGpuMib - OverloadFreeReserveMib(totalGpuMib)) / 32 * 32);
             return Math.Min(totalCeiling, liveCeiling);
         }
         return totalCeiling;
     }
+
+    /// <summary>What an OVERLOAD plan leaves of the free VRAM.</summary>
+    public static int OverloadFreeReserveMib(int totalGpuMib) => Math.Max(640, totalGpuMib / 16);
+
+    /// <summary>v9.5.4: the free VRAM of a card that only the Windows desktop uses.</summary>
+    public static int IdleFreeVramMib(int totalGpuMib) => totalGpuMib - Math.Max(512, totalGpuMib / 16);
+
+    /// <summary>v9.5.4: other programs hold the card from this much on, over what the desktop takes (a browser stays under it).</summary>
+    public const int VramHeldMinMib = 1024;
 
     /// <summary>
     /// Live free VRAM ceiling applied to both SAFE and OVERLOAD plans so we never knowingly exceed real free VRAM.

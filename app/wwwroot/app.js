@@ -1,4 +1,4 @@
-// mnemonic v9.5.3 — Seamless Liquid Glass × Summer Vibe × Google Material 3 Expressive
+// mnemonic v9.5.4 — Seamless Liquid Glass × Summer Vibe × Google Material 3 Expressive
 // Zero external dependencies, safe DOM APIs only, full C# WebView2 bridge integration.
 
 const post = (payload) => {
@@ -142,11 +142,11 @@ window.mnemonicEmblem = (id, size, floating, overload) => createLiquidGlassEmble
 window.mnemonicSelectedModel = () => state.settings?.selectedModelId || "";
 
 const GLASS_PNG_ICONS = {
-  mneme1: "icons/mneme1.png?v=9.5.3",
-  minicpm5: "icons/minicpm5.png?v=9.5.3",
-  nanbeige43: "icons/nanbeige43.png?v=9.5.3",
-  "mnemonic-safe": "icons/mnemonic-safe.png?v=9.5.3",
-  "mnemonic-overload": "icons/mnemonic-overload.png?v=9.5.3",
+  mneme1: "icons/mneme1.png?v=9.5.4",
+  minicpm5: "icons/minicpm5.png?v=9.5.4",
+  nanbeige43: "icons/nanbeige43.png?v=9.5.4",
+  "mnemonic-safe": "icons/mnemonic-safe.png?v=9.5.4",
+  "mnemonic-overload": "icons/mnemonic-overload.png?v=9.5.4",
 };
 
 // Preload all sculpted glass PNGs so OVERLOAD toggle and disc scrolling never flash a blank frame.
@@ -2118,7 +2118,11 @@ function renderPlan() {
   $("ram-break").classList.toggle("is-short", shortGib > 0);
   $("ram-plateau-lbl").classList.toggle("is-short", shortGib > 0);
   if (shortGib > 0) {
-    $("ram-break").textContent = `Free ${shortGib.toFixed(1)} GB more RAM for ~${p.cacheTokPerSec.toFixed(0)} tok/s`;
+    // v9.5.4: only together with the VRAM other programs hold
+    const alsoGb = p.freeTokPerSec > 0 && p.cacheTokPerSec >= p.freeTokPerSec ? Math.max(0.1, Math.ceil((p.freeVramNeedMib - p.vramFreeMib) / 102.4) / 10) : 0;
+    $("ram-break").textContent = alsoGb > 0
+      ? `Free ${shortGib.toFixed(1)} GB RAM and ${alsoGb.toFixed(1)} GB VRAM for ~${p.cacheTokPerSec.toFixed(0)} tok/s`
+      : `Free ${shortGib.toFixed(1)} GB more RAM for ~${p.cacheTokPerSec.toFixed(0)} tok/s`;
     $("ram-plateau-lbl").textContent = `expert cache ${p.cacheRamNeedGib.toFixed(1)} GB`;
     $("ram-break").title = `The expert cache keeps every expert in RAM the GPU reads directly. It needs ${p.cacheRamNeedGib.toFixed(1)} GB of free RAM; ` +
       `${p.cacheRamFreeGib.toFixed(1)} GB is free now. Close programs that hold memory (browsers, WSL, virtual machines): the plan changes by itself.`;
