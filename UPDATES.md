@@ -31,11 +31,11 @@ What changed in each version of `mnemonic`, newest first. Installers and checksu
 
 *2026-12-23*
 
-- **NemoChonk 95B reads prompts almost 7x faster under a 6 GB limit.** It now takes the expert cache there too. RTX 4070 SUPER,
-  VRAM slider at 6 GB, 16K: a 6K-token prompt 97 -> **647** tok/s, for a slightly slower reply, 22.8 -> 19.8 tok/s.
+- **NemoChonk 95B reads prompts about 6x faster under a 6 GB limit.** It now takes the expert cache there too. RTX 4070 SUPER,
+  VRAM slider at 6 GB, 16K: a 6K-token prompt 97 -> **about 600** tok/s, for a slightly slower reply, 22.8 -> about 19 tok/s.
 - **Qwen4 writes faster on 4.5-6 GB of VRAM.** With few experts in VRAM its own draft block costs more than it saves, so the
   planner leaves it off there and gives its memory to the experts. The same plan with and without it, `UD-Q4_K_XL`: 4.5 GB
-  34.9 -> **40.0** tok/s, 5 GB 36.2 -> **44.9**, 6 GB 48.2 -> **55.7**. The answer is the same.
+  35.2 -> **39.9** tok/s, 5 GB 35.2 -> **44.8**, 6 GB 47.7 -> **55.5**. The answer is the same.
 - The 4.5-6 GB numbers above were taken on a PC in use, so they are rough; they will be measured again on an idle one.
 - **The speed forecast matches what you get.** It is fitted to the speeds measured with engine 1.0.5: gpt-oss-20b 83 -> 130
   tok/s in a new chat (measured 129.5), LFM2 200 -> 291 (325.6), Qwen3-30B 83 -> 107 (108.7), granite 50 -> 31 (30.9). The

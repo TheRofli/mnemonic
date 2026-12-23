@@ -27,11 +27,28 @@ Qwen4 thinks before it answers; its reasoning tokens count as generated tokens.
 | Qwen4-35B-A3B | `Q3_K` 28.0 GB | 131.9 (103.5–150.6, 24) | 2,859 (6) | 139.3 |
 | Qwen4-35B-A3B | `UD-Q3_K_XL` 30.9 GB | 108.6 (96.8–138.1, 24) | 2,770 (6) | 122.1 |
 | Qwen4-35B-A3B | `UD-Q4_K_XL` 36.2 GB | 95.1 (80.0–114.9, 24) | 2,494 (6) | 99.4 |
+| NemoChonk-Nano-95B-A7B Preview | `UD-Q2_K_XL` 38.3 GB | 55.6 (47.3–61.0, 16) | 1,685 (4) | 56.3 |
 | NemoChonk-Nano-95B-A7B Preview | `UD-Q4_K_XL` 53.4 GB | 42.5 (40.8–44.9, 16) | 1,568 (4) | 44.3 |
 
 Sizes are bytes on disk in GB (10^9), every part of the file; the Qwen4 files hold an 11.5 GB per-layer embedding table
 in their second part. In the first round the Qwen4 `Q3_K` file read its two
 documents at 1,735 and 1,829 tok/s, in the other two at 2,851 to 2,914.
+
+NemoChonk `UD-Q2_K_XL` came later the same day, with v9.5.2 (the same engine) and other programs open on the PC: 59.5 tok/s and
+1,421 on the prompt in the first round, 50.9 and 1,685 in the second. Beside the second one `UD-Q4_K_XL` ran at 40.6 and 1,416,
+against 42.5 and 1,568 on the idle PC. To be measured again on an idle PC.
+
+**Under a VRAM limit.** The same client, v9.5.2's plans with OVERLOAD's VRAM slider set lower, one round each in the same
+daytime hours, so these are rough:
+
+| Model | File | VRAM limit | Generation, median (range, replies) | Prompt, median (runs) |
+|---|---|---:|---:|---:|
+| NemoChonk-Nano-95B-A7B Preview | `UD-Q4_K_XL` | 6 GB | 18.6 (17.7–19.2, 8) | 576 (2) |
+| Qwen4-35B-A3B | `UD-Q4_K_XL` | 6 GB | 49.4 (26.0–56.1, 8) | 1,371 (2) |
+| Qwen4-35B-A3B | `UD-Q4_K_XL` | 5 GB | 42.0 (41.1–44.5, 8) | 1,878 (2) |
+| Qwen4-35B-A3B | `UD-Q4_K_XL` | 4.5 GB | 38.3 (37.4–40.7, 8) | 1,518 (2) |
+| Qwen4-35B-A3B | `UD-Q3_K_XL` | 4.5 GB | 43.5 (35.9–45.5, 8) | 1,768 (2) |
+| Qwen4-35B-A3B | `UD-Q3_K_XL` | 4 GB | 35.1 (32.3–35.9, 8) | 1,757 (2) |
 
 **128K.** Qwen4 with MTP, the app's 128K plan (expert cache, `q8_0` KV cache, ubatch 1024), one prompt of 123,264 tokens
 and 256 new tokens, two runs: `UD-Q4_K_XL` prompt 1,330 / 1,332, generation 75.1 / 76.5 tok/s; `UD-Q3_K_XL` 1,683 / 1,683 and
@@ -68,7 +85,7 @@ The same PC and client as above, 16K context, 23 December unless noted. Each eng
 
 | Engine | Version | Weights | Set-up |
 |---|---|---|---|
-| mnemonic | v9.5.0, engine 1.0.5, Vulkan | `UD-Q3_K_XL`, `UD-Q4_K_XL` | the app's plan: expert cache (`-ot exps=Vulkan0_Sysmem`), `-ub 8192`, f16 KV cache, MTP drafts of 2 on Qwen4, `-t 4` |
+| mnemonic | v9.5.0 (NemoChonk `UD-Q2_K_XL`: v9.5.2), engine 1.0.5, Vulkan | `UD-Q2_K_XL`, `UD-Q3_K_XL`, `UD-Q4_K_XL` | the app's plan: expert cache (`-ot exps=Vulkan0_Sysmem`), `-ub 8192`, f16 KV cache, MTP drafts of 2 on Qwen4, `-t 4` |
 | llama.cpp | b13559 (`6a72ead81`), the official Windows CUDA 13.5 and Vulkan builds | the same files | `-c 16384 -fa on --moe-cache-fit`, on Qwen4 also `--spec-type draft-mtp --spec-draft-n-max 2` |
 | Strata | 0.2.36 desktop, CUDA 13 | its Compact packs: Qwen4 15.3 GB and its `Q8_0` per-layer embedding table 21.8 GB; NemoChonk 38.2 GB | the arguments its app writes for this card |
 
@@ -83,10 +100,11 @@ The same PC and client as above, 16K context, 23 December unless noted. Each eng
 | mnemonic | NemoChonk `UD-Q4_K_XL` | 42.5 (40.8–44.9, 16) | 1,568 (4) | 44.3 |
 | llama.cpp, CUDA | NemoChonk `UD-Q4_K_XL` | 37.2 (34.8–37.8, 16) | 1,054 (4) | 37.5 |
 | llama.cpp, Vulkan | NemoChonk `UD-Q4_K_XL` | 15.4 (13.6–16.6, 8) | 135 (2) | 13.0 |
+| mnemonic | NemoChonk `UD-Q2_K_XL` | 55.6 (47.3–61.0, 16) | 1,685 (4) | 56.3 |
 | Strata | NemoChonk Compact pack | 50.1 (48.0–51.3, 16) | 2,609 (4) | 50.7 |
 
 **The files are not the same size.** Bits a weight, the file over the model's 95.2 billion weights: NemoChonk `UD-Q4_K_XL` 53.4 GB 4.5,
-Strata's Compact pack 38.2 GB 3.2 (Strata's own words for it: part of the experts re-coded to 3 and 2 bits). A smaller expert is
+`UD-Q2_K_XL` 38.3 GB 3.2, Strata's Compact pack 38.2 GB 3.2 (Strata's own words for it: part of the experts re-coded to 3 and 2 bits). A smaller expert is
 a shorter copy over PCIe, which is most of a NemoChonk token. On Qwen4 the Compact pack is 15.3 GB without the table;
 `UD-Q3_K_XL` is 19.4 and `UD-Q4_K_XL` 24.7. Only the speed was measured, not which file answers better.
 
