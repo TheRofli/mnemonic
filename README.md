@@ -36,8 +36,9 @@ One PC, two models, one test for every engine: 8 chat replies and a 6K-token doc
   **2.8x faster** on the 95B NemoChonk (42.5 vs 15.4).
 - It is also ahead of llama.cpp's own CUDA build on both: Qwen4 95.1 vs 85.5 tok/s and 2,494 vs 1,833 on the prompt, NemoChonk
   42.5 vs 37.2 and 1,568 vs 1,054.
-- Against Strata on CUDA it generates **1.6x as fast** on Qwen4 (95.1 vs 61.3) at the same prompt speed. On NemoChonk Strata is
-  faster (50.1 vs 42.5, prompt 2,609 vs 1,568) with its own Compact pack of 38 GB; mnemonic runs the 53 GB `UD-Q4_K_XL` GGUF.
+- Strata runs its own Compact packs, which keep fewer bits than a 4-bit GGUF. On Qwen4 mnemonic generates **1.6x as fast** all the
+  same (95.1 vs 61.3), at the same prompt speed. On NemoChonk Strata is faster (50.1 vs 42.5, prompt 2,609 vs 1,568) with a pack of
+  3.2 bits a weight; mnemonic runs `UD-Q4_K_XL` with 4.5.
 
 | | mnemonic | [Strata](https://github.com/Niko1221/Strata) | [Basalt](https://github.com/jesdga95/basalt) | [llama.cpp](https://github.com/ggml-org/llama.cpp) |
 |---|---|---|---|---|
@@ -116,8 +117,8 @@ Cursor.
 
 | File | Size | |
 |---|---:|---|
-| [`mnemonic-setup-v9.5.1.exe`](https://github.com/TheRofli/mnemonic/releases/latest) | 146 MB | Installer for Windows 10 and 11, x64 |
-| [`mnemonic-win64-v9.5.1.zip`](https://github.com/TheRofli/mnemonic/releases/latest) | 98 MB | Portable, nothing to install |
+| [`mnemonic-setup-v9.5.2.exe`](https://github.com/TheRofli/mnemonic/releases/latest) | 146 MB | Installer for Windows 10 and 11, x64 |
+| [`mnemonic-win64-v9.5.2.zip`](https://github.com/TheRofli/mnemonic/releases/latest) | 98 MB | Portable, nothing to install |
 
 [SHA-256 checksums](https://github.com/TheRofli/mnemonic/releases/latest) · [Build from source](engine/README.md) · [mnemo-kv](https://github.com/TheRofli/mnemo-kv), its long-context KV cache
 

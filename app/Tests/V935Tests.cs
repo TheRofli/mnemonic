@@ -114,9 +114,8 @@ public sealed class V935Tests
     public void ExpertCacheForecast_NemoChonkRouting_IsHotterThanQwen4s()
     {
         var nemo = NemoChonk();
-        Assert.Equal(GpuPlanner.NemoChonkMecHitExponent, GpuPlanner.MecHitExponent(nemo));
         var (q, _) = ModelCatalog.BuildPreviewGgufInfo(ModelCatalog.FindSpec("qwen4")!, assumeE5: true, quant: "q4");
-        Assert.Equal(4.0, GpuPlanner.MecHitExponent(q));
+        Assert.True(GpuPlanner.MecHitRate(nemo, 0.05) > GpuPlanner.MecHitRate(q, 0.05) + 0.05);
         // the measured case: 3955 MiB of banks over the 28 pinned expert blocks, 42.0 tok/s at 16K (engine 1.0.5)
         double ms = GpuPlanner.EstimateMecDecodeMs(nemo, 3955, GpuPlanner.EstimateTflops("NVIDIA GeForce RTX 4070 SUPER", 12288),
             16384, "f16", 0, 31.8);

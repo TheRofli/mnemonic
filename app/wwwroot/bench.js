@@ -49,7 +49,21 @@ function renderHero() {
   if (g?.enabled) chip(g.mode === "mec" ? `Expert cache \u00b7 ${(g.estVramMib / 1024).toFixed(1)} GB VRAM` : `GPU \u00b7 ${(g.estVramMib / 1024).toFixed(1)} GB VRAM`);
   else chip("CPU only");
   if (p?.ramTargetGib) chip(`${p.ramTargetGib.toFixed(1)} GB RAM`);
-  if (p?.estimatedTokPerSec > 0) chip(`forecast ~${p.estimatedTokPerSec.toFixed(p.estimatedTokPerSec >= 20 ? 0 : 1)} tok/s`);
+  const fc = forecastAt(forecastOf(p), 0);
+  if (fc > 0) chip(`forecast ~${fc.toFixed(fc >= 20 ? 0 : 1)} tok/s`);
+}
+
+/** The plan's forecast: in a new chat and with the whole context filled. */
+function forecastOf(p) {
+  if (!(p?.estimatedTokPerSec > 0)) return null;
+  return { base: Math.max(p.estimatedBaseTokPerSec || 0, p.estimatedTokPerSec), full: p.estimatedTokPerSec, ctx: p.contextSize || 4096 };
+}
+
+/** The forecast at a context depth: a token's time grows evenly from the one to the other. */
+function forecastAt(f, depth) {
+  if (!f) return 0;
+  const a = 1000 / f.base, b = 1000 / f.full;
+  return 1000 / (a + (b - a) * Math.min(1, Math.max(0, depth || 0) / f.ctx));
 }
 
 /** Forecast against the median of the runs, with their range. */
@@ -58,7 +72,7 @@ function renderVs() {
   host.replaceChildren();
   const r = st.last;
   if (!r || !(r.genTps > 0)) return;
-  const fc = st.forecastAtRun || 0;
+  const fc = forecastAt(st.forecastAtRun, r.depthTokens);
   const max = Math.max(r.genTpsMax || 0, r.genTps, fc) * 1.08;
   const row = (label, value, cls, range) => {
     const line = el("div", "bvs-row");
@@ -126,7 +140,7 @@ function addResult(r) {
   h.push({
     key, at: Date.now(), model: r.modelName || modelName(), short: shortName(r.modelName || modelName()),
     ov: !!st.settings?.overloadMode, ctxK: Math.round((st.plan?.contextSize || st.settings?.contextSize || 0) / 1024),
-    gen: r.genTps, prompt: r.promptTps, forecast: st.plan?.estimatedTokPerSec || 0,
+    gen: r.genTps, prompt: r.promptTps, forecast: forecastAt(forecastOf(st.plan), r.depthTokens),
   });
   saveHistory(h);
 }
@@ -140,15 +154,15 @@ if (window.chrome?.webview) {
       st.plan = msg.plan || null;
       st.catalog = msg.catalog || [];
       st.custom = msg.customModels || [];
-      if (msg.lastBench && !st.last) { st.last = msg.lastBench; st.forecastAtRun = st.plan?.estimatedTokPerSec || 0; }
+      if (msg.lastBench && !st.last) { st.last = msg.lastBench; st.forecastAtRun = forecastOf(st.plan); }
       renderHero();
       renderVs();
       renderHistory();
     } else if (msg.event === "bench_progress" && msg.running) {
-      st.forecastAtRun = st.plan?.estimatedTokPerSec || 0;
+      st.forecastAtRun = forecastOf(st.plan);
     } else if (msg.event === "bench_result") {
       st.last = msg.data;
-      if (!st.forecastAtRun) st.forecastAtRun = st.plan?.estimatedTokPerSec || 0;
+      if (!st.forecastAtRun) st.forecastAtRun = forecastOf(st.plan);
       addResult(msg.data);
       renderVs();
       renderHistory();

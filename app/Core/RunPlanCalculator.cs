@@ -1016,6 +1016,9 @@ public static class RunPlanCalculator
             }
             env[MecVar] = mecAsk.ToString(CultureInfo.InvariantCulture);
             promptBatch = EngineCapabilities.HasAsciiFlag(srvBin, MecBorrowVar) ? GpuPlanner.MecPromptBatch(gpuPlan, info, ctxSize) : 0;
+            // v9.5.2: the prompt forecast of the batch the engine really runs with
+            if (promptBatch > 0) gpuPlan = gpuPlan with { EstPrefillTps = Math.Round(gpuPlan.EstPrefillTps
+                * GpuPlanner.EstimateMecPrefillTps(info, promptBatch, 35.5, gpuPlan.CacheMib) / GpuPlanner.EstimateMecPrefillTps(info, gpuPlan.Ubatch, 35.5, gpuPlan.CacheMib), 0) };
             // the prompt's buffer in one allocation: the banks take its free part in one piece (ggml splits it at 1 GiB otherwise)
             if (promptBatch > 0) env[VkBlockVar] = MecVkBlockBytes.ToString(CultureInfo.InvariantCulture);
             if (gpuPlan.CapMib > 0)
@@ -1515,11 +1518,11 @@ public static class RunPlanCalculator
             double dT = balancedSupported ? PredictDenseGpuTps(info, poolMb, cachePct, kTurboEff, hostBwGbs, archEffGpu * turboExtraEff, 0.50, tf, ctxSize, kvT) : dL;
             if (gpuPlan.ExpertCache)
             {
-                // v9.0 expert cache (GpuPlanner.EstimateMecDecodeMs) at a short and at the full context depth; the built-in MTP
-                // draft (n=2) adds ~9% (Qwen4 UD-Q4_K_XL 53.0 -> 57.6 tok/s, UD-Q3_K_XL 62.3 -> 71.6, 16K, 2K prompts)
+                // v9.0 expert cache (GpuPlanner.EstimateMecDecodeMs) in a new chat (v9.5.2: 512 tokens, 8K before) and with the
+                // context full; the built-in MTP draft (n=2) adds MecMtpGain
                 double mtpG = qwenMtp && selfMtp ? MecMtpGain : 1.0;
                 int mecCpu = Math.Max(0, MecCpuLayers(info, host));
-                double msShort = GpuPlanner.EstimateMecDecodeMs(info, gpuPlan.CacheMib, tf, Math.Min(ctxSize, 8192), kvT, mecCpu, hostBwGbs);
+                double msShort = GpuPlanner.EstimateMecDecodeMs(info, gpuPlan.CacheMib, tf, Math.Min(ctxSize, 512), kvT, mecCpu, hostBwGbs);
                 double msFull = GpuPlanner.EstimateMecDecodeMs(info, gpuPlan.CacheMib, tf, ctxSize, kvT, mecCpu, hostBwGbs);
                 double mb = Math.Round(1000.0 / msShort * mtpG, 1);
                 double mn = Math.Round(Math.Min(mb, 1000.0 / msFull * mtpG), 1);
@@ -1709,7 +1712,10 @@ public static class RunPlanCalculator
             var noCache = ComputeCore(info, host, ramTargetGib, mode, ctxSize, draftPath, engineDir, threadsOverride, mnemoKvEnabled,
                 mnemoKvRamFrac, mnemoKvDir, isInstalled, gpu, gpuEnabled, gpuPreset, gpuCapMib, presetForecasts, lockedPresets,
                 overload, secondaryModelsDir, allowExpertCache: false, fastKv: fastKv);
-            if (noCache.EstimatedTokPerSec > result.EstimatedTokPerSec)
+            // v9.5.2: NemoChonk's prompts run on the CPU without the cache (97 tok/s against 647 under a 6 GB limit): a slightly
+            // slower reply is worth it (19.8 against 22.8 tok/s)
+            double keep = info.Arch == "nemochonk" ? MecPromptKeepFrac : 1.0;
+            if (noCache.EstimatedTokPerSec * keep > result.EstimatedTokPerSec)
             {
                 return noCache;
             }
@@ -1987,6 +1993,8 @@ public static class RunPlanCalculator
 
     private static double RoutedCpuCalib(GgufModelInfo info)
     {
+        // NemoChonk's experts work in a 768-wide latent space: their shapes do not follow n_embd, so the bits are not known here
+        if (info.Arch == "nemochonk") return 1.0;
         double bpw = RoutedBitsPerWeight(info);
         return bpw > 0 && bpw < 4.2 ? 1.0 + Q3RoutedCpuCalibPerBit * (4.2 - bpw) : 1.0;
     }
@@ -2080,8 +2088,11 @@ public static class RunPlanCalculator
     public const string MecExpertsPattern = "exps=Vulkan0_Sysmem";
     // MTP n=2 over no draft with the expert cache (v9.1, 16K, 2K prompts, median of 3): Qwen4 UD-Q4_K_XL 51.5 -> 68.4 tok/s,
     // Qwen3.8-Flash-Next UD-Q2_K_XL with its shared head 20.8 -> 26.2 (v9.0: 1.09 from 53.0 -> 57.6 before the GDN fusion).
-    // v9.5: Qwen4 UD-Q4_K_XL 82.3 -> 99.5, UD-Q3_K_XL 89.6 -> 104.1 (4 short prompts)
-    public const double MecMtpGain = 1.19;
+    // v9.5: Qwen4 UD-Q4_K_XL 82.3 -> 99.5, UD-Q3_K_XL 89.6 -> 104.1 (4 short prompts); 82.3 -> 95.1 and 66.9 -> 77.9 (under 8 GB)
+    // over 16-24 longer replies
+    public const double MecMtpGain = 1.16;
+    /// <summary>v9.5.2: the cache stays while it keeps this share of the generation speed, for a model whose prompts need it.</summary>
+    public const double MecPromptKeepFrac = 0.8;
 
     /// <summary>
     /// The expert cache pins every routed expert in RAM as GPU-visible host memory. Windows gives a process at most about half of
@@ -2336,15 +2347,19 @@ public static class RunPlanCalculator
         // mneme-1 Q3 all 27 layers 151-157 tok/s (model 157), Q4 all 161-166 (162), Q3 26/27 127 (138), Q4 23/27 92 (98),
         // Qwen4 Q3 23/41 47 (53). v8.0.8 used 0.42 / 0.14 ms, fitted to runs that had silently spilled to shared memory.
         double gpuRoutedMs = f * activeRoutedGib / (memGbs * 0.75) * 1000.0;
-        double kernelFloorMs = 0.09 * Math.Max(1, info.NLayer);
+        // v9.5.2: with every expert layer in VRAM the fused kernels of engine 1.0.5 leave 0.052 ms a layer (16K, new chat: LFM2-8B-A1B
+        // 325.6 tok/s, mneme-1 Q4 191.2; the 5 ms floor of the forecast capped the first at 200)
+        bool allInVram = f >= 0.999;
+        double kernelFloorMs = (allInVram ? 0.052 : 0.09) * Math.Max(1, info.NLayer);
+        double minMs = allInVram ? 2.0 : 5.0;
         // v9.2.3: the scan costs the same whatever the cache type (the x2.5 was fitted on q8_0/q4_0 cells): mneme-1 Q4, all 27
         // layers, 30K of 32K filled, q8_0 131.0 tok/s and q8_0/q4_0 131.1 (two runs each), where the byte count forecast 115.4
         // and 123.7; MiniCPM5 at 8K decoded f16, q8_0 and q8_0/q4_0 equally fast. A smaller cache pays only by the layers it frees.
         double kvGpuMs = HybridKvScanCalib * GpuPlanner.KvMib(info, ctxSize, "q8_0/q4_0") / 1024.0 / memGbs * 1000.0;
 
         double gain = Math.Max(1.0, mtpGpuGain);
-        double baseMs = Math.Max(5.0, (cpuRoutedMs + handoffMs + denseGpuMs + gpuRoutedMs + kernelFloorMs) / gain);
-        double netMs = Math.Max(5.0, (cpuRoutedMs + handoffMs + denseGpuMs + gpuRoutedMs + kernelFloorMs + kvGpuMs) / gain);
+        double baseMs = Math.Max(minMs, (cpuRoutedMs + handoffMs + denseGpuMs + gpuRoutedMs + kernelFloorMs) / gain);
+        double netMs = Math.Max(minMs, (cpuRoutedMs + handoffMs + denseGpuMs + gpuRoutedMs + kernelFloorMs + kvGpuMs) / gain);
         double baseTps = Math.Round(1000.0 / baseMs, 1);
         double netTps = Math.Round(1000.0 / netMs, 1);
         return (baseTps, netTps, Math.Round(Math.Max(0.0, baseTps - netTps), 1));

@@ -85,6 +85,11 @@ The same PC and client as above, 16K context, 23 December unless noted. Each eng
 | llama.cpp, Vulkan | NemoChonk `UD-Q4_K_XL` | 15.4 (13.6–16.6, 8) | 135 (2) | 13.0 |
 | Strata | NemoChonk Compact pack | 50.1 (48.0–51.3, 16) | 2,609 (4) | 50.7 |
 
+**The files are not the same size.** Bits a weight, the file over the model's 95.2 billion weights: NemoChonk `UD-Q4_K_XL` 53.4 GB 4.5,
+Strata's Compact pack 38.2 GB 3.2 (Strata's own words for it: part of the experts re-coded to 3 and 2 bits). A smaller expert is
+a shorter copy over PCIe, which is most of a NemoChonk token. On Qwen4 the Compact pack is 15.3 GB without the table;
+`UD-Q3_K_XL` is 19.4 and `UD-Q4_K_XL` 24.7. Only the speed was measured, not which file answers better.
+
 Two rows are from 21 December, the same PC and client: Strata's Qwen4 pack is no longer on this PC, and llama.cpp's
 Vulkan build ran Qwen4 at 5.9 tok/s in both starts of this night, so the table keeps its better run. Basalt was not run: it needs an NVIDIA Blackwell GPU (sm_120 or sm_121), and this card is an Ada (sm_89).
 

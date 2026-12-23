@@ -3,6 +3,20 @@
 What changed in each version of `mnemonic`, newest first. Installers and checksums for every version are on the
 [Releases](https://github.com/TheRofli/mnemonic/releases) page; the app updates itself from there (Settings → *Updates*).
 
+## v9.5.2 - NemoChonk on 6 GB, and a forecast that matches
+
+*2026-12-23*
+
+- **NemoChonk 95B reads prompts almost 7x faster under a 6 GB limit.** It now takes the expert cache there too. RTX 4070 SUPER,
+  VRAM slider at 6 GB, 16K: a 6K-token prompt 97 -> **647** tok/s, for a slightly slower reply, 22.8 -> 19.8 tok/s.
+- **Qwen4 writes faster on 4.5-6 GB of VRAM.** With few experts in VRAM its own draft block costs more than it saves, so the
+  planner leaves it off there and gives its memory to the experts. The same plan with and without it, `UD-Q4_K_XL`: 4.5 GB
+  34.9 -> **40.0** tok/s, 5 GB 36.2 -> **44.9**, 6 GB 48.2 -> **55.7**. The answer is the same.
+- **The speed forecast matches what you get.** It is fitted to the speeds measured with engine 1.0.5: gpt-oss-20b 83 -> 130
+  tok/s in a new chat (measured 129.5), LFM2 200 -> 291 (325.6), Qwen3-30B 83 -> 107 (108.7), granite 50 -> 31 (30.9). The
+  first number is now a new chat, the second a full context, and Bench compares its runs with the forecast at their own
+  length. Prompt speeds are fitted too.
+
 ## v9.5.1 - The expert cache on 4-8 GB of VRAM
 
 *2026-12-23*

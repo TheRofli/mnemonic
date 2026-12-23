@@ -42,7 +42,8 @@ public sealed record BenchmarkResult(
     double GenTpsMin = 0.0,
     double GenTpsMax = 0.0,
     double FirstRunGenTps = 0.0,
-    double TtftMs = 0.0
+    double TtftMs = 0.0,
+    int DepthTokens = 0   // v9.5.2: the context the replies were written at (prompt + half of the reply), for the forecast beside them
 );
 
 public sealed record BenchRun(double PromptTps, double GenTps, double PromptMs, int PromptN, int PredictedN, int DraftN,
@@ -849,7 +850,8 @@ public sealed class EngineManager : IDisposable
                 GenTpsMin: genMin,
                 GenTpsMax: genMax,
                 FirstRunGenTps: runList[0].GenTps,
-                TtftMs: ttftMs
+                TtftMs: ttftMs,
+                DepthTokens: (int)Median(measured.Select(x => x.PromptN + x.PredictedN / 2.0))
             );
         }
         finally

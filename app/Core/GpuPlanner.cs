@@ -551,6 +551,8 @@ public static class GpuPlanner
         double streamedGib = info.RoutedBytes * Math.Clamp(1.0 - gpuExpertFrac, 0.0, 1.0) / GiB;
         double transferS = streamedGib / EstimateStreamGibs(tflops);
         double computeSPerTok = 0.25e-3 * Math.Pow(ActiveGib(info) / 1.35, 2.0) * (35.5 / Math.Max(0.5, tflops));
+        // v9.5.2: mneme-1 Q4 with every layer in VRAM reads a 6K-token prompt at 7172 tok/s with engine 1.0.5 (forecast 4695)
+        if (gpuExpertFrac >= 0.999 && info.Arch == "minicpm5_moe") computeSPerTok *= 0.65;
         return ubatch / (transferS + computeSPerTok * ubatch);
     }
 
@@ -722,10 +724,12 @@ public static class GpuPlanner
             // (4640 / 3700 MiB) prompt 336 / 736, generation 41.3 / 38.0. The largest batch that keeps MecUbKeep of the banks.
             int ubWanted = ctxSize <= 32768 ? 2048 : MecLongCtxUbatch;
             // v9.5.1: the smaller minimum only where no plan reaches the usual one
-            double[] minBanks = { MecMinFraction * routedMib, MecMinBanksMib(info) };
-            GpuPresetInfo? MecWith(string kv, double minMib)
+            double[] minBanks = info.Arch == "nemochonk"
+                ? new[] { MecMinFraction * routedMib, MecMinBanksMib(info), MecTinyBanksMib }   // v9.5.2
+                : new[] { MecMinFraction * routedMib, MecMinBanksMib(info) };
+            GpuPresetInfo? MecWith(string kv, double minMib, int mtp)
             {
-                double CacheAt(int ub) => Math.Floor((room - MecDenseVramMib(info, ctxSize, ub, kv, mtpMib)) / 32.0) * 32.0;
+                double CacheAt(int ub) => Math.Floor((room - MecDenseVramMib(info, ctxSize, ub, kv, mtp)) / 32.0) * 32.0;
                 double base512 = CacheAt(512);
                 if (base512 < minMib) return null;
                 int ubChosen = 512;
@@ -734,18 +738,25 @@ public static class GpuPlanner
                     if (ub > ubWanted) continue;
                     if (CacheAt(ub) >= MecUbKeep * Math.Min(base512, routedMib)) { ubChosen = ub; break; }
                 }
-                double cache = Math.Min(CacheAt(ubChosen), Math.Ceiling(routedMib / 32.0) * 32.0);
-                int denseV = MecDenseVramMib(info, ctxSize, ubChosen, kv, mtpMib);
+                // v9.5.2: the tiny banks are there for the prompt, so they come with a batch that streams it well
+                if (minMib == MecTinyBanksMib) ubChosen = Math.Max(ubChosen, 1024);
+                double cache = Math.Min(Math.Max(minMib == MecTinyBanksMib ? base512 : 0.0, CacheAt(ubChosen)), Math.Ceiling(routedMib / 32.0) * 32.0);
+                int denseV = MecDenseVramMib(info, ctxSize, ubChosen, kv, mtp);
                 return new(3, "max", "mec", ubChosen, (int)Math.Ceiling(denseV + cache), 0, true, "", KvType: kv, HeadOnGpu: true,
-                    KvOnGpu: true, CacheMib: (int)cache);
+                    KvOnGpu: true, MtpOff: mtp == 0 && mtpMib > 0, CacheMib: (int)cache);
             }
+            var with = MecPick(mtpMib);
+            if (mtpMib > 0 && (with == null || !MecDraftPays(info, with.CacheMib, tflops))) return MecPick(0) ?? with;
+            return with;
+            GpuPresetInfo? MecPick(int mtp)
+            {
             if (fastKv && decodeTps != null)
             {
                 // v9.2.3 Fast: every KV type the cache can sit next to, the fastest at this context (a smaller KV leaves more banks)
                 var fastOrder = ctxSize <= 32768 ? new[] { "f16", "q8_0", "q8_0/q4_0" } : new[] { "q8_0", "q8_0/q4_0" };
                 foreach (double min in minBanks)
                 {
-                    var cands = fastOrder.Select(kv => MecWith(kv, min)).Where(x => x != null).Select(x => x!).ToList();
+                    var cands = fastOrder.Select(kv => MecWith(kv, min, mtp)).Where(x => x != null).Select(x => x!).ToList();
                     if (cands.Count > 0) return PickFastest(cands, decodeTps);
                 }
                 return null;
@@ -754,11 +765,12 @@ public static class GpuPlanner
             {
                 foreach (string kv in kvOrder)
                 {
-                    var p = MecWith(kv, min);
+                    var p = MecWith(kv, min, mtp);
                     if (p != null) return p;
                 }
             }
             return null;
+            }
         }
         var gen = ResidentOrLocked(2, "gen", genOrder, new[] { 512 });   // KV in RAM: ub 1024 measured no faster (418 vs 411)
         presets.Add(gen);
@@ -788,7 +800,7 @@ public static class GpuPlanner
 
         double gpuTps = PinnedHostPrefillUplift * (chosen.Mode == "stream"
             ? EstimateStreamPrefillTps(info, chosen.Ubatch, tflops)
-            : chosen.Mode == "mec" ? EstimateMecPrefillTps(info, chosen.Ubatch, tflops)
+            : chosen.Mode == "mec" ? EstimateMecPrefillTps(info, chosen.Ubatch, tflops, chosen.CacheMib)
             : EstimateResidentPrefillTps(info, chosen.Ubatch, tflops, chosen.ExpertLayers / (double)Math.Max(1, moeLayers)));
         int genNeed = DenseVramMib(info, ctxSize, 512, "q8_0");
 
@@ -861,7 +873,7 @@ public static class GpuPlanner
         double tflops = EstimateTflops(plan.DeviceName, plan.TotalMib);
         double gpuTps = PinnedHostPrefillUplift * (p.Mode == "stream"
             ? EstimateStreamPrefillTps(info, p.Ubatch, tflops)
-            : p.Mode == "mec" ? EstimateMecPrefillTps(info, p.Ubatch, tflops)
+            : p.Mode == "mec" ? EstimateMecPrefillTps(info, p.Ubatch, tflops, p.CacheMib)
             : EstimateResidentPrefillTps(info, p.Ubatch, tflops, p.ExpertLayers / (double)Math.Max(1, plan.MoeLayers)));
         return plan with
         {
@@ -998,7 +1010,8 @@ public static class GpuPlanner
         {
             if (ub <= plan.Ubatch) break;
             double left = plan.CacheMib - MecBatchMibPerToken(info) * (ub - plan.Ubatch);
-            if (left >= Math.Max(MecBatchMinMib, MecBatchMinBanks * plan.CacheMib)) return ub;
+            double keep = left >= MecBatchFreeMib ? MecBatchMinBanks : 0.5;
+            if (left >= Math.Max(MecBatchMinMib, keep * plan.CacheMib)) return ub;
         }
         return 0;
     }
@@ -1008,6 +1021,12 @@ public static class GpuPlanner
     public const double MecBatchMaxCached = 0.6;
     /// <summary>The share of the plan's banks that has to stay outside the prompt's buffer.</summary>
     public const double MecBatchMinBanks = 0.35;
+    /// <summary>
+    /// v9.5.2: with less than this outside the buffer, half of the banks have to stay there: the lent part is refilled after
+    /// every prompt and is worth less than its own banks. Qwen4 UD-Q4_K_XL, 16K, no draft: under 4608 MiB ub 4096 -> 2048
+    /// 33.9 -> 40.0 tok/s (prompt 1878 -> 1662), under 6144 ub 8192 -> 4096 51.7 -> 55.7 (2429 -> 2093).
+    /// </summary>
+    public const double MecBatchFreeMib = 1200.0;
     /// <summary>v9.5.1: and at least this much, or a plan under a small VRAM limit could pass it.</summary>
     public const double MecBatchMinMib = 360.0;
     /// <summary>The prompt's buffer per token of the batch, measured: 0.18-0.21 MiB (GLM-4.7-Flash, Qwen3, Qwen4), 0.31 granite, 0.37 NemoChonk.</summary>
@@ -1042,19 +1061,35 @@ public static class GpuPlanner
         : (int)Math.Ceiling(1.05 * (info.ExpertTensorsPerLayer - 1) / (double)info.ExpertTensorsPerLayer
             * info.RoutedBytes / MiB / Math.Max(1, info.MoeLayers));
     /// <summary>
-    /// Prompt speed with the cache: the streaming estimate at ub 512 (Qwen4 UD-Q4_K_XL forecast 310, measured 312-336) times
-    /// the measured gain of the batch (ub 1024 1.5x: 478; ub 2048 2.25x: 746 at 16K, 736 at 120K).
+    /// Prompt speed with the cache: the streaming estimate at ub 512 times what the model gains from the cache's own prompt path
+    /// (<see cref="MecPromptGain"/>, measured with 6K-token prompts at ub 8192) and the share of it a smaller batch keeps:
+    /// Qwen4 UD-Q4_K_XL 2494 tok/s at ub 8192, 1922-2093 at 4096, 1564-1662 at 2048; NemoChonk 1568, 1190, 940-990, and 647
+    /// at 1024. With most experts in the banks the batch does not matter (gpt-oss-20b). RTX 4070 SUPER, engine 1.0.5.
     /// </summary>
-    public static double EstimateMecPrefillTps(GgufModelInfo info, int ub, double tflops) =>
-        EstimateResidentPrefillTps(info, 512, tflops, 0.0) * (ub >= 2048 ? MecPrefillGain2048 : ub >= 1024 ? MecPrefillGain1024 : 1.7);
+    public static double EstimateMecPrefillTps(GgufModelInfo info, int ub, double tflops, double cacheMib = 0.0) =>
+        EstimateResidentPrefillTps(info, 512, tflops, 0.0) * MecPromptGain(info)
+        * (cacheMib >= MecBatchMaxCached * info.RoutedBytes / MiB ? 1.0
+            : ub >= 8192 ? 1.0 : ub >= 4096 ? 0.78 : ub >= 2048 ? 0.62 : ub >= 1024 ? 0.48 : 0.25);
+
+    public static double MecPromptGain(GgufModelInfo info) => info.Arch switch
+    {
+        "qwen3moe" => 9.4, "deepseek2" => 4.9, "granitehybrid" => 7.0, "gpt-oss" => 7.2, "qwen4exp" => 7.6, "nemochonk" => 12.2, _ => 7.0,
+    };
 
     /// <summary>
-    /// v9.0.1 measured with the device copy of the experts (Qwen4 UD-Q4_K_XL, MTP on): ub 2048 979-1014 tok/s. v9.5: engine 1.0.5
-    /// copies only the experts a batch selected and takes the cached ones from VRAM: 1826-1904 tok/s (9K tokens), NemoChonk 755;
-    /// ub 1024 at 128K 1349 (48K tokens).
+    /// v9.5.2: whether the model's own draft block pays with these banks. A step with two drafted tokens reads the weights once
+    /// for all three, but copies the missed experts of each: it pays while copying one token's misses takes less time than the
+    /// rest of a step. Qwen4, 16K, with / without the draft: UD-Q4_K_XL under 4608 MiB of VRAM 34.9 / 40.0 tok/s, 5120 36.2 / 44.9,
+    /// 6144 48.2 / 55.7 (off), 8192 77.9 / 66.9 (on); UD-Q3_K_XL under 4096 38.9 / 36.7 (off), 6144 69.5 / 60.7 (on). The answer
+    /// is the same either way, and the draft's VRAM goes to the banks.
     /// </summary>
-    public const double MecPrefillGain2048 = 7.5;
-    public const double MecPrefillGain1024 = 5.0;
+    public static bool MecDraftPays(GgufModelInfo info, double cacheMib, double tflops)
+    {
+        // a draft head in its own file (Qwen3.8-Flash-Next 125B) was measured to pay with 14% of the experts in the banks: 20.8 -> 26.2
+        if (info.MtpShardPath != null) return true;
+        var s = EstimateMecDecodeSplit(info, cacheMib, tflops, 512, "f16");
+        return s.MissMs / MecMissWait(s.HitRate) < s.DenseMs + s.BankMs + s.OpsMs;
+    }
 
     /// <summary>
     /// Below this share of the routed experts in the banks the cache does not pay against the dense plan. v9.1: 0.05 (was
@@ -1076,31 +1111,65 @@ public static class GpuPlanner
     }
 
     /// <summary>
-    /// Share of the experts selected per token found in the banks, by bank share f (dynamic LRU-frequency cache, prompt
-    /// rebalance). Qwen4 traces (wiki prompts, 650 steps): LRU 30% -> 89%, 50% -> 94.5%. Fitted on both measured quants (16K,
-    /// 2K prompts): UD-Q4_K_XL f 0.31 forecast 50.4 vs 53.0 tok/s, UD-Q3_K_XL f 0.43 66.6 vs 62.3.
+    /// v9.5.2, NemoChonk only: banks that hold only part of one token's picks, for a limit of about 6 GB. The rest of a token
+    /// comes over PCIe, so generation is a little slower than with the experts on the CPU, but a prompt streams through the GPU
+    /// instead of being computed on the CPU (its prompts are 6 times slower there, unlike Qwen4's).
     /// </summary>
-    public static double MecHitRate(double f, double exponent = 4.0) => 1.0 - Math.Pow(Math.Clamp(1.0 - f, 0.0, 1.0), exponent);
+    public const double MecTinyBanksMib = 256.0;
 
     /// <summary>
-    /// v9.3.5: how sharply a model's routing concentrates on its hot experts (the exponent of <see cref="MecHitRate"/>).
-    /// NemoChonk (512 experts, top-10) picks from a much hotter core than Qwen4: with 11% of the pinned experts in the banks
-    /// (4137 MiB over 23 expert blocks) it decoded 25.1 tok/s at 16K (median of 3, short prompts), where the Qwen4 curve
-    /// gives 37% hits and this one 69% (forecast 23.7); llama.cpp's own MoE cache measured 65% hits at 10% on the same model.
-    /// With the Qwen4 curve the cache lost to the layer hybrid (forecast 20.5, measured 19.2).
+    /// Share of the experts selected per token found in the banks, by bank share f: 1 - exp(-c f^p). v9.5.2: fitted to the hit
+    /// rates the engine counted over 16 chat replies a model (engine 1.0.5, RTX 4070 SUPER, 16K), measured / this:
+    /// Qwen4 UD-Q4_K_XL 89.5 / 88.7% of the picks with 30% of the experts in the banks, UD-Q3_K_XL 93.3 / 93.4 (40%), Q3 E6 96.1 / 96.1
+    /// (50%), gpt-oss-20b 98.6 / 98.6, Qwen3-30B-A3B 92.9 / 92.8, GLM-4.7-Flash 86.0 / 86.1, granite-4.0-h-small 77.7 / 77.6,
+    /// NemoChonk (512 experts, the hottest core) 66.5 / 67.3 with 9%, 53.4 / 51.8 with 4.5%, 33.6 / 34.0 with 1.8%.
     /// </summary>
-    public static double MecHitExponent(GgufModelInfo info) => info.Arch == "nemochonk" ? NemoChonkMecHitExponent : 4.0;
-    public const double NemoChonkMecHitExponent = 10.0;
+    public static double MecHitRate(GgufModelInfo info, double f)
+    {
+        if (f >= 0.999) return 1.0;
+        var (c, p) = info.Arch switch
+        {
+            "qwen4exp" => (5.5, 0.76),
+            "qwen3moe" => (5.5, 0.76),
+            "gpt-oss" => (5.8, 0.76),
+            "deepseek2" => (4.4, 0.76),
+            "granitehybrid" => (2.85, 0.76),
+            "nemochonk" => (4.7, 0.60),
+            _ => (4.4, 0.76),
+        };
+        return 1.0 - Math.Exp(-c * Math.Pow(Math.Max(0.0, f), p));
+    }
+
+    /// <summary>
+    /// v9.5.2: what a layer of the model costs on the GPU beyond reading its weights (routing, norms, recurrent and attention
+    /// kernels), ms on an RTX 4070 SUPER: what the measured replies leave after the weights, the banks and the misses.
+    /// granite's Mamba layers and GLM's latent attention take the most.
+    /// </summary>
+    public static double MecLayerMs(GgufModelInfo info) => info.Arch switch
+    {
+        "gpt-oss" => 0.052, "qwen3moe" => 0.081, "deepseek2" => 0.130, "granitehybrid" => 0.280, "qwen4exp" => 0.097, "nemochonk" => 0.085, _ => 0.09,
+    };
+
+    /// <summary>
+    /// v9.5.2: the KV scan over the cost of reading a q8_0 cache of the context once. Plain attention pays twice (Qwen3-30B-A3B 108.7
+    /// tok/s in a new chat, 93.3 after a 6K-token prompt; GLM-4.7-Flash 72.3, 65.0); gpt-oss's window and Qwen4's block
+    /// selection read less (128.8 after 6K; Qwen4 UD-Q4_K_XL 75.8 at 123K).
+    /// </summary>
+    public static double MecKvCost(GgufModelInfo info) => info.Arch switch
+    {
+        "gpt-oss" => 0.3, "qwen4exp" => 0.75, "granitehybrid" => 1.0, "nemochonk" => 1.0, _ => 2.1,
+    };
 
     /// <summary>Host-to-GPU rate of the gather of missed experts (wide contiguous reads; 4070 SUPER PCIe 4.0 x16: ~20 GiB/s).</summary>
     public static double MecPcieGibs(double tflops) => 1.7 * EstimateStreamGibs(tflops);
 
     /// <summary>
-    /// Decode ms of the expert cache: dense part + bank hits from VRAM + missed experts over PCIe + the KV scan + a per-layer
-    /// floor of small kernels. Calibrated, RTX 4070 SUPER, 16K, 2K prompts: Qwen4 UD-Q4_K_XL 6.5 GB banks 18.9 ms (53.0 tok/s,
-    /// warm turns 18.2 ms) with GPU time split dense 6.7 / gather 5-7 / banks 2.3 / other 3.6 ms; UD-Q3_K_XL 6.8 GB 16.1 ms.
-    /// v9.5 (engine 1.0.5: the cache runs on the GPU, fused expert kernels, the missed experts are copied beside the matmuls):
-    /// no draft, 16K, UD-Q4_K_XL 12.2 ms, UD-Q3_K_XL 11.2 ms, NemoChonk 95B UD-Q4_K_XL 24.9 ms with 3955 MiB of banks.
+    /// Decode ms of the expert cache: the dense weights + the picks found in the banks, both at VRAM speed + the missed experts
+    /// over PCIe + the KV scan + the other kernels of every layer. v9.5.2: fitted to the runs of 23 December 2026 (engine 1.0.5,
+    /// RTX 4070 SUPER, 80 GB DDR4-3200, 16K, chat replies of 256 tokens), measured / this without a draft, tok/s: gpt-oss-20b
+    /// 129.5 / 129, Qwen3-30B-A3B 108.7 / 109, GLM-4.7-Flash 72.3 / 72, granite-4.0-h-small 30.9 / 31, NemoChonk 42.5 / 43, under
+    /// 8192, 7168, 6656 and 6144 MiB of VRAM 35.2 / 34, 30.0 / 29, 23.4 / 26, 19.8 / 20; Qwen4 UD-Q4_K_XL with its draft 95.1 / 98,
+    /// UD-Q3_K_XL 108.6 / 108, without it under 5120 MiB 44.9 / 44.
     /// </summary>
     public static double EstimateMecDecodeMs(GgufModelInfo info, double cacheMib, double tflops, int ctxSize, string kvType,
         int cpuLayers = 0, double hostBwGbs = 0) =>
@@ -1120,9 +1189,7 @@ public static class GpuPlanner
         double gpuShare = Math.Clamp((moe - cpuLayers) / (double)Math.Max(1, moe), 0.0, 1.0);
         double routedAllMib = info.RoutedBytes / MiB;
         double routedMib = routedAllMib * gpuShare;
-        // the dynamic cache tops out near 90% of the experts a token picks (Qwen4 Q3 E6 with half its experts in the banks:
-        // 79.5 tok/s measured, 92 forecast with the plain curve)
-        double h = Math.Min(0.90, MecHitRate(Math.Clamp(cacheMib / Math.Max(1.0, routedMib), 0.0, 1.0), MecHitExponent(info)));
+        double h = MecHitRate(info, Math.Clamp(cacheMib / Math.Max(1.0, routedMib), 0.0, 1.0));
         double perTokMib = routedMib * Math.Max(1, info.KTrain) / Math.Max(1, info.NExperts);
         // the CPU layers: their experts at about half the RAM bandwidth, and a hand-off to the CPU and back per layer
         double cpuMs = 0.0;
@@ -1134,24 +1201,20 @@ public static class GpuPlanner
         }
         double memGibs = EstimateMemGbs(tflops) / 1.073741824;
         double denseMs = DenseGpuMib(info) / 1024.0 / memGibs * 1000.0;
-        // 3-bit experts (Q3_K, about 4 bits a weight or less with the scales) decode slower per byte than Q4_K-Q6_K in the
-        // Vulkan matrix-vector kernels: UD-Q3_K_XL 69.4 tok/s and Q3 E6 79.5 measured at 16K, UD-Q4_K_XL 57.9
-        double expertParams = (double)Math.Max(1, info.NExperts) * Math.Max(1, MoeLayersOf(info)) * 3.0 * Math.Max(1, info.FfnExpDim) * Math.Max(1, info.NEmbd);
-        double bpw = info.RoutedBytes * 8.0 / expertParams;
-        double bankCost = bpw < 4.2 ? 2.5 : 1.6;
-        double bankMs = bankCost * h * perTokMib / 1024.0 / memGibs * 1000.0;
-        double missMs = MecMissShare * (1.0 - h) * perTokMib / 1024.0 / MecPcieGibs(tflops) * 1000.0;
-        // the KV scan at its plain bandwidth cost here (Qwen4 UD-Q4_K_XL 128K q8_0 KV, 4.6 GB banks, MTP n=2: 49.1 tok/s at
-        // 120K vs 57.6 at 16K with 6.2 GB banks; the dense-mode x2.5 calibration forecast 34)
-        // v9.2.3: at the q8_0 cost whatever the cache type (it was fitted on q8_0; the type did not change decode speed where it
-        // was measured, see RunPlanCalculator.PredictHybridGpuTps): a smaller cache pays only by the banks it frees
-        double kvMs = KvMib(info, ctxSize, "q8_0") / 1024.0 / memGibs * 1000.0;
-        double opsMs = 0.055 * Math.Max(1, info.NLayer) * Math.Clamp(35.5 / Math.Max(1.0, tflops), 1.0, 3.0);
+        double bankMs = h * perTokMib / 1024.0 / memGibs * 1000.0;
+        double missMs = MecMissWait(h) * (1.0 - h) * perTokMib / 1024.0 / MecPcieGibs(tflops) * 1000.0;
+        // v9.2.3: at the q8_0 cost whatever the cache type (the type did not change decode speed where it was measured, see
+        // RunPlanCalculator.PredictHybridGpuTps): a smaller cache pays only by the banks it frees
+        double kvMs = MecKvCost(info) * KvMib(info, ctxSize, "q8_0") / 1024.0 / memGibs * 1000.0;
+        double opsMs = MecLayerMs(info) * Math.Max(1, info.NLayer) * Math.Clamp(35.5 / Math.Max(1.0, tflops), 1.0, 3.0);
         return new MecDecodeSplit(denseMs, bankMs, missMs, kvMs, opsMs, cpuMs, h);
     }
 
-    /// <summary>v9.5: the part of the copy time of the missed experts that a step still waits for (engine 1.0.5 runs the rest beside its matmuls).</summary>
-    public const double MecMissShare = 0.5;
+    /// <summary>
+    /// The part of the copy time of the missed experts that a step waits for: engine 1.0.5 copies beside its matmuls, which hides
+    /// more of it the fewer picks are missed (v9.5.2: 0.45 at 10% missed, 0.63 at 33%, 1.0 at 80%).
+    /// </summary>
+    public static double MecMissWait(double hitRate) => 0.35 + 0.85 * (1.0 - hitRate);
 
     /// <summary>v9.1 split expert cache: GPU to CPU and back for each layer whose experts stay on the CPU.</summary>
     public const double MecCpuLayerHandoffMs = 0.35;
