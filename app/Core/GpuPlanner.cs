@@ -557,6 +557,16 @@ public static class GpuPlanner
     }
 
     /// <summary>
+    /// v9.5.3: the same for a plan the engine runs without the expert cache. NemoChonk's experts left in RAM are computed on the
+    /// CPU for a prompt too (its pinned host buffer is off, see EngineRunPlan.CpuExpertsNoHost): 88-99 tok/s measured, 260 forecast.
+    /// </summary>
+    public static double EstimateLayerPrefillTps(GgufModelInfo info, int ubatch, double tflops, double gpuExpertFrac)
+    {
+        double tps = EstimateResidentPrefillTps(info, ubatch, tflops, gpuExpertFrac);
+        return info.Arch == "nemochonk" && gpuExpertFrac < 0.999 ? Math.Min(tps, 95.0 / Math.Max(0.05, 1.0 - gpuExpertFrac) / PinnedHostPrefillUplift) : tps;
+    }
+
+    /// <summary>
     /// The four CFG presets for this model and context, all under the 2 GiB ceiling: 0 lite (ub 256 streaming), 1 prompt
     /// (fastest streaming ubatch that fits 768 MiB), 2 generate (attention, router, shared expert and KV resident, f16 KV when
     /// it fits 1.5 GiB, else q8_0), 3 max (the same in 2 GiB with q8_0 or q8_0/q4_0 KV and a larger ubatch: longer contexts).
@@ -801,7 +811,7 @@ public static class GpuPlanner
         double gpuTps = PinnedHostPrefillUplift * (chosen.Mode == "stream"
             ? EstimateStreamPrefillTps(info, chosen.Ubatch, tflops)
             : chosen.Mode == "mec" ? EstimateMecPrefillTps(info, chosen.Ubatch, tflops, chosen.CacheMib)
-            : EstimateResidentPrefillTps(info, chosen.Ubatch, tflops, chosen.ExpertLayers / (double)Math.Max(1, moeLayers)));
+            : EstimateLayerPrefillTps(info, chosen.Ubatch, tflops, chosen.ExpertLayers / (double)Math.Max(1, moeLayers)));
         int genNeed = DenseVramMib(info, ctxSize, 512, "q8_0");
 
         return new GpuPlan(true, "", gpu.Name, gpu.Index, gpu.TotalMib, enabled, enabled ? chosen.Mode : "off", chosen.VramMib, minMib, maxMib,
@@ -874,7 +884,7 @@ public static class GpuPlanner
         double gpuTps = PinnedHostPrefillUplift * (p.Mode == "stream"
             ? EstimateStreamPrefillTps(info, p.Ubatch, tflops)
             : p.Mode == "mec" ? EstimateMecPrefillTps(info, p.Ubatch, tflops, p.CacheMib)
-            : EstimateResidentPrefillTps(info, p.Ubatch, tflops, p.ExpertLayers / (double)Math.Max(1, plan.MoeLayers)));
+            : EstimateLayerPrefillTps(info, p.Ubatch, tflops, p.ExpertLayers / (double)Math.Max(1, plan.MoeLayers)));
         return plan with
         {
             Presets = list, Preset = p.Index, Mode = plan.Enabled ? p.Mode : "off", Ubatch = p.Ubatch, EstVramMib = p.VramMib,

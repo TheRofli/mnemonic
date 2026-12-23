@@ -1,4 +1,4 @@
-// mnemonic v9.5.2 — Seamless Liquid Glass × Summer Vibe × Google Material 3 Expressive
+// mnemonic v9.5.3 — Seamless Liquid Glass × Summer Vibe × Google Material 3 Expressive
 // Zero external dependencies, safe DOM APIs only, full C# WebView2 bridge integration.
 
 const post = (payload) => {
@@ -37,6 +37,7 @@ const state = {
   ramValue: 5.5,
   ramMin: 2.0,
   ramMax: 8.5,
+  ramNeed: 0,
   ramLocked: false,
   lastRenderedOverload: null,
 };
@@ -141,11 +142,11 @@ window.mnemonicEmblem = (id, size, floating, overload) => createLiquidGlassEmble
 window.mnemonicSelectedModel = () => state.settings?.selectedModelId || "";
 
 const GLASS_PNG_ICONS = {
-  mneme1: "icons/mneme1.png?v=9.5.2",
-  minicpm5: "icons/minicpm5.png?v=9.5.2",
-  nanbeige43: "icons/nanbeige43.png?v=9.5.2",
-  "mnemonic-safe": "icons/mnemonic-safe.png?v=9.5.2",
-  "mnemonic-overload": "icons/mnemonic-overload.png?v=9.5.2",
+  mneme1: "icons/mneme1.png?v=9.5.3",
+  minicpm5: "icons/minicpm5.png?v=9.5.3",
+  nanbeige43: "icons/nanbeige43.png?v=9.5.3",
+  "mnemonic-safe": "icons/mnemonic-safe.png?v=9.5.3",
+  "mnemonic-overload": "icons/mnemonic-overload.png?v=9.5.3",
 };
 
 // Preload all sculpted glass PNGs so OVERLOAD toggle and disc scrolling never flash a blank frame.
@@ -834,34 +835,59 @@ function formatWizKvHint(tierVal) {
 const sliderEl = $("m3-slider");
 let draggingSlider = false;
 
+/** v9.5.3: the right end of the track: the RAM the expert cache needs, when the free RAM is too little for it. */
+function ramTrackEnd() { return state.ramNeed > state.ramMax ? state.ramNeed : state.ramMax; }
+/** The missing part has one stop, its end: anything short of it runs the same plan as the whole model in RAM. */
+function snapRam(raw) {
+  if (state.ramNeed > state.ramMax && raw > state.ramMax) return raw > (state.ramMax + state.ramNeed) / 2 ? state.ramNeed : state.ramMax;
+  return Math.max(state.ramMin, Math.min(state.ramMax, Math.round(raw * 10) / 10));
+}
+
 function updateSplitSliderVisual() {
   const hw = state.hardware;
   const totalRam = hw ? hw.totalRamGib : 16.0;
   const locked = state.ramLocked || (state.ramMax - state.ramMin < 0.05);
   sliderEl.classList.toggle("locked", locked);
   sliderEl.setAttribute("aria-valuemin", state.ramMin.toFixed(1));
-  sliderEl.setAttribute("aria-valuemax", state.ramMax.toFixed(1));
+  sliderEl.setAttribute("aria-valuemax", ramTrackEnd().toFixed(1));
   sliderEl.setAttribute("aria-valuenow", state.ramValue.toFixed(1));
 
+  const end = ramTrackEnd();
+  const hasShort = !locked && end > state.ramMax;
+  const inShort = hasShort && state.ramValue > state.ramMax + 0.05;
+  sliderEl.classList.toggle("has-short", hasShort);
+  sliderEl.classList.toggle("in-short", inShort);
+  $("sl-short").classList.toggle("hidden", !hasShort);
   if (!locked) {
-    const pct = Math.max(0, Math.min(1, (state.ramValue - state.ramMin) / Math.max(0.05, state.ramMax - state.ramMin)));
+    const pct = Math.max(0, Math.min(1, (state.ramValue - state.ramMin) / Math.max(0.05, end - state.ramMin)));
     const w = sliderEl.clientWidth || 500;
+    const shortPx = hasShort ? (w * (end - state.ramMax)) / Math.max(0.05, end - state.ramMin) : 0;
     const px = Math.max(6, Math.min(w - 6, pct * w));
     const gap = 8;
-    $("sl-active").style.width = `${Math.max(0, px - gap)}px`;
-    $("sl-inactive").style.width = `${Math.max(0, w - px - gap)}px`;
+    $("sl-active").style.width = `${Math.max(0, (inShort ? w - shortPx + 4 : px) - gap)}px`;
+    $("sl-inactive").style.width = `${Math.max(0, w - px - gap - (hasShort ? shortPx + 4 : 0))}px`;
+    $("sl-inactive").style.right = hasShort ? `${shortPx + 4}px` : "0";
+    // the dashed part starts after the handle when the handle stands at the end of the model
+    if (hasShort) $("sl-short").style.width = `${Math.max(0, inShort ? shortPx : Math.min(shortPx, w - px - gap))}px`;
     $("sl-handle").style.left = `${px}px`;
     const tip = $("sl-tip");
     tip.style.left = `${px}px`;
-    tip.textContent = `${state.ramValue.toFixed(1)} GB`;
+    const asked = inShort ? state.plan?.cacheRamNeedGib || state.ramValue : state.ramValue;
+    tip.textContent = inShort ? `${asked.toFixed(1)} GB \u00b7 not enough free` : `${asked.toFixed(1)} GB`;
   }
 
   const readout = $("ram-readout");
   const isOverload = !!state.plan?.overload;
+  readout.classList.toggle("is-short", inShort);
   const titleEl = $("ram-title");
   // v9.4.4: OVERLOAD has its own RAM slider; the planner only chooses until the user moves one
   if (titleEl) titleEl.textContent = isOverload ? (locked ? "Auto Allocation (OVERLOAD)" : "RAM for the model") : "RAM Allocation";
-  if (isOverload && state.plan && !locked) {
+  if (inShort) {
+    readout.replaceChildren(
+      document.createTextNode(`${state.plan.cacheRamNeedGib.toFixed(1)} GB needed `),
+      Object.assign(document.createElement("span"), { textContent: `/ ${state.plan.cacheRamFreeGib.toFixed(1)} GB free` })
+    );
+  } else if (isOverload && state.plan && !locked) {
     readout.replaceChildren(
       document.createTextNode(`${state.ramValue.toFixed(1)} GB `),
       Object.assign(document.createElement("span"), { textContent: `/ ${totalRam.toFixed(1)} GB` })
@@ -893,7 +919,7 @@ function emitSliderPlan(val) {
     window.dispatchEvent(new CustomEvent("mn-ov-ram", { detail: val }));
     state.sliderDebounce = setTimeout(() => {
       if (!targetModelId || targetModelId !== state.settings?.selectedModelId) return;
-      post({ cmd: "set_overload_ram", gib: val });
+      post({ cmd: "set_overload_ram", gib: val > state.ramMax ? Math.max(val, state.plan?.cacheRamNeedGib || 0) : val });
     }, 250);
     return;
   }
@@ -913,9 +939,7 @@ function setSliderFromClientX(cx) {
   if (state.ramLocked || state.ramMax - state.ramMin < 0.05) return;
   const r = sliderEl.getBoundingClientRect();
   const pct = Math.max(0, Math.min(1, (cx - r.left) / Math.max(1, r.width)));
-  const raw = state.ramMin + pct * (state.ramMax - state.ramMin);
-  const snapped = Math.round(raw * 10) / 10;
-  emitSliderPlan(Math.max(state.ramMin, Math.min(state.ramMax, snapped)));
+  emitSliderPlan(snapRam(state.ramMin + pct * (ramTrackEnd() - state.ramMin)));
 }
 
 sliderEl.addEventListener("pointerdown", (e) => {
@@ -940,10 +964,10 @@ sliderEl.addEventListener("keydown", (e) => {
   if (state.ramLocked || state.ramMax - state.ramMin < 0.05) return;
   if (e.key === "ArrowRight" || e.key === "ArrowUp") {
     e.preventDefault();
-    emitSliderPlan(Math.min(state.ramMax, Math.round((state.ramValue + 0.2) * 10) / 10));
+    emitSliderPlan(state.ramValue >= state.ramMax - 0.01 ? ramTrackEnd() : Math.min(state.ramMax, Math.round((state.ramValue + 0.2) * 10) / 10));
   } else if (e.key === "ArrowLeft" || e.key === "ArrowDown") {
     e.preventDefault();
-    emitSliderPlan(Math.max(state.ramMin, Math.round((state.ramValue - 0.2) * 10) / 10));
+    emitSliderPlan(state.ramValue > state.ramMax ? state.ramMax : Math.max(state.ramMin, Math.round((state.ramValue - 0.2) * 10) / 10));
   }
 });
 
@@ -953,6 +977,13 @@ window.addEventListener("mn-ov-ram-preview", (e) => {
   state.ramValue = Math.max(state.ramMin, Math.min(state.ramMax, Number(e.detail) || state.ramValue));
   updateSplitSliderVisual();
 });
+
+// v9.5.3: a program closed (or opened) while the page is up changes what OVERLOAD can plan
+setInterval(() => {
+  if (document.visibilityState !== "visible" || draggingSlider || !state.plan?.overload || !state.plan.isMoe) return;
+  if ((state.engine?.state || "stopped") !== "stopped" && state.engine?.state !== "error") return;
+  post({ cmd: "check_ram" });
+}, 4000);
 
 // ==================== CONTROLS WIRING ====================
 
@@ -1993,7 +2024,10 @@ function renderPlan() {
 
   state.ramMin = p.ramMinGib;
   state.ramMax = p.overload && p.ramSliderMaxGib > 0 ? p.ramSliderMaxGib : p.ramMaxGib;
-  state.ramValue = p.ramTargetGib;
+  // v9.5.3: the expert cache waits for free RAM: the track goes on to what it needs (at least 6% of it, to be seen and grabbed)
+  state.ramNeed = p.overload && p.cacheRamNeedGib > 0
+    ? Math.max(p.cacheRamNeedGib, state.ramMax + 0.06 * (state.ramMax - state.ramMin)) : 0;
+  state.ramValue = state.ramNeed > 0 && p.ramAskedGib > 0 ? state.ramNeed : p.ramTargetGib;
   state.ramLocked = !!p.ramLocked || (state.ramMax - state.ramMin < 0.05);
   $("plan-preview-pill").classList.toggle("hidden", p.isInstalled !== false);
 
@@ -2079,6 +2113,16 @@ function renderPlan() {
     ? `${p.cachePct.toFixed(0)}% of the experts are in RAM; the rest is read from the SSD. ${needGib.toFixed(1)} GB more ` +
       `for the model holds all of them: close other programs and raise the RAM slider, then start the model again.`
     : "";
+
+  const shortGib = p.cacheRamNeedGib > 0 ? Math.max(0.1, Math.ceil((p.cacheRamNeedGib - p.cacheRamFreeGib) * 10) / 10) : 0;
+  $("ram-break").classList.toggle("is-short", shortGib > 0);
+  $("ram-plateau-lbl").classList.toggle("is-short", shortGib > 0);
+  if (shortGib > 0) {
+    $("ram-break").textContent = `Free ${shortGib.toFixed(1)} GB more RAM for ~${p.cacheTokPerSec.toFixed(0)} tok/s`;
+    $("ram-plateau-lbl").textContent = `expert cache ${p.cacheRamNeedGib.toFixed(1)} GB`;
+    $("ram-break").title = `The expert cache keeps every expert in RAM the GPU reads directly. It needs ${p.cacheRamNeedGib.toFixed(1)} GB of free RAM; ` +
+      `${p.cacheRamFreeGib.toFixed(1)} GB is free now. Close programs that hold memory (browsers, WSL, virtual machines): the plan changes by itself.`;
+  }
 
   updateModeButtons(p.mode, p);
 

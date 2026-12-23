@@ -50,7 +50,14 @@ public sealed record EngineRunPlan(
     string BalancedKvType = "", // v9.2.3 OVERLOAD MAX: the KV cache type Fast runs with ("" = Fast is the tail-skip, or none)
     bool RamManual = false,       // v9.4.4: OVERLOAD's RAM was set by its slider (else the planner chose it)
     double RamSliderMaxGib = 0.0, // v9.4.4: the most RAM OVERLOAD's slider offers: the whole model, or all the RAM there is
-    int PromptBatch = 0           // v9.5 expert cache: the prompt batch, when the engine lends its buffer to the banks (0 = Gpu.Ubatch)
+    int PromptBatch = 0,          // v9.5 expert cache: the prompt batch, when the engine lends its buffer to the banks (0 = Gpu.Ubatch)
+    // v9.5.3: the expert cache this PC would run with more free RAM (0 = it runs, or RAM is not what stops it): the free RAM
+    // it needs, what is free now, its forecast, and the slider's value when the user asked for that much
+    double CacheRamNeedGib = 0.0,
+    double CacheRamFreeGib = 0.0,
+    double CacheTokPerSec = 0.0,
+    double CachePromptTps = 0.0,
+    double RamAskedGib = 0.0
 )
 {
     /// <summary>"off" | "stream" (prompt weights streamed through a small VRAM budget) | "dense" (non-expert layers + KV on the GPU).</summary>
@@ -487,6 +494,55 @@ public static class RunPlanCalculator
         bool overload = false,
         string? secondaryModelsDir = null,
         bool allowExpertCache = true)
+    {
+        var made = ComputeModes(info, host, ramTargetGib, mode, ctxSize, draftPath, engineDir, threadsOverride, mnemoKvEnabled,
+            mnemoKvRamFrac, mnemoKvDir, isInstalled, gpu, gpuEnabled, gpuPreset, gpuCapMib, presetForecasts, lockedPresets, overload,
+            secondaryModelsDir, allowExpertCache);
+        // v9.5.3: the plan fell back only because other programs hold the RAM the expert cache pins: say what it would take and
+        // give. NemoChonk 95B on 80 GB with 44.4 GB free (WSL held 14) ran a layer hybrid at 18 tok/s where the cache does 37,
+        // and nothing on the screen said so.
+        if (!overload || !allowExpertCache || !gpuEnabled || gpu == null || !info.IsMoe || made.GpuMode == "mec") return made;
+        double need = MecRamNeedGib(info, host);
+        if (host.AvailRamGib >= need || need > host.TotalRamGib - MecRamSystemGib) return made;
+        var with = ComputeModes(info, host with { AvailRamGib = need + 0.01 }, 0.0, mode, ctxSize, draftPath, engineDir, threadsOverride,
+            mnemoKvEnabled, mnemoKvRamFrac, mnemoKvDir, isInstalled, gpu, gpuEnabled, gpuPreset, gpuCapMib, false, lockedPresets,
+            overload, secondaryModelsDir, allowExpertCache);
+        if (with.GpuMode != "mec" || with.EstimatedTokPerSec <= made.EstimatedTokPerSec) return made;
+        return made with
+        {
+            CacheRamNeedGib = Math.Round(need, 1),
+            CacheRamFreeGib = Math.Round(host.AvailRamGib, 1),
+            CacheTokPerSec = with.EstimatedTokPerSec,
+            CachePromptTps = with.Gpu?.EstPrefillTps ?? 0.0,
+            RamAskedGib = ramTargetGib > made.RamSliderMaxGib + 0.05 ? Math.Round(need, 1) : 0.0,
+        };
+    }
+
+    /// <summary>v9.5.3: what Windows and its services keep of the RAM with every program closed, GiB.</summary>
+    public const double MecRamSystemGib = 3.0;
+
+    private static EngineRunPlan ComputeModes(
+        GgufModelInfo info,
+        HardwareInfo host,
+        double ramTargetGib,
+        string mode,
+        int ctxSize,
+        string? draftPath,
+        string engineDir,
+        int? threadsOverride,
+        bool mnemoKvEnabled,
+        double mnemoKvRamFrac,
+        string? mnemoKvDir,
+        bool isInstalled,
+        GpuInfo? gpu,
+        bool gpuEnabled,
+        int gpuPreset,
+        int gpuCapMib,
+        bool presetForecasts,
+        int lockedPresets,
+        bool overload,
+        string? secondaryModelsDir,
+        bool allowExpertCache)
     {
         string want = AppSettings.ValidateMode(mode);
         bool wantFast = want != "lossless";
@@ -2098,19 +2154,22 @@ public static class RunPlanCalculator
     /// The expert cache pins every routed expert in RAM as GPU-visible host memory. Windows gives a process at most about half of
     /// the RAM as such shared GPU memory, and the experts plus the rest of the plan have to fit in free RAM next to the OS reserve.
     /// </summary>
-    public static bool MecRamOk(GgufModelInfo info, HardwareInfo host)
+    public static bool MecRamOk(GgufModelInfo info, HardwareInfo host) => host.AvailRamGib >= MecRamNeedGib(info, host);
+
+    /// <summary>v9.5.3: the free RAM the expert cache needs for this model, GiB (infinite: this PC cannot pin its experts).</summary>
+    public static double MecRamNeedGib(GgufModelInfo info, HardwareInfo host)
     {
         const double GiBd = 1024.0 * 1024 * 1024;
         double routedGib = info.RoutedBytes / GiBd;
         int cpuLayers = MecCpuLayers(info, host);
-        if (cpuLayers < 0) return false;
+        if (cpuLayers < 0) return double.PositiveInfinity;
         // the PLE / engram tables (Qwen4: 10.7 GiB) are committed next to the pinned experts: commit measured 33.0 GB for
         // UD-Q4_K_XL (20.4 GiB experts) and 28.3 GB for UD-Q3_K_XL (15.5 GiB). Qwen3.8's 26.8 GiB engram is read row by row
         // (lazy): commit 57.8 GiB with 42.9 GiB of experts (35.1 pinned, 7.8 on the CPU), i.e. 14.9 GiB for all the rest.
         double lazyShare = MecPastSharedMemory(info, host) ? 0.45 : 1.0;
         double restGib = (info.DenseBytes * 0.15 + info.LazyBytes * lazyShare) / GiBd + 1.5;
         double reserveGib = Math.Clamp(host.TotalRamGib * 0.08, 1.25, 3.0);
-        return routedGib + restGib <= host.AvailRamGib - reserveGib;
+        return routedGib + restGib + reserveGib;
     }
 
     /// <summary>

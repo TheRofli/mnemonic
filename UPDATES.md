@@ -3,6 +3,17 @@
 What changed in each version of `mnemonic`, newest first. Installers and checksums for every version are on the
 [Releases](https://github.com/TheRofli/mnemonic/releases) page; the app updates itself from there (Settings → *Updates*).
 
+## v9.5.3 - The RAM slider shows what is missing
+
+*2026-12-23*
+
+- **OVERLOAD tells you when free RAM holds the speed back.** The expert cache keeps a model's experts in RAM the GPU reads
+  directly. When other programs hold that RAM, the app quietly ran a slower plan: NemoChonk 95B with 44 GB free of 80 was
+  planned at 18 tok/s instead of 37 at 128K. The RAM slider now goes on to what the cache needs, the missing part is a red dashed
+  line, and below it stands how much to free and the speed it brings. The speed chart draws that speed as a red dashed line.
+- **The plan follows the free RAM.** Close a program and the faster plan comes by itself; before, it took a click.
+- NemoChonk's prompt forecast without the cache is right: 100 tok/s instead of 260.
+
 ## v9.5.2 - NemoChonk on 6 GB, and a forecast that matches
 
 *2026-12-23*

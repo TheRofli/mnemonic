@@ -104,7 +104,7 @@ function renderChart(host) {
   curve.forEach((p, i) => { if (Math.abs(Math.log2(p.ctx / selCtx)) < Math.abs(Math.log2(curve[sel].ctx / selCtx))) sel = i; });
 
   const padL = 44, padR = 34, padT = 64, padB = 30;
-  const maxV = Math.max(...curve.map((p) => p.tps));
+  const maxV = Math.max(...curve.map((p) => Math.max(p.tps, p.cacheTps || 0)));
   const step = niceStep(maxV * 1.12);
   const top = Math.ceil((maxV * 1.12) / step) * step;
   const xs = (i) => padL + (curve.length === 1 ? 0 : (i * (W - padL - padR)) / (curve.length - 1));
@@ -137,6 +137,17 @@ function renderChart(host) {
   svg.append(el("path", { d, class: "si-line", stroke: c1, "stroke-width": 6, opacity: 0.55, filter: `url(#${gid}-g)` }));
   const path = el("path", { d, class: "si-line", stroke: `url(#${gid}-l)` });
   svg.append(path);
+
+  // v9.5.3: the speed of the expert cache where only the free RAM is missing
+  const cachePts = curve.map((p, i) => (p.cacheTps > p.tps ? [xs(i), ys(p.cacheTps)] : null)).filter(Boolean);
+  if (cachePts.length > 1) svg.append(el("path", { d: monotonePath(cachePts), class: "si-cache-line" }));
+  if (curve[sel].cacheTps > curve[sel].tps && st.plan?.cacheRamNeedGib > 0) {
+    const x = xs(sel), y = ys(curve[sel].cacheTps);
+    const anchor = sel === curve.length - 1 ? "end" : sel === 0 ? "start" : "middle";
+    const more = Math.max(0.1, Math.ceil((st.plan.cacheRamNeedGib - st.plan.cacheRamFreeGib) * 10) / 10);
+    svg.append(el("circle", { class: "si-cache-dot", cx: x, cy: y, r: 5 }));
+    svg.append(el("text", { class: "si-cache-val", x, y: y - 14, "text-anchor": anchor }, `${curve[sel].cacheTps.toFixed(1)} with ${more.toFixed(1)} GB more free RAM`));
+  }
 
   curve.forEach((p, i) => {
     const [x, y] = pts[i];

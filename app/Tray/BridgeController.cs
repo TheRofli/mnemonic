@@ -512,6 +512,9 @@ public sealed partial class BridgeController : IDisposable
                         PushFullState();
                     }
                     break;
+                case "check_ram":
+                    CheckFreeRam();
+                    break;
                 case "set_overload_auto":
                     // v9.4.4: back to the planner's RAM and the whole card's VRAM
                     _settings.OverloadRamGib = 0.0;
@@ -978,7 +981,7 @@ public sealed partial class BridgeController : IDisposable
         }
         _settings.Save(_settingsPath);
 
-        var plan = BuildPlanFor(modelId, ramTarget, mode, ctx, allowPreview: true);
+        var plan = _shownPlan = BuildPlanFor(modelId, ramTarget, mode, ctx, allowPreview: true);
         PostObject(new { @event = "plan", modelId, plan = SerializePlan(plan), ctxCurve = BuildCtxCurve(modelId, ramTarget, mode) });
     }
 
@@ -1710,7 +1713,7 @@ public sealed partial class BridgeController : IDisposable
             settings = _settings,
             catalog = catDto,
             customModels,
-            plan = SerializePlan(activePlan),
+            plan = SerializePlan(_shownPlan = activePlan),
             ctxCurve = BuildCtxCurve(_settings.SelectedModelId, _settings.RamTargetGib, _settings.Mode),
             chatSampling = ChatSamplingDto(),
             engine = _engine.Current,
@@ -2039,6 +2042,7 @@ public sealed partial class BridgeController : IDisposable
             {
                 ctx = c,
                 tps = Math.Round(p.EstimatedTokPerSec, 1),
+                cacheTps = Math.Round(p.CacheTokPerSec, 1),
                 promptTps = Math.Round(p.Gpu is { Enabled: true } g ? g.EstPrefillTps : 0.0, 0),
                 gpuMode = p.GpuMode,
             });
@@ -2046,6 +2050,32 @@ public sealed partial class BridgeController : IDisposable
         _ctxCurveKey = key;
         _ctxCurve = pts;
         return pts;
+    }
+
+    private EngineRunPlan? _shownPlan;
+
+    /// <summary>
+    /// v9.5.3: the page asks every few seconds while no engine runs: when the free RAM passes what the expert cache needs, either
+    /// way, or the missing part changes, the plan is made again. Before, a closed program was noticed only at the next click.
+    /// </summary>
+    private void CheckFreeRam()
+    {
+        var p = _shownPlan;
+        if (p is not { Overload: true } || !p.Info.IsMoe || _engine.Current.State is not ("stopped" or "error")) return;
+        double need = RunPlanCalculator.MecRamNeedGib(p.Info, _hardware);
+        double now = HardwareProbe.ReadMemoryNow().AvailGib;
+        if (!RamPlanChanges(p.GpuMode == "mec", p.CacheRamNeedGib > 0, need, _hardware.AvailRamGib, now)) return;
+        _hardware = _hardware with { AvailRamGib = now };
+        PushFullState();
+    }
+
+    /// <summary>Whether a new reading of the free RAM is worth a new plan (half a GB of slack keeps it from flapping).</summary>
+    public static bool RamPlanChanges(bool cacheRuns, bool cacheWaits, double needGib, double beforeGib, double nowGib)
+    {
+        if (!(nowGib > 0) || double.IsInfinity(needGib)) return false;
+        if (cacheRuns) return nowGib < needGib - 0.5;
+        if (!cacheWaits) return false;
+        return nowGib >= needGib || Math.Abs(nowGib - beforeGib) >= 0.5;
     }
 
     private static object? SerializePlan(EngineRunPlan? p)
@@ -2071,6 +2101,12 @@ public sealed partial class BridgeController : IDisposable
             ramTargetGib = p.RamTargetGib,
             ramManual = p.RamManual,
             ramSliderMaxGib = p.RamSliderMaxGib,
+            // v9.5.3: the expert cache that more free RAM would bring
+            cacheRamNeedGib = p.CacheRamNeedGib,
+            cacheRamFreeGib = p.CacheRamFreeGib,
+            cacheTokPerSec = p.CacheTokPerSec,
+            cachePromptTps = p.CachePromptTps,
+            ramAskedGib = p.RamAskedGib,
             fixedBytesGib = p.FixedBytesGib,
             kvBytesGib = p.KvBytesGib,
             stockKvBytesGib = p.StockKvBytesGib,
