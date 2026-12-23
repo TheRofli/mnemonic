@@ -1,4 +1,4 @@
-// mnemonic v9.5.4 — Seamless Liquid Glass × Summer Vibe × Google Material 3 Expressive
+// mnemonic v9.5.5 — Seamless Liquid Glass × Summer Vibe × Google Material 3 Expressive
 // Zero external dependencies, safe DOM APIs only, full C# WebView2 bridge integration.
 
 const post = (payload) => {
@@ -142,11 +142,11 @@ window.mnemonicEmblem = (id, size, floating, overload) => createLiquidGlassEmble
 window.mnemonicSelectedModel = () => state.settings?.selectedModelId || "";
 
 const GLASS_PNG_ICONS = {
-  mneme1: "icons/mneme1.png?v=9.5.4",
-  minicpm5: "icons/minicpm5.png?v=9.5.4",
-  nanbeige43: "icons/nanbeige43.png?v=9.5.4",
-  "mnemonic-safe": "icons/mnemonic-safe.png?v=9.5.4",
-  "mnemonic-overload": "icons/mnemonic-overload.png?v=9.5.4",
+  mneme1: "icons/mneme1.png?v=9.5.5",
+  minicpm5: "icons/minicpm5.png?v=9.5.5",
+  nanbeige43: "icons/nanbeige43.png?v=9.5.5",
+  "mnemonic-safe": "icons/mnemonic-safe.png?v=9.5.5",
+  "mnemonic-overload": "icons/mnemonic-overload.png?v=9.5.5",
 };
 
 // Preload all sculpted glass PNGs so OVERLOAD toggle and disc scrolling never flash a blank frame.
@@ -360,6 +360,7 @@ function switchTab(tab) {
   });
   updateNavIndicator();
   requestWindowAutoFit();
+  if (tab === "ctrl" || tab === "hub") post({ cmd: "scan_models" });
   if (tab === "ctrl") {
     requestAnimationFrame(() => {
       syncThumb("#quant-seg", ".quant-seg-btn.active", "quant-thumb");
@@ -749,7 +750,7 @@ function renderDiscFrame() {
         st.textContent = eng.state === "loading" ? "Loading..." : `Live \u00b7 :${port}`;
       } else if (item.kind === "custom") {
         st.className = "st-ready";
-        st.textContent = "Local GGUF";
+        st.textContent = m && m.sizeGib > 0 ? `Local GGUF \u00b7 ${m.sizeGib.toFixed(1)} GB` : "Local GGUF";
       } else if (dl && (dl.stage === "downloading" || dl.stage === "optimizing_e5")) {
         const pct = dl.bytesTotal > 0 ? Math.min(100, (100 * dl.bytesDone) / dl.bytesTotal) : 0;
         st.className = "st-dl";

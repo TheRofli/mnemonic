@@ -8,7 +8,7 @@ labels: benchmark
 Thank you for sharing your real-world hardware measurements! Please paste the Markdown output from the `mnemonic` app's **`BENCH`** tab (**Copy Report**) or `.\mnemo.cmd bench`.
 
 ### Hardware Profile
-- **`mnemonic` Version:** *(e.g. `v9.5.4`)*
+- **`mnemonic` Version:** *(e.g. `v9.5.5`)*
 - **CPU:** *(e.g. AMD Ryzen 5 7600 / Intel Core i5-13600K)*
 - **RAM:** *(e.g. 16 GB Dual-Channel DDR5-6000 CL30)*
 - **NVMe SSD:** *(e.g. WD Black SN850X 2TB, PCIe 4.0 x4)*

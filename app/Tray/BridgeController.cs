@@ -124,7 +124,7 @@ public sealed partial class BridgeController : IDisposable
         get
         {
             var found = _catalog.FirstOrDefault(c => c.Spec.Id.Equals(_settings.SelectedModelId, StringComparison.OrdinalIgnoreCase));
-            return found?.Spec.DisplayName ?? Path.GetFileNameWithoutExtension(_settings.SelectedModelId);
+            return found?.Spec.DisplayName ?? LocalGgufs.DisplayName(_settings.SelectedModelId);
         }
     }
 
@@ -512,6 +512,14 @@ public sealed partial class BridgeController : IDisposable
                         PushFullState();
                     }
                     break;
+                case "scan_models":
+                    // v9.5.5: Control or the Hub was opened: a file copied into the models folder meanwhile shows up
+                    if (ScanLocalGgufs())
+                    {
+                        HealSelectedModel();
+                        PushFullState();
+                    }
+                    break;
                 case "check_ram":
                     CheckFreeRam();
                     break;
@@ -892,6 +900,31 @@ public sealed partial class BridgeController : IDisposable
             try { _settings.Save(_settingsPath); } catch { }
             _catalog = ModelCatalog.Scan(curDir, extraRoots.Count > 0 ? extraRoots : null, _settings.ModelQuants);
         }
+        ScanLocalGgufs();
+        HealSelectedModel();
+    }
+
+    // v9.5.5: the GGUFs in the models folder that the app did not put there itself
+    private List<string> _foundGgufs = new();
+
+    /// <summary>Looks through the models folder again; true when the list changed.</summary>
+    private bool ScanLocalGgufs()
+    {
+        var found = LocalGgufs.Find(HfModelsDir(), _catalog.Select(c => c.Spec.Id));
+        if (found.SequenceEqual(_foundGgufs, StringComparer.OrdinalIgnoreCase)) return false;
+        _foundGgufs = found;
+        return true;
+    }
+
+    /// <summary>The selected file was deleted: take the quant beside it, or another model, instead of a page with no plan.</summary>
+    private void HealSelectedModel()
+    {
+        string? next = LocalGgufs.Replacement(_settings.SelectedModelId, LocalGgufs.Merge(_settings.CustomGgufPaths, _foundGgufs),
+            _catalog.Where(c => c.IsInstalled).Select(c => c.Spec.Id));
+        if (next == null) return;
+        _settings.SelectedModelId = next;
+        ApplyProfileFor(next);
+        try { _settings.Save(_settingsPath); } catch { }
     }
 
     private EngineRunPlan? BuildPlanFor(string modelId, double ramTargetGib, string mode, int ctxSize, bool allowPreview = false, int? capOverrideMib = null)
@@ -1626,9 +1659,8 @@ public sealed partial class BridgeController : IDisposable
     private void PushFullState()
     {
         var activePlan = BuildPlanFor(_settings.SelectedModelId, _settings.RamTargetGib, _settings.Mode, _settings.ContextSize, allowPreview: true);
-        var customModels = _settings.CustomGgufPaths
-            .Where(File.Exists)
-            .Select(p => new { id = p, displayName = Path.GetFileNameWithoutExtension(p), path = p })
+        var customModels = LocalGgufs.Merge(_settings.CustomGgufPaths, _foundGgufs)
+            .Select(p => new { id = p, displayName = LocalGgufs.DisplayName(p), path = p, sizeGib = LocalGgufs.SizeGib(p) })
             .ToList();
 
         bool hasGpu4gDense = _gpu != null && !_gpu.IsIntegrated && _gpu.TotalMib >= 3800;

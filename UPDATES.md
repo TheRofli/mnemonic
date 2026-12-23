@@ -3,6 +3,17 @@
 What changed in each version of `mnemonic`, newest first. Installers and checksums for every version are on the
 [Releases](https://github.com/TheRofli/mnemonic/releases) page; the app updates itself from there (Settings → *Updates*).
 
+## v9.5.5 - Every model in your folder
+
+*2026-12-23*
+
+- **Control lists every GGUF in the models folder.** It showed the curated models, the Hub's downloads and files picked with
+  "+ Local GGUF"; a model copied into the folder, or downloaded there by another program, stayed invisible. Now the app looks
+  through the folder itself, at start and each time Control or the Hub opens. Split files count as one model, and
+  vision projectors, MTP heads and half-finished downloads are left out.
+- **A deleted model no longer leaves an empty page.** The other quant beside it is selected, or another model on this PC.
+- Local models show their size, and a split file's name comes without "-00001-of-00002".
+
 ## v9.5.4 - The VRAM slider shows who holds the card
 
 *2026-12-23*

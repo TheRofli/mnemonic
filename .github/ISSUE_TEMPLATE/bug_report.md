@@ -9,7 +9,7 @@ labels: bug
 A clear, concise description of the bug.
 
 ### Environment
-- **`mnemonic` Version:** *(e.g. `v9.5.4`, shown in Settings)*
+- **`mnemonic` Version:** *(e.g. `v9.5.5`, shown in Settings)*
 - **Windows Version:** *(e.g. Windows 11 24H2 x64)*
 - **CPU:** *(e.g. AMD Ryzen 5 5600, 6C/12T)*
 - **RAM:** *(e.g. 16 GB Dual-Channel DDR4-3200)*
