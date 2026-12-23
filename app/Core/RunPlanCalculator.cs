@@ -49,7 +49,8 @@ public sealed record EngineRunPlan(
     int MecCpuLayers = 0,      // v9.1 expert cache: the last N layers keep their experts on the CPU (shared GPU memory full)
     string BalancedKvType = "", // v9.2.3 OVERLOAD MAX: the KV cache type Fast runs with ("" = Fast is the tail-skip, or none)
     bool RamManual = false,       // v9.4.4: OVERLOAD's RAM was set by its slider (else the planner chose it)
-    double RamSliderMaxGib = 0.0  // v9.4.4: the most RAM OVERLOAD's slider offers: the whole model, or all the RAM there is
+    double RamSliderMaxGib = 0.0, // v9.4.4: the most RAM OVERLOAD's slider offers: the whole model, or all the RAM there is
+    int PromptBatch = 0           // v9.5 expert cache: the prompt batch, when the engine lends its buffer to the banks (0 = Gpu.Ubatch)
 )
 {
     /// <summary>"off" | "stream" (prompt weights streamed through a small VRAM budget) | "dense" (non-expert layers + KV on the GPU).</summary>
@@ -257,8 +258,9 @@ public sealed record EngineRunPlan(
             // llama.cpp FA path: ub 2048 >= 512 (+4..6% Full-RAM, +19% SSD); mnemo-kv attention path: ub 512 > 2048 in
             // Full RAM (113.8 vs 97.7 tok/s @0, 51.8 vs 48.9 @8K) and in SSD mode (90.9 vs 81.4 @0, 60.1 vs 55.2 fill, 45.4 vs 43.4
             // @8K): its intra-ubatch causal block is O(ub^2) scalar work. ub 256 halves expert reuse per prefill pass.
-            "-ub", GpuMode != "off" && Gpu != null ? Gpu.Ubatch.ToString() : (MnemoKvActive ? "512" : "2048"),
-            "-b", "2048",
+            "-ub", PromptBatch > 0 ? PromptBatch.ToString(CultureInfo.InvariantCulture)
+                : GpuMode != "off" && Gpu != null ? Gpu.Ubatch.ToString() : (MnemoKvActive ? "512" : "2048"),
+            "-b", Math.Max(2048, PromptBatch).ToString(CultureInfo.InvariantCulture),
             "--prio", "-1",
         };
         if (GpuMode == "dense")
@@ -694,7 +696,7 @@ public static class RunPlanCalculator
             long lazyFullRamBytes = info.IsMoe ? info.LazyBytes : 0L;
             // v9.1: the split expert cache (shared GPU memory full) reads Qwen3.8's 26.8 GiB engram row by row: commit 57.8 GiB
             // with 42.9 GiB of experts (MecRamOk counts the same share)
-            if (gpuPlan.Mode == "mec" && MecCpuLayers(info, host) > 0)
+            if (gpuPlan.Mode == "mec" && MecPastSharedMemory(info, host))
             {
                 lazyFullRamBytes = (long)(lazyFullRamBytes * 0.45);
             }
@@ -970,6 +972,7 @@ public static class RunPlanCalculator
             // Qwen4 516 -> 111 MiB; in GPU Assist it also keeps them out of VRAM (Qwen4 ub 512: 1097 -> 367 MiB peak).
             env["LLAMA_N_OUTPUTS_MAX"] = "80";
         }
+        int promptBatch = 0;
         if (gpuPlan.ExpertCache)
         {
             // v9.1.1: an engine that cuts the banks to the device memory it finds free after its compute buffers (less a
@@ -1012,6 +1015,18 @@ public static class RunPlanCalculator
                 mecAsk = Math.Max(mecAsk, routedMib);
             }
             env[MecVar] = mecAsk.ToString(CultureInfo.InvariantCulture);
+            promptBatch = EngineCapabilities.HasAsciiFlag(srvBin, MecBorrowVar) ? GpuPlanner.MecPromptBatch(gpuPlan, info, ctxSize) : 0;
+            // the prompt's buffer in one allocation: the banks take its free part in one piece (ggml splits it at 1 GiB otherwise)
+            if (promptBatch > 0) env[VkBlockVar] = MecVkBlockBytes.ToString(CultureInfo.InvariantCulture);
+            if (gpuPlan.CapMib > 0)
+            {
+                if (env.ContainsKey(MecCapReserveVar))
+                    env[MecCapReserveVar] = MecReserveMib(MecCapReserveMib, promptBatch, false).ToString(CultureInfo.InvariantCulture);
+            }
+            else if (EngineCapabilities.HasAsciiFlag(srvBin, MecBorrowVar))
+            {
+                env[MecGuardVar] = MecReserveMib(MecGuardReserveMib, promptBatch, selfMtp).ToString(CultureInfo.InvariantCulture);
+            }
             // the banks start from the model's learned profile (written next to the model by the engine every 64 x 8 tokens),
             // else from the bundled SSD profile of the same experts; the dynamic cache then follows the chat on its own
             string? modelDir = Path.GetDirectoryName(info.Path);
@@ -1683,7 +1698,8 @@ public static class RunPlanCalculator
             Overload: overload,
             MecCpuLayers: gpuPlan.ExpertCache ? Math.Max(0, MecCpuLayers(info, host)) : 0,
             RamManual: overload && ramTargetGib > 0.0,
-            RamSliderMaxGib: overload ? ramSliderMaxGib : ramMaxGib
+            RamSliderMaxGib: overload ? ramSliderMaxGib : ramMaxGib,
+            PromptBatch: promptBatch
         );
 
         if (gpuPlan.ExpertCache && allowExpertCache)
@@ -2041,14 +2057,31 @@ public static class RunPlanCalculator
     public const string ShaderCacheVar = "GGML_VK_SHADER_CACHE";
     public static readonly string ShaderCacheDir = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "mnemonic", "shader-cache");
+    /// <summary>v9.5: the engine keeps banks in the prompt's compute buffer while it generates (engine 1.0.5).</summary>
+    public const string MecBorrowVar = "LLAMA_MEC_BORROW";
+    public const string VkBlockVar = "GGML_VK_SUBALLOCATION_BLOCK_SIZE";
+    /// <summary>The VRAM the engine leaves free after the banks by default.</summary>
+    public const int MecGuardReserveMib = 1100;
+    /// <summary>
+    /// v9.5: what a large prompt batch and the model's own draft block take after the banks are placed. Past ~11.3 of 12 GB
+    /// Windows moves buffers out of VRAM and a prompt runs at a third of its speed: Qwen4 UD-Q4_K_XL, 11K-token prompts one after
+    /// another, 1918 / 930 / 759 tok/s at 1100 MiB. The scratch buffers take 320 MiB at ub 8192 (~80 at 2048), and with a draft
+    /// block the driver took up to 700 MiB more for its shaders in the first minute (UD-Q3_K_XL, seven 11K-token prompts: 2790 falling
+    /// to 932-1187 tok/s from the third on with 1500 and 1650 MiB, 2565-2929 with 1950; generation the same).
+    /// </summary>
+    public static int MecReserveMib(int reserve, int promptBatch, bool selfMtp) =>
+        reserve + (promptBatch > 2048 ? (int)Math.Ceiling(280.0 * (promptBatch - 2048) / 6144.0) : 0) + (selfMtp ? MecMtpReserveMib : 0);
+    public const int MecMtpReserveMib = 570;
+    public const long MecVkBlockBytes = 4095L * 1024 * 1024;
     /// <summary>v9.3.6: the engine variable that runs short prompts in decode-sized ubatches on the banks (engine 1.0.2).</summary>
     public const string MecSplitVar = "LLAMA_MEC_SPLIT";
     /// <summary>v9.3.6: their ubatch; 4 and 16 (with a 16-token decode path) were slower on Qwen4.</summary>
     public const int MecSplitTokens = 8;
     public const string MecExpertsPattern = "exps=Vulkan0_Sysmem";
     // MTP n=2 over no draft with the expert cache (v9.1, 16K, 2K prompts, median of 3): Qwen4 UD-Q4_K_XL 51.5 -> 68.4 tok/s,
-    // Qwen3.8-Flash-Next UD-Q2_K_XL with its shared head 20.8 -> 26.2 (v9.0: 1.09 from 53.0 -> 57.6 before the GDN fusion)
-    public const double MecMtpGain = 1.22;
+    // Qwen3.8-Flash-Next UD-Q2_K_XL with its shared head 20.8 -> 26.2 (v9.0: 1.09 from 53.0 -> 57.6 before the GDN fusion).
+    // v9.5: Qwen4 UD-Q4_K_XL 82.3 -> 99.5, UD-Q3_K_XL 89.6 -> 104.1 (4 short prompts)
+    public const double MecMtpGain = 1.19;
 
     /// <summary>
     /// The expert cache pins every routed expert in RAM as GPU-visible host memory. Windows gives a process at most about half of
@@ -2063,7 +2096,7 @@ public static class RunPlanCalculator
         // the PLE / engram tables (Qwen4: 10.7 GiB) are committed next to the pinned experts: commit measured 33.0 GB for
         // UD-Q4_K_XL (20.4 GiB experts) and 28.3 GB for UD-Q3_K_XL (15.5 GiB). Qwen3.8's 26.8 GiB engram is read row by row
         // (lazy): commit 57.8 GiB with 42.9 GiB of experts (35.1 pinned, 7.8 on the CPU), i.e. 14.9 GiB for all the rest.
-        double lazyShare = cpuLayers > 0 ? 0.45 : 1.0;
+        double lazyShare = MecPastSharedMemory(info, host) ? 0.45 : 1.0;
         double restGib = (info.DenseBytes * 0.15 + info.LazyBytes * lazyShare) / GiBd + 1.5;
         double reserveGib = Math.Clamp(host.TotalRamGib * 0.08, 1.25, 3.0);
         return routedGib + restGib <= host.AvailRamGib - reserveGib;
@@ -2075,12 +2108,16 @@ public static class RunPlanCalculator
     /// layer), the rest are pinned as usual. 0 = every layer pinned, -1 = too few layers would be left for the cache.
     /// Qwen3.8-Flash-Next UD-Q2_K_XL (42.9 GiB of experts): 39 of 48 layers pinned (35.1 GiB), 9 on the CPU: 16.9 tok/s at
     /// 16K vs 11.7 for the dense plan of UD-Q3_K_XL; all 48 pinned fails to allocate.
+    /// v9.5: engine 1.0.5 takes what does not fit that half as cached host memory, which the driver gives past it: with 48 GB of
+    /// RAM or more the experts are pinned up to <see cref="MecPinnedRamShare"/> of the RAM. NemoChonk 95B UD-Q4_K_XL (44.6 GiB of
+    /// experts, 80 GB): all 28 expert layers pinned 34.6 tok/s, 22 pinned and 6 on the CPU 29.8.
     /// </summary>
     public static int MecCpuLayers(GgufModelInfo info, HardwareInfo host)
     {
         const double GiBd = 1024.0 * 1024 * 1024;
         double routedGib = info.RoutedBytes / GiBd;
         if (routedGib <= host.TotalRamGib * 0.5 - 0.25) return 0;
+        if (host.TotalRamGib >= MecPinnedMinRamGib && routedGib <= host.TotalRamGib * MecPinnedRamShare - 0.25) return 0;
         int moe = GpuPlanner.MoeLayersOf(info);
         // layer sizes differ in dynamic quants (Qwen3.8 UD-Q2_K_XL 0.62-1.04 GiB): a few GiB of the heap stay unplanned
         double heapGib = host.TotalRamGib * 0.5 - MecSplitHeapMarginGib;
@@ -2090,6 +2127,13 @@ public static class RunPlanCalculator
     }
 
     public const double MecSplitHeapMarginGib = 3.5;
+    /// <summary>v9.5: the share of the RAM that engine 1.0.5 pins for the GPU (measured: 44.6 of 80 GB), on PCs with this much RAM.</summary>
+    public const double MecPinnedRamShare = 0.6;
+    public const double MecPinnedMinRamGib = 46.0;
+
+    /// <summary>The experts take more than Windows' shared GPU memory (half of the RAM): a big model, whose tables are read row by row.</summary>
+    public static bool MecPastSharedMemory(GgufModelInfo info, HardwareInfo host) =>
+        info.RoutedBytes / (1024.0 * 1024 * 1024) > host.TotalRamGib * 0.5 - 0.25;
 
     /// <summary>v9.1 Rig: the forecast parts of an expert-cache plan's token (null for other plans).</summary>
     public static GpuPlanner.MecDecodeSplit? MecSplitOf(EngineRunPlan plan)

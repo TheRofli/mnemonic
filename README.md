@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/mnemonic-banner.png" alt="mnemonic, local MoE inference: a 57B MoE at 64.9 tok/s on Vulkan (12 GB GPU, NVIDIA, AMD, Intel or CPU-only, exact GGUF)" width="100%" />
+  <img src="assets/mnemonic-banner.png" alt="mnemonic, local MoE inference: a 57B MoE at 95.1 tok/s on Vulkan (12 GB GPU, NVIDIA, AMD, Intel or CPU-only, exact GGUF)" width="100%" />
 </p>
 
 <p align="center">
@@ -24,15 +24,20 @@ exact output as the plain model. Free, local and open source.
 ## How it compares
 
 <p align="center">
-  <img src="assets/charts/qwen4-engines.svg" alt="Qwen4-35B-A3B UD-Q4_K_XL on one RTX 4070 SUPER. Generation: mnemonic on Vulkan 64.9 tok/s, llama.cpp on Vulkan 35.8, llama.cpp on CUDA 81.7, Strata with its Compact pack 61.3. A 6K-token prompt: 1,213, 688, 1,493 and 2,450 tok/s" width="100%" />
+  <img src="assets/charts/qwen4-engines.svg" alt="Qwen4-35B-A3B UD-Q4_K_XL on one RTX 4070 SUPER. Generation: mnemonic on Vulkan 95.1 tok/s, llama.cpp on Vulkan 35.8, llama.cpp on CUDA 85.5, Strata with its Compact pack 61.3. A 6K-token prompt: 2,494, 688, 1,833 and 2,450 tok/s" width="100%" />
+</p>
+<p align="center">
+  <img src="assets/charts/nemochonk-engines.svg" alt="NemoChonk-Nano-95B-A7B Preview on the same PC. Generation: mnemonic on Vulkan 42.5 tok/s, llama.cpp on Vulkan 15.4, llama.cpp on CUDA 37.2, Strata with its Compact pack 50.1. A 6K-token prompt: 1,568, 135, 1,054 and 2,609 tok/s" width="100%" />
 </p>
 
-One PC, one 57B model, one test for every engine: 8 chat replies and a 6K-token document. Each engine sets itself up.
+One PC, two models, one test for every engine: 8 chat replies and a 6K-token document. Each engine sets itself up.
 
-- On Vulkan — one build for NVIDIA, AMD and Intel — mnemonic is **1.8× faster** than llama.cpp (64.9 vs 35.8 tok/s).
-- Generation is **6% faster than Strata** on CUDA (64.9 vs 61.3 tok/s) using plain GGUF files; Strata reads prompts
-  twice as fast.
-- llama.cpp's CUDA build is 26% faster on NVIDIA, but runs on NVIDIA only.
+- On Vulkan - one build for NVIDIA, AMD and Intel - mnemonic is **2.7x faster** than llama.cpp on Qwen4 (95.1 vs 35.8 tok/s) and
+  **2.8x faster** on the 95B NemoChonk (42.5 vs 15.4).
+- It is also ahead of llama.cpp's own CUDA build on both: Qwen4 95.1 vs 85.5 tok/s and 2,494 vs 1,833 on the prompt, NemoChonk
+  42.5 vs 37.2 and 1,568 vs 1,054.
+- Against Strata on CUDA it generates **1.6x as fast** on Qwen4 (95.1 vs 61.3) at the same prompt speed. On NemoChonk Strata is
+  faster (50.1 vs 42.5, prompt 2,609 vs 1,568) with its own Compact pack of 38 GB; mnemonic runs the 53 GB `UD-Q4_K_XL` GGUF.
 
 | | mnemonic | [Strata](https://github.com/Niko1221/Strata) | [Basalt](https://github.com/jesdga95/basalt) | [llama.cpp](https://github.com/ggml-org/llama.cpp) |
 |---|---|---|---|---|
@@ -44,7 +49,7 @@ One PC, one 57B model, one test for every engine: 8 chat replies and a 6K-token 
 | A cache hit and a miss give the same result | yes | not always: by default the CPU takes a share of the work, which its docs say can change an answer slightly | not in its docs | yes, with no CPU share (the default) |
 | App | desktop app | desktop app | server with a web UI | server with a web UI |
 
-<sub>Measured on 21 December 2026 on Vulkan (RTX 4070 SUPER 12 GB); the other projects as their own READMEs and docs
+<sub>Measured on 21 and 23 December 2026, mnemonic on Vulkan (RTX 4070 SUPER 12 GB); the other projects as their own READMEs and docs
 describe them in December 2026. Every run and setting: [Benchmarks](docs/BENCHMARKS.md#how-it-compares).</sub>
 
 ## Benchmarks
@@ -54,21 +59,21 @@ Intel. OVERLOAD as the app plans it, exact output, 16K context, tokens per secon
 
 | Model | File | Generation | Prompt |
 |---|---|---:|---:|
-| LFM2-8B-A1B | `Q4_K_M` 5.0 GB | **266** | 13,639 |
-| mneme-1 Preview (15B-A2.5B) | `Q4_K` 8.6 GB | **171.1** | 6,924 |
-| gpt-oss-20b | `MXFP4` 12.1 GB | **97.7** | 2,266 |
-| Qwen3-30B-A3B-Instruct-2507 | `UD-Q4_K_XL` 17.7 GB | **78.5** | 1,855 |
-| GLM-4.7-Flash | `UD-Q4_K_XL` 17.5 GB | **58.4** | 1,347 |
-| granite-4.0-h-small | `UD-Q4_K_XL` 18.8 GB | **22.7** | 1,206 |
-| Qwen4-35B-A3B (57B) | `Q3_K` 28.0 GB | **93.2** | 1,346 |
-|  | `UD-Q3_K_XL` 30.9 GB | **74.1** | 1,383 |
-|  | `UD-Q4_K_XL` 36.2 GB | **64.9** | 1,213 |
-|  | `UD-Q4_K_XL`, 128K filled to 123K | **49.2** | 846 |
-| NemoChonk-Nano-95B-A7B Preview | `UD-Q4_K_XL` 53.4 GB | **24.4** | 569 |
+| LFM2-8B-A1B | `Q4_K_M` 5.0 GB | **325.6** | 14,587 |
+| mneme-1 Preview (15B-A2.5B) | `Q4_K` 8.6 GB | **191.2** | 7,172 |
+| gpt-oss-20b | `MXFP4` 12.1 GB | **129.5** | 4,295 |
+| Qwen3-30B-A3B-Instruct-2507 | `UD-Q4_K_XL` 17.7 GB | **108.7** | 4,464 |
+| GLM-4.7-Flash | `UD-Q4_K_XL` 17.5 GB | **72.3** | 2,210 |
+| granite-4.0-h-small | `UD-Q4_K_XL` 18.8 GB | **30.9** | 1,842 |
+| Qwen4-35B-A3B (57B) | `Q3_K` 28.0 GB | **131.9** | 2,859 |
+|  | `UD-Q3_K_XL` 30.9 GB | **108.6** | 2,770 |
+|  | `UD-Q4_K_XL` 36.2 GB | **95.1** | 2,494 |
+|  | `UD-Q4_K_XL`, 128K filled to 123K | **75.8** | 1,331 |
+| NemoChonk-Nano-95B-A7B Preview | `UD-Q4_K_XL` 53.4 GB | **42.5** | 1,568 |
 
-<sub>v9.4.3. *Generation*: median of 16 chat replies of 256 tokens (8 different prompts, two rounds; three for the Qwen4
-UD files). *Prompt*: a 6K-token document read from scratch, median of 4. The 128K row: one 123K-token prompt and 256
-tokens, median of 3, on the same engine and plan with v9.4.2. Every run: [Benchmarks](docs/BENCHMARKS.md).</sub>
+<sub>v9.5.0. *Generation*: median of 16 chat replies of 256 tokens (8 different prompts, two rounds; three for the Qwen4
+files). *Prompt*: a 6K-token document read from scratch, median of 4 (6). The 128K row: one 123K-token prompt and 256
+tokens, median of 2. Every run: [Benchmarks](docs/BENCHMARKS.md).</sub>
 
 **16 GB of RAM, no GPU.** The same PC with the model streamed from a Samsung 970 EVO Plus (direct I/O, no file cache)
 and only the RAM its plan takes; *short* is a 2K-token prompt at 4K context, the other columns a context filled with
@@ -111,8 +116,8 @@ Cursor.
 
 | File | Size | |
 |---|---:|---|
-| [`mnemonic-setup-v9.4.5.exe`](https://github.com/TheRofli/mnemonic/releases/latest) | 143 MB | Installer for Windows 10 and 11, x64 |
-| [`mnemonic-win64-v9.4.5.zip`](https://github.com/TheRofli/mnemonic/releases/latest) | 95 MB | Portable, nothing to install |
+| [`mnemonic-setup-v9.5.0.exe`](https://github.com/TheRofli/mnemonic/releases/latest) | 146 MB | Installer for Windows 10 and 11, x64 |
+| [`mnemonic-win64-v9.5.0.zip`](https://github.com/TheRofli/mnemonic/releases/latest) | 98 MB | Portable, nothing to install |
 
 [SHA-256 checksums](https://github.com/TheRofli/mnemonic/releases/latest) · [Build from source](engine/README.md) · [mnemo-kv](https://github.com/TheRofli/mnemo-kv), its long-context KV cache
 

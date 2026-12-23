@@ -3,11 +3,73 @@
 The inference engine of `mnemonic`: `llama.cpp` with the MoE expert streaming, the expert cache, `mnemo-kv` and the
 models and kernels below. `llama-server --version` and the server's `/props` (`engine`) name the build.
 
+## 1.0.5 (app v9.5.0): the expert cache runs on the GPU
+
+- `llama.cpp-752103e95-mnemonic-engine-1.0.5.patch` - the whole engine as one `git diff --binary` against upstream
+  `llama.cpp` `752103e95`, every source file included; it replaces the 1.0.4 patch. Apply it alone: the patches and
+  files further down are the v9 engine on `401563f` (`b12499`).
+- `--version`: `mnemonic-engine 1.0.5 (llama.cpp 752103e95)`.
+- **The device runs the cache** (`LLAMA_MEC_GPU=0`: the host, as before). One small shader per layer looks the selected
+  experts up, gives every missed one the slot of the coldest cached expert and updates the use counts; the missed
+  experts are then copied straight into their slots. Before, the host counted the experts between steps and swapped a
+  few of them, and every step gathered its misses into a buffer of their own.
+- **One pass over the banks** (`LLAMA_MEC_ONE_PASS=0`: the hits and the misses apart). After the copies every selected
+  expert has a slot, so a layer is one product and Vulkan can fuse it: gate and up in one kernel, down with the
+  weighted sum of the experts.
+- **The copies run beside the matmuls** (`GGML_VK_MEC_SPREAD=0`: in one pass). A copy over PCIe leaves the GPU's memory
+  bandwidth and shader cores free. It is cut into parts, each beside a large matmul and as long as that matmul takes; what
+  is left runs before the experts are read. Few workgroups at a time (`GGML_VK_MEC_SPREAD_WG`, 16): with 64 or 128 the
+  waiting shaders held the matmul back and nothing was gained. NemoChonk picks its experts from the state before a
+  layer's attention, so its copies run beside the attention and the shared expert (`LLAMA_MEC_EARLY=0`: off):
+  34.7 -> 40.1 tok/s.
+- **A prompt copies only the experts it picked** (`LLAMA_MEC_PROMPT_GATHER=0`: all of the layer), and takes the cached
+  ones from VRAM. A 9K-token prompt: Qwen4 UD-Q4_K_XL 1,330 -> 1,870 tok/s, NemoChonk 440 -> 755.
+- **The prompt's other experts stream through a ring** (`LLAMA_MEC_STREAM=0`: gathered into a tensor first). Three slots of
+  48 MiB (`LLAMA_MEC_STREAM_MIB`) in VRAM: each group of experts is copied, with no barrier, beside the matmul of the group
+  before, also across the weights of a layer. Four workgroups of 1024 do the copy; more of them slow the matmul. The same
+  text; a prompt is 5-10% faster.
+- **Banks in the prompt's compute buffer** (`LLAMA_MEC_BORROW=0`: off). A decode step uses 5-13 MiB of the compute buffer
+  that a large ubatch needs (762 MiB at `-ub 2048`, 3,042 at 8192 for NemoChonk). The banks of the last layers whose size
+  fits live at its end. An ubatch that needs the space streams those layers from system memory and overwrites them; the next
+  decode step fills them again. `-ub 8192` so costs no banks: NemoChonk's prompts 1,020 -> 1,450 tok/s at the same 42 tok/s
+  of generation. The buffer has to be one allocation: above 1 GiB set `GGML_VK_SUBALLOCATION_BLOCK_SIZE=4293918720`, as the
+  app does. `LLAMA_MEC_BORROW_CHECK=1` compares every slot with its expert after a fill.
+- **Room for the driver.** With an MTP head and long prompts the NVIDIA driver takes up to 700 MiB more for the flash attention
+  shader some time after the start; when it does not fit, that shader runs 6-30 times slower from system memory. The app
+  sets `LLAMA_MEC_RESERVE_MIB` to 1950 for `-ub 8192` with an MTP head and 1380 without (the default stays 1100).
+- **Experts past Windows' shared GPU memory stay pinned.** The driver gives write-combined memory up to half of the RAM;
+  past it the engine takes cached host memory. NemoChonk UD-Q4_K_XL (44.6 GiB of experts, 80 GB of RAM) keeps all 28
+  expert layers in reach of the GPU: 34.6 tok/s against 29.8 with six of them on the CPU.
+- **Memory priority** (`VK_EXT_memory_priority`, `GGML_VK_DISABLE_MEMORY_PRIORITY`: off). With VRAM nearly full Windows
+  moved a part of the model out at random: NemoChonk decoded at 23 instead of 30 tok/s in most starts, and Qwen4 fell to
+  38 after a long document now and then. With a priority on the engine's buffers it is the same in every start.
+- **Captured command buffers** from upstream (#34011), one per batch width, and one built graph per width
+  (`LLAMA_GRAPH_SLOTS`, 4): with MTP the width changes at every step, and the graph was built again each time. A
+  prompt's graphs are not captured (`GGML_VK_GRAPH_REPLAY_MAX_ROWS`, 64).
+- Small inputs go into the command buffer instead of a blocking write each; the sampler is copied only when a draft is
+  rejected; a product with a matrix of up to 4 x 4 (NemoChonk mixes three residual streams) has its own shader: 40.1 ->
+  42.0 tok/s, a 7K-token prompt 755 -> 942 tok/s.
+- Coopmat2 matmuls no longer use the 128 x 256 `f16` tile (`GGML_VK_F16_LARGE_TILE=1`): it made the driver take 867 MB of
+  VRAM for registers at the first prompt.
+
+**Quality.** The cache, the copies and the order of the work are exact: with the kernel fusion off the KL divergence
+against 1.0.4 is 0.000000 (Qwen4 UD-Q4_K_XL, 2,044 positions, decoded three tokens at a time; the same for NemoChonk's early
+routing and copies). The fused kernels round differently, as any other batch size does. Against an `f32` reference:
+
+| Qwen4 UD-Q4_K_XL | KLD | Perplexity ratio |
+|---|---:|---:|
+| 1.0.4 | 0.0218 | 1.0007 |
+| 1.0.4 with its own fusion off | 0.0211 | 1.0118 |
+| 1.0.5 | 0.0223 | 1.0037 |
+
+NemoChonk against its `f32` reference: 0.0007-0.0009 for every order and engine build tried. Qwen4's prompt path: 0.0160 with 1.0.4,
+0.0159 with 1.0.5. The ring and the borrowed banks give the same
+log-probabilities as banks of the same size without them. A layer with too few slots for one pass runs its hits and misses
+apart with the unfused kernels, which round differently (0.01-0.04 on a token's log-probability on NemoChonk, as far from
+`f32` as the fused ones).
+
 ## 1.0.4 (app v9.3.8)
 
-- `llama.cpp-752103e95-mnemonic-engine-1.0.4.patch` - the whole engine as one `git diff --binary` against upstream
-  `llama.cpp` `752103e95`, every source file included; it replaces the 1.0.3 patch. Apply it alone: the patches and
-  files further down are the v9 engine on `401563f` (`b12499`).
 - `--version`: `mnemonic-engine 1.0.4 (llama.cpp 752103e95)`.
 - `LLAMA_MEC_CAP_MIB`: a ceiling on all the VRAM the engine holds. The engine notes the free memory of every GPU when
   the model starts to load; the expert cache's banks then take at most the ceiling less what the engine holds before
@@ -79,7 +141,7 @@ models and kernels below. `llama-server --version` and the server's `/props` (`e
 
 ## 1.0.0 (app v9.3.0): rebased onto `llama.cpp` `752103e95`
 
-- The engine became one patch against upstream `llama.cpp` `752103e95` (now the 1.0.4 patch above).
+- The engine became one patch against upstream `llama.cpp` `752103e95` (now the 1.0.5 patch above).
 - `--version`: `mnemonic-engine 1.0.0 (llama.cpp 752103e95)`.
 - Deferred MTP catch-up (`LLAMA_MTP_DEFER`, default on, `0` restores the old order): the rows of a verify batch that
   the MTP head still has to see are kept on the host and decoded inside the next draft step instead of a step of their
@@ -107,7 +169,7 @@ models and kernels below. `llama-server --version` and the server's `/props` (`e
 git clone https://github.com/ggml-org/llama.cpp
 cd llama.cpp
 git checkout 752103e95
-git apply --whitespace=nowarn ..\engine\llama.cpp-752103e95-mnemonic-engine-1.0.4.patch
+git apply --whitespace=nowarn ..\engine\llama.cpp-752103e95-mnemonic-engine-1.0.5.patch
 cmake -S . -B build-clang-vulkan -G Ninja -DCMAKE_BUILD_TYPE=Release `
   -DCMAKE_C_COMPILER=clang-cl.exe -DCMAKE_CXX_COMPILER=clang-cl.exe -DCMAKE_LINKER=lld-link.exe `
   -DBUILD_SHARED_LIBS=OFF -DGGML_NATIVE=OFF -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON -DGGML_BMI2=ON `
@@ -122,7 +184,7 @@ and `-DGGML_OPENMP=OFF` (`llama-server-noomp.exe`).
 
 ## v9: the engine on `llama.cpp` `401563f` (`b12499`)
 
-This section and the build steps at the end describe the engine before 1.0.0. The current engine is the 1.0.4
+This section and the build steps at the end describe the engine before 1.0.0. The current engine is the 1.0.5
 patch above; it carries mnemo-kv 6.0 (v9.2).
 
 Source files and patches implementing Win32 Direct I/O IOCP MoE expert streaming, Cache-Aware Runtime Turbo Tail-Skip, Prefill-LFU warmup, `MiniCPM5-15B-A2.5B` (`minicpm5_moe`), `Nanbeige4.3-3B` + `DFlash2` CMR + Speculative Cascades, `kq256` (`Q4_K`/`Q3_K`/`Q6_K`), and integrated `mnemo-kv v5.2` (generalized Vulkan GPU Sparse Attention across 5 head-group profiles, multi-token `n=1..8` speculative verification, per-layer `HostStore` slices up to 256K, `K8V4`, Score-Adaptive pruning, Native QSA + MTP) atop `llama.cpp` (`b12499`).

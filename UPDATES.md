@@ -3,6 +3,39 @@
 What changed in each version of `mnemonic`, newest first. Installers and checksums for every version are on the
 [Releases](https://github.com/TheRofli/mnemonic/releases) page; the app updates itself from there (Settings → *Updates*).
 
+## v9.5.0 - The expert cache runs on the GPU
+
+*2026-12-23*
+
+- **OVERLOAD is faster on every model, long prompts most of all.** RTX 4070 SUPER 12 GB, 80 GB DDR4-3200, 16K context,
+  the app's own plan, exact output, tokens per second, v9.4.3 (with an editor and a browser open) against v9.5.0 (on an
+  idle PC):
+
+  | Model | Generation, before | now | 6K-token prompt, before | now |
+  |---|---:|---:|---:|---:|
+  | LFM2-8B-A1B `Q4_K_M` | 266.0 | **325.6** | 13,639 | **14,587** |
+  | mneme-1 Preview `Q4_K` | 171.1 | **191.2** | 6,924 | **7,172** |
+  | gpt-oss-20b `MXFP4` | 97.7 | **129.5** | 2,266 | **4,295** |
+  | Qwen3-30B-A3B `UD-Q4_K_XL` | 78.5 | **108.7** | 1,855 | **4,464** |
+  | GLM-4.7-Flash `UD-Q4_K_XL` | 58.4 | **72.3** | 1,347 | **2,210** |
+  | granite-4.0-h-small `UD-Q4_K_XL` | 22.7 | **30.9** | 1,206 | **1,842** |
+  | Qwen4-35B-A3B `Q3_K` | 93.2 | **131.9** | 1,346 | **2,859** |
+  | Qwen4-35B-A3B `UD-Q3_K_XL` | 74.1 | **108.6** | 1,383 | **2,770** |
+  | Qwen4-35B-A3B `UD-Q4_K_XL` | 64.9 | **95.1** | 1,213 | **2,494** |
+  | NemoChonk-Nano-95B-A7B `UD-Q4_K_XL` | 24.4 | **42.5** | 569 | **1,568** |
+
+- **The GPU runs the expert cache itself** (engine 1.0.5). It looks up which experts a token needs, copies the missing
+  ones from RAM while it works on something else, and replaces the ones that went cold. Before, the CPU did the counting
+  between tokens, and every token waited for its copies.
+- **A long prompt copies only the experts it uses, and streams them.** Each group of experts arrives while the GPU
+  multiplies with the group before it, and a prompt is read in batches of up to 8192 tokens instead of 2048.
+- **The prompt's buffer is not idle while the model answers.** Up to 3 GB of it holds cached experts until the next prompt.
+  That is what makes the large batches free: NemoChonk 95B reads prompts 1.4x faster than with 2048 and generates as fast.
+- **More room for the graphics driver.** With VRAM nearly full, Qwen4 could read the second or third long document of a
+  session at 750 tok/s instead of 1,900: Windows had moved the driver's own memory out of VRAM. The cache now leaves
+  more of it free; Qwen4 gives up 3-4% of its generation speed for that.
+- **NemoChonk 95B runs all of its expert layers on the GPU** (six of 28 were on the CPU).
+
 ## v9.4.5 - The speed follows the RAM and SSD sliders
 
 *2026-12-21*

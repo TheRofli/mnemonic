@@ -61,10 +61,12 @@ public sealed class V910Tests
         Assert.Equal("qwen4exp.block_count=int:49,qwen4exp.nextn_predict_layers=int:1", args[args.IndexOf("--override-kv") + 1]);
         Assert.Single(args, a => a == "--override-kv");
         Assert.Equal("draft-mtp", args[args.IndexOf("--spec-type") + 1]);
-        // the trunk's last layers stay on the CPU, and (v9.1.1) the MTP block's experts (blk.48) with them
+        // v9.5: 42.9 GiB of experts, past half of the 80 GB, are pinned all the same (engine 1.0.5)
         int ot = args.IndexOf("-ot");
         Assert.True(ot >= 0);
-        Assert.StartsWith(@"blk\.(39|40|41|42|43|44|45|46|47|48)\.ffn_.*_exps=CPU,", args[ot + 1]);
+        Assert.Equal("exps=Vulkan0_Sysmem", args[ot + 1]);
+        // when they do not fit: the trunk's last layers stay on the CPU, and (v9.1.1) the MTP block's experts (blk.48) with them
+        Assert.Equal(@"blk\.(39|40|41|42|43|44|45|46|47|48)\.ffn_.*_exps=CPU", RunPlanCalculator.MecCpuLayersPattern(info, 9));
 
         // a model without its head: no shard, no override
         var bare = prev with { NLayer = 48, MtpLayers = 0, MoeLayers = 48, MtpShardPath = null };

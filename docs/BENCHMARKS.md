@@ -3,66 +3,90 @@
 Every number in the [README](../README.md) and where it comes from. All runs on one PC: AMD Ryzen 7 5800XT (8 cores),
 80 GB DDR4-3200, Samsung 970 EVO Plus NVMe, NVIDIA RTX 4070 SUPER 12 GB (Vulkan), Windows 11. Tokens per second.
 
-## v9.4.3: the README numbers
+## v9.5.0: the README numbers
 
-RTX 4070 SUPER 12 GB, Ryzen 7 5800XT, 80 GB DDR4-3200, Samsung 970 EVO Plus, Windows 11; mnemonic v9.4.3 (engine
-1.0.4), the app's own plan for each model without a VRAM limit: OVERLOAD, Exact, 16K context. One client for every model
-and engine, over the OpenAI chat API with streaming, temperature 0, no prompt reuse:
+RTX 4070 SUPER 12 GB, Ryzen 7 5800XT, 80 GB DDR4-3200, Samsung 970 EVO Plus, Windows 11; mnemonic v9.5.0 (engine
+1.0.5), the app's own plan for each model without a VRAM limit: OVERLOAD, Exact, 16K context. One client for every model
+and engine, over the OpenAI chat API with streaming, temperature 0, no prompt reuse, on 23 December 2026 on an idle PC:
 
 - **Generation**: 8 different chat prompts, 256 new tokens each, per round; tokens after the first over the time from
-  the first to the last token. Median over all rounds (two, three for the Qwen4 UD files: 16 or 24 replies).
+  the first to the last token. Median over all rounds (two, three for the Qwen4 files: 16 or 24 replies).
 - **Prompt**: two different documents of about 32,000 characters (5,837 to 6,569 tokens, by model) with a question,
   128 new tokens; prompt tokens over the time to the first token. Median of 4 (6).
 
-The PC had a code editor and a browser open during these runs. Qwen4 thinks before it answers; its reasoning tokens
-count as generated tokens.
+Qwen4 thinks before it answers; its reasoning tokens count as generated tokens.
 
 | Model | File | Generation, median (range, replies) | Prompt, median (runs) | Generation after the prompt |
 |---|---|---:|---:|---:|
-| LFM2-8B-A1B | `Q4_K_M` 5.0 GB | 266.0 (238.9–285.7, 16) | 13,639 (4) | 263.1 |
-| mneme-1 Preview | `Q4_K` 8.6 GB | 171.1 (160.8–174.0, 16) | 6,924 (4) | 159.6 |
-| gpt-oss-20b | `MXFP4` 12.1 GB | 97.7 (94.9–107.5, 16) | 2,266 (4) | 103.3 |
-| Qwen3-30B-A3B-Instruct-2507 | `UD-Q4_K_XL` 17.7 GB | 78.5 (55.9–83.4, 16) | 1,855 (4) | 72.9 |
-| GLM-4.7-Flash | `UD-Q4_K_XL` 17.5 GB | 58.4 (52.7–62.4, 16) | 1,347 (4) | 53.7 |
-| granite-4.0-h-small | `UD-Q4_K_XL` 18.8 GB | 22.7 (22.3–25.3, 16) | 1,206 (4) | 20.5 |
-| Qwen4-35B-A3B | `Q3_K` 28.0 GB | 93.2 (73.7–109.0, 16) | 1,346 (4) | 94.1 |
-| Qwen4-35B-A3B | `UD-Q3_K_XL` 30.9 GB | 74.1 (66.6–95.1, 24) | 1,383 (6) | 82.3 |
-| Qwen4-35B-A3B | `UD-Q4_K_XL` 36.2 GB | 64.9 (53.4–77.3, 24) | 1,213 (6) | 66.0 |
-| NemoChonk-Nano-95B-A7B Preview | `UD-Q4_K_XL` 53.4 GB | 24.4 (23.4–24.8, 16) | 569 (4) | 24.6 |
+| LFM2-8B-A1B | `Q4_K_M` 5.0 GB | 325.6 (286.8–328.8, 16) | 14,587 (4) | 301.6 |
+| mneme-1 Preview | `Q4_K` 8.6 GB | 191.2 (180.2–200.5, 16) | 7,172 (4) | 176.3 |
+| gpt-oss-20b | `MXFP4` 12.1 GB | 129.5 (125.1–135.3, 16) | 4,295 (4) | 128.8 |
+| Qwen3-30B-A3B-Instruct-2507 | `UD-Q4_K_XL` 17.7 GB | 108.7 (93.3–126.7, 16) | 4,464 (4) | 93.3 |
+| GLM-4.7-Flash | `UD-Q4_K_XL` 17.5 GB | 72.3 (48.5–74.7, 16) | 2,210 (4) | 65.0 |
+| granite-4.0-h-small | `UD-Q4_K_XL` 18.8 GB | 30.9 (28.9–34.3, 16) | 1,842 (4) | 28.6 |
+| Qwen4-35B-A3B | `Q3_K` 28.0 GB | 131.9 (103.5–150.6, 24) | 2,859 (6) | 139.3 |
+| Qwen4-35B-A3B | `UD-Q3_K_XL` 30.9 GB | 108.6 (96.8–138.1, 24) | 2,770 (6) | 122.1 |
+| Qwen4-35B-A3B | `UD-Q4_K_XL` 36.2 GB | 95.1 (80.0–114.9, 24) | 2,494 (6) | 99.4 |
+| NemoChonk-Nano-95B-A7B Preview | `UD-Q4_K_XL` 53.4 GB | 42.5 (40.8–44.9, 16) | 1,568 (4) | 44.3 |
 
 Sizes are bytes on disk in GB (10^9), every part of the file; the Qwen4 files hold an 11.5 GB per-layer embedding table
-in their second part. In the third round of Qwen4 `UD-Q4_K_XL`, generation after the two documents fell to 38.7 and
-40.0 tok/s at the same draft acceptance (66.0 to 67.6 in the first two rounds); the median of the last column is not
-moved by it. A slowdown like this is being looked into.
+in their second part. In the first round the Qwen4 `Q3_K` file read its two
+documents at 1,735 and 1,829 tok/s, in the other two at 2,851 to 2,914.
 
-**128K.** Qwen4 `UD-Q4_K_XL` with MTP, the app's 128K plan (expert cache, `q8_0` KV cache, ubatch 1024), one prompt of
-123,264 tokens and 256 new tokens, measured with v9.4.2 earlier the same day (the same engine binary and the same plan
-as v9.4.3) on an idle PC: prompt 846 tok/s, generation 46.7 / 49.8 / 49.2 tok/s (draft acceptance 0.68). Run again in the
-day with other programs on the GPU: 730.8 and 43.1. `UD-Q3_K_XL` at 128K in the day: prompt 826.0 and 885.8, generation
-38.2 and 44.8; v9.3.0 measured 81.3 on an idle PC, so this row waits for a run on an idle PC.
+**128K.** Qwen4 with MTP, the app's 128K plan (expert cache, `q8_0` KV cache, ubatch 1024), one prompt of 123,264 tokens
+and 256 new tokens, two runs: `UD-Q4_K_XL` prompt 1,330 / 1,332, generation 75.1 / 76.5 tok/s; `UD-Q3_K_XL` 1,683 / 1,683 and
+84.5 / 89.4. With v9.4.2: `UD-Q4_K_XL` 846 and 49.2.
+
+**What made the difference.** The same PC, the app's plans, one change at a time:
+
+| Change | Result, tok/s |
+|---|---|
+| Every expert within reach of the GPU: past Windows' shared GPU memory the engine pins ordinary host memory | NemoChonk 29.8 (six expert layers on the CPU) -> 34.6 |
+| The copies beside the matmuls (`GGML_VK_MEC_SPREAD`) and, on NemoChonk, before the attention (`LLAMA_MEC_EARLY`) | NemoChonk 34.7 -> 40.1 |
+| A prompt copies only the experts it picked (`LLAMA_MEC_PROMPT_GATHER`) | 9K-token prompt: Qwen4 1,330 -> 1,870, NemoChonk 440 -> 755 |
+| They stream through a ring of three slots, each group beside the matmul of the group before (`LLAMA_MEC_STREAM`) | NemoChonk 927 -> 1,025, Qwen4 +5%, gpt-oss +5% |
+| Prompt batch 8192 instead of 2048, the prompt's buffer lent to the banks between prompts (`LLAMA_MEC_BORROW`) | prompt: NemoChonk 1,020 -> 1,450, Qwen4 `UD-Q4_K_XL` 1,915 -> 2,660, Qwen3-30B 3,450 -> 4,310, GLM 1,670 -> 1,775; generation the same |
+| The same at 128K, ubatch 4096 instead of 1024 | prompt 1,017 -> 999: not used above 32K, where the attention takes the time |
+| A copy queue of its own beside the compute queue | the NVIDIA driver loses the device when a second compute queue runs next to cooperative-matrix products: not used |
+| Guessing the next layer's experts and copying them early | no gain: the guesses cost as much PCIe as they save |
+
+**Quality.** The cache, the copies and the order of the work do not change the answer: with the kernel fusion off the KL
+divergence against engine 1.0.4 is 0.000000 (Qwen4 `UD-Q4_K_XL`, 2,044 positions, three tokens at a time), and the ring and the
+borrowed buffer give the same text as without them. Fused kernels and other batch sizes round differently. Against an `f32`
+reference:
+
+| | KLD, 1.0.4 | KLD, 1.0.5 |
+|---|---:|---:|
+| Qwen4 `UD-Q4_K_XL`, generation | 0.0218 | 0.0223 |
+| Qwen4 `UD-Q4_K_XL`, prompt | 0.0160 | 0.0159 |
+| NemoChonk `UD-Q4_K_XL` | 0.0007 | 0.0009 |
+| mneme-1 Preview `Q4_K` | 0.0021 | 0.0014 |
 
 ## How it compares
 
-The same PC and client as above, Qwen4-35B-A3B, 16K context. Each engine runs as it sets itself up:
+The same PC and client as above, 16K context, 23 December unless noted. Each engine runs as it sets itself up:
 
 | Engine | Version | Weights | Set-up |
 |---|---|---|---|
-| mnemonic | v9.4.3, engine 1.0.4, Vulkan | `UD-Q3_K_XL`, `UD-Q4_K_XL` | the app's plan: expert cache (`-ot exps=Vulkan0_Sysmem`), `-ub 2048`, f16 KV cache, MTP drafts of 2, `-t 4` |
-| llama.cpp | b13559 (`6a72ead81`), the official Windows CUDA 13.5 and Vulkan builds | the same files | `-c 16384 -fa on --moe-cache-fit --spec-type draft-mtp --spec-draft-n-max 2`; the fit chose `-cmoe -ub 4096` and a cache of 4,833 MiB (CUDA, `UD-Q4_K_XL`), 4,967 MiB (CUDA, `UD-Q3_K_XL`) and 6,639 MiB with `-ub 2048` (Vulkan) |
-| Strata | 0.2.36 desktop, its Qwen4 engine `q4-lite` 0.1.84, CUDA 13 | its Compact pack (`Qwen4-35B-A3B-Compact.strata`, 15.3 GB) and its `Q8_0` per-layer embedding table (21.8 GB) | the arguments its app wrote for this card (`--expert-cache auto --kv int8 --kv-grow --prefill 4096 --spec 2`, `STRATA_PREFILL_CPU_SHARE=auto`), without `--vision` |
+| mnemonic | v9.5.0, engine 1.0.5, Vulkan | `UD-Q3_K_XL`, `UD-Q4_K_XL` | the app's plan: expert cache (`-ot exps=Vulkan0_Sysmem`), `-ub 8192`, f16 KV cache, MTP drafts of 2 on Qwen4, `-t 4` |
+| llama.cpp | b13559 (`6a72ead81`), the official Windows CUDA 13.5 and Vulkan builds | the same files | `-c 16384 -fa on --moe-cache-fit`, on Qwen4 also `--spec-type draft-mtp --spec-draft-n-max 2` |
+| Strata | 0.2.36 desktop, CUDA 13 | its Compact packs: Qwen4 15.3 GB and its `Q8_0` per-layer embedding table 21.8 GB; NemoChonk 38.2 GB | the arguments its app writes for this card |
 
 | Engine | Weights | Generation, median (range, replies) | Prompt, median (runs) | Generation after the prompt |
 |---|---|---:|---:|---:|
-| mnemonic | `UD-Q3_K_XL` | 74.1 (66.6–95.1, 24) | 1,383 (6) | 82.3 |
-| mnemonic | `UD-Q4_K_XL` | 64.9 (53.4–77.3, 24) | 1,213 (6) | 66.0 |
-| llama.cpp, CUDA | `UD-Q3_K_XL` | 95.3 (79.4–110.9, 16) | 1,850 (4) | 102.9 |
-| llama.cpp, CUDA | `UD-Q4_K_XL` | 81.7 (69.0–99.6, 16) | 1,493 (4) | 79.8 |
-| llama.cpp, Vulkan | `UD-Q4_K_XL` | 35.8 (8, second start) | 688 (2, second start) | 41.3 |
-| Strata | Compact pack | 61.3 (37.2–91.6, 16) | 2,450 (4) | 53.3 |
+| mnemonic | Qwen4 `UD-Q3_K_XL` | 108.6 (96.8–138.1, 24) | 2,770 (6) | 122.1 |
+| mnemonic | Qwen4 `UD-Q4_K_XL` | 95.1 (80.0–114.9, 24) | 2,494 (6) | 99.4 |
+| llama.cpp, CUDA | Qwen4 `UD-Q3_K_XL` | 101.8 (83.8–116.6, 8) | 1,482 (2) | 106.0 |
+| llama.cpp, CUDA | Qwen4 `UD-Q4_K_XL` | 85.5 (73.2–100.7, 16) | 1,833 (4) | 84.0 |
+| llama.cpp, Vulkan | Qwen4 `UD-Q4_K_XL` | 35.8 (28.1–45.3, 8) | 688 (2) | 41.3 |
+| Strata | Qwen4 Compact pack | 61.3 (37.2–91.6, 16) | 2,450 (4) | 53.3 |
+| mnemonic | NemoChonk `UD-Q4_K_XL` | 42.5 (40.8–44.9, 16) | 1,568 (4) | 44.3 |
+| llama.cpp, CUDA | NemoChonk `UD-Q4_K_XL` | 37.2 (34.8–37.8, 16) | 1,054 (4) | 37.5 |
+| llama.cpp, Vulkan | NemoChonk `UD-Q4_K_XL` | 15.4 (13.6–16.6, 8) | 135 (2) | 13.0 |
+| Strata | NemoChonk Compact pack | 50.1 (48.0–51.3, 16) | 2,609 (4) | 50.7 |
 
-llama.cpp's Vulkan build compiled its shaders during the first start (28.6 tok/s, a first prompt at 258 tok/s); the
-table keeps its second start. Basalt was not run: it needs an NVIDIA Blackwell GPU (sm_120 or sm_121), and this card is
-an Ada (sm_89).
+Two rows are from 21 December, the same PC and client: Strata's Qwen4 pack is no longer on this PC, and llama.cpp's
+Vulkan build ran Qwen4 at 5.9 tok/s in both starts of this night, so the table keeps its better run. Basalt was not run: it needs an NVIDIA Blackwell GPU (sm_120 or sm_121), and this card is an Ada (sm_89).
 
 The feature table in the README is drawn from each project's own documentation: Strata's
 [README](https://github.com/Niko1221/Strata) and [DETAILS](https://github.com/Niko1221/Strata/blob/master/docs/DETAILS.md)

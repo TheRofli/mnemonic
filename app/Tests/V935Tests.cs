@@ -56,7 +56,7 @@ public sealed class V935Tests
             isInstalled: true, gpu: Rtx4070S, gpuEnabled: true, gpuPreset: 3, overload: true);
 
     [Fact]
-    public void NemoChonk_Overload_TakesTheExpertCache_WithItsLastExpertBlocksOnTheCpu()
+    public void NemoChonk_Overload_TakesTheExpertCache_WithEveryExpertPinned()
     {
         var info = NemoChonk();
         Assert.True(info.MoeInterleaved);
@@ -66,9 +66,11 @@ public sealed class V935Tests
             var args = p.BuildServerArgs("127.0.0.1", 1);
             _out.WriteLine($"{ctx}: {p.GpuMode} est {p.EstimatedTokPerSec:F1} cache {p.Gpu!.CacheMib} cpu {p.MecCpuLayers}: {string.Join(" ", args)}");
             Assert.Equal("mec", p.GpuMode);
-            Assert.Equal(6, p.MecCpuLayers);
-            // the six last expert blocks, not the six last blocks (34-39 hold three)
-            Assert.Contains(@"blk\.(30|32|33|34|36|37)\.ffn_.*_exps=CPU,exps=Vulkan0_Sysmem", args);
+            // v9.5: 44.6 GiB of 80 GB pinned (34.6 tok/s against 29.8 with six expert blocks on the CPU)
+            Assert.Equal(0, p.MecCpuLayers);
+            Assert.Contains("exps=Vulkan0_Sysmem", args);
+            // on a smaller PC: the six last expert blocks, not the six last blocks (34-39 hold three)
+            Assert.Equal(@"blk\.(30|32|33|34|36|37)\.ffn_.*_exps=CPU", RunPlanCalculator.MecCpuLayersPattern(info, 6));
             // 8.8 GiB of CPU layers keep the pinned host buffer: their prompts are offloaded (468 vs 246 tok/s at 5K)
             Assert.DoesNotContain("--no-host", args);
         }
@@ -115,11 +117,11 @@ public sealed class V935Tests
         Assert.Equal(GpuPlanner.NemoChonkMecHitExponent, GpuPlanner.MecHitExponent(nemo));
         var (q, _) = ModelCatalog.BuildPreviewGgufInfo(ModelCatalog.FindSpec("qwen4")!, assumeE5: true, quant: "q4");
         Assert.Equal(4.0, GpuPlanner.MecHitExponent(q));
-        // the measured case: 4137 MiB of banks over the 23 pinned expert blocks (5 on the CPU), 25.1 tok/s at 16K
-        double ms = GpuPlanner.EstimateMecDecodeMs(nemo, 4137, GpuPlanner.EstimateTflops("NVIDIA GeForce RTX 4070 SUPER", 12288),
-            16384, "f16", 5, 31.8);
+        // the measured case: 3955 MiB of banks over the 28 pinned expert blocks, 42.0 tok/s at 16K (engine 1.0.5)
+        double ms = GpuPlanner.EstimateMecDecodeMs(nemo, 3955, GpuPlanner.EstimateTflops("NVIDIA GeForce RTX 4070 SUPER", 12288),
+            16384, "f16", 0, 31.8);
         _out.WriteLine($"forecast {1000 / ms:F1} tok/s");
-        Assert.InRange(1000 / ms, 21.0, 29.0);
+        Assert.InRange(1000 / ms, 35.0, 48.0);
     }
 
     [Fact]

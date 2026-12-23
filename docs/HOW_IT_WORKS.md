@@ -33,7 +33,14 @@ the CPU and nothing waits for it.
 
 - **Exact.** A hit and a miss go through the same GPU kernel, so the answer does not depend on what the cache holds (10
   of 10 prompts token-identical to the plain run).
-- **Prompts.** A batch of 128 tokens or more copies each layer's experts to the GPU once and multiplies there.
+- **On the GPU (v9.5).** One small shader per layer looks the selected experts up, gives each missed one the slot of the
+  coldest cached expert and counts the uses. The copies run beside the matmuls, which leave PCIe idle.
+- **Prompts.** A batch of 128 tokens or more takes the cached experts from their banks and streams the others it
+  selected through a small ring in VRAM: each group is copied while the GPU multiplies with the group before. A larger
+  batch copies less per token, so up to 32K of context a prompt is read in batches of up to 8192 tokens.
+- **One buffer, two uses (v9.5).** Such a batch needs a compute buffer of 1.5-3 GB that generation does not touch. While
+  the model answers, the banks of the last layers live there; the next long prompt overwrites them, and they are filled
+  again (15-110 ms) before the first token.
 - **Planning.** The cache gets the VRAM left after the dense part, the KV cache (`f16` up to 32K, `q8_0` above) and the
   gather buffer. The planner forecasts the plan with and without the cache and keeps the faster one, so small GPUs keep
   the layer hybrid.
@@ -43,8 +50,8 @@ the CPU and nothing waits for it.
   RAM, so 16 GB PCs keep the Safe plans.
 
 Engine variables: `LLAMA_MEC_MIB`, `LLAMA_MEC_PROF` / `LLAMA_MEC_PROF_OUT`, `LLAMA_MEC_WINDOW` (8),
-`LLAMA_MEC_SWAPS_LAYER` (8), `LLAMA_MEC_SWAPS` (128), `LLAMA_MEC_PROMPT_COPY` (128). Measurements: [Updates, v9.0.0 and
-v9.0.1](../UPDATES.md).
+`LLAMA_MEC_SWAPS_LAYER` (8), `LLAMA_MEC_SWAPS` (128), `LLAMA_MEC_PROMPT_COPY` (128); the ones of engine 1.0.5 are in
+[its notes](../engine/README.md). Measurements: [Benchmarks](BENCHMARKS.md), [Updates](../UPDATES.md).
 
 ## Modes
 

@@ -78,8 +78,8 @@ public sealed class V900MecTests
             // a 2-token MTP draft with the expert cache (n 1 / 2 / 3: 56.0 / 57.6 / 56.9 tok/s)
             Assert.Equal("2", args[args.IndexOf("--spec-draft-n-max") + 1]);
         }
-        // measured 64.8-69.5 tok/s on UD-Q4_K_XL with MTP n=2 (5.6 GB banks, 16K, v9.1); the forecast stays near that band
-        Assert.InRange(p.EstimatedTokPerSec, 45.0, 78.0);
+        // measured 86.8-102.6 tok/s on UD-Q4_K_XL with MTP n=2 (6.5 GB banks, 16K, engine 1.0.5); the forecast stays near that band
+        Assert.InRange(p.EstimatedTokPerSec, 75.0, 115.0);
     }
 
     [Fact]
@@ -419,13 +419,13 @@ public sealed class V900MecTests
     [Fact]
     public void MecDecodeModel_MatchesTheMeasuredAnchors()
     {
-        // RTX 4070 SUPER, 16K, 2K prompts: UD-Q4_K_XL 6.5 GB banks 53.0 tok/s, UD-Q3_K_XL 6.8 GB 62.3 (no MTP)
+        // RTX 4070 SUPER, 16K, engine 1.0.5, no MTP: UD-Q4_K_XL 6.5 GB banks 82.3 tok/s, UD-Q3_K_XL 6.7 GB 89.3
         string q4Path = @"D:\mnemonic-models\qwen4-ud\UD-Q4_K_XL\Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf";
         string q3Path = @"D:\mnemonic-models\qwen4-ud\UD-Q3_K_XL\Qwen4-35B-A3B-UD-Q3_K_XL-00001-of-00002.gguf";
         double tf = GpuPlanner.EstimateTflops(Rtx4070S.Name, Rtx4070S.TotalMib);
-        // Q3 E6 (6.8 GB banks, 79.5 tok/s with MTP 2 = ~72.9 without it)
+        // Q3 E6 (6.7 GB banks, 124 tok/s with MTP 2 = ~104 without it)
         string e6Path = @"D:\mnemonic-models\qwen4\qwen4_e6_q3k-00001-of-00002.gguf";
-        foreach (var (path, cache, measured) in new[] { (q4Path, 6500.0, 53.0), (q3Path, 6800.0, 62.3), (e6Path, 6816.0, 72.9) })
+        foreach (var (path, cache, measured) in new[] { (q4Path, 6656.0, 82.3), (q3Path, 6900.0, 89.3), (e6Path, 6900.0, 104.0) })
         {
             if (!File.Exists(path)) continue;
             var info = GgufInspector.Inspect(path);

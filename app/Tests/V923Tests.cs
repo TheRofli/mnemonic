@@ -93,10 +93,29 @@ public sealed class V923Tests
     }
 
     [Fact]
+    public void Mneme1_Q4_Under_A_Limit_Takes_The_Expert_Cache_Instead_Of_The_Layer_Hybrid()
+    {
+        // RTX 4070 SUPER, 16K, 4 short prompts, engine 1.0.5: under 8 GB 169 tok/s with the cache, 114 with whole layers;
+        // without a limit every expert layer is in VRAM (196 tok/s) and there is nothing to cache
+        var info = Model("mneme1", "q4");
+        foreach (int cap in new[] { 6144, 8192 })
+        {
+            var p = Plan(info, FakeEngineDir(mec: true), "lossless", 16384, cap);
+            _out.WriteLine($"{cap} {Row(p)}");
+            Assert.Equal("mec", p.GpuMode);
+            Assert.True(p.EstimatedTokPerSec > Plan(info, FakeEngineDir(mec: false), "lossless", 16384, cap).EstimatedTokPerSec);
+        }
+        var full = Plan(info, FakeEngineDir(mec: true), "lossless", 16384, 0);
+        Assert.Equal("hybrid", full.GpuMode);
+        Assert.Equal(full.Gpu!.MoeLayers, full.Gpu.GpuExpertLayers);
+    }
+
+    [Fact]
     public void Mneme1_Q4_32K_Fast_Offered_Only_Where_A_Smaller_Kv_Frees_A_Layer()
     {
-        // the user's case: at 8.75 GB Exact (q8_0) held 26 of 27 layers, Fast (q8_0/q4_0) all 27: 114.3 vs 130.0 tok/s measured
-        string eng = FakeEngineDir(mec: true);
+        // the user's case: at 8.75 GB Exact (q8_0) held 26 of 27 layers, Fast (q8_0/q4_0) all 27: 114.3 vs 130.0 tok/s measured.
+        // An engine without the expert cache: since v9.5 the cache takes every limit below the whole model (next test)
+        string eng = FakeEngineDir(mec: false);
         var info = Model("mneme1", "q4");
         int offered = 0, locked = 0;
         for (int cap = 7168; cap <= 11264; cap += 64)

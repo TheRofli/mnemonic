@@ -974,6 +974,35 @@ public static class GpuPlanner
     public const int MecLongCtxUbatch = 1024;
 
     /// <summary>
+    /// v9.5: the prompt batch of the expert cache with an engine that lends the prompt's buffer to the banks between prompts
+    /// (LLAMA_MEC_BORROW, engine 1.0.5): a larger batch no longer costs generation speed. A prompt reads the experts a batch
+    /// selected once per batch, and most of them are selected by 2048 tokens already. RTX 4070 SUPER, 16K, ub 2048 -> 8192:
+    /// NemoChonk 1020 -> 1450 tok/s, Qwen4 UD-Q4_K_XL 1915 -> 2510, Qwen3-30B-A3B 3450 -> 4310. Not above 32K, where the
+    /// attention takes the time (Qwen4 at 123K tokens: ub 1024 1017 tok/s, 4096 999). 0: the plan's own batch, where too little
+    /// VRAM is left for banks while a prompt runs, or most experts are in the banks and there is little to read
+    /// (gpt-oss-20b with 70% of them there: ub 4096 no faster than 2048).
+    /// </summary>
+    public static int MecPromptBatch(GpuPlan plan, GgufModelInfo info, int ctx)
+    {
+        if (!plan.ExpertCache || ctx > 32768 || plan.CacheMib >= MecBatchMaxCached * info.RoutedBytes / MiB) return 0;
+        foreach (int ub in MecBatches)
+        {
+            if (ub <= plan.Ubatch) break;
+            double left = plan.CacheMib - MecBatchMibPerToken * (ub - plan.Ubatch);
+            if (left >= MecBatchMinBanks * plan.CacheMib) return ub;
+        }
+        return 0;
+    }
+
+    private static readonly int[] MecBatches = { 8192, 4096 };
+    /// <summary>Above this share of the experts in the banks the plan's batch stays.</summary>
+    public const double MecBatchMaxCached = 0.6;
+    /// <summary>The share of the plan's banks that has to stay outside the prompt's buffer.</summary>
+    public const double MecBatchMinBanks = 0.35;
+    /// <summary>The prompt's buffer per token of the batch: 0.18-0.21 MiB (GLM-4.7-Flash, Qwen3, Qwen4), 0.31 granite, 0.37 NemoChonk.</summary>
+    public const double MecBatchMibPerToken = 0.37;
+
+    /// <summary>
     /// VRAM of everything but the banks: the dense part, the MTP block, the gather buffer, and what a batch above 512 adds
     /// beyond <see cref="DenseVramMib"/> (measured, Qwen4 UD-Q4_K_XL: ub 2048 takes 264 MiB more than ub 512 at 16K f16,
     /// 1206 MiB more at 128K q8_0). v9.4.3: without the expert staging of the streaming plans that
@@ -1006,11 +1035,15 @@ public static class GpuPlanner
     /// the measured gain of the batch (ub 1024 1.5x: 478; ub 2048 2.25x: 746 at 16K, 736 at 120K).
     /// </summary>
     public static double EstimateMecPrefillTps(GgufModelInfo info, int ub, double tflops) =>
-        EstimateResidentPrefillTps(info, 512, tflops, 0.0) * (ub >= 2048 ? MecPrefillGain2048 : ub >= 1024 ? MecPrefillGain1024 : 1.2);
+        EstimateResidentPrefillTps(info, 512, tflops, 0.0) * (ub >= 2048 ? MecPrefillGain2048 : ub >= 1024 ? MecPrefillGain1024 : 1.7);
 
-    /// <summary>v9.0.1 measured with the device copy of the experts (Qwen4 UD-Q4_K_XL, MTP on): ub 2048 979-1014 tok/s.</summary>
-    public const double MecPrefillGain2048 = 3.2;
-    public const double MecPrefillGain1024 = 2.4;
+    /// <summary>
+    /// v9.0.1 measured with the device copy of the experts (Qwen4 UD-Q4_K_XL, MTP on): ub 2048 979-1014 tok/s. v9.5: engine 1.0.5
+    /// copies only the experts a batch selected and takes the cached ones from VRAM: 1826-1904 tok/s (9K tokens), NemoChonk 755;
+    /// ub 1024 at 128K 1349 (48K tokens).
+    /// </summary>
+    public const double MecPrefillGain2048 = 7.5;
+    public const double MecPrefillGain1024 = 5.0;
 
     /// <summary>
     /// Below this share of the routed experts in the banks the cache does not pay against the dense plan. v9.1: 0.05 (was
@@ -1043,6 +1076,8 @@ public static class GpuPlanner
     /// Decode ms of the expert cache: dense part + bank hits from VRAM + missed experts over PCIe + the KV scan + a per-layer
     /// floor of small kernels. Calibrated, RTX 4070 SUPER, 16K, 2K prompts: Qwen4 UD-Q4_K_XL 6.5 GB banks 18.9 ms (53.0 tok/s,
     /// warm turns 18.2 ms) with GPU time split dense 6.7 / gather 5-7 / banks 2.3 / other 3.6 ms; UD-Q3_K_XL 6.8 GB 16.1 ms.
+    /// v9.5 (engine 1.0.5: the cache runs on the GPU, fused expert kernels, the missed experts are copied beside the matmuls):
+    /// no draft, 16K, UD-Q4_K_XL 12.2 ms, UD-Q3_K_XL 11.2 ms, NemoChonk 95B UD-Q4_K_XL 24.9 ms with 3955 MiB of banks.
     /// </summary>
     public static double EstimateMecDecodeMs(GgufModelInfo info, double cacheMib, double tflops, int ctxSize, string kvType,
         int cpuLayers = 0, double hostBwGbs = 0) =>
@@ -1075,22 +1110,25 @@ public static class GpuPlanner
             cpuMs = cpuTokMib / 1024.0 / (bw * 0.5 / 1.073741824) * 1000.0 + MecCpuLayerHandoffMs * cpuLayers;
         }
         double memGibs = EstimateMemGbs(tflops) / 1.073741824;
-        double denseMs = 1.25 * DenseGpuMib(info) / 1024.0 / memGibs * 1000.0;
+        double denseMs = DenseGpuMib(info) / 1024.0 / memGibs * 1000.0;
         // 3-bit experts (Q3_K, about 4 bits a weight or less with the scales) decode slower per byte than Q4_K-Q6_K in the
         // Vulkan matrix-vector kernels: UD-Q3_K_XL 69.4 tok/s and Q3 E6 79.5 measured at 16K, UD-Q4_K_XL 57.9
         double expertParams = (double)Math.Max(1, info.NExperts) * Math.Max(1, MoeLayersOf(info)) * 3.0 * Math.Max(1, info.FfnExpDim) * Math.Max(1, info.NEmbd);
         double bpw = info.RoutedBytes * 8.0 / expertParams;
         double bankCost = bpw < 4.2 ? 2.5 : 1.6;
         double bankMs = bankCost * h * perTokMib / 1024.0 / memGibs * 1000.0;
-        double missMs = (1.0 - h) * perTokMib / 1024.0 / MecPcieGibs(tflops) * 1000.0;
+        double missMs = MecMissShare * (1.0 - h) * perTokMib / 1024.0 / MecPcieGibs(tflops) * 1000.0;
         // the KV scan at its plain bandwidth cost here (Qwen4 UD-Q4_K_XL 128K q8_0 KV, 4.6 GB banks, MTP n=2: 49.1 tok/s at
         // 120K vs 57.6 at 16K with 6.2 GB banks; the dense-mode x2.5 calibration forecast 34)
         // v9.2.3: at the q8_0 cost whatever the cache type (it was fitted on q8_0; the type did not change decode speed where it
         // was measured, see RunPlanCalculator.PredictHybridGpuTps): a smaller cache pays only by the banks it frees
         double kvMs = KvMib(info, ctxSize, "q8_0") / 1024.0 / memGibs * 1000.0;
-        double opsMs = 0.09 * Math.Max(1, info.NLayer) * Math.Clamp(35.5 / Math.Max(1.0, tflops), 1.0, 3.0);
+        double opsMs = 0.055 * Math.Max(1, info.NLayer) * Math.Clamp(35.5 / Math.Max(1.0, tflops), 1.0, 3.0);
         return new MecDecodeSplit(denseMs, bankMs, missMs, kvMs, opsMs, cpuMs, h);
     }
+
+    /// <summary>v9.5: the part of the copy time of the missed experts that a step still waits for (engine 1.0.5 runs the rest beside its matmuls).</summary>
+    public const double MecMissShare = 0.5;
 
     /// <summary>v9.1 split expert cache: GPU to CPU and back for each layer whose experts stay on the CPU.</summary>
     public const double MecCpuLayerHandoffMs = 0.35;
