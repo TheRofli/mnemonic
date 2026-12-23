@@ -3,6 +3,25 @@
 What changed in each version of `mnemonic`, newest first. Installers and checksums for every version are on the
 [Releases](https://github.com/TheRofli/mnemonic/releases) page; the app updates itself from there (Settings → *Updates*).
 
+## v9.5.1 - The expert cache on 4-8 GB of VRAM
+
+*2026-12-23*
+
+- **Big models use the expert cache under smaller VRAM limits.** The planner asked for room for 5% of a model's experts
+  and otherwise left them on the CPU. For NemoChonk 95B that was 2.3 GB, though the 900 MB its next token needs are
+  enough. RTX 4070 SUPER with OVERLOAD's VRAM slider set lower, 16K, a chat with turns of 15 to 9,600 tokens, v9.5.0
+  against v9.5.1:
+
+  | Model | VRAM limit | Generation | 8-10K-token turn, prompt |
+  |---|---|---|---|
+  | NemoChonk-Nano-95B-A7B `UD-Q4_K_XL` | 7 GB | 22.8 -> **32.2** tok/s | 97 -> **933** tok/s |
+  | NemoChonk-Nano-95B-A7B `UD-Q4_K_XL` | 6.5 GB | 22.8 -> **26.8** | 97 -> **924** |
+  | Qwen4-35B-A3B `UD-Q3_K_XL` | 4 GB | 32.3 -> **38.8** | 1,596 -> **1,706** |
+  | Qwen4-35B-A3B `UD-Q4_K_XL` | 5 GB | 35.7 -> **36.9** | 1,054 -> **1,922** |
+  | Qwen4-35B-A3B `UD-Q4_K_XL` | 4.5 GB | 35.5 -> 35.6 | 1,059 -> **1,564** |
+
+- The larger prompt batches of v9.5.0 now come with less VRAM too, from 2048 tokens up. The limit you set still holds.
+
 ## v9.5.0 - The expert cache runs on the GPU
 
 *2026-12-23*

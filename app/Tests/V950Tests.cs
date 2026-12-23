@@ -81,7 +81,7 @@ public sealed class V950Tests
         var p = Plan(true, capMib: cap);
         _out.WriteLine($"cap {cap}: {p.GpuMode} cache {p.Gpu?.CacheMib} MiB, plan ub {p.Gpu?.Ubatch}, prompt batch {p.PromptBatch}");
         if (p.PromptBatch == 0) return;
-        double left = p.Gpu!.CacheMib - GpuPlanner.MecBatchMibPerToken * (p.PromptBatch - p.Gpu.Ubatch);
+        double left = p.Gpu!.CacheMib - GpuPlanner.MecBatchMibPerToken(p.Info) * (p.PromptBatch - p.Gpu.Ubatch);
         Assert.True(left >= GpuPlanner.MecBatchMinBanks * p.Gpu.CacheMib);
     }
 
@@ -91,5 +91,28 @@ public sealed class V950Tests
         var p = Plan(true);
         Assert.True(p.SelfMtp);
         Assert.Equal((1100 + 280 + RunPlanCalculator.MecMtpReserveMib).ToString(), p.EnvVars["LLAMA_MEC_RESERVE_MIB"]);
+    }
+
+    /// <summary>v9.5.1: banks for one token's picks in every layer are enough where no plan reaches 5% of the experts.</summary>
+    [Fact]
+    public void ASmallVramLimit_StillGetsTheExpertCache()
+    {
+        var full = Plan(true);
+        double routedMib = full.Info.RoutedBytes / 1048576.0;
+        double min = GpuPlanner.MecMinBanksMib(full.Info);
+        Assert.Equal(routedMib * full.Info.KTrain / full.Info.NExperts, min, 1);
+        Assert.True(min < GpuPlanner.MecMinFraction * routedMib);
+        int below = 0;
+        for (int cap = 3584; cap <= 8192; cap += 128)
+        {
+            var p = Plan(true, capMib: cap);
+            if (p.GpuMode != "mec") continue;
+            Assert.True(p.Gpu!.CacheMib >= Math.Floor(min / 32.0) * 32.0);
+            if (p.Gpu.CacheMib < GpuPlanner.MecMinFraction * routedMib - 32.0) below++;
+            if (p.PromptBatch > 0)
+                Assert.True(p.Gpu.CacheMib - GpuPlanner.MecBatchMibPerToken(p.Info) * (p.PromptBatch - p.Gpu.Ubatch) >= GpuPlanner.MecBatchMinMib);
+        }
+        _out.WriteLine($"minimum {min:F0} MiB, plans below 5%: {below}");
+        Assert.True(below > 0);
     }
 }

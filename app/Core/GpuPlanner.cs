@@ -721,11 +721,13 @@ public static class GpuPlanner
             // tok/s, generation 54.9 / 51.8 in 2K-token turns (47.7 / 47.8 on ten short prompts); 128K at 120K ub 512 / 2048
             // (4640 / 3700 MiB) prompt 336 / 736, generation 41.3 / 38.0. The largest batch that keeps MecUbKeep of the banks.
             int ubWanted = ctxSize <= 32768 ? 2048 : MecLongCtxUbatch;
-            GpuPresetInfo? MecWith(string kv)
+            // v9.5.1: the smaller minimum only where no plan reaches the usual one
+            double[] minBanks = { MecMinFraction * routedMib, MecMinBanksMib(info) };
+            GpuPresetInfo? MecWith(string kv, double minMib)
             {
                 double CacheAt(int ub) => Math.Floor((room - MecDenseVramMib(info, ctxSize, ub, kv, mtpMib)) / 32.0) * 32.0;
                 double base512 = CacheAt(512);
-                if (base512 < MecMinFraction * routedMib) return null;
+                if (base512 < minMib) return null;
                 int ubChosen = 512;
                 foreach (int ub in new[] { 2048, 1024 })
                 {
@@ -741,13 +743,20 @@ public static class GpuPlanner
             {
                 // v9.2.3 Fast: every KV type the cache can sit next to, the fastest at this context (a smaller KV leaves more banks)
                 var fastOrder = ctxSize <= 32768 ? new[] { "f16", "q8_0", "q8_0/q4_0" } : new[] { "q8_0", "q8_0/q4_0" };
-                var cands = fastOrder.Select(MecWith).Where(x => x != null).Select(x => x!).ToList();
-                return PickFastest(cands, decodeTps);
+                foreach (double min in minBanks)
+                {
+                    var cands = fastOrder.Select(kv => MecWith(kv, min)).Where(x => x != null).Select(x => x!).ToList();
+                    if (cands.Count > 0) return PickFastest(cands, decodeTps);
+                }
+                return null;
             }
-            foreach (string kv in kvOrder)
+            foreach (double min in minBanks)
             {
-                var p = MecWith(kv);
-                if (p != null) return p;
+                foreach (string kv in kvOrder)
+                {
+                    var p = MecWith(kv, min);
+                    if (p != null) return p;
+                }
             }
             return null;
         }
@@ -988,19 +997,21 @@ public static class GpuPlanner
         foreach (int ub in MecBatches)
         {
             if (ub <= plan.Ubatch) break;
-            double left = plan.CacheMib - MecBatchMibPerToken * (ub - plan.Ubatch);
-            if (left >= MecBatchMinBanks * plan.CacheMib) return ub;
+            double left = plan.CacheMib - MecBatchMibPerToken(info) * (ub - plan.Ubatch);
+            if (left >= Math.Max(MecBatchMinMib, MecBatchMinBanks * plan.CacheMib)) return ub;
         }
         return 0;
     }
 
-    private static readonly int[] MecBatches = { 8192, 4096 };
+    private static readonly int[] MecBatches = { 8192, 4096, 2048 };
     /// <summary>Above this share of the experts in the banks the plan's batch stays.</summary>
     public const double MecBatchMaxCached = 0.6;
     /// <summary>The share of the plan's banks that has to stay outside the prompt's buffer.</summary>
     public const double MecBatchMinBanks = 0.35;
-    /// <summary>The prompt's buffer per token of the batch: 0.18-0.21 MiB (GLM-4.7-Flash, Qwen3, Qwen4), 0.31 granite, 0.37 NemoChonk.</summary>
-    public const double MecBatchMibPerToken = 0.37;
+    /// <summary>v9.5.1: and at least this much, or a plan under a small VRAM limit could pass it.</summary>
+    public const double MecBatchMinMib = 360.0;
+    /// <summary>The prompt's buffer per token of the batch, measured: 0.18-0.21 MiB (GLM-4.7-Flash, Qwen3, Qwen4), 0.31 granite, 0.37 NemoChonk.</summary>
+    public static double MecBatchMibPerToken(GgufModelInfo info) => info.Arch.StartsWith("qwen", StringComparison.Ordinal) ? 0.22 : 0.37;
 
     /// <summary>
     /// VRAM of everything but the banks: the dense part, the MTP block, the gather buffer, and what a batch above 512 adds
@@ -1051,6 +1062,18 @@ public static class GpuPlanner
     /// cached) 17.2 tok/s vs 11.7 dense; the forecast comparison with the plan without the cache still decides.
     /// </summary>
     public const double MecMinFraction = 0.05;
+
+    /// <summary>
+    /// v9.5.1: the smallest banks a plan is made with: <see cref="MecMinFraction"/> of the experts, or less when that is more than
+    /// one token's picks in every layer. NemoChonk (10 of 512 experts) needs 892 MiB for those, 2% of its 44.6 GiB; at 5%
+    /// (2285 MiB) a 7-8 GB limit gave it the dense plan. Under 7168 MiB, 16K, a chat with turns of 15 to 8,178 tokens: 31.1-32.7
+    /// tok/s and 1,151-1,316 on the prompt with the cache, 22.7-23.1 and 94-99 with its experts on the CPU.
+    /// </summary>
+    public static double MecMinBanksMib(GgufModelInfo info)
+    {
+        double routedMib = info.RoutedBytes / MiB;
+        return Math.Min(MecMinFraction * routedMib, routedMib * Math.Max(1, info.KTrain) / Math.Max(1, info.NExperts));
+    }
 
     /// <summary>
     /// Share of the experts selected per token found in the banks, by bank share f (dynamic LRU-frequency cache, prompt
