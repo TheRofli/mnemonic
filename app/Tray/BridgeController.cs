@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Globalization;
 using System.Text.Json;
 using Mnemonic.App.Core;
 
@@ -175,7 +176,7 @@ public sealed partial class BridgeController : IDisposable
         }
         // a small event of its own: a full state push here could consume a pending initial tab
         var plan = BuildPlanFor(_settings.SelectedModelId, _settings.RamTargetGib, _settings.Mode, _settings.ContextSize, allowPreview: true);
-        PostObject(new { @event = "gpu", gpuProbed = true, gpuDevice = liveGpu, gpuDevices = _gpus, plan = SerializePlan(plan), rig = BuildRigAdvisor(plan) });
+        PostObject(new { @event = "gpu", gpuProbed = true, gpuDevice = liveGpu, gpuDevices = _gpus, plan = SerializePlan(plan, RecipeFor(plan)), rig = BuildRigAdvisor(plan) });
     }
 
     public async Task HandleMessageAsync(string rawJson)
@@ -545,6 +546,14 @@ public sealed partial class BridgeController : IDisposable
 
                 case "cancel_benchmark":
                     _benchCts?.Cancel();
+                    break;
+
+                case "tune":
+                    _ = HandleTuneAsync(root.TryGetProperty("modelId", out var tm) && !string.IsNullOrWhiteSpace(tm.GetString()) ? tm.GetString() : null);
+                    break;
+
+                case "tune_reset":
+                    HandleTuneReset();
                     break;
 
                 case "copy_text":
@@ -930,7 +939,8 @@ public sealed partial class BridgeController : IDisposable
     /// <summary>v9.6: models this engine only starts with llama.cpp's own placement; another engine version tries ours again.</summary>
     private string PlainKey(string modelId) => $"{modelId}|{EngineCapabilities.VersionOf(RunPlanCalculator.ResolveAnyVulkanServer(_engineDir))}|{(_settings.OverloadMode ? "overload" : "safe")}";
 
-    private EngineRunPlan? BuildPlanFor(string modelId, double ramTargetGib, string mode, int ctxSize, bool allowPreview = false, int? capOverrideMib = null)
+    private EngineRunPlan? BuildPlanFor(string modelId, double ramTargetGib, string mode, int ctxSize, bool allowPreview = false, int? capOverrideMib = null,
+        PlanOverrides? tune = null, bool useRecipe = true)
     {
         string? mainPath = null;
         string? draftPath = null;
@@ -985,8 +995,9 @@ public sealed partial class BridgeController : IDisposable
                 effCapMib = effCapMib > 0 ? Math.Min(effCapMib, _settings.OverloadVramCapMib) : _settings.OverloadVramCapMib;
             }
             var liveGpu = GetLiveGpuInfo();
-            PlanOverrides? tune = null;
-            lock (_settings.PlainModels) if (_settings.PlainModels.Contains(PlainKey(modelId))) tune = new PlanOverrides(Fit: true);
+            // v9.7: what this PC measured for this model, mode and context
+            if (useRecipe) tune = Recipes.Find(RecipeKeyOf(info, liveGpu, ctxSize))?.Overrides;
+            lock (_settings.PlainModels) if (tune == null && _settings.PlainModels.Contains(PlainKey(modelId))) tune = new PlanOverrides(Fit: true);
             // v9.4.4: OVERLOAD plans take OVERLOAD's own RAM slider (0 = the planner's choice), never Safe's RAM target
             double ramArg = _settings.OverloadMode ? _settings.OverloadRamGib : ramTargetGib;
             return RunPlanCalculator.Compute(
@@ -1022,7 +1033,7 @@ public sealed partial class BridgeController : IDisposable
         _settings.Save(_settingsPath);
 
         var plan = _shownPlan = BuildPlanFor(modelId, ramTarget, mode, ctx, allowPreview: true);
-        PostObject(new { @event = "plan", modelId, plan = SerializePlan(plan), ctxCurve = BuildCtxCurve(modelId, ramTarget, mode) });
+        PostObject(new { @event = "plan", modelId, plan = SerializePlan(plan, RecipeFor(plan)), ctxCurve = BuildCtxCurve(modelId, ramTarget, mode) });
     }
 
     private void HandleSaveSettings(JsonElement root)
@@ -1077,6 +1088,7 @@ public sealed partial class BridgeController : IDisposable
                 }
             }
         }
+        if (root.TryGetProperty("autoTune", out var atn)) _settings.AutoTune = atn.GetBoolean();
         if (root.TryGetProperty("gpuIdleBoost", out var gib)) { _settings.GpuIdleBoost = gib.GetBoolean(); _engine.GpuIdleBoostEnabled = _settings.GpuIdleBoost; }
         SaveChatSamplingFrom(root, "chatTemperature", "chatTopP", "chatMinP", "chatRepeatPenalty");
         if (root.TryGetProperty("chatAntiLoop", out var cal)) _settings.ChatAntiLoop = cal.GetBoolean();
@@ -1426,6 +1438,7 @@ public sealed partial class BridgeController : IDisposable
     /// </summary>
     private async Task StartEngineWithVramGuardAsync(EngineRunPlan plan, string modelId, double ramTarget, string mode, int ctx)
     {
+        await EndTuningAsync().ConfigureAwait(false);
         var preLaunchGpu = GetLiveGpuInfo(forceRefresh: true);
         int liveFreeMib = preLaunchGpu?.FreeMib ?? 0;
         try
@@ -1643,10 +1656,10 @@ public sealed partial class BridgeController : IDisposable
             _lastBench = res;
             if (res.GenTps > 0)
             {
-                // v9.0 Models tab: "measured" next to the forecast
-                _settings.MeasuredTps ??= new(StringComparer.OrdinalIgnoreCase);
-                _settings.MeasuredTps[$"{modelId}|{(_settings.OverloadMode ? "overload" : "safe")}"] = Math.Round(res.GenTps, 1);
-                try { _settings.Save(_settingsPath); } catch { }
+                // v9.7: the measurement is kept with the model's recipe
+                var measure = new TuneMeasure("benchmark", Math.Round(res.GenTps, 1), Math.Round(res.PromptTps, 0), Math.Round(AutoTuner.TurnSec(res.PromptTps, res.GenTps), 2));
+                Recipes.Put(new Recipe(RecipeKeyOf(plan.Info, GetLiveGpuInfo(), plan.ContextSize), plan.Info.Name, null, null, measure, null,
+                    DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture)));
             }
             PostObject(new { @event = "bench_result", data = res });
         }
@@ -1778,7 +1791,8 @@ public sealed partial class BridgeController : IDisposable
             settings = _settings,
             catalog = catDto,
             customModels,
-            plan = SerializePlan(_shownPlan = activePlan),
+            plan = SerializePlan(_shownPlan = activePlan, RecipeFor(activePlan)),
+            tuning = _tuning is { } tg ? new { step = tg.Step, of = tg.Of, best = tg.Best, model = tg.Model } : null,
             ctxCurve = BuildCtxCurve(_settings.SelectedModelId, _settings.RamTargetGib, _settings.Mode),
             chatSampling = ChatSamplingDto(),
             engine = _engine.Current,
@@ -2158,13 +2172,14 @@ public sealed partial class BridgeController : IDisposable
         return nowGib >= needGib || Math.Abs(nowGib - beforeGib) >= 0.5;
     }
 
-    private static object? SerializePlan(EngineRunPlan? p)
+    private static object? SerializePlan(EngineRunPlan? p, Recipe? recipe = null)
     {
         if (p == null) return null;
         return new
         {
             modelName = p.Info.Name,
             arch = p.Info.Arch,
+            recipe = SerializeRecipe(recipe),   // v9.7
             isMoe = p.Info.IsMoe,
             // v9.4.4: OVERLOAD's RAM has a slider too, unless every expert sits in VRAM or the model has no choice to make
             ramLocked = !p.Info.IsMoe || (p.Overload && (p.RamSliderMaxGib - p.RamMinGib < 0.05

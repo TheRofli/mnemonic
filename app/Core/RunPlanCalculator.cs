@@ -799,7 +799,7 @@ public static class RunPlanCalculator
                 : (info.Arch is "lfm2moe" or "deepseek41" || resolvedDraft.Contains("dspark", StringComparison.OrdinalIgnoreCase)
                     ? "draft-dspark" : "draft-simple"));
             (draftN, draftP) = draftType == "draft-dflash2"
-                ? (info.Arch != "nanbeige" ? (DrafterTokens(resolvedDraft), 0.0)
+                ? (info.Arch != "nanbeige" ? (tune is { DraftN: > 0 } ? tune.DraftN : DrafterTokens(resolvedDraft), 0.0)
                     : gpuPlan.Enabled && gpuPlan.ResidentLayers ? (7, 0.0) : (5, 0.0)) // Measured: n=7 GPU (141 t/s), n=5 CPU (12.4 vs 10.4 t/s)
                 // gemma-4-12B 52 -> 79 / 99 / 103 / 59 tok/s at n 1 / 2 / 3 / 4, gemma-4-26B-A4B in the expert cache 85 -> 107 / 117 / 105 at 1 / 2 / 3,
                 // gemma-4-12B with half of its blocks in RAM 7.1 -> 16.7 at 4

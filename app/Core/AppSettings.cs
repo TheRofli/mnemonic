@@ -77,7 +77,7 @@ public sealed class ModelProfile
 
 public sealed class AppSettings
 {
-    public const string AppVersion = "v9.6.0";
+    public const string AppVersion = "v9.7.0";
     // the engine the app ships: our core (expert cache, layer hybrid, mnemo-kv, MTP drafting) on llama.cpp
     public const string EngineName = "mnemonic (engine) 1.0.6";
     /// <summary>v9.3.1: the upstream llama.cpp commit the engine is built on, and its date.</summary>
@@ -118,8 +118,8 @@ public sealed class AppSettings
     public string SecondaryModelsDir { get; set; } = ""; // Phase 0 Dual-NVMe LLAMA_SPLIT_PATH_MAP secondary drive root
     public double AccelBudgetGib { get; set; } = 16.0; // v9.2.0 second-drive accelerator: GiB of experts copied there at most
     public Dictionary<string, ModelProfile> ModelProfiles { get; set; } = new(StringComparer.OrdinalIgnoreCase);
-    // v9.0: decode speed this PC measured per model and mode ("<modelId>|safe" / "<modelId>|overload"), from Bench runs
-    public Dictionary<string, double> MeasuredTps { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    // v9.7: tune a model for this PC right after its download (about four minutes, can be stopped)
+    public bool AutoTune { get; set; } = true;
     // v9.0 OVERLOAD VRAM slider: the most VRAM the model may take in OVERLOAD (0 = all the card can give)
     public int OverloadVramCapMib { get; set; } = 0;
     // v9.4.4 OVERLOAD RAM slider: the RAM the model may take in OVERLOAD (0 = the planner's choice); the rest of its experts

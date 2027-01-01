@@ -1,4 +1,4 @@
-// mnemonic v9.6.0 — Seamless Liquid Glass × Summer Vibe × Google Material 3 Expressive
+// mnemonic v9.7.0 — Seamless Liquid Glass × Summer Vibe × Google Material 3 Expressive
 // Zero external dependencies, safe DOM APIs only, full C# WebView2 bridge integration.
 
 const post = (payload) => {
@@ -142,11 +142,11 @@ window.mnemonicEmblem = (id, size, floating, overload) => createLiquidGlassEmble
 window.mnemonicSelectedModel = () => state.settings?.selectedModelId || "";
 
 const GLASS_PNG_ICONS = {
-  mneme1: "icons/mneme1.png?v=9.6.0",
-  minicpm5: "icons/minicpm5.png?v=9.6.0",
-  nanbeige43: "icons/nanbeige43.png?v=9.6.0",
-  "mnemonic-safe": "icons/mnemonic-safe.png?v=9.6.0",
-  "mnemonic-overload": "icons/mnemonic-overload.png?v=9.6.0",
+  mneme1: "icons/mneme1.png?v=9.7.0",
+  minicpm5: "icons/minicpm5.png?v=9.7.0",
+  nanbeige43: "icons/nanbeige43.png?v=9.7.0",
+  "mnemonic-safe": "icons/mnemonic-safe.png?v=9.7.0",
+  "mnemonic-overload": "icons/mnemonic-overload.png?v=9.7.0",
 };
 
 // Preload all sculpted glass PNGs so OVERLOAD toggle and disc scrolling never flash a blank frame.
@@ -1070,6 +1070,8 @@ $("chk-gpu").addEventListener("change", () => {
   if (on) showToast("ok", "GPU Assist on — pick a preset below (applies on next engine start).");
 });
 
+$("chk-auto-tune").addEventListener("change", () => post({ cmd: "save_settings", autoTune: $("chk-auto-tune").checked }));
+$("plan-tuned-pill").addEventListener("click", () => switchTab("bench"));
 $("chk-gpu-idle").addEventListener("change", () => {
   post({ cmd: "save_settings", gpuIdleBoost: $("chk-gpu-idle").checked });
 });
@@ -1758,6 +1760,7 @@ function renderGpuToggle(s, p) {
       : (shortName ? `${shortName} \u00b7 ${(total / 1024).toFixed(0)}G` : ""));
   const idle = $("chk-gpu-idle");
   idle.checked = s.gpuIdleBoost !== false;
+  $("chk-auto-tune").checked = s.autoTune !== false;
   idle.disabled = lock !== "" || !effectiveGpuOn;
   $("row-gpu-idle").classList.toggle("cfg-hazard", idle.disabled);
 }
@@ -2147,6 +2150,7 @@ function renderPlan() {
   }
 
   updateModeButtons(p.mode, p);
+  renderTunedPill();
 
   const baseTps = p.estimatedBaseTokPerSec > 0 ? p.estimatedBaseTokPerSec : p.estimatedTokPerSec;
   const kvPen = Math.max(0, p.estimatedKvPenaltyTokPerSec || 0);
@@ -2183,6 +2187,16 @@ function renderPlan() {
   syncContextTracks(state.settings?.contextSize || 4096);
   renderGpuBudget(p);
   requestAnimationFrame(updateSplitSliderVisual);
+}
+
+/** v9.7: the plan follows what this PC measured, or a tuning runs now. */
+function renderTunedPill() {
+  const pill = $("plan-tuned-pill"), t = state.tuning, r = state.plan?.recipe;
+  pill.classList.toggle("hidden", !t && !r?.changed);
+  pill.classList.toggle("is-live", !!t);
+  pill.textContent = t ? `Tuning ${t.step} of ${t.of}` : "Tuned for this PC";
+  pill.title = t ? "Trying launch plans of this model. Open Bench to follow or skip it"
+    : r?.changed ? `${r.name}: ${r.baseGenTps.toFixed(0)} \u2192 ${r.genTps.toFixed(0)} tok/s measured here. Open Bench for the details` : "";
 }
 
 function renderEngineStatus() {
@@ -2815,6 +2829,7 @@ if (window.chrome?.webview) {
           state.isGenerating = !!msg.isGenerating;
           state.downloads = msg.activeDownloads || {};
           state.lastBench = msg.lastBench || null;
+          state.tuning = msg.tuning || null;
           state.lastUpdate = msg.lastUpdateCheck || null;
           if (msg.version) {
             $("cfg-cur-ver").textContent = msg.version;
@@ -2880,6 +2895,10 @@ if (window.chrome?.webview) {
           $("bench-wavy").classList.toggle("hidden", !msg.running);
           $("bench-log").textContent += `${msg.line}\n`;
           $("bench-log").scrollTop = $("bench-log").scrollHeight;
+          break;
+        case "tune":
+          state.tuning = msg.running ? { step: msg.step, of: msg.of, best: msg.best, model: msg.model } : null;
+          renderTunedPill();
           break;
         case "bench_result":
           state.lastBench = msg.data;

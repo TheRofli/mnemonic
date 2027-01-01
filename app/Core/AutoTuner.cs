@@ -23,7 +23,7 @@ public sealed class AutoTuner
     public const double MinGain = 1.03;
     public static readonly TimeSpan DefaultBudget = TimeSpan.FromMinutes(4);
 
-    /// <summary>The engine moved more than this into shared memory: the card is overfull, whatever the speed of the moment.</summary>
+    /// <summary>A plan that puts this much more into shared memory than the planner's own overfills the card, whatever the speed of the moment.</summary>
     public const double MaxSpillMib = 512.0;
 
     private readonly Func<EngineRunPlan, CancellationToken, Task<TuneProbe>> _probe;
@@ -52,7 +52,16 @@ public sealed class AutoTuner
         var list = new List<TuneCandidate>();
         void Add(string name, PlanOverrides o) => list.Add(new(name, o));
         bool partly = plan.Gpu is { Enabled: true, PartialDense: true } || plan.GpuMode == "off";
-        if (RunPlanCalculator.MtpAvailable(info))
+        if (plan is { DraftPath.Length: > 0, SelfMtp: false } && plan.DraftSpecType is "draft-mtp" or "draft-dflash2")
+        {
+            // a drafter next to the model: fewer tokens a step when they are often wrong, or its memory for the model's own layers
+            int n = plan.DraftPMin > 0.0 ? 0 : plan.DraftNMax;      // a gated draft finds its own length
+            bool block = plan.DraftSpecType == "draft-dflash2";
+            foreach (int k in block ? new[] { n / 2, n / 4 } : new[] { n - 1, n + 1 })
+                if (k > 0 && n > 0) Add($"its drafter, {k} {(k == 1 ? "token" : "tokens")}", new(Draft: "file", DraftN: k));
+            Add("no draft model", new(Draft: "ngram"));
+        }
+        else if (RunPlanCalculator.MtpAvailable(info))
         {
             if (!plan.SelfMtp)
             {
@@ -73,6 +82,8 @@ public sealed class AutoTuner
             foreach (int t in new[] { Math.Min(cores, plan.Threads + 2), Math.Max(2, plan.Threads - 1) })
                 if (t != plan.Threads) Add($"{t} threads", new(Threads: t));
         }
+        // the yardstick: what the model does here with llama.cpp's own placement. A tuned model is never slower than that.
+        if (plan is { Plain: false, Overload: true, Gpu.Enabled: true }) Add("llama.cpp's own split", new(Fit: true));
         return list;
     }
 
@@ -85,6 +96,7 @@ public sealed class AutoTuner
         var tried = new List<TuneMeasure>();
         string model = basePlan.Info.Name;
 
+        double? ownSpill = null;    // some shared memory is normal: the input embeddings, weights the card cannot take
         async Task<(TuneMeasure M, double[] Turns)?> Measure(string name, EngineRunPlan plan)
         {
             try
@@ -92,8 +104,10 @@ public sealed class AutoTuner
                 var p = await _probe(plan, ct).ConfigureAwait(false);
                 if (p.Runs.Count == 0) throw new InvalidOperationException("no replies");
                 double[] turns = p.Runs.Select(r => TurnSec(r.PromptTps, r.GenTps)).ToArray();
-                var m = new TuneMeasure(name, Math.Round(p.Runs.Average(r => r.GenTps), 1), Math.Round(p.Runs.Average(r => r.PromptTps), 0),
-                    Math.Round(turns.Average(), 2), p.SpilledMib > MaxSpillMib ? "left the card's memory" : "");
+                ownSpill ??= p.SpilledMib;
+                bool left = !plan.Plain && p.SpilledMib > ownSpill + MaxSpillMib;
+                var m = new TuneMeasure(name, Math.Round(Mean(p.Runs.Select(r => r.GenTps)), 1), Math.Round(Mean(p.Runs.Select(r => r.PromptTps)), 0),
+                    Math.Round(turns.Average(), 2), left ? "left the card's memory" : "");
                 tried.Add(m);
                 _log(string.Create(CultureInfo.InvariantCulture, $"  {name}: {m.GenTps:F1} tok/s, prompt {m.PromptTps:F0}, a usual turn {m.TurnSec:F1} s{(m.Note == "" ? "" : " (" + m.Note + ")")}"));
                 return m.Note == "" ? (m, turns) : null;
@@ -106,12 +120,24 @@ public sealed class AutoTuner
                 return null;
             }
         }
+        // as much text as both replies together in their time: one fast reply does not hide a slow one
+        static double Mean(IEnumerable<double> tps) => tps.All(x => x > 0) ? tps.Count() / tps.Sum(x => 1.0 / x) : 0.0;
         static bool Wins(double[] a, double[] b) => a.Length == b.Length && a.Zip(b).All(x => x.First * MinGain <= x.Second);
 
         var candidates = CandidatesFor(basePlan);
         onProgress?.Invoke(1, candidates.Count + 1, 0);
         var first = await Measure("the planner's plan", basePlan).ConfigureAwait(false);
-        if (first == null) return new(null, "The model did not run with the planner's own plan.");
+        PlanOverrides? plainBase = null;
+        if (first == null)
+        {
+            // any model should run: what does not start with our placement gets llama.cpp's, and that is the plan to beat
+            var plain = basePlan.Plain ? null : _plan(new(Fit: true));
+            if (plain is { Plain: true }) first = await Measure("llama.cpp's own split", plain).ConfigureAwait(false);
+            if (first == null) return new(null, "The model did not run, with the planner's plan or with llama.cpp's own.");
+            plainBase = new(Fit: true);
+            basePlan = plain!;
+            candidates.Clear();
+        }
         double oneStart = Math.Max(1.0, Spent().TotalSeconds);
 
         (TuneCandidate C, EngineRunPlan Plan, TuneMeasure M, double[] Turns)? best = null;
@@ -129,7 +155,7 @@ public sealed class AutoTuner
             onProgress?.Invoke(i + 2, candidates.Count + 1, best?.M.GenTps ?? first.Value.M.GenTps);
             var r = await Measure(c.Name, plan).ConfigureAwait(false);
             if (r == null) continue;
-            if (Wins(r.Value.Turns, best?.Turns ?? first.Value.Turns))
+            if (Wins(r.Value.Turns, best?.Turns ?? first!.Value.Turns))
             {
                 best = (c with { Overrides = o }, plan, r.Value.M, r.Value.Turns);
                 merged = o;
@@ -137,6 +163,8 @@ public sealed class AutoTuner
         }
         string date = DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
         Recipe Keep(PlanOverrides? o, TuneMeasure b, TuneMeasure m) => new(key, model, o, b, m, tried, date, true);
+        if (plainBase != null)
+            return new(Keep(plainBase, first.Value.M, first.Value.M), "The model runs with llama.cpp's own split: the planner's plan did not start.");
         if (best == null)
             return new(Keep(null, first.Value.M, first.Value.M), "The planner's plan is already the fastest of those tried.");
 
@@ -151,6 +179,6 @@ public sealed class AutoTuner
             $"{best.Value.C.Name}: {baseAgain.Value.M.GenTps:F1} -> {m2.GenTps:F1} tok/s, a usual turn {baseAgain.Value.M.TurnSec:F1} -> {m2.TurnSec:F1} s"), gain);
     }
 
-    private static PlanOverrides Merge(PlanOverrides a, PlanOverrides b) => new(
+    private static PlanOverrides Merge(PlanOverrides a, PlanOverrides b) => b.Fit ? b : new(
         b.Draft ?? a.Draft, b.Draft != null ? b.DraftN : a.DraftN, b.Ubatch > 0 ? b.Ubatch : a.Ubatch, b.Threads > 0 ? b.Threads : a.Threads);
 }

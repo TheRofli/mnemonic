@@ -125,7 +125,7 @@ public sealed class V954Tests
     {
         var serialize = typeof(BridgeController).GetMethod("SerializePlan", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
         var p = Plan(3764, 41.5);
-        using var held = System.Text.Json.JsonDocument.Parse(System.Text.Json.JsonSerializer.Serialize(serialize.Invoke(null, new object[] { p })));
+        using var held = System.Text.Json.JsonDocument.Parse(System.Text.Json.JsonSerializer.Serialize(serialize.Invoke(null, new object?[] { p, null })));
         var j = held.RootElement;
         Assert.True(j.GetProperty("vramHeld").GetBoolean());
         Assert.Equal(3764, j.GetProperty("vramFreeMib").GetInt32());
@@ -137,7 +137,7 @@ public sealed class V954Tests
         Assert.Equal(Card, j.GetProperty("gpu").GetProperty("totalMib").GetInt32());
 
         var cache = Plan(11515, 58.0);
-        using var free = System.Text.Json.JsonDocument.Parse(System.Text.Json.JsonSerializer.Serialize(serialize.Invoke(null, new object[] { cache })));
+        using var free = System.Text.Json.JsonDocument.Parse(System.Text.Json.JsonSerializer.Serialize(serialize.Invoke(null, new object?[] { cache, null })));
         Assert.Equal(cache.Gpu!.CacheMib, free.RootElement.GetProperty("gpu").GetProperty("cacheMib").GetInt32());
         Assert.True(cache.Gpu.CacheMib > 1000);
     }

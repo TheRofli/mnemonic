@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>mnemonic v9.6.0</title>
-  <link rel="stylesheet" href="styles.css?v=9.6.0" />
+  <title>mnemonic v9.7.0</title>
+  <link rel="stylesheet" href="styles.css?v=9.7.0" />
 </head>
 <body>
   <div class="app-shell" id="app-shell">
@@ -216,6 +216,7 @@
                 <span id="hero-kicker">ZERO-LAG -t 4</span>
                 <span class="micro-tag mono hidden" id="hero-opt-tag">E6</span>
                 <span class="micro-tag micro-tag-amber mono hidden" id="plan-preview-pill">PREVIEW</span>
+                <button type="button" class="micro-tag tune-pill hidden" id="plan-tuned-pill">Tuned</button>
               </div>
               <h1 class="hero-title" id="hero-title">Qwen4-35B-A3B</h1>
               <p class="hero-desc" id="hero-desc">35B MoE + 20B Engram + native MTP · 5 ms 128K sparse KV</p>
@@ -485,6 +486,7 @@
         <p class="bench-desc">
           Runs the chat engine itself with this model's plan, as in Chat: a warm-up run, then three runs of 256 greedy tokens, their median. It also records prompt speed, the time to the first token, peak RAM and how smooth Windows stays (frames over 16.6 ms).
         </p>
+        <div class="tune-strip" id="tune-strip"></div>
         <div class="wavy-track hidden" id="bench-wavy">
           <div class="wavy-fill wavy-indeterminate"></div>
         </div>
@@ -698,6 +700,13 @@
               </div>
               <input type="checkbox" class="m3-switch-input" id="chk-gpu-idle" checked />
             </label>
+            <label class="m3-switch-item" id="row-auto-tune" style="padding-bottom:0" title="Right after a Hugging Face download the app tries a few launch plans of the model and keeps the fastest. You can skip it at any time">
+              <div class="m3-switch-text">
+                <span class="m3-switch-title">Tune new models</span>
+                <span class="m3-switch-sub">About 4 minutes after a download</span>
+              </div>
+              <input type="checkbox" class="m3-switch-input" id="chk-auto-tune" checked />
+            </label>
           </section>
 
           <section class="m3-card cfg-compact" id="cfg-kv-card">
@@ -732,7 +741,7 @@
 
             <div class="card-head" style="margin-bottom:5px">
               <span class="m3-card-title" style="margin:0">Updates</span>
-              <span class="mono cfg-free" id="cfg-cur-ver">v9.6.0</span>
+              <span class="mono cfg-free" id="cfg-cur-ver">v9.7.0</span>
             </div>
             <div class="cfg-engine mono" id="cfg-engine-ver" title="The engine that runs the models">mnemonic (engine) 1.0.5</div>
             <div class="cfg-update-status mono scroller" id="cfg-update-status">
@@ -753,15 +762,15 @@
     </section>
   </div>
 
-  <script type="module" src="app.js?v=9.6.0"></script>
-  <script type="module" src="shell.js?v=9.6.0"></script>
-  <script type="module" src="rig.js?v=9.6.0"></script>
-  <script type="module" src="settings.js?v=9.6.0"></script>
-  <script type="module" src="vram.js?v=9.6.0"></script>
-  <script type="module" src="stage.js?v=9.6.0"></script>
-  <script type="module" src="rigx.js?v=9.6.0"></script>
-  <script type="module" src="dither.js?v=9.6.0"></script>
-  <script type="module" src="hf.js?v=9.6.0"></script>
-  <script type="module" src="bench.js?v=9.6.0"></script>
+  <script type="module" src="app.js?v=9.7.0"></script>
+  <script type="module" src="shell.js?v=9.7.0"></script>
+  <script type="module" src="rig.js?v=9.7.0"></script>
+  <script type="module" src="settings.js?v=9.7.0"></script>
+  <script type="module" src="vram.js?v=9.7.0"></script>
+  <script type="module" src="stage.js?v=9.7.0"></script>
+  <script type="module" src="rigx.js?v=9.7.0"></script>
+  <script type="module" src="dither.js?v=9.7.0"></script>
+  <script type="module" src="hf.js?v=9.7.0"></script>
+  <script type="module" src="bench.js?v=9.7.0"></script>
 </body>
 </html>

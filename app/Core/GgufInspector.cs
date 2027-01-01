@@ -403,7 +403,7 @@ public static class GgufInspector
         }
 
         string arch = GetString(kv, "general.architecture", "unknown");
-        string name = GetString(kv, "general.name", System.IO.Path.GetFileNameWithoutExtension(fullPath));
+        string name = NameOf(GetString(kv, "general.name", ""), fullPath);
         int nLayer = GetInt(kv, $"{arch}.block_count", 0);
         int nLoops = Math.Max(1, GetInt(kv, $"{arch}.num_loops", 1));
         int nEmbd = GetInt(kv, $"{arch}.embedding_length", 0);
@@ -752,4 +752,9 @@ public static class GgufInspector
         }
         try { return (Convert.ToInt32(v), attnLayers); } catch { return (fallback, attnLayers); }
     }
+
+    /// <summary>The name to show: the one in the file, unless it says nothing of the model (a converter's "Hf Packed 6226"); then the file's own.</summary>
+    public static string NameOf(string inFile, string path) =>
+        System.Text.RegularExpressions.Regex.IsMatch(inFile, @"^(?:(?:hf|packed|converted|checkpoint|ckpt|model|snapshots?|outputs?|merged|final|tmp|gguf|weights|\d+)(?:[\s._-]+|$))*$",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase) ? LocalGgufs.DisplayName(path) : inFile;
 }

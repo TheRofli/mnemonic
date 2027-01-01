@@ -11,7 +11,8 @@ const el = (tag, cls, text) => {
 const $ = (id) => document.getElementById(id);
 
 const KEY = "mnemonic.bench.history";
-const st = { settings: null, plan: null, catalog: [], custom: [], last: null, forecastAtRun: 0, iconFor: "" };
+const post = (payload) => { if (window.chrome?.webview) window.chrome.webview.postMessage(JSON.stringify(payload)); };
+const st = { tuning: null, busy: false, settings: null, plan: null, catalog: [], custom: [], last: null, forecastAtRun: 0, iconFor: "" };
 
 function loadHistory() {
   try { const h = JSON.parse(localStorage.getItem(KEY) || "[]"); return Array.isArray(h) ? h : []; } catch { return []; }
@@ -51,6 +52,39 @@ function renderHero() {
   if (p?.ramTargetGib) chip(`${p.ramTargetGib.toFixed(1)} GB RAM`);
   const fc = forecastAt(forecastOf(p), 0);
   if (fc > 0) chip(`forecast ~${fc.toFixed(fc >= 20 ? 0 : 1)} tok/s`);
+}
+
+/** v9.7: tune this model for this PC: what it does, how far it is, or what it found. */
+function renderTune() {
+  const host = $("tune-strip");
+  if (!host) return;
+  host.replaceChildren();
+  const r = st.plan?.recipe, t = st.tuning;
+  const text = el("div", "tune-text");
+  const btn = (label, cmd, cls, off) => {
+    const b = el("button", `m3-btn m3-tonal-pill btn-sm${cls ? ` ${cls}` : ""}`, label);
+    b.type = "button";
+    b.disabled = !!off;
+    b.addEventListener("click", () => post({ cmd, modelId: st.settings?.selectedModelId }));
+    return b;
+  };
+  host.classList.toggle("is-live", !!t);
+  if (t) {
+    text.append(el("b", "", `Tuning ${t.step} of ${t.of}`), el("span", "", t.best > 0 ? `best so far ${t.best.toFixed(t.best >= 20 ? 0 : 1)} tok/s` : "measuring the planner's own plan"));
+    host.append(text, btn("Skip", "cancel_benchmark", "btn-danger-soft"));
+    return;
+  }
+  const noModel = !st.plan || st.plan.isInstalled === false;
+  if (r?.changed) {
+    text.append(el("b", "", "Tuned for this PC"), el("span", "", `${r.name}: ${r.baseGenTps.toFixed(1)} \u2192 ${r.genTps.toFixed(1)} tok/s, prompt ${Math.round(r.basePromptTps)} \u2192 ${Math.round(r.promptTps)}`));
+    host.append(text, btn("Tune again", "tune", "", st.busy), btn("Forget", "tune_reset", "", st.busy));
+  } else if (r?.tuned) {
+    text.append(el("b", "", "Tuned for this PC"), el("span", "", `the planner's own plan was the fastest of ${r.tried.length || 1} tried`));
+    host.append(text, btn("Tune again", "tune", "", st.busy));
+  } else {
+    text.append(el("b", "", "Tune for this PC"), el("span", "", "tries a few launch plans of this model for about 4 minutes and keeps the fastest; the answers stay the same"));
+    host.append(text, btn("Tune", "tune", "primary-tint", st.busy || noModel));
+  }
 }
 
 /** The plan's forecast: in a new chat and with the whole context filled. */
@@ -154,10 +188,19 @@ if (window.chrome?.webview) {
       st.plan = msg.plan || null;
       st.catalog = msg.catalog || [];
       st.custom = msg.customModels || [];
+      st.busy = !!msg.isBenchmarking;
+      st.tuning = msg.tuning || null;
+      renderTune();
       if (msg.lastBench && !st.last) { st.last = msg.lastBench; st.forecastAtRun = forecastOf(st.plan); }
       renderHero();
       renderVs();
       renderHistory();
+    } else if (msg.event === "tune") {
+      st.tuning = msg.running ? { step: msg.step, of: msg.of, best: msg.best } : null;
+      st.busy = !!msg.running;
+      renderTune();
+    } else if (msg.event === "plan" || msg.event === "gpu") {
+      if (msg.plan) { st.plan = msg.plan; renderHero(); renderTune(); }
     } else if (msg.event === "bench_progress" && msg.running) {
       st.forecastAtRun = forecastOf(st.plan);
     } else if (msg.event === "bench_result") {
@@ -170,3 +213,4 @@ if (window.chrome?.webview) {
   });
 }
 renderHistory();
+renderTune();

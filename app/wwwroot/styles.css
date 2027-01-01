@@ -2471,3 +2471,14 @@ html:not(.stage) .disc-item.fit-short .disc-name .dn-short { display: inline; }
 @media (max-width: 820px) { .hub-grid { grid-template-columns: 1fr; } }
 @media (prefers-reduced-motion: reduce) { .hub-bar-fill { transition: none; } }
 .rig-panel .rx-split-bar, .rig-panel .rx-split-legend, .rig-panel .rx-facts { flex-shrink: 0; }
+
+/* v9.7 Tune for this PC (bench.js) and its mark on Control */
+.tune-strip { display: flex; align-items: center; gap: 10px; margin: 0 0 10px; padding: 10px 10px 10px 16px; border-radius: 16px; background: rgba(255, 255, 255, 0.05); }
+.tune-strip.is-live { background: color-mix(in srgb, var(--primary) 14%, transparent); }
+.tune-text { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; font-size: 13px; }
+.tune-text b { font-family: var(--font-display); font-weight: 700; color: var(--on-surf); }
+.tune-text span { color: var(--on-surf-var); }
+.tune-pill { font-family: var(--font-text); cursor: pointer; }
+.tune-pill:hover { background: rgba(255, 255, 255, 0.24); }
+.tune-pill:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+.tune-pill.is-live { background: color-mix(in srgb, var(--primary) 34%, transparent); }

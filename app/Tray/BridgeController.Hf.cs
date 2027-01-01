@@ -149,7 +149,8 @@ public sealed partial class BridgeController
             if (!_settings.CustomGgufPaths.Contains(main, StringComparer.OrdinalIgnoreCase)) _settings.CustomGgufPaths.Add(main);
             _settings.Save(_settingsPath);
             Report("done", total, 0, "", files.Count);
-            PushToast("ok", $"{info.Id} {quant.Label} is ready: pick it in Control.");
+            bool tunes = TuneAfterDownload(main);
+            PushToast("ok", $"{info.Id} {quant.Label} is ready{(tunes ? ": mnemonic is finding its fastest settings (see Bench)" : ": pick it in Control")}.");
         }
         catch (OperationCanceledException)
         {

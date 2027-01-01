@@ -151,8 +151,23 @@ public sealed class V960RecipeTests : IDisposable
         // a plan that left the card's memory, and one that crashed
         var (spill, _) = Tuner((p, _) => Own(p) ? Replies(60, 60) : Replies(90, 90) with { SpilledMib = 2000 });
         Assert.Null((await spill.RunAsync("k", AutoTuner.DefaultBudget, null, CancellationToken.None)).Recipe!.Overrides);
+        // shared memory that every plan of the model has is no reason to turn one down
+        var (same, _) = Tuner((p, _) => (Own(p) ? Replies(60, 60) : Replies(90, 90)) with { SpilledMib = 2000 });
+        Assert.NotNull((await same.RunAsync("k", AutoTuner.DefaultBudget, null, CancellationToken.None)).Recipe!.Overrides);
         var (crash, _) = Tuner((p, _) => Own(p) ? Replies(60, 60) : throw new InvalidOperationException("exited with code -1073741819"));
         Assert.Null((await crash.RunAsync("k", AutoTuner.DefaultBudget, null, CancellationToken.None)).Recipe!.Overrides);
+    }
+
+    [Fact]
+    public async Task Tuner_KeepsLlamaCppsSplit_WhenOursDoesNotStart_OrIsSlower()
+    {
+        var (broken, started) = Tuner((p, _) => p.Plain ? Replies(50, 50) : throw new InvalidOperationException("exited with code -1073741819"));
+        var r = (await broken.RunAsync("k", AutoTuner.DefaultBudget, null, CancellationToken.None)).Recipe!;
+        Assert.Equal(new PlanOverrides(Fit: true), r.Overrides);
+        Assert.Equal(50, r.Best!.GenTps);
+        Assert.Equal(2, started.Count);
+        var (slower, _) = Tuner((p, _) => p.Plain ? Replies(70, 70) : Replies(60, 60));
+        Assert.Equal(new PlanOverrides(Fit: true), (await slower.RunAsync("k", TimeSpan.FromMinutes(6), null, CancellationToken.None)).Recipe!.Overrides);
     }
 
     [Fact]
@@ -167,5 +182,22 @@ public sealed class V960RecipeTests : IDisposable
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => stop.RunAsync("k", AutoTuner.DefaultBudget, null, cts.Token));
         var (dead, _) = Tuner((p, _) => throw new InvalidOperationException("no"));
         Assert.Null((await dead.RunAsync("k", AutoTuner.DefaultBudget, null, CancellationToken.None)).Recipe);
+    }
+
+    [Theory]
+    [InlineData("Hf Packed 6226", "NVIDIA-Nemotron-3.5-Bolt-74B-A9B-24GB.gguf", "NVIDIA-Nemotron-3.5-Bolt-74B-A9B-24GB")]
+    [InlineData("Gemma-4-12B-It", "gemma-4-12b-it-UD-Q4_K_XL.gguf", "Gemma-4-12B-It")]
+    [InlineData("", "model-Q4_K_M-00001-of-00002.gguf", "model-Q4_K_M")]
+    [InlineData("Test-MiniCPM5", "model.gguf", "Test-MiniCPM5")]
+    [InlineData("Qwen4 35B A3B", "qwen4_e6_q3k-00001-of-00002.gguf", "Qwen4 35B A3B")]
+    public void AName_IsTheFilesOwn_WhenTheOneInsideSaysNothing(string inside, string file, string shown) => Assert.Equal(shown, GgufInspector.NameOf(inside, file));
+
+    [Fact]
+    public void ADrafterBesideTheModel_IsTriedWithOtherLengths_AndWithoutIt()
+    {
+        var p = Plan(Moe()) with { DraftPath = "dflash-x.gguf", DraftSpecType = "draft-dflash2", DraftNMax = 15, SelfMtp = false };
+        Assert.Equal(new[] { new PlanOverrides(Draft: "file", DraftN: 7), new(Draft: "file", DraftN: 3), new(Draft: "ngram") }, AutoTuner.CandidatesFor(p).Take(3).Select(c => c.Overrides));
+        Assert.Equal(new PlanOverrides(Draft: "ngram"), AutoTuner.CandidatesFor(p with { DraftPMin = 0.5 })[0].Overrides);
+        Assert.Equal(new[] { 2, 4, 0 }, AutoTuner.CandidatesFor(p with { DraftSpecType = "draft-mtp", DraftNMax = 3 }).Take(3).Select(c => c.Overrides.DraftN));
     }
 }

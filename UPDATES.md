@@ -3,6 +3,25 @@
 What changed in each version of `mnemonic`, newest first. Installers and checksums for every version are on the
 [Releases](https://github.com/TheRofli/mnemonic/releases) page; the app updates itself from there (Settings → *Updates*).
 
+## v9.7.0 - Tuned on this PC
+
+*2027-01-02*
+
+The planner's rules come from other PCs. Now the app checks them on yours.
+
+- **Tune for this PC** (Bench). It starts the model with a few launch plans for about four minutes: with its draft model, with fewer or more
+  drafted tokens and without one, with more or fewer CPU threads, and with llama.cpp's own split. Each plan reads 2,000 tokens and answers
+  twice: one reply that shares nothing with the text, one that rewrites code. A plan replaces the app's own only when it is at least 3% faster
+  on both and wins again in a second start. The weights, the KV cache and the answers stay the same.
+- **A new model is tuned after its download**, when nothing else runs on the PC. Starting a model, or *Skip*, ends it at once. The switch is
+  *Settings*, *Tune new models*.
+- On the PC the rules were made on (RTX 4070 SUPER, Ryzen 7 5800XT) none of the seven models tried found a faster plan, so the rules hold there. The
+  tuning is for the other PCs, and for models nobody has measured yet.
+- **The result is kept** for this model, mode, context, graphics card and engine. Control shows *Tuned for this PC*; Bench shows what was tried
+  and has *Forget*.
+- **A model the app's plan cannot start** is tuned too: it gets llama.cpp's own split.
+- A model is shown by its file's name when the name inside the file says nothing (`Hf Packed 6226`).
+
 ## v9.6.0 - Any model, planned by its shape
 
 *2027-01-02*

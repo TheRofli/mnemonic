@@ -116,8 +116,8 @@ checks every token it drafts, so the answer stays the same. More in [How it work
 
 One installer: curated models to download from the **Hub** and any GGUF model from Hugging Face through its search,
 with how each quant runs here in Safe and in OVERLOAD, a chat, a benchmark that reports the median of three runs and
-keeps your last runs, a machine passport with live graphs that measures your RAM and drives, and a planner that fits
-each model to this PC. **Ctrl+K** reaches everything.
+keeps your last runs, a machine passport with live graphs that measures your RAM and drives, a planner that fits each
+model to this PC, and a tuning that tries a few launch plans here and keeps the fastest. **Ctrl+K** reaches everything.
 
 An OpenAI-compatible API runs on **`http://127.0.0.1:11435/v1`** for Continue, Cline, Roo Code, OpenCode, Open WebUI and
 Cursor.
@@ -126,8 +126,8 @@ Cursor.
 
 | File | Size | |
 |---|---:|---|
-| [`mnemonic-setup-v9.6.0.exe`](https://github.com/TheRofli/mnemonic/releases/latest) | 146 MB | Installer for Windows 10 and 11, x64 |
-| [`mnemonic-win64-v9.6.0.zip`](https://github.com/TheRofli/mnemonic/releases/latest) | 98 MB | Portable, nothing to install |
+| [`mnemonic-setup-v9.7.0.exe`](https://github.com/TheRofli/mnemonic/releases/latest) | 146 MB | Installer for Windows 10 and 11, x64 |
+| [`mnemonic-win64-v9.7.0.zip`](https://github.com/TheRofli/mnemonic/releases/latest) | 98 MB | Portable, nothing to install |
 
 [SHA-256 checksums](https://github.com/TheRofli/mnemonic/releases/latest) · [Build from source](engine/README.md) · [mnemo-kv](https://github.com/TheRofli/mnemo-kv), its long-context KV cache
 
