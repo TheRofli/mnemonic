@@ -927,6 +927,9 @@ public sealed partial class BridgeController : IDisposable
         try { _settings.Save(_settingsPath); } catch { }
     }
 
+    /// <summary>v9.6: models this engine only starts with llama.cpp's own placement; another engine version tries ours again.</summary>
+    private string PlainKey(string modelId) => $"{modelId}|{EngineCapabilities.VersionOf(RunPlanCalculator.ResolveAnyVulkanServer(_engineDir))}|{(_settings.OverloadMode ? "overload" : "safe")}";
+
     private EngineRunPlan? BuildPlanFor(string modelId, double ramTargetGib, string mode, int ctxSize, bool allowPreview = false, int? capOverrideMib = null)
     {
         string? mainPath = null;
@@ -971,6 +974,8 @@ public sealed partial class BridgeController : IDisposable
                 ? null : new[] { _settings.SecondaryModelsDir };
             info ??= GgufInspector.Inspect(mainPath!, extraSplits);
             if (cat != null) info = info with { Name = cat.Spec.DisplayName };
+            // v9.6: a DFlash drafter, or Gemma 4's assistant, beside the model
+            else draftPath = LocalGgufs.FindDrafter(mainPath!, info.Arch, info.IsMoe);
             var (effectiveGpuEnabled, effectiveGpuPreset) = ResolveEffectiveGpu(modelId, info, cat);
             int savedCap = _settings.ActiveGpuVramCapMib(DateTime.UtcNow);
             int effCapMib = capOverrideMib ?? (_sessionGpuVramCapMib > 0 ? _sessionGpuVramCapMib : savedCap);
@@ -980,13 +985,15 @@ public sealed partial class BridgeController : IDisposable
                 effCapMib = effCapMib > 0 ? Math.Min(effCapMib, _settings.OverloadVramCapMib) : _settings.OverloadVramCapMib;
             }
             var liveGpu = GetLiveGpuInfo();
+            PlanOverrides? tune = null;
+            lock (_settings.PlainModels) if (_settings.PlainModels.Contains(PlainKey(modelId))) tune = new PlanOverrides(Fit: true);
             // v9.4.4: OVERLOAD plans take OVERLOAD's own RAM slider (0 = the planner's choice), never Safe's RAM target
             double ramArg = _settings.OverloadMode ? _settings.OverloadRamGib : ramTargetGib;
             return RunPlanCalculator.Compute(
                 info, _hardware, ramArg, AppSettings.EffectiveMode(mode), ctxSize, draftPath, _engineDir, _settings.ThreadsOverride,
                 _settings.MnemoKvEnabled, _settings.MnemoKvRamFraction, _settings.ModelsDir, isInstalled,
                 liveGpu, effectiveGpuEnabled, effectiveGpuPreset, effCapMib,
-                overload: _settings.OverloadMode, secondaryModelsDir: _settings.SecondaryModelsDir);
+                overload: _settings.OverloadMode, secondaryModelsDir: _settings.SecondaryModelsDir, tune: tune);
         }
         catch
         {
@@ -1421,7 +1428,33 @@ public sealed partial class BridgeController : IDisposable
     {
         var preLaunchGpu = GetLiveGpuInfo(forceRefresh: true);
         int liveFreeMib = preLaunchGpu?.FreeMib ?? 0;
-        await _engine.StartServerAsync(plan, modelId, _settings.ApiPort, CancellationToken.None).ConfigureAwait(false);
+        try
+        {
+            await _engine.StartServerAsync(plan, modelId, _settings.ApiPort, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (!plan.Plain && ex is InvalidOperationException or TimeoutException)
+        {
+            // v9.6: any model should run: one that does not start with our own placement gets llama.cpp's
+            string first = ex.Message;
+            string key = PlainKey(modelId);
+            lock (_settings.PlainModels) _settings.PlainModels.Add(key);
+            var plain = BuildPlanFor(modelId, _settings.OverloadMode ? 0.0 : ramTarget, mode, ctx);
+            try
+            {
+                if (plain is not { Plain: true }) throw new InvalidOperationException(first);
+                PushToast("warn", "The engine did not start with this plan: starting with llama.cpp's own placement.");
+                await _engine.StartServerAsync(plain, modelId, _settings.ApiPort, CancellationToken.None).ConfigureAwait(false);
+                _settings.Save(_settingsPath);
+                PushFullState();
+                return;
+            }
+            catch (Exception)
+            {
+                // that does not run it either: the model or the PC is the reason, and the first message says more
+                lock (_settings.PlainModels) _settings.PlainModels.Remove(key);
+                throw new InvalidOperationException(first);
+            }
+        }
         var mem = _engine.LastGpuMemory;
         if (plan.Gpu is not { ResidentLayers: true }) return;
         var (estVram, hostWeights) = GpuMemoryProbe.AdjustForEngineBuffers(plan.Gpu.EstVramMib, plan.Gpu.HostWeightsMib, _engine.LastHostModelMib);

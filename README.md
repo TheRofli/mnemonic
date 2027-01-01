@@ -27,7 +27,7 @@ exact output as the plain model. Free, local and open source.
   <img src="assets/charts/qwen4-engines.svg" alt="Qwen4-35B-A3B UD-Q4_K_XL on one RTX 4070 SUPER. Generation: mnemonic on Vulkan 95.1 tok/s, llama.cpp on Vulkan 35.8, llama.cpp on CUDA 85.5, Strata with its Compact pack 61.3. A 6K-token prompt: 2,494, 688, 1,833 and 2,450 tok/s" width="100%" />
 </p>
 <p align="center">
-  <img src="assets/charts/nemochonk-engines.svg" alt="NemoChonk-Nano-95B-A7B Preview on the same PC. Generation: UD-Q4_K_XL with mnemonic on Vulkan 42.5 tok/s, llama.cpp on Vulkan 15.4, llama.cpp on CUDA 37.2; UD-Q2_K_XL with mnemonic 55.6, Strata with its Compact pack of the same size 50.1. A 6K-token prompt: 1,568, 135, 1,054, 1,685 and 2,609 tok/s" width="100%" />
+  <img src="assets/charts/nemochonk-engines.svg" alt="NemoChonk-Nano-95B-A7B Preview on the same PC. Generation: UD-Q4_K_XL with mnemonic on Vulkan 42.5 tok/s, llama.cpp on Vulkan 15.4, llama.cpp on CUDA 37.2; UD-Q2_K_XL with mnemonic 60.2, Strata with its Compact pack of the same size 50.1. A 6K-token prompt: 1,568, 135, 1,054, 1,793 and 2,609 tok/s" width="100%" />
 </p>
 
 One PC, two models, one test for every engine: 8 chat replies and a 6K-token document. Each engine sets itself up.
@@ -38,7 +38,7 @@ One PC, two models, one test for every engine: 8 chat replies and a 6K-token doc
   42.5 vs 37.2 and 1,568 vs 1,054.
 - Strata runs its own Compact packs, which keep fewer bits than a 4-bit GGUF. On Qwen4 mnemonic generates **1.6x as fast** all the
   same (95.1 vs 61.3), at the same prompt speed. On NemoChonk its pack has 3.2 bits a weight, as many as `UD-Q2_K_XL`: with that
-  file mnemonic generates at 55.6 tok/s against 50.1, and Strata reads prompts faster (2,609 vs 1,685). `UD-Q4_K_XL` keeps 4.5
+  file mnemonic generates **1.2x as fast** (60.2 vs 50.1), and Strata reads prompts faster (2,609 vs 1,793). `UD-Q4_K_XL` keeps 4.5
   bits and runs at 42.5.
 
 | | mnemonic | [Strata](https://github.com/Niko1221/Strata) | [Basalt](https://github.com/jesdga95/basalt) | [llama.cpp](https://github.com/ggml-org/llama.cpp) |
@@ -51,9 +51,8 @@ One PC, two models, one test for every engine: 8 chat replies and a 6K-token doc
 | A cache hit and a miss give the same result | yes | not always: by default the CPU takes a share of the work, which its docs say can change an answer slightly | not in its docs | yes, with no CPU share (the default) |
 | App | desktop app | desktop app | server with a web UI | server with a web UI |
 
-<sub>Measured on 21 and 23 December 2026, mnemonic on Vulkan (RTX 4070 SUPER 12 GB); the other projects as their own READMEs and docs
-describe them in December 2026. NemoChonk `UD-Q2_K_XL`: two rounds (59.5 and 50.9 tok/s) with other programs open, to be measured
-again on an idle PC. Every run and setting: [Benchmarks](docs/BENCHMARKS.md#how-it-compares).</sub>
+<sub>Measured on 21 and 23 December 2026 (NemoChonk `UD-Q2_K_XL`: 2 January 2027), mnemonic on Vulkan (RTX 4070 SUPER 12 GB); the other
+projects as their own READMEs and docs describe them in December 2026. Every run and setting: [Benchmarks](docs/BENCHMARKS.md#how-it-compares).</sub>
 
 ## Benchmarks
 
@@ -67,16 +66,20 @@ Intel. OVERLOAD as the app plans it, exact output, 16K context, tokens per secon
 | gpt-oss-20b | `MXFP4` 12.1 GB | **129.5** | 4,295 |
 | Qwen3-30B-A3B-Instruct-2507 | `UD-Q4_K_XL` 17.7 GB | **108.7** | 4,464 |
 | GLM-4.7-Flash | `UD-Q4_K_XL` 17.5 GB | **72.3** | 2,210 |
+| Gemma 4 12B | `UD-Q4_K_XL` 7.4 GB | **115.4** | 2,543 |
+| Gemma 4 26B-A4B | `UD-Q3_K_XL` 12.9 GB | **129.1** | 3,860 |
+| Qwen3.6-35B-A3B | `UD-Q3_K_XL` 17.2 GB | **128.5** | 3,637 |
 | granite-4.0-h-small | `UD-Q4_K_XL` 18.8 GB | **30.9** | 1,842 |
 | Qwen4-35B-A3B (57B) | `Q3_K` 28.0 GB | **131.9** | 2,859 |
 |  | `UD-Q3_K_XL` 30.9 GB | **108.6** | 2,770 |
 |  | `UD-Q4_K_XL` 36.2 GB | **95.1** | 2,494 |
 |  | `UD-Q4_K_XL`, 128K filled to 123K | **75.8** | 1,331 |
-| NemoChonk-Nano-95B-A7B Preview | `UD-Q2_K_XL` 38.3 GB | **55.6** | 1,685 |
+| Nemotron 3.5 Bolt 74B-A9B | `24GB` 22.0 GB | **46.9** | 1,412 |
+| NemoChonk-Nano-95B-A7B Preview | `UD-Q2_K_XL` 38.3 GB | **60.2** | 1,793 |
 |  | `UD-Q4_K_XL` 53.4 GB | **42.5** | 1,568 |
 
-<sub>v9.5.0; NemoChonk `UD-Q2_K_XL` v9.5.2, the same engine. *Generation*: median of 16 chat replies of 256 tokens (8 different prompts, two rounds; three for the Qwen4
-files). *Prompt*: a 6K-token document read from scratch, median of 4 (6). The 128K row: one 123K-token prompt and 256
+<sub>v9.5.0; Gemma 4, Qwen3.6, Nemotron and NemoChonk `UD-Q2_K_XL` v9.6.0. *Generation*: median of 16 chat replies of 256 tokens (8 different prompts, two rounds; three for
+NemoChonk `UD-Q2_K_XL` and the Qwen4 files). *Prompt*: a 6K-token document read from scratch, median of 4 (6). The 128K row: one 123K-token prompt and 256
 tokens, median of 2. Every run: [Benchmarks](docs/BENCHMARKS.md).</sub>
 
 **16 GB of RAM, no GPU.** The same PC with the model streamed from a Samsung 970 EVO Plus (direct I/O, no file cache)
@@ -104,7 +107,10 @@ depend on what the expert cache holds. Every model runs in Exact; Fast, which sk
 [mnemo-kv](https://github.com/TheRofli/mnemo-kv): a capped set of KV pages per layer in RAM, the rest on NVMe, and
 attention over the pages that matter most, so a long context there is close to the model's own attention but not
 identical. In OVERLOAD the KV cache stays in VRAM and attention runs as the model defines it; Qwen4 and NemoChonk, for
-example, choose which parts of the context to read themselves. More in [How it works](docs/HOW_IT_WORKS.md).
+example, choose which parts of the context to read themselves.
+
+**Models without experts** run in VRAM, or as many of their layers as fit. A small draft model next to the file is found and used; the model
+checks every token it drafts, so the answer stays the same. More in [How it works](docs/HOW_IT_WORKS.md).
 
 ## Use it
 
@@ -120,8 +126,8 @@ Cursor.
 
 | File | Size | |
 |---|---:|---|
-| [`mnemonic-setup-v9.5.5.exe`](https://github.com/TheRofli/mnemonic/releases/latest) | 146 MB | Installer for Windows 10 and 11, x64 |
-| [`mnemonic-win64-v9.5.5.zip`](https://github.com/TheRofli/mnemonic/releases/latest) | 98 MB | Portable, nothing to install |
+| [`mnemonic-setup-v9.6.0.exe`](https://github.com/TheRofli/mnemonic/releases/latest) | 146 MB | Installer for Windows 10 and 11, x64 |
+| [`mnemonic-win64-v9.6.0.zip`](https://github.com/TheRofli/mnemonic/releases/latest) | 98 MB | Portable, nothing to install |
 
 [SHA-256 checksums](https://github.com/TheRofli/mnemonic/releases/latest) · [Build from source](engine/README.md) · [mnemo-kv](https://github.com/TheRofli/mnemo-kv), its long-context KV cache
 

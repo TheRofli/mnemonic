@@ -40,9 +40,33 @@ public sealed record GgufModelInfo(
     // v9.3.5: the trunk blocks that hold routed experts (sorted; null = unknown) and the expert tensors of such a block
     // (gate / up / down = 3; NemoChonk's latent experts have up and down only)
     IReadOnlyList<int>? MoeLayerIds = null,
-    int ExpertTensorsPerLayer = 3
+    int ExpertTensorsPerLayer = 3,
+    // v9.6: the share of the routed bytes one token reads, summed over the layers (0 = unknown: KTrain / NExperts). Models whose
+    // layers hold different numbers of experts need it (Nemotron 3.5 Bolt: up to 496 experts, 9 used, 40 of 88 blocks)
+    double RoutedShare = 0.0,
+    // v9.6: the f16 KV cache by layer: bytes per token of the context in the layers that keep all of it, and in the layers that
+    // keep only a sliding window of SlidingWindow tokens (0 / 0 = unknown: NAttnLayers x NKvHeads x HeadDim)
+    double KvFullPerTok = 0.0,
+    double KvWindowPerTok = 0.0,
+    int SlidingWindow = 0,
+    long TokEmbdBytes = 0,  // token_embd.weight, part of DenseBytes (0 = unknown)
+    bool HasMtpTensors = false,   // the draft block's own weights are in the file (some quants name the block and leave it out)
+    double BlockBits = 0.0,       // bits a weight of the blocks' dense matrices, on average (3.6 in a UD-Q3_K_XL, 4.8 in a UD-Q4_K_XL)
+    string Fingerprint = ""       // of every tensor's name, shape and type: the same model and quant under any file name
 )
 {
+    /// <summary>v9.6: share of the routed expert bytes that one token reads.</summary>
+    public double ActiveExpertShare => RoutedShare > 0.0 ? RoutedShare : NExperts > 0 ? Math.Max(1, KTrain) / (double)NExperts : 0.0;
+
+    /// <summary>v9.6: the whole f16 KV cache at this context, bytes. A sliding-window layer keeps its window and one batch.</summary>
+    public double KvBytesF16(int ctx, int ubatch = 2048)
+    {
+        ctx = Math.Max(512, ctx);
+        if (KvFullPerTok + KvWindowPerTok <= 0.0)
+            return 2.0 * EffectiveAttnLayers * Math.Max(1, NKvHeads) * Math.Max(64, HeadDim) * 2.0 * ctx;
+        return KvFullPerTok * ctx + KvWindowPerTok * Math.Min(ctx, SlidingWindow + ubatch);
+    }
+
     /// <summary>
     /// v9.3.5: blocks without experts sit between expert blocks (NemoChonk: 28 expert blocks among 40, every fifth an
     /// attention block, three dense blocks first). Patterns over the last N blocks then miss expert layers, so the expert
@@ -87,7 +111,7 @@ public sealed record GgufModelInfo(
         int hDim = Math.Max(64, HeadDim);
         int ctx = Math.Max(512, ctxSize);
         // Exact FP16 KV bytes = 2 (K+V) * n_attn_layers * n_kv_heads * head_dim * ctx * 2 bytes
-        double fp16Bytes = 2.0 * nAttn * nKv * hDim * ctx * 2.0;
+        double fp16Bytes = KvBytesF16(ctx);
         if (useMnemoKv && SupportsMnemoKv)
         {
             double frac = Math.Clamp(mnemoKvRamFrac, 0.10, 1.0);
@@ -208,6 +232,26 @@ public static class GgufInspector
         {
             return info;
         }
+    }
+
+    /// <summary>v9.6: one whole number of a GGUF header, by the end of its key ("dflash.block_size"); 0 when it is not there.</summary>
+    public static int ReadInt(string path, string keyEnd)
+    {
+        using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 65536);
+        using var br = new BinaryReader(fs, Encoding.UTF8, leaveOpen: false);
+        if (br.ReadUInt32() != 0x46554747u) return 0;     // "GGUF"
+        uint version = br.ReadUInt32();
+        if (version is < 2 or > 10) return 0;
+        _ = br.ReadUInt64();
+        ulong nKv = br.ReadUInt64();
+        for (ulong k = 0; k < nKv && k < 500_000; k++)
+        {
+            string key = ReadGgufString(br);
+            bool hit = key.EndsWith(keyEnd, StringComparison.Ordinal);
+            object? v = ReadOrSkipValue(br, fs, br.ReadUInt32(), hit);
+            if (hit && v is IConvertible and not string) return Convert.ToInt32(v);
+        }
+        return 0;
     }
 
     /// <summary>The "shared" MTP sidecar of a model, if one is beside it: the smallest that matches (Q4_K_M before Q8_0).</summary>
@@ -363,12 +407,13 @@ public static class GgufInspector
         int nLayer = GetInt(kv, $"{arch}.block_count", 0);
         int nLoops = Math.Max(1, GetInt(kv, $"{arch}.num_loops", 1));
         int nEmbd = GetInt(kv, $"{arch}.embedding_length", 0);
-        int nExperts = GetInt(kv, $"{arch}.expert_count", 0);
-        int kTrain = GetInt(kv, $"{arch}.expert_used_count", 0);
-        int ffnExpDim = GetInt(kv, $"{arch}.expert_feed_forward_length", 0);
+        // v9.6: these may be one value per layer; the largest stands for the model, the sums below go layer by layer
+        int nExperts = GetIntMax(kv, $"{arch}.expert_count", 0);
+        int kTrain = GetIntMax(kv, $"{arch}.expert_used_count", 0);
+        int ffnExpDim = GetIntMax(kv, $"{arch}.expert_feed_forward_length", 0);
         var (nKvHeads, nAttnLayers) = GetKvHeadsAndAttnLayers(kv, $"{arch}.attention.head_count_kv", nLayer, 4);
         nAttnLayers *= nLoops;
-        int nHead = GetInt(kv, $"{arch}.attention.head_count", 16);
+        int nHead = GetIntMax(kv, $"{arch}.attention.head_count", 16);
         int headDim = GetInt(kv, $"{arch}.attention.key_length", nHead > 0 && nEmbd > 0 ? Math.Max(64, nEmbd / nHead) : 128);
         int maxCtx = GetInt(kv, $"{arch}.context_length", 131072);
 
@@ -377,11 +422,18 @@ public static class GgufInspector
         bool hasAttnNorm = false;
         var moeLayerIds = new HashSet<int>();
         int expertTensors = 0;
+        double activeRouted = 0.0;
+        bool hasMtp = false;
+        using var print = System.Security.Cryptography.IncrementalHash.CreateHash(System.Security.Cryptography.HashAlgorithmName.SHA256);
+        print.AppendData(Encoding.UTF8.GetBytes(arch));
 
+        double blockB = 0, blockN = 0;
         foreach (var (tname, dims, gtype) in tensors)
         {
             long sz = TensorNBytes(dims, gtype);
             totalB += sz;
+            print.AppendData(Encoding.UTF8.GetBytes($"{tname}:{string.Join('x', dims)}:{gtype};"));
+            if (tname.Contains(".nextn.", StringComparison.Ordinal)) hasMtp = true;
             if (tname == "token_embd.weight") tokEmbdB += sz;
             if (tname == "output.weight") outputB += sz;
 
@@ -403,7 +455,11 @@ public static class GgufInspector
             {
                 routedB += sz;
                 if (tname.EndsWith("_exps.weight", StringComparison.Ordinal)) expertTensors++;
-                if (mBlk.Success) moeLayerIds.Add(int.Parse(mBlk.Groups[1].Value));
+                int il = mBlk.Success ? int.Parse(mBlk.Groups[1].Value) : -1;
+                if (il >= 0) moeLayerIds.Add(il);
+                int used = LayerInt(kv, $"{arch}.expert_used_count", il, kTrain);
+                ulong inLayer = dims.Length >= 3 ? dims[2] : (ulong)Math.Max(1, nExperts);
+                if (used > 0 && inLayer > 0) activeRouted += sz * Math.Min(1.0, used / (double)inLayer);
                 if (ffnExpDim == 0 && dims.Length >= 2)
                 {
                     ffnExpDim = (int)Math.Min(dims[0], dims[1]);
@@ -412,15 +468,27 @@ public static class GgufInspector
             else
             {
                 denseB += sz;
+                if (mBlk.Success && dims.Length == 2)
+                {
+                    blockB += sz;
+                    blockN += dims[0] * (double)dims[1];
+                }
             }
         }
 
         long layerDenseB = Math.Max(0L, denseB - tokEmbdB - outputB);
         long activeDenseB = layerDenseB * nLoops + outputB;
-        long activeRoutedB = (nExperts > 0 && kTrain > 0) ? (long)(routedB * ((double)kTrain / nExperts)) : 0L;
+        // a model with the same experts in every layer keeps the plain ratio (and its plans)
+        double plainShare = nExperts > 0 && kTrain > 0 ? kTrain / (double)nExperts : 0.0;
+        double share = routedB > 0 && activeRouted > 0 ? activeRouted / routedB : 0.0;
+        double routedShare = share > 0 && Math.Abs(share - plainShare) > 0.01 * plainShare ? share : 0.0;
+        long activeRoutedB = (long)(routedB * (routedShare > 0 ? routedShare : plainShare));
         long activeB = activeDenseB + activeRoutedB;
 
-        long kvQ84k = (long)(2.0 * Math.Max(1, nAttnLayers) * Math.Max(1, nKvHeads) * Math.Max(64, headDim) * 4096.0 * 2.0 * 0.54);
+        var (kvFull, kvWindow, window) = KvPerToken(kv, arch, nLayer, nHead, nEmbd, nLoops);
+        double kv4k = kvFull + kvWindow > 0 ? (kvFull * 4096.0 + kvWindow * Math.Min(4096, window + 2048)) * 0.54
+            : 2.0 * Math.Max(1, nAttnLayers) * Math.Max(1, nKvHeads) * Math.Max(64, headDim) * 4096.0 * 2.0 * 0.54;
+        long kvQ84k = (long)kv4k;
         kvQ84k = Math.Clamp(kvQ84k, 64L * 1024 * 1024, 768L * 1024 * 1024);
 
         return new GgufModelInfo(
@@ -454,7 +522,15 @@ public static class GgufInspector
             SamplingTopK: GetInt(kv, "general.sampling.top_k", 0),
             SamplingTopP: GetDouble(kv, "general.sampling.top_p", 0),
             MoeLayerIds: moeLayerIds.Count > 0 ? moeLayerIds.OrderBy(i => i).ToList() : null,
-            ExpertTensorsPerLayer: moeLayerIds.Count > 0 ? Math.Max(1, (int)Math.Round(expertTensors / (double)moeLayerIds.Count)) : 3
+            ExpertTensorsPerLayer: moeLayerIds.Count > 0 ? Math.Max(1, (int)Math.Round(expertTensors / (double)moeLayerIds.Count)) : 3,
+            RoutedShare: routedShare,
+            KvFullPerTok: kvFull,
+            KvWindowPerTok: kvWindow,
+            SlidingWindow: window,
+            TokEmbdBytes: tokEmbdB,
+            HasMtpTensors: hasMtp,
+            BlockBits: blockN > 0 ? Math.Round(8.0 * blockB / blockN, 2) : 0.0,
+            Fingerprint: Convert.ToHexString(print.GetHashAndReset())[..24]
         );
     }
 
@@ -531,8 +607,12 @@ public static class GgufInspector
             ulong count = br.ReadUInt64();
             if (GgufScalarSizes.TryGetValue(atype, out int elemSz))
             {
+                if (count > (ulong)Math.Max(0L, fs.Length - fs.Position) / (ulong)elemSz)
+                    throw new InvalidDataException("Corrupt GGUF metadata array");
                 long totalBytes = (long)count * elemSz;
-                if (keep && count <= 64)
+                // v9.6: one value per layer, and models have more than 64 of them (the limit until now): Nemotron 3.5 Bolt's 88
+                // blocks lost their lists, so its KV cache was planned 22x too large and its experts as unused
+                if (keep && count <= 4096)
                 {
                     var list = new List<double>((int)count);
                     for (ulong i = 0; i < count; i++)
@@ -598,6 +678,41 @@ public static class GgufInspector
     {
         if (!kv.TryGetValue(key, out var v)) return fallback;
         try { return Convert.ToInt32(v); } catch { return fallback; }
+    }
+
+    /// <summary>The value, or the largest of a per-layer list (0 when the list is all zeros).</summary>
+    private static int GetIntMax(Dictionary<string, object> kv, string key, int fallback) =>
+        kv.TryGetValue(key, out var v) && v is List<double> l ? (l.Count > 0 ? (int)l.Max() : fallback) : GetInt(kv, key, fallback);
+
+    /// <summary>The value of one layer: its entry of a per-layer list, or the model's single value.</summary>
+    private static int LayerInt(Dictionary<string, object> kv, string key, int layer, int fallback) =>
+        kv.TryGetValue(key, out var v) && v is List<double> l ? (layer >= 0 && layer < l.Count ? (int)l[layer] : fallback) : GetInt(kv, key, fallback);
+
+    /// <summary>
+    /// v9.6: f16 KV bytes per token summed layer by layer, for models whose layers differ: a list of KV heads (0 = no cache: SSM
+    /// and linear-attention blocks) or a sliding-window pattern. Gemma 4 12B: 8 layers of 1 x 512 over the whole context and 40
+    /// of 8 x 256 over 1024 tokens; one size for all had planned 10.8 GB at 16K instead of 0.5. (0, 0, 0) for uniform models.
+    /// </summary>
+    private static (double Full, double Window, int Size) KvPerToken(Dictionary<string, object> kv, string arch, int nLayer, int nHead, int nEmbd, int nLoops)
+    {
+        string a = $"{arch}.attention.";
+        int window = GetIntMax(kv, a + "sliding_window", 0);
+        bool listed = kv.TryGetValue(a + "head_count_kv", out var hv) && hv is List<double> { Count: > 0 };
+        var pattern = kv.TryGetValue(a + "sliding_window_pattern", out var pv) ? pv as List<double> : null;
+        bool windowed = window > 0 && pattern is { Count: > 0 };
+        if (!listed && !windowed) return (0, 0, 0);
+        int key = GetInt(kv, a + "key_length", nHead > 0 && nEmbd > 0 ? Math.Max(64, nEmbd / nHead) : 128);
+        int val = GetInt(kv, a + "value_length", key);
+        int keyW = GetInt(kv, a + "key_length_swa", key), valW = GetInt(kv, a + "value_length_swa", val);
+        int shared = GetInt(kv, a + "shared_kv_layers", 0);   // the last ones read an earlier layer's cache
+        double full = 0, win = 0;
+        for (int i = 0; i < Math.Max(0, nLayer - shared); i++)
+        {
+            int heads = LayerInt(kv, a + "head_count_kv", i, nHead);
+            bool w = windowed && i < pattern!.Count && pattern[i] != 0.0;
+            if (w) win += heads * (keyW + valW) * 2.0; else full += heads * (key + val) * 2.0;
+        }
+        return (full * nLoops, win * nLoops, windowed ? window : 0);
     }
 
     private static (int KvHeads, int AttnLayers) GetKvHeadsAndAttnLayers(Dictionary<string, object> kv, string key, int nLayer, int fallback)

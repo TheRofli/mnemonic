@@ -43,7 +43,12 @@ public sealed record BenchmarkResult(
     double GenTpsMax = 0.0,
     double FirstRunGenTps = 0.0,
     double TtftMs = 0.0,
-    int DepthTokens = 0   // v9.5.2: the context the replies were written at (prompt + half of the reply), for the forecast beside them
+    int DepthTokens = 0,  // v9.5.2: the context the replies were written at (prompt + half of the reply), for the forecast beside them
+    // v9.6: the measured replies in order, the load time, and what of the plan's own share the engine holds in shared GPU memory above
+    // the weights it keeps in RAM on purpose
+    IReadOnlyList<BenchRun>? Replies = null,
+    double LoadSec = 0.0,
+    double SpilledMib = 0.0
 );
 
 public sealed record BenchRun(double PromptTps, double GenTps, double PromptMs, int PromptN, int PredictedN, int DraftN,
@@ -851,7 +856,10 @@ public sealed class EngineManager : IDisposable
                 GenTpsMax: genMax,
                 FirstRunGenTps: runList[0].GenTps,
                 TtftMs: ttftMs,
-                DepthTokens: (int)Median(measured.Select(x => x.PromptN + x.PredictedN / 2.0))
+                DepthTokens: (int)Median(measured.Select(x => x.PromptN + x.PredictedN / 2.0)),
+                Replies: measured,
+                LoadSec: loadSec,
+                SpilledMib: gpuMem is { } gm && plan.Gpu is { } pg ? Math.Max(0.0, Math.Round(gm.SharedMib - pg.HostWeightsMib)) : 0.0
             );
         }
         finally

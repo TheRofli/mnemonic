@@ -62,13 +62,49 @@ public static partial class LocalGgufs
         if (!path.EndsWith(".gguf", StringComparison.OrdinalIgnoreCase)) return false;
         string name = Path.GetFileNameWithoutExtension(path);
         if (name.StartsWith("mtp-", StringComparison.OrdinalIgnoreCase)) return false;
-        foreach (string s in new[] { "mmproj", "imatrix", "dflash" })
+        foreach (string s in new[] { "mmproj", "imatrix", "dflash", "dspark" })
         {
             if (name.Contains(s, StringComparison.OrdinalIgnoreCase)) return false;
         }
         var parts = Parts(path);
         return parts.Count > 0 && parts.Sum(p => new FileInfo(p).Length) >= MinBytes && HasMagic(path);
     }
+
+    [GeneratedRegex(@"[-_.](?:UD-)?(?:I?Q\d\w*|BF16|F16|F32|MXFP\w*)$", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
+    private static partial Regex QuantSuffix();
+
+    /// <summary>
+    /// v9.6: the small model that drafts for this one, lying beside it: a DFlash drafter ("dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf" next
+    /// to "Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf") of a model without experts, or Gemma 4's assistant ("mtp-gemma-4-12b-it.gguf").
+    /// Null: none.
+    /// </summary>
+    public static string? FindDrafter(string modelPath, string arch, bool isMoe)
+    {
+        string prefix = arch == "gemma4" ? "mtp-" : "dflash-";
+        if (isMoe && arch != "gemma4") return null;
+        string? dir = Path.GetDirectoryName(modelPath);
+        if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) return null;
+        string Base(string name) => QuantSuffix().Replace(name, "");
+        string model = Base(DisplayName(modelPath));
+        // the drafter of the model itself, or of the one a fine-tune or another quantizer's file started from ("X-GSQ-RCO-IQ3_S.gguf")
+        bool Made(string f) => Base(Path.GetFileNameWithoutExtension(f)[prefix.Length..]) is var b && (string.Equals(b, model, StringComparison.OrdinalIgnoreCase)
+            || model.StartsWith(b + "-", StringComparison.OrdinalIgnoreCase));
+        try
+        {
+            return Directory.EnumerateFiles(dir, prefix + "*.gguf").Where(f => Made(f) && HasMagic(f))
+                .OrderByDescending(f => Base(Path.GetFileNameWithoutExtension(f)).Length).ThenBy(f => new FileInfo(f).Length).FirstOrDefault();
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
+    }
+
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, int> Blocks = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>The tokens a DFlash drafter writes in one pass (its block size), 0 when the file does not say.</summary>
+    public static int DrafterBlock(string path) => Blocks.GetOrAdd(path, static p =>
+    {
+        try { return File.Exists(p) ? GgufInspector.ReadInt(p, ".block_size") : 0; }
+        catch (Exception) { return 0; }
+    });
 
     /// <summary>Every file of the model (empty: not its first part, or a part is missing).</summary>
     public static IReadOnlyList<string> Parts(string path)

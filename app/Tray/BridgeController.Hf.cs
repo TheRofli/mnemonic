@@ -117,9 +117,14 @@ public sealed partial class BridgeController
         var cts = new CancellationTokenSource();
         if (!_hfDownloads.TryAdd(key, cts)) { cts.Dispose(); return; }
         string dir = HfModelsDir();
-        // the files to fetch: the quant's parts, then the vision projector / MTP head the repo ships (small, optional)
+        // the files to fetch: the quant's parts, then the vision projector the repo ships (small, optional)
         var files = quant.Files.ToList();
         files.AddRange(info.Sidecars.Where(s => s.Path.Contains("mmproj", StringComparison.OrdinalIgnoreCase) && s.Size < 2L << 30).Take(1));
+        // v9.6: the small model that drafts for this one (the smallest): Gemma 4's assistant, or the DFlash drafter of a model without experts
+        string? drafts = (info.Architecture ?? "").StartsWith("gemma4", StringComparison.OrdinalIgnoreCase) ? "mtp-" : info.IsMoe ? null : "dflash-";
+        if (drafts != null)
+            files.AddRange(info.Sidecars.Where(s => !s.Path.Contains('/') && s.Path.StartsWith(drafts, StringComparison.OrdinalIgnoreCase) && s.Size is > 0 and < 3L << 30)
+                .OrderBy(s => s.Size).Take(1));
         long total = files.Sum(f => Math.Max(0, f.Size));
         void Report(string stage, long done, double mbps, string file, int index, string? message = null) =>
             PostObject(new

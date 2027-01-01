@@ -258,12 +258,12 @@ public static class GpuPlanner
     /// <summary>Non-expert weights that move to the GPU in dense mode (token embeddings stay on the CPU, ~15% of dense).</summary>
     public static double DenseGpuMib(GgufModelInfo info) => info.DenseBytes * 0.85 / MiB;
 
-    public static double KvF16Mib(GgufModelInfo info, int ctx) =>
-        2.0 * info.EffectiveAttnLayers * Math.Max(1, info.NKvHeads) * Math.Max(64, info.HeadDim) * 2.0 * Math.Max(512, ctx) / MiB;
+    /// <summary>v9.6: layer by layer where the layers differ (sliding windows, blocks without a cache).</summary>
+    public static double KvF16Mib(GgufModelInfo info, int ctx, int ubatch = 2048) => info.KvBytesF16(ctx, ubatch) / MiB;
 
     /// <summary>KV cache bytes for a llama.cpp cache type: "f16", "q8_0" (8.5 bits) or "q8_0/q4_0" (K 8.5 + V 4.5 bits).</summary>
-    public static double KvMib(GgufModelInfo info, int ctx, string kvType) =>
-        KvF16Mib(info, ctx) * (kvType == "q8_0" ? 8.5 / 16.0 : kvType == "q8_0/q4_0" ? 6.5 / 16.0 : 1.0);
+    public static double KvMib(GgufModelInfo info, int ctx, string kvType, int ubatch = 2048) =>
+        KvF16Mib(info, ctx, ubatch) * (kvType == "q8_0" ? 8.5 / 16.0 : kvType == "q8_0/q4_0" ? 6.5 / 16.0 : 1.0);
 
     /// <summary>
     /// Generate: dense weights + KV in VRAM. Compute = expert staging for prompt batches (2.3 T) + 80 MiB + 0.12 MiB per
@@ -271,7 +271,7 @@ public static class GpuPlanner
     /// 1376 MiB (est 1383), 8K ub 1024 f16 1320 (1382), 128K ub 2048 q8_0/q4_0 3487 (3479).
     /// </summary>
     public static int DenseVramMib(GgufModelInfo info, int ctx, int ubatch, string kvType = "f16") =>
-        (int)Math.Ceiling(DenseGpuMib(info) + KvMib(info, ctx, kvType) * (kvType == "f16" ? F16KvPeakFactor : kvType == "q8_0" ? Q8KvPeakFactor : 1.0)
+        (int)Math.Ceiling(DenseGpuMib(info) + KvMib(info, ctx, kvType, ubatch) * (kvType == "f16" ? F16KvPeakFactor : kvType == "q8_0" ? Q8KvPeakFactor : 1.0)
             + 2.3 * ExpertTensorMib(info) + 80.0
             + 0.12 * ubatch + 0.002 * Math.Max(512, ctx) + 1.4 * ubatch * (double)Math.Max(512, ctx) * 2.0 / MiB);
 
@@ -586,7 +586,8 @@ public static class GpuPlanner
     public static GpuPlan Plan(GgufModelInfo info, GpuInfo? gpu, bool enabled, int preset, int ctxSize, int prefillThreads,
         bool vulkanEngineFound, bool mnemoKv = false, int capMib = 0, bool selfMtp = false, bool engineKvSplit = false,
         bool engineKvGpu = false, bool kvGpuModeOk = true, bool overload = false, bool allowHybrid = true,
-        bool engineMec = false, bool mecRamOk = false, bool fastKv = false, Func<GpuPresetInfo, double>? decodeTps = null)
+        bool engineMec = false, bool mecRamOk = false, bool fastKv = false, Func<GpuPresetInfo, double>? decodeTps = null,
+        double hostBwGbs = 30.5, int draftMib = 0, bool mtpOnPart = false)
     {
         if (!vulkanEngineFound) return GpuPlan.Locked("ENGINE WITHOUT VULKAN");
         if (gpu == null) return GpuPlan.Locked("NO VULKAN GPU");
@@ -595,7 +596,7 @@ public static class GpuPlanner
         {
             return PlanNanbeige(info, gpu, enabled, ctxSize, prefillThreads, capMib, mnemoKv, engineKvGpu, kvGpuModeOk, overload);
         }
-        if (!info.IsMoe) return GpuPlan.Locked("MoE MODELS ONLY", gpu);
+        if (!info.IsMoe) return PlanDenseModel(info, gpu, enabled, preset, ctxSize, prefillThreads, capMib, overload, hostBwGbs, draftMib > 0 ? draftMib : selfMtp ? ModelMtpMib(info, ctxSize) : 0, draftMib > 0 || mtpOnPart);
 
         int minMib = (int)Math.Ceiling(StreamVramMib(info, 128) / SafetyFraction / 32.0) * 32;
         // 16GB SAFE leaves >=1 GiB (or 25% of a small card) and respects the 2–2.5 GB ceiling;
@@ -1004,6 +1005,163 @@ public static class GpuPlanner
             MtpOff: !fitsDflash2, KvGpuSparse: kvGpuSparse);
     }
 
+    // ---- v9.6 models without experts --------------------------------------------------------------------------------
+    // Until v9.5.5 they ran on the CPU alone ("MoE MODELS ONLY"). RTX 4070 SUPER, 16K, 2K-token prompts, CPU -> GPU:
+    // gemma-4-12B UD-Q4_K_XL 3.9 -> 51.9 tok/s (prompt 43 -> 2477), every block in VRAM.
+
+    /// <summary>What the card keeps of its memory bandwidth on a plain scan of weights and KV cache. gemma-4-12B (7.4 GB) in VRAM: 52.4 tok/s
+    /// after a 2K prompt, 46.5 at 46K tokens.</summary>
+    public const double DenseScanEff = 0.92;
+    /// <summary>Kernels, norms and dispatch of one block beyond its weights, ms on an RTX 4070 SUPER.</summary>
+    public const double DenseBlockOpsMs = 0.01;
+    /// <summary>What a block left in RAM adds to a prompt beyond the copy of its weights: its attention on the CPU and the results read
+    /// back, ms a token. gemma-4-12B at ub 512 with 0 / 9 / 23 / 48 blocks on the card: 238 / 297 / 427 / 2083 tok/s.</summary>
+    public const double DenseCpuBlockPromptMs = 0.045;
+
+    /// <summary>The output matrix in VRAM: its own, or a copy of the token embeddings in a model that ties the two.</summary>
+    public static double ModelHeadMib(GgufModelInfo info) => (info.OutputBytes > 0 ? info.OutputBytes : info.TokEmbdBytes) / MiB;
+
+    /// <summary>One block of a model without experts, MiB.</summary>
+    public static double ModelBlockMib(GgufModelInfo info) =>
+        Math.Max(0.0, info.DenseBytes - info.TokEmbdBytes - info.OutputBytes) / MiB / Math.Max(1, info.NLayer);
+
+    /// <summary>
+    /// Compute buffers of a model without experts: 160 MiB + 0.25 MiB per batch token at 3840 embedding columns + the attention
+    /// mask. Measured with the KV cache taken off: gemma-4-12B 284 / 411 / 687 MiB at ub 512 / 1024 / 2048, Muse-Glimmer 1.5 30B
+    /// (6656 columns) about 400 at 512.
+    /// </summary>
+    public static double ModelComputeMib(GgufModelInfo info, int ctx, int ubatch) =>
+        160.0 + 0.25 * Math.Max(0.5, info.NEmbd / 3840.0) * ubatch + ubatch * (double)Math.Max(512, ctx) * 2.0 / MiB;
+
+    /// <summary>VRAM of a model without experts with its last `blocks` blocks (and their KV cache) and its head on the GPU.</summary>
+    public static int ModelVramMib(GgufModelInfo info, int ctx, int ubatch, string kvType, int blocks)
+    {
+        double share = Math.Clamp(blocks / (double)Math.Max(1, info.NLayer), 0.0, 1.0);
+        return (int)Math.Ceiling(ModelHeadMib(info) + blocks * ModelBlockMib(info) + share * KvMib(info, ctx, kvType, ubatch)
+            + ModelComputeMib(info, ctx, ubatch));
+    }
+
+    /// <summary>
+    /// Decode ms of a model without experts: GPU blocks and the head at VRAM speed, CPU blocks at RAM speed, one hand-off, and the
+    /// KV scan of `depth` tokens where it is kept.
+    /// </summary>
+    public static double EstimateModelDecodeMs(GgufModelInfo info, int blocks, double tflops, double hostBwGbs, int depth)
+    {
+        int n = Math.Max(1, info.NLayer);
+        double share = Math.Clamp(blocks / (double)n, 0.0, 1.0);
+        double memGbs = EstimateMemGbs(tflops) * DenseScanEff;
+        double gb(double mib) => mib * MiB / 1e9;
+        double gpuMs = gb((blocks > 0 ? ModelHeadMib(info) : 0.0) + blocks * ModelBlockMib(info)) / memGbs * 1000.0
+            + DenseBlockOpsMs * blocks * Math.Clamp(35.5 / Math.Max(1.0, tflops), 1.0, 3.0);
+        double cpuMib = (n - blocks) * ModelBlockMib(info) + (blocks > 0 ? 0.0 : ModelHeadMib(info));
+        // next to blocks on the card the CPU's share runs in short bursts: 25-28 GB/s where a whole model on the CPU gets 33
+        double cpuMs = gb(cpuMib) / Math.Max(1.0, hostBwGbs * (blocks > 0 ? 0.88 : 1.0)) * 1000.0 + (blocks > 0 && blocks < n ? 0.3 : 0.0);
+        double kvMib = KvMib(info, depth, "f16");
+        double kvMs = gb(kvMib * share) / memGbs * 1000.0 + gb(kvMib * (1.0 - share)) / Math.Max(1.0, hostBwGbs * 0.42) * 1000.0;
+        return gpuMs + cpuMs + kvMs;
+    }
+
+    /// <summary>
+    /// Prompt speed of a model without experts: the GPU computes every batch; the blocks kept in RAM are copied to it once per
+    /// batch. gemma-4-12B in VRAM reads 2096 / 2361 / 2477 tok/s at ub 512 / 1024 / 2048.
+    /// </summary>
+    public static double EstimateModelPrefillTps(GgufModelInfo info, int blocks, int ubatch, double tflops)
+    {
+        double gib = (info.DenseBytes - info.TokEmbdBytes) / GiB;
+        double computeS = gib / 6.2 / 2600.0 * (35.5 / Math.Max(0.5, tflops)) * ubatch + 0.035;
+        double copyGib = Math.Max(0, info.NLayer - blocks) * ModelBlockMib(info) / 1024.0;
+        double cpuS = Math.Max(0, info.NLayer - blocks) * DenseCpuBlockPromptMs / 1000.0 * ubatch;
+        return ubatch / (computeS + copyGib / EstimateStreamGibs(tflops) + cpuS);
+    }
+
+    /// <summary>VRAM of a prompt whose weights the card only borrows, batch by batch (-ngl 0): gemma-4-12B 330 MiB at ub 512, 530 at 2048.</summary>
+    public static int ModelStreamMib(GgufModelInfo info, int ubatch) => (int)Math.Ceiling(ModelComputeMib(info, 512, ubatch) + 48.0);
+
+    /// <summary>
+    /// v9.6: the plan of a model without experts. OVERLOAD puts every block in VRAM when they fit next to the KV cache, else the
+    /// last blocks that do; the batch is the one with the shortest turn (2,000 prompt tokens and 256 generated by the
+    /// forecasts). Safe keeps its 2 GB ceiling, which speeds up prompts most.
+    /// </summary>
+    private static GpuPlan PlanDenseModel(GgufModelInfo info, GpuInfo gpu, bool enabled, int preset, int ctxSize, int prefillThreads,
+        int capMib, bool overload, double hostBwGbs, int extraMib, bool extraOnPart)
+    {
+        int minMib = 384;
+        int maxMib = overload
+            ? OverloadMaxVramMib(gpu.TotalMib, gpu.FreeMib)
+            : Math.Min(HardCapMib, Math.Min((gpu.TotalMib - Math.Max(1024, gpu.TotalMib / 4)) / 32 * 32, LiveFreeCeilingMib(gpu.TotalMib, gpu.FreeMib)));
+        if (capMib > 0) maxMib = Math.Min(maxMib, capMib);
+        if (maxMib < minMib || info.NLayer <= 0) return GpuPlan.Locked("NOT ENOUGH VRAM", gpu);
+        double tflops = EstimateTflops(gpu.Name, gpu.TotalMib);
+        double cpuPp = EstimateCpuPrefillTps(info, prefillThreads);
+        double Turn(int blocks, int ub) => 2000.0 / EstimateModelPrefillTps(info, blocks, ub, tflops)
+            + 0.256 * EstimateModelDecodeMs(info, blocks, tflops, hostBwGbs, Math.Min(ctxSize, 4096));
+        double Room(int i) => Math.Min(PresetCap(info, i, overload, maxMib), maxMib) * (overload ? 1.0 : SafetyFraction);
+
+        GpuPresetInfo Make(int i, string key, int blocks, int ub, string kv) => new(i, key, "dense", ub, ModelVramMib(info, ctxSize, ub, kv, blocks), 0,
+            true, "", PromptTps: Math.Round(EstimateModelPrefillTps(info, blocks, ub, tflops), 0), KvType: kv,
+            DenseLayers: blocks >= info.NLayer ? 0 : blocks, HeadOnGpu: true);
+        GpuPresetInfo? Whole(int i, string key, double room)
+        {
+            // every block: the most precise KV cache that fits, with the largest batch
+            foreach (string kv in ctxSize <= 32768 ? new[] { "f16", "q8_0" } : new[] { "f16", "q8_0", "q8_0/q4_0" })
+                foreach (int ub in new[] { 2048, 1024, 512 })
+                    if (ModelVramMib(info, ctxSize, ub, kv, info.NLayer) <= room) return Make(i, key, info.NLayer, ub, kv);
+            return null;
+        }
+        GpuPresetInfo Best(int i, string key, double full)
+        {
+            // what drafts (the model's own block, or a drafter next to it) sits on the card too. It gives way when the whole model only
+            // fits without it, or when it would take most of a small budget from the blocks
+            double room = full - extraMib;
+            if (Whole(i, key, room) is { } all) return all with { VramMib = all.VramMib + extraMib };
+            if (extraMib > 0 && Whole(i, key, full) is { } alone) return alone with { MtpOff = true };
+            // the model's own draft block does not pay for the blocks it pushes off the card: the CPU checks three tokens in twice the time
+            // of one. Qwen3.8-27B UD-Q3_K_XL: 43 blocks and the draft 6.3 tok/s, 49 blocks without it 7.7
+            if (extraMib > 0 && (!extraOnPart || extraMib > 0.4 * full)) return Part(i, key, full) is var p0 && p0.Available ? p0 with { MtpOff = true } : p0;
+            var part = Part(i, key, room);
+            return part.Available ? part with { VramMib = part.VramMib + extraMib } : Part(i, key, full) is var p1 && p1.Available ? p1 with { MtpOff = true } : p1;
+        }
+        GpuPresetInfo Part(int i, string key, double room)
+        {
+            GpuPresetInfo? best = null;
+            double bestTurn = double.MaxValue;
+            foreach (int ub in new[] { 2048, 1024, 512, 256 })
+            {
+                int n = 0;
+                while (n + 1 < info.NLayer && ModelVramMib(info, ctxSize, ub, "f16", n + 1) <= room) n++;
+                if (n == 0) continue;
+                double t = Turn(n, ub);
+                if (t < bestTurn) (best, bestTurn) = (Make(i, key, n, ub, "f16"), t);
+            }
+            return best ?? new(i, key, "dense", 512, ModelVramMib(info, ctxSize, 256, "f16", 1), 0, false, $"NOT IN {room / 1024.0:0.#} GB");
+        }
+        // a small budget speeds up prompts: every weight stays in RAM and the card reads it there for each batch. gemma-4-12B: 43 -> 238-262
+        // tok/s, with the CPU's own generation
+        GpuPresetInfo Stream(int i, string key, int most)
+        {
+            double room = Room(i);
+            foreach (int ub in new[] { 2048, 1024, 512, 256 })
+                if (ub <= most && ModelStreamMib(info, ub) <= room)
+                    return new(i, key, "stream", ub, ModelStreamMib(info, ub), 0, true, "", PromptTps: Math.Round(EstimateModelPrefillTps(info, 0, ub, tflops), 0));
+            return new(i, key, "stream", 256, ModelStreamMib(info, 256), 0, false, $"NEEDS ~{ModelStreamMib(info, 256) / 1024.0:0.#} GB");
+        }
+        var presets = new List<GpuPresetInfo> { Stream(0, "lite", 512), Stream(1, "prompt", 2048), Best(2, "gen", Room(2)), Best(3, "max", Room(3)) };
+        int want = Math.Clamp(preset, 0, 3);
+        var chosen = presets.Take(want + 1).LastOrDefault(x => x.Available);
+        if (chosen == null) return GpuPlan.Locked("NOT ENOUGH VRAM", gpu) with { Presets = presets, CapMib = capMib };
+        return new GpuPlan(true, "", gpu.Name, gpu.Index, gpu.TotalMib, enabled, enabled ? chosen.Mode : "off", chosen.VramMib, minMib, maxMib,
+            ModelVramMib(info, ctxSize, 512, "q8_0", info.NLayer), chosen.Ubatch, chosen.VramMib, chosen.PromptTps, Math.Round(cpuPp, 0), 0.0,
+            chosen.Index, 0, 0, presets, capMib, KvType: chosen.KvType, DenseLayers: chosen.DenseLayers, HeadOnGpu: chosen.HeadOnGpu, KvOnGpu: true, MtpOff: chosen.MtpOff);
+    }
+
+    /// <summary>VRAM of a model's own draft block (MTP) next to its layers: the block, its KV cache and its compute buffers at
+    /// ub 512. Qwen3.8-27B at 16K: 680 MiB.</summary>
+    public static int ModelMtpMib(GgufModelInfo info, int ctx) =>
+        (int)Math.Ceiling(info.BlkNextnBytes / MiB + ModelBlockMib(info) + KvMib(info, ctx, "f16") / Math.Max(1, info.NLayer) + ModelComputeMib(info, ctx, 512) + 100);
+
+    /// <summary>VRAM of a DFlash2 drafter file with a q8_0 KV cache: Muse-Glimmer 1.5's 1.74 GiB one takes 2.6-2.7 GiB at 16K.</summary>
+    public static int DrafterMib(long fileBytes, int nEmbd) => (int)Math.Ceiling(fileBytes / MiB + 900.0 * Math.Clamp(nEmbd / 6656.0, 0.4, 1.5));
+
     // ---- v9.0 expert cache (mnemo expert cache, engine LLAMA_MEC_*) --------------------------------------------------
     /// <summary>VRAM next to the dense part for the gather of missed experts (3 x n_ids x one expert matrix).</summary>
     public const int MecComputeMib = 192;
@@ -1125,7 +1283,7 @@ public static class GpuPlanner
     public static double MecMinBanksMib(GgufModelInfo info)
     {
         double routedMib = info.RoutedBytes / MiB;
-        return Math.Min(MecMinFraction * routedMib, routedMib * Math.Max(1, info.KTrain) / Math.Max(1, info.NExperts));
+        return Math.Min(MecMinFraction * routedMib, routedMib * info.ActiveExpertShare);
     }
 
     /// <summary>
@@ -1208,12 +1366,12 @@ public static class GpuPlanner
         double routedAllMib = info.RoutedBytes / MiB;
         double routedMib = routedAllMib * gpuShare;
         double h = MecHitRate(info, Math.Clamp(cacheMib / Math.Max(1.0, routedMib), 0.0, 1.0));
-        double perTokMib = routedMib * Math.Max(1, info.KTrain) / Math.Max(1, info.NExperts);
+        double perTokMib = routedMib * info.ActiveExpertShare;
         // the CPU layers: their experts at about half the RAM bandwidth, and a hand-off to the CPU and back per layer
         double cpuMs = 0.0;
         if (cpuLayers > 0)
         {
-            double cpuTokMib = routedAllMib * (1.0 - gpuShare) * Math.Max(1, info.KTrain) / Math.Max(1, info.NExperts);
+            double cpuTokMib = routedAllMib * (1.0 - gpuShare) * info.ActiveExpertShare;
             double bw = hostBwGbs > 0 ? hostBwGbs : 40.0;
             cpuMs = cpuTokMib / 1024.0 / (bw * 0.5 / 1.073741824) * 1000.0 + MecCpuLayerHandoffMs * cpuLayers;
         }

@@ -67,7 +67,8 @@ public sealed record EngineRunPlan(
     int VramNeedMib = 0,
     double VramTokPerSec = 0.0,
     int FreeVramNeedMib = 0,
-    double FreeTokPerSec = 0.0
+    double FreeTokPerSec = 0.0,
+    bool Plain = false             // v9.6: RunPlanCalculator.PlainPlan: llama.cpp's own placement, none of mnemonic's caches
 )
 {
     /// <summary>"off" | "stream" (prompt weights streamed through a small VRAM budget) | "dense" (non-expert layers + KV on the GPU).</summary>
@@ -118,8 +119,8 @@ public sealed record EngineRunPlan(
     /// -ngl: 0 off / stream, 99 dense, partial dense: llama.cpp offloads its last ngl - 1 layers (the slot left is the
     /// output layer, kept on the CPU while ngl &lt;= n_layer), and it counts an MTP / nextn block after the last one as a layer.
     /// </summary>
-    public string GpuLayersArg => Gpu is not { ResidentLayers: true } ? "0"
-        : Gpu.PartialDense ? (Gpu.DenseLayers + GpuPlanner.NextnLayers(Info) + 1).ToString(CultureInfo.InvariantCulture) : "99";
+    public string GpuLayersArg => GpuMode == "fit" ? "auto" : Gpu is not { ResidentLayers: true } ? "0"
+        : Gpu.PartialDense ? (Gpu.DenseLayers + (Info.IsMoe ? GpuPlanner.NextnLayers(Info) : 0) + 1).ToString(CultureInfo.InvariantCulture) : "99";
 
     /// <summary>
     /// GPU Assist generate / max under the 2 GiB ceiling: the KV cache in VRAM as q8_0 (MiniCPM5 KLD 0.003 vs f16, same
@@ -253,7 +254,8 @@ public sealed record EngineRunPlan(
             // CPU 11.1 vs 14.8; mneme-1 GENERATE prompts 1494 vs 2826 tok/s)
             // A dense model's CPU prompt (compute-bound) still gains from SMT: Nanbeige4.3-3B 61.5 tok/s at -tb 16 vs 52.1 at 8,
             // decode with DFlash2 equal (13.6 / 13.6).
-            int unmasked = Info.IsMoe ? Host.PhysicalCores : Host.LogicalCores;
+            // v9.6: with the card reading the prompts, -tb only checks drafts in the blocks left to the CPU: one thread per core
+            int unmasked = Info.IsMoe || (GpuMode != "off" && Info.Arch != "nanbeige") ? Host.PhysicalCores : Host.LogicalCores;
             int avail = mask == 0 ? Math.Max(2, unmasked) : System.Numerics.BitOperations.PopCount(unchecked((ulong)mask));
             return Math.Max(Threads, avail);
         }
@@ -359,7 +361,12 @@ public sealed record EngineRunPlan(
         {
             args.Add("-nr");
         }
-        if (PoolMb <= 0)
+        if (Plain)
+        {
+            // a model larger than the RAM stays memory-mapped, as llama.cpp loads it
+            if (Info.TotalBytes / 1073741824.0 < Host.AvailRamGib - 2.0) { args.Add("-lm"); args.Add("dio"); }
+        }
+        else if (PoolMb <= 0)
         {
             args.Add("-lm");
             args.Add("dio");
@@ -387,7 +394,15 @@ public sealed record EngineRunPlan(
             args.Add("-md");
             args.Add(DraftPath);
             bool gpuDflash2 = DraftSpecType == "draft-dflash2" && GpuMode == "dense" && Gpu is { Enabled: true, MtpOff: false };
-            if (gpuDflash2)
+            if (DraftSpecType == "draft-mtp" && RunPlanCalculator.IsAssistant(Info, DraftPath))
+            {
+                // v9.6: Gemma 4's assistant reads the model's own KV cache and sits on the card beside it
+                args.Add("-ngld");
+                args.Add("99");
+                args.Add("-fit");
+                args.Add("off");
+            }
+            else if (gpuDflash2)
             {
                 // Nanbeige4.3-3B GPU mode: keep the tiny 5-layer DFlash2 drafter + bounded Q8_0 KV (LLAMA_DFLASH_MAX_KV=4096 ->
                 // ~100 MiB VRAM at 32K-128K, zero acceptance drop) on GPU while target's 44-layer KV runs in mnemo-kv C4 v5.2.
@@ -455,7 +470,7 @@ public sealed record EngineRunPlan(
                 args.Add(MtpUbatch.ToString(CultureInfo.InvariantCulture));
             }
         }
-        else if (EngineCapabilities.HasAsciiFlag(BinaryServerPath, "ngram-mod"))
+        else if (!Plain && EngineCapabilities.HasAsciiFlag(BinaryServerPath, "ngram-mod"))
         {
             // n-gram speculation benchmark (MiniCPM5, greedy, bit-identical output): agent-style file rewrite with draft-free n-gram
             // speculation: Full-RAM 16.6 -> 37.9 tok/s (2.28x), SSD mode (4.6 GB expert pool) 13.9 -> 28.9 tok/s (2.08x);
@@ -503,11 +518,15 @@ public static class RunPlanCalculator
         int lockedPresets = 0,   // presets (bit = index) whose partial generate was found no faster than the CPU path
         bool overload = false,
         string? secondaryModelsDir = null,
-        bool allowExpertCache = true)
+        bool allowExpertCache = true,
+        PlanOverrides? tune = null)   // v9.6: what this PC measured to be faster (RecipeStore)
     {
+        if (tune is { Fit: true })
+            return PlainPlan(Compute(info, host, ramTargetGib, mode, ctxSize, null, engineDir, threadsOverride, false, mnemoKvRamFrac, mnemoKvDir,
+                isInstalled, gpu, gpuEnabled, gpuPreset, gpuCapMib, presetForecasts, lockedPresets, overload, secondaryModelsDir, false), engineDir, tune.Threads);
         var made = ComputeModes(info, host, ramTargetGib, mode, ctxSize, draftPath, engineDir, threadsOverride, mnemoKvEnabled,
             mnemoKvRamFrac, mnemoKvDir, isInstalled, gpu, gpuEnabled, gpuPreset, gpuCapMib, presetForecasts, lockedPresets, overload,
-            secondaryModelsDir, allowExpertCache);
+            secondaryModelsDir, allowExpertCache, tune);
         if (!overload || gpu == null || gpu.IsIntegrated || gpu.TotalMib <= 0) return made;
         int freeMib = gpu.FreeMib > 0 ? Math.Min(gpu.FreeMib, gpu.TotalMib) : gpu.TotalMib;
         int idleMib = GpuPlanner.IdleFreeVramMib(gpu.TotalMib);
@@ -523,7 +542,7 @@ public static class RunPlanCalculator
         EngineRunPlan With(bool ram, bool vram) => ComputeModes(info, ram ? host with { AvailRamGib = need + 0.01 } : host,
             ram ? 0.0 : ramTargetGib, mode, ctxSize, draftPath, engineDir, threadsOverride, mnemoKvEnabled, mnemoKvRamFrac, mnemoKvDir,
             isInstalled, vram ? gpu with { FreeMib = idleMib } : gpu, gpuEnabled, gpuPreset, gpuCapMib, false, lockedPresets, overload,
-            secondaryModelsDir, allowExpertCache);
+            secondaryModelsDir, allowExpertCache, tune);
         double now = made.EstimatedTokPerSec;
         var byRam = ramShort ? With(true, false) : null;
         if (byRam != null && (byRam.GpuMode != "mec" || byRam.EstimatedTokPerSec <= now)) byRam = null;
@@ -554,6 +573,42 @@ public static class RunPlanCalculator
         };
     }
 
+    /// <summary>
+    /// v9.6: the plan of a model that does not start, or runs slower, with mnemonic's own placement: llama.cpp puts as much of it on the
+    /// card as fits into the memory that is free right then (-fit), the rest on the CPU, with no expert cache, SSD pool, mnemo-kv or
+    /// draft model. In Safe, whose VRAM budget -fit does not know, and without a card: the CPU alone.
+    /// </summary>
+    public static EngineRunPlan PlainPlan(EngineRunPlan p, string engineDir, int threads = 0)
+    {
+        string vulkan = ResolveAnyVulkanServer(engineDir);
+        bool gpu = p.Overload && p.Gpu is { Available: true, TotalMib: >= 3800 } && p.Gpu.DeviceIndex >= 0 && File.Exists(vulkan);
+        string[] keep = { "LLAMA_SPLIT_PATH_MAP", "LLAMA_MOE_KQ256", StreamKOffVar, ShaderCacheVar };
+        var env = p.EnvVars.Where(e => !e.Key.StartsWith("LLAMA_", StringComparison.Ordinal) || keep.Contains(e.Key)).ToDictionary(e => e.Key, e => e.Value, StringComparer.Ordinal);
+        if (gpu)
+        {
+            env["GGML_VK_VISIBLE_DEVICES"] = p.Gpu!.DeviceIndex.ToString(CultureInfo.InvariantCulture);
+            env["GGML_VK_DISABLE_HOST_VISIBLE_VIDMEM"] = "1";
+        }
+        double modelMib = p.Info.TotalBytes / 1048576.0 + p.Info.KvBytesF16(p.ContextSize, 512) / 1048576.0;
+        int room = p.Gpu == null ? 0 : (p.VramFreeMib > 0 ? p.VramFreeMib : p.Gpu.TotalMib) - 1024;
+        var g = p.Gpu == null ? null : p.Gpu with
+        {
+            Mode = gpu ? "fit" : "off", Enabled = gpu, Ubatch = 512, EstVramMib = gpu ? (int)Math.Min(Math.Max(0, room), modelMib + 300) : 0, GpuExpertLayers = 0,
+            DenseLayers = 0, HeadOnGpu = false, KvOnGpu = true, KvGpuLayers = 0, KvGpuSparse = false, KvType = "f16", CacheMib = 0, MtpOff = true,
+            HostWeightsMib = 0,
+        };
+        bool noomp = p.UseNoomp;
+        return p with
+        {
+            Plain = true,
+            BinaryServerPath = gpu ? vulkan : ResolveBinary(engineDir, $"llama-server-{(noomp ? "noomp" : "clang")}.exe", noomp),
+            Gpu = g, EnvVars = env, PoolMb = 0, CachePct = 100.0, MnemoKvActive = false, DraftPath = null, SelfMtp = false, DraftNMax = 0, MtpUbatch = 0,
+            MecCpuLayers = 0, PromptBatch = 0, Mode = "lossless", BalancedKvType = "",
+            // llama.cpp's own threads: one per core
+            Threads = threads > 0 ? threads : Math.Max(2, p.Host.PhysicalCores),
+        };
+    }
+
     /// <summary>v9.5.4: a program is worth closing for at least this much more speed.</summary>
     public const double WorthFreeing = 1.05;
 
@@ -581,17 +636,18 @@ public static class RunPlanCalculator
         int lockedPresets,
         bool overload,
         string? secondaryModelsDir,
-        bool allowExpertCache)
+        bool allowExpertCache,
+        PlanOverrides? tune)
     {
         string want = AppSettings.ValidateMode(mode);
         bool wantFast = want != "lossless";
         var plan = ComputeCore(info, host, ramTargetGib, want, ctxSize, draftPath, engineDir, threadsOverride, mnemoKvEnabled,
             mnemoKvRamFrac, mnemoKvDir, isInstalled, gpu, gpuEnabled, gpuPreset, gpuCapMib, presetForecasts, lockedPresets, overload,
-            secondaryModelsDir, allowExpertCache, fastKv: wantFast);
+            secondaryModelsDir, allowExpertCache, fastKv: wantFast, tune: tune);
         if (!overload || plan.GpuMode is not ("hybrid" or "mec")) return plan;
         var alt = ComputeCore(info, host, ramTargetGib, wantFast ? "lossless" : "balanced", ctxSize, draftPath, engineDir,
             threadsOverride, mnemoKvEnabled, mnemoKvRamFrac, mnemoKvDir, isInstalled, gpu, gpuEnabled, gpuPreset, gpuCapMib,
-            presetForecasts && wantFast, lockedPresets, overload, secondaryModelsDir, allowExpertCache, fastKv: !wantFast);
+            presetForecasts && wantFast, lockedPresets, overload, secondaryModelsDir, allowExpertCache, fastKv: !wantFast, tune: tune);
         var exact = wantFast ? alt : plan;
         var fast = wantFast ? plan : alt;
         bool fastPays = fast.GpuMode is "hybrid" or "mec" && exact.Gpu != null && fast.Gpu != null
@@ -636,7 +692,8 @@ public static class RunPlanCalculator
         bool overload = false,
         string? secondaryModelsDir = null,
         bool allowExpertCache = true,
-        bool fastKv = false)
+        bool fastKv = false,
+        PlanOverrides? tune = null)
     {
         mode = AppSettings.ValidateMode(mode);
         ctxSize = AppSettings.ValidateContextSize(ctxSize);
@@ -661,14 +718,17 @@ public static class RunPlanCalculator
         string vulkanSrv = ResolveVulkanServer(engineDir, preferNoompEarly);
         // v9.2.3: Fast ranks OVERLOAD MAX's KV choices by the decode forecasts below (the layer hybrid's and the expert cache's)
         Func<GpuPresetInfo, double>? rankTps = fastKv && gpu != null ? MaxDecodeRanker(info, host, gpu, ctxSize, draftPath) : null;
+        // v9.6: the model's own draft block: by rule (Qwen4, where it was measured) or because this PC measured that it pays
+        bool mtpAsked = tune?.Draft switch { null => MtpByDefault(info) && (info.IsMoe || draftPath == null), "mtp" => MtpAvailable(info), _ => false };
+        if (tune?.Draft is "ngram" or "mtp") draftPath = null;
         var gpuPlan = GpuPlanner.Plan(info, gpu, gpuEnabled, gpuPreset, ctxSize, Math.Max(2, host.LogicalCores / 2), File.Exists(vulkanSrv),
-            mnemoKvActive, gpuCapMib, selfMtp: SelfMtpSupported(info),
+            mnemoKvActive, gpuCapMib, selfMtp: mtpAsked, draftMib: GpuDrafterMib(info, draftPath, ctxSize), mtpOnPart: tune?.Draft == "mtp",
             engineKvSplit: File.Exists(vulkanSrv) && EngineCapabilities.HasAsciiFlag(vulkanSrv, "LLAMA_KV_GPU_LAYERS"),
             engineKvGpu: File.Exists(vulkanSrv) && EngineCapabilities.HasAsciiFlag(vulkanSrv, GpuSparseKvVar),
             kvGpuModeOk: mode != "lossless" || info.Arch == "nanbeige",
             overload: overload, allowHybrid: true,
             engineMec: allowExpertCache && File.Exists(vulkanSrv) && EngineCapabilities.HasAsciiFlag(vulkanSrv, MecVar),
-            mecRamOk: MecRamOk(info, host), fastKv: fastKv, decodeTps: rankTps);
+            mecRamOk: MecRamOk(info, host), fastKv: fastKv, decodeTps: rankTps, hostBwGbs: HostBandwidthGbs(host, MeasuredRig));
         gpuPlan = GpuPlanner.WithLockedPresets(gpuPlan, info, gpuPreset, lockedPresets, PartialDenseNoGainLock);
         // the chosen resident preset had no room for the built-in MTP next to its layers: it runs without it
         bool mtpOffByGpu = gpuPlan.Enabled && gpuPlan.ResidentLayers && gpuPlan.MtpOff;
@@ -699,7 +759,22 @@ public static class RunPlanCalculator
         // separate 1.1 GB draft (its own copy of the embeddings and LM head) and runs where the model's layers run
         // v9.1: a sidecar MTP head (Qwen3.8-Flash-Next) runs with the expert cache only, where it was measured (Q2, 16K, 3.6 GB
         // banks: 26.2 tok/s with it, 20.8 without); the SSD-pool and dense plans run the model without it
-        bool selfMtp = SelfMtpSupported(info) && !mtpOffByGpu && (info.MtpShardPath == null || gpuPlan.ExpertCache);
+        bool selfMtp = mtpAsked && !mtpOffByGpu && (info.MtpShardPath == null || gpuPlan.ExpertCache);
+        if (selfMtp && tune?.Draft == null && !SelfMtpSupported(info))
+        {
+            // v9.6: measured where the draft block runs on the card with the layers it checks: every block of a model without experts
+            // that is there, or every expert in VRAM or in the expert cache. Elsewhere the tuner finds out.
+            selfMtp = gpuPlan.Enabled && (info.IsMoe ? gpuPlan.ExpertCache || (gpuPlan.Mode == "hybrid" && gpuPlan.GpuExpertLayers >= gpuPlan.MoeLayers)
+                : gpuPlan.ResidentLayers && overload);
+        }
+        bool assistant = IsAssistant(info, resolvedDraft);
+        if (resolvedDraft != null && info.Arch != "nanbeige" && (!info.IsMoe || assistant) && (!gpuPlan.Enabled || !gpuPlan.ResidentLayers || gpuPlan.MtpOff
+            || (info.IsMoe && !gpuPlan.ExpertCache && gpuPlan.Mode != "hybrid")))
+        {
+            // v9.6: a drafter of a model without experts, and Gemma 4's assistant, work on the card, next to the model
+            resolvedDraft = null;
+            assistant = false;
+        }
         if (SelfMtpSupported(info))
         {
             // the file carries its MTP block: the separate draft is never needed (nor loaded), with or without MTP in this plan
@@ -709,7 +784,9 @@ public static class RunPlanCalculator
         string draftType = selfMtp ? "draft-mtp" : "";
         // v9.0: with the expert cache a 2-token MTP draft verifies cheaply (the misses of 3 tokens share one gather): Qwen4
         // UD-Q4_K_XL 16K 56.0 / 57.6 / 56.9 tok/s at n 1 / 2 / 3, UD-Q3_K_XL 65.7 -> 71.6 at n 1 -> 2
-        int draftN = selfMtp ? (gpuPlan.ExpertCache ? 2 : 1) : 0;
+        // v9.6: Qwen3.6-35B-A3B UD-Q3_K_XL in the cache 91 -> 126 / 124 / 116 tok/s at n 1 / 2 / 3, and one token drafts text better (125
+        // against 119)
+        int draftN = selfMtp ? (tune is { DraftN: > 0 } ? tune.DraftN : gpuPlan.ExpertCache ? (qwenMtp ? 2 : 1) : gpuPlan.PartialDense && !info.IsMoe ? 2 : 1) : 0;
         double draftP = 0.0;
         long draftBytes = 0;
 
@@ -717,13 +794,17 @@ public static class RunPlanCalculator
         {
             bool isDflash2 = info.Arch == "nanbeige" ||
                              resolvedDraft.Contains("dflash", StringComparison.OrdinalIgnoreCase);
-            draftType = isDflash2 ? "draft-dflash2"
+            draftType = assistant ? "draft-mtp" : isDflash2 ? "draft-dflash2"
                 : (info.Arch == "qwen4exp" ? "draft-mtp"
                 : (info.Arch is "lfm2moe" or "deepseek41" || resolvedDraft.Contains("dspark", StringComparison.OrdinalIgnoreCase)
                     ? "draft-dspark" : "draft-simple"));
             (draftN, draftP) = draftType == "draft-dflash2"
-                ? (gpuPlan.Enabled && gpuPlan.ResidentLayers ? (7, 0.0) : (5, 0.0)) // Measured: n=7 GPU (141 t/s), n=5 CPU (12.4 vs 10.4 t/s)
-                : (draftType == "draft-mtp" ? (1, 0.0) : (4, 0.5));
+                ? (info.Arch != "nanbeige" ? (DrafterTokens(resolvedDraft), 0.0)
+                    : gpuPlan.Enabled && gpuPlan.ResidentLayers ? (7, 0.0) : (5, 0.0)) // Measured: n=7 GPU (141 t/s), n=5 CPU (12.4 vs 10.4 t/s)
+                // gemma-4-12B 52 -> 79 / 99 / 103 / 59 tok/s at n 1 / 2 / 3 / 4, gemma-4-26B-A4B in the expert cache 85 -> 107 / 117 / 105 at 1 / 2 / 3,
+                // gemma-4-12B with half of its blocks in RAM 7.1 -> 16.7 at 4
+                : (draftType == "draft-mtp" ? (assistant ? (tune is { DraftN: > 0 } ? tune.DraftN : info.IsMoe ? 2 : gpuPlan.PartialDense ? 4 : 3) : 1, 0.0) : (4, 0.5));
+            if (gpuPlan.PartialDense && !info.IsMoe && info.Arch != "nanbeige") draftP = DraftGate;
             if (File.Exists(resolvedDraft))
             {
                 draftBytes = new FileInfo(resolvedDraft).Length;
@@ -744,6 +825,11 @@ public static class RunPlanCalculator
             if (info.Arch == "nanbeige")
             {
                 residentDense = (long)(info.DenseBytes * 0.72);
+            }
+            else if (!info.IsMoe)
+            {
+                // v9.6: a model without experts: the head and the GPU blocks leave the RAM, the input embeddings stay there
+                residentDense = info.TokEmbdBytes + (long)(cpuDenseBlocks * GpuPlanner.ModelBlockMib(info) * 1024 * 1024);
             }
             else
             {
@@ -852,7 +938,7 @@ public static class RunPlanCalculator
                     // instead of locking MAX down to GENERATE.
                     bool baseMnemoKv = mnemoKvEnabled && mnemoKvSupported && (ctxSize >= MnemoKvAutoThreshold || mnemoKvPureRamShort);
                     gpuPlan = GpuPlanner.Plan(info, gpu, gpuEnabled, gpuPreset, ctxSize, Math.Max(2, host.LogicalCores / 2), File.Exists(vulkanSrv),
-                        baseMnemoKv, gpuCapMib, selfMtp: SelfMtpSupported(info),
+                        baseMnemoKv, gpuCapMib, selfMtp: mtpAsked,
                         engineKvSplit: File.Exists(vulkanSrv) && EngineCapabilities.HasAsciiFlag(vulkanSrv, "LLAMA_KV_GPU_LAYERS"),
                         engineKvGpu: File.Exists(vulkanSrv) && EngineCapabilities.HasAsciiFlag(vulkanSrv, GpuSparseKvVar),
                         kvGpuModeOk: mode != "lossless" || info.Arch == "nanbeige",
@@ -942,7 +1028,11 @@ public static class RunPlanCalculator
             // Include host KV store (e.g. mnemo-kv C4 HostStore) in HostWeightsMib so Windows Shared GPU memory counters
             // never mistake legitimate host-mapped KV pages for a VRAM spill!
             long hostKvMib = !gpuPlan.KvOnGpu && mnemoKvActive ? kvBytes / (1024L * 1024L) : 0L;
-            gpuPlan = gpuPlan with
+            if (!info.IsMoe && info.Arch != "nanbeige")
+            {
+                gpuPlan = gpuPlan with { HostWeightsMib = (int)(info.TokEmbdBytes / (1024.0 * 1024) + cpuDenseBlocks * GpuPlanner.ModelBlockMib(info)) };
+            }
+            else gpuPlan = gpuPlan with
             {
                 HostWeightsMib = (int)((info.RoutedBytes - gpuRouted + (allInVram ? 0.0 : info.DenseBytes * 0.15)) / (1024.0 * 1024)
                     + cpuDenseBlocks * GpuPlanner.LayerDenseMib(info) + hostKvMib),
@@ -953,10 +1043,15 @@ public static class RunPlanCalculator
         bool preferNoomp = info.Arch is "flint" or "minicpm5_moe" || (info.IsNarrowExperts && (info.DenseBytes < 1300L * 1024 * 1024));
         bool useNr = preferNoomp;
         bool narrowThreadCap = preferNoomp && info.Arch != "flint";
+        if (threadsOverride is not > 0 && tune is { Threads: > 0 }) threadsOverride = tune.Threads;
         int threads = threadsOverride is > 0
             ? Math.Clamp(threadsOverride.Value, 1, Math.Max(1, host.LogicalCores - 1))
             : (info.Arch == "nanbeige" && gpuPlan.Mode == "off"
                 ? Math.Clamp(host.PhysicalCores >= 6 ? 5 : host.PhysicalCores, 2, 6) // Measured: -t 5 + DFlash2 n=5 = 12.4 t/s (+36% vs -t 4)
+                // v9.6: unpacking 2- and 3-bit weights keeps four cores busy before the memory is: Qwen3.8-27B UD-Q3_K_XL with 20 of its 65
+                // blocks in RAM 229 ms a step at -t 4, 166 at 8. In 4 bits four threads do (gemma-4-12B 141 ms, 149 at 8)
+                : !info.IsMoe && info.BlockBits is > 0 and < LowBitWeights && (cpuDenseBlocks > 0 || !gpuPlan.ResidentLayers)
+                    ? Math.Clamp(host.PhysicalCores, 2, 8)
                 : HardwareProbe.ComputeRecommendedThreads(host.PhysicalCores, narrowThreadCap));
 
         string suffix = preferNoomp ? "noomp" : "clang";
@@ -1123,7 +1218,7 @@ public static class RunPlanCalculator
             }
             else if (EngineCapabilities.HasAsciiFlag(srvBin, MecBorrowVar))
             {
-                env[MecGuardVar] = MecReserveMib(MecGuardReserveMib, promptBatch, selfMtp).ToString(CultureInfo.InvariantCulture);
+                env[MecGuardVar] = (MecReserveMib(MecGuardReserveMib, promptBatch, selfMtp) + (assistant ? GpuDrafterMib(info, resolvedDraft, ctxSize) : 0)).ToString(CultureInfo.InvariantCulture);
             }
             // the banks start from the model's learned profile (written next to the model by the engine every 64 x 8 tokens),
             // else from the bundled SSD profile of the same experts; the dynamic cache then follows the chat on its own
@@ -1163,6 +1258,10 @@ public static class RunPlanCalculator
         }
 
         string prefetchMode = "auto";
+        if (selfMtp && !qwenMtp)
+        {
+            env["LLAMA_MTP_OP_OFFLOAD"] = "0";
+        }
         if (qwenMtp)
         {
             prefetchMode = "off";
@@ -1599,6 +1698,18 @@ public static class RunPlanCalculator
                 predTurbo = MakeCpuPred(baseT);
             }
         }
+        else if (!info.IsMoe && (gpuPlan.ResidentLayers || !mnemoKvActive))
+        {
+            // v9.6: a model without experts, on the card whole or in part, or on the CPU with llama.cpp's own attention
+            double tf = gpuPlan.ResidentLayers ? GpuPlanner.EstimateTflops(gpuPlan.DeviceName, gpuPlan.TotalMib) : 1.0;
+            int blocks = !gpuPlan.ResidentLayers ? 0 : gpuPlan.PartialDense ? gpuPlan.DenseLayers : info.NLayer;
+            double draftGain = selfMtp ? SelfMtpGain(info.Arch) : assistant ? (gpuPlan.PartialDense ? AssistantPartGain : AssistantGain) : resolvedDraft != null ? (gpuPlan.PartialDense ? DrafterPartGain : DrafterGain) : 1.0;
+            double b = Math.Round(draftGain * 1000.0 / GpuPlanner.EstimateModelDecodeMs(info, blocks, tf, hostBwGbs, Math.Min(ctxSize, 2048)), 1);
+            double n = Math.Round(draftGain * 1000.0 / GpuPlanner.EstimateModelDecodeMs(info, blocks, tf, hostBwGbs, ctxSize), 1);
+            double t = Math.Round(draftGain * 1000.0 / GpuPlanner.EstimateModelDecodeMs(info, blocks, tf, Math.Max(turboBwGbs, hostBwGbs), ctxSize), 1);
+            predLossless = predBalanced = predTurbo = (b, n, Math.Round(Math.Max(0.0, b - n), 1), t);
+            if (gpuPlan.ResidentLayers) gpuPlan = gpuPlan with { DecodeTpsGpu = n };
+        }
         else if (gpuPlan.ResidentLayers)
         {
             // GPU Assist dense mode: attention + KV on the GPU, so decode no longer slows down with context (RTX 4070 SUPER: MiniCPM5
@@ -1615,7 +1726,7 @@ public static class RunPlanCalculator
             {
                 // v9.0 expert cache (GpuPlanner.EstimateMecDecodeMs) in a new chat (v9.5.2: 512 tokens, 8K before) and with the
                 // context full; the built-in MTP draft (n=2) adds MecMtpGain
-                double mtpG = qwenMtp && selfMtp ? MecMtpGain : 1.0;
+                double mtpG = assistant ? AssistantMecGain : !selfMtp ? 1.0 : qwenMtp ? MecMtpGain : SelfMtpGain(info.Arch);
                 int mecCpu = Math.Max(0, MecCpuLayers(info, host));
                 double msShort = GpuPlanner.EstimateMecDecodeMs(info, gpuPlan.CacheMib, tf, Math.Min(ctxSize, 512), kvT, mecCpu, hostBwGbs);
                 double msFull = GpuPlanner.EstimateMecDecodeMs(info, gpuPlan.CacheMib, tf, ctxSize, kvT, mecCpu, hostBwGbs);
@@ -1632,7 +1743,7 @@ public static class RunPlanCalculator
                 double baseArchEff = qwenMtp ? archEff / QwenMtpCpuGain : archEff;
                 // v8.1: with expert layers left on the CPU, verifying the MTP draft re-reads their experts: Qwen4 Q3 23/41 layers in
                 // VRAM 47 tok/s without MTP, 48 with it. The gain only holds when every expert layer is in VRAM.
-                double mtpGpuGain = qwenMtp && f >= 0.999 ? (selfMtp ? QwenMtpGpuGainSelf(ctxSize) : QwenMtpGpuGainDraft) : 1.0;
+                double mtpGpuGain = f < 0.999 ? 1.0 : qwenMtp ? (selfMtp ? QwenMtpGpuGainSelf(ctxSize) : QwenMtpGpuGainDraft) : selfMtp ? SelfMtpGain(info.Arch) : assistant ? AssistantMecGain : 1.0;
                 var hyb = PredictHybridGpuTps(info, hostBwGbs, baseArchEff, mtpGpuGain, f, tf, ctxSize, kvT);
                 predLossless = predBalanced = predTurbo = (hyb.BaseTps, hyb.NetTps, hyb.KvPenaltyTps, hyb.NetTps);
                 gpuPlan = gpuPlan with { DecodeTpsGpu = hyb.NetTps };
@@ -1792,7 +1903,7 @@ public static class RunPlanCalculator
             TurboMinRamGib: turboMinRamGib,
             Gpu: gpuPlan,
             SelfMtp: selfMtp,
-            MtpUbatch: selfMtp ? QwenMtpUbatch : 0,
+            MtpUbatch: !selfMtp ? 0 : info.Arch == "qwen4exp" && !gpuPlan.ExpertCache ? QwenMtpUbatch : SelfMtpUbatch,
             Overload: overload,
             MecCpuLayers: gpuPlan.ExpertCache ? Math.Max(0, MecCpuLayers(info, host)) : 0,
             RamManual: overload && ramTargetGib > 0.0,
@@ -1806,7 +1917,7 @@ public static class RunPlanCalculator
             // got 1.1 GB of banks for mneme-1 Q3, forecast 19.3 tok/s against the layer hybrid's 27+.
             var noCache = ComputeCore(info, host, ramTargetGib, mode, ctxSize, draftPath, engineDir, threadsOverride, mnemoKvEnabled,
                 mnemoKvRamFrac, mnemoKvDir, isInstalled, gpu, gpuEnabled, gpuPreset, gpuCapMib, presetForecasts, lockedPresets,
-                overload, secondaryModelsDir, allowExpertCache: false, fastKv: fastKv);
+                overload, secondaryModelsDir, allowExpertCache: false, fastKv: fastKv, tune: tune);
             // v9.5.2: NemoChonk's prompts run on the CPU without the cache (97 tok/s against 647 under a 6 GB limit): a slightly
             // slower reply is worth it (19.8 against 22.8 tok/s)
             double keep = info.Arch == "nemochonk" ? MecPromptKeepFrac : 1.0;
@@ -1822,7 +1933,7 @@ public static class RunPlanCalculator
             // generate only where it beats the CPU path clearly
             var cpuPath = ComputeCore(info, host, ramTargetGib, mode, ctxSize, draftPath, engineDir, threadsOverride, mnemoKvEnabled,
                 mnemoKvRamFrac, mnemoKvDir, isInstalled, gpu, gpuEnabled: false, gpuPreset: gpuPreset, gpuCapMib: gpuCapMib,
-                presetForecasts: false, overload: overload, secondaryModelsDir: secondaryModelsDir, fastKv: fastKv);
+                presetForecasts: false, overload: overload, secondaryModelsDir: secondaryModelsDir, fastKv: fastKv, tune: tune);
             if (result.EstimatedTokPerSec < cpuPath.EstimatedTokPerSec * PartialDenseMinGain)
             {
                 // v9.0: a plan that keeps its preset although it is locked (the RAM pass picks GENERATE again for a model that does
@@ -1830,7 +1941,7 @@ public static class RunPlanCalculator
                 if ((lockedPresets & (1 << gpuPlan.Preset)) != 0) return cpuPath;
                 return ComputeCore(info, host, ramTargetGib, mode, ctxSize, draftPath, engineDir, threadsOverride, mnemoKvEnabled,
                     mnemoKvRamFrac, mnemoKvDir, isInstalled, gpu, gpuEnabled, gpuPreset, gpuCapMib, presetForecasts,
-                    lockedPresets | (1 << gpuPlan.Preset), overload: overload, secondaryModelsDir: secondaryModelsDir, fastKv: fastKv);
+                    lockedPresets | (1 << gpuPlan.Preset), overload: overload, secondaryModelsDir: secondaryModelsDir, fastKv: fastKv, tune: tune);
             }
         }
 
@@ -1847,7 +1958,7 @@ public static class RunPlanCalculator
                     if (c >= ctxSize) continue;
                     var shorter = ComputeCore(info, host, ramTargetGib, mode, c, draftPath, engineDir, threadsOverride, mnemoKvEnabled,
                         mnemoKvRamFrac, mnemoKvDir, isInstalled, gpu, gpuEnabled: true, gpuPreset: locked.Index, gpuCapMib: gpuCapMib,
-                        presetForecasts: false, overload: overload, secondaryModelsDir: secondaryModelsDir, fastKv: fastKv);
+                        presetForecasts: false, overload: overload, secondaryModelsDir: secondaryModelsDir, fastKv: fastKv, tune: tune);
                     if (shorter.Gpu?.Preset == locked.Index) return locked with { Lock = $"CONTEXT ≤{c / 1024}K" };
                 }
                 return locked.Lock.StartsWith("CONTEXT", StringComparison.Ordinal)
@@ -1864,7 +1975,7 @@ public static class RunPlanCalculator
                     ? result
                     : ComputeCore(info, host, ramTargetGib, mode, ctxSize, draftPath, engineDir, threadsOverride, mnemoKvEnabled, mnemoKvRamFrac,
                         mnemoKvDir, isInstalled, gpu, gpuEnabled: true, gpuPreset: pr.Index, gpuCapMib: gpuCapMib, presetForecasts: false,
-                        overload: overload, secondaryModelsDir: secondaryModelsDir, fastKv: fastKv);
+                        overload: overload, secondaryModelsDir: secondaryModelsDir, fastKv: fastKv, tune: tune);
                 var g = alt.Gpu;
                 if (g == null || g.Preset != pr.Index)
                 {
@@ -1889,7 +2000,7 @@ public static class RunPlanCalculator
         double hostBwGbs)
     {
         double bwRatio = Math.Clamp(30.5 / Math.Max(16.0, hostBwGbs), 0.35, 2.0);
-        double kvBytesPerTokFp16 = 2.0 * info.EffectiveAttnLayers * Math.Max(1, info.NKvHeads) * Math.Max(64, info.HeadDim) * 2.0;
+        double kvBytesFp16 = info.KvBytesF16(ctxSize);
         double layerScale = info.EffectiveAttnLayers / 28.0;
         double ctxScale32k = ctxSize / 32768.0;
 
@@ -1902,7 +2013,7 @@ public static class RunPlanCalculator
                 return Math.Max(1.0, qsaStockMs * bwRatio);
             }
             double scanScale = ctxSize < MnemoKvAutoThreshold ? 1.0 : 0.54;
-            double scanGib = (ctxSize * kvBytesPerTokFp16 * scanScale) / (1024.0 * 1024.0 * 1024.0);
+            double scanGib = (kvBytesFp16 * scanScale) / (1024.0 * 1024.0 * 1024.0);
             double computeMs = (scanGib / (hostBwGbs * 0.42)) * 1000.0;
             // Nonlinear cache-thrash & attention overhead at 16K-32K (matches MiniCPM5 stock 4K=11.9, 16K=5.7, 32K=3.1 tok/s)
             double densePenalty = 165.0 * Math.Pow(ctxScale32k, 1.15) * layerScale * bwRatio;
@@ -1957,7 +2068,7 @@ public static class RunPlanCalculator
         double effectiveActiveGib = Math.Max(0.35, info.ActiveBytesPerTok / (1024.0 * 1024 * 1024));
         if (info.KTrain > 0 && kEval < info.KTrain)
         {
-            double routedActive = info.RoutedBytes * ((double)info.KTrain / Math.Max(1, info.NExperts));
+            double routedActive = info.RoutedBytes * info.ActiveExpertShare;
             double saved = routedActive * (1.0 - kEval / info.KTrain);
             effectiveActiveGib = Math.Max(0.35, (info.ActiveBytesPerTok - saved) / (1024.0 * 1024 * 1024));
         }
@@ -1968,7 +2079,7 @@ public static class RunPlanCalculator
         double ssdWaitMs = 0.0;
         if (poolMb > 0 && info.IsMoe)
         {
-            double activeRoutedGib = (info.RoutedBytes * (kEval / Math.Max(1, info.NExperts))) / (1024.0 * 1024 * 1024);
+            double activeRoutedGib = (info.RoutedBytes * info.ActiveExpertShare * (kEval / Math.Max(1, info.KTrain))) / (1024.0 * 1024 * 1024);
             double frac = Math.Clamp(cachePct / 100.0, 0.02, 0.99);
             // Empirical hot-set Zipf law: 60% cache -> ~11 ms on MiniCPM5, 39% -> ~22 ms
             double missFactor = info.Arch switch
@@ -2058,7 +2169,7 @@ public static class RunPlanCalculator
     private static double PredictDenseGpuTps(GgufModelInfo info, int poolMb, double cachePct, double kEval, double hostBwGbs,
         double archEff, double coldWaitScale, double tflops, int ctxSize, string kvType = "f16")
     {
-        double routedGib = (info.RoutedBytes * (kEval / Math.Max(1, info.NExperts))) / (1024.0 * 1024 * 1024);
+        double routedGib = (info.RoutedBytes * info.ActiveExpertShare * (kEval / Math.Max(1, info.KTrain))) / (1024.0 * 1024 * 1024);
         double routedMs = routedGib / (hostBwGbs * archEff) * 1000.0 * RoutedCpuCalib(info);
         double ssdWaitMs = 0.0;
         if (poolMb > 0 && info.IsMoe)
@@ -2328,6 +2439,17 @@ public static class RunPlanCalculator
     /// <summary>Qwen4 built-in MTP (draft-mtp against its own MTP block) when the file has one and the engine supports it.</summary>
     public static bool SelfMtpSupported(GgufModelInfo info) => info.Arch == "qwen4exp" && info.MtpLayers > 0;
 
+    /// <summary>v9.6: the architectures whose own draft block (MTP) the engine has a graph for (src/models/*.cpp, engine 1.0.6).</summary>
+    public static readonly HashSet<string> MtpArchs = new(StringComparer.Ordinal)
+    {
+        "bailingmoe3", "cohere2moe", "deepseek2", "deepseek32", "deepseek4", "glm-dsa", "glm4moe", "glm5-next", "hy_v3", "mellum", "mimo2",
+        "nemochonk", "nemotron_h_moe", "qwen35", "qwen35moe", "qwen3next", "qwen4exp", "step35", "xing4_0",
+    };
+
+    /// <summary>v9.6: the model can draft for itself: its draft block is in the file, weights and all, and the engine runs it.</summary>
+    public static bool MtpAvailable(GgufModelInfo info) =>
+        SelfMtpSupported(info) || (info.MtpLayers > 0 && info.HasMtpTensors && info.MtpShardPath == null && MtpArchs.Contains(info.Arch));
+
     /// <summary>v8.1: GPU plans from this size up use plain device-local VRAM (GGML_VK_DISABLE_HOST_VISIBLE_VIDMEM).</summary>
     public const int LargeVramPlanMib = 3072;
 
@@ -2374,6 +2496,54 @@ public static class RunPlanCalculator
 
     /// <summary>Physical batch of the built-in MTP context: at ub 512 its compute buffer took ~500 MiB of VRAM.</summary>
     public const int QwenMtpUbatch = 64;
+
+    /// <summary>v9.6: the draft block reads the prompt too. Qwen3.6-35B-A3B, 2K tokens: 1663 tok/s in steps of 64, 2770 in steps of 512
+    /// (2969 without it), 2805 in steps of 2048. Qwen4 e6 UD-Q3 with an 11K prompt: 1368 -> 3013. Safe's small budget keeps 64.</summary>
+    public const int SelfMtpUbatch = 512;
+
+    /// <summary>v9.6: below this many bits a weight the CPU blocks of a model without experts wait for the cores, not for the RAM.</summary>
+    public const double LowBitWeights = 4.3;
+
+    /// <summary>v9.6: architectures whose own draft block was measured to pay (the speed with it against without). The others get it
+    /// from the tuner only.</summary>
+    public static double SelfMtpGain(string arch) => arch switch { "qwen35moe" => 1.34, "qwen35" => 1.25, _ => 1.0 };
+
+    /// <summary>v9.6: speed with a DFlash2 drafter on the card. Muse-Glimmer 1.5 30B, half on the card: text 4.4 -> 7.3 tok/s, code 4.6 -> 19.7.</summary>
+    public const double DrafterGain = 1.6, DrafterPartGain = 2.6;
+
+    /// <summary>
+    /// v9.6: where the CPU computes a part of the blocks, every drafted token costs it time, so a draft ends at the first token the drafter
+    /// gives less than this probability. Muse-Glimmer 1.5 30B with 24 of 52 blocks on the card, DFlash drafts of 15, chat replies: 5.7 tok/s without
+    /// it, 7.1 at 0.3, 8.9 at 0.5. On the card alone it gains nothing: Qwen4 132 -> 122, Qwen3.6 128 -> 126.
+    /// </summary>
+    public const double DraftGate = 0.5;
+
+    /// <summary>v9.6: the plan uses the model's own draft block without being asked.</summary>
+    public static bool MtpByDefault(GgufModelInfo info) => SelfMtpSupported(info) || (MtpAvailable(info) && SelfMtpGain(info.Arch) > 1.0);
+
+    /// <summary>v9.6: the room a DFlash2 drafter beside a model without experts takes on the card (0: none, or the curated 3B, planned on its own).</summary>
+    public static int GpuDrafterMib(GgufModelInfo info, string? draftPath, int ctx = 16384)
+    {
+        if (IsAssistant(info, draftPath)) return (int)(File.Exists(draftPath) ? new FileInfo(draftPath!).Length >> 20 : 450) + 120;
+        if (info.IsMoe || info.Arch == "nanbeige" || string.IsNullOrWhiteSpace(draftPath)) return 0;
+        long bytes = File.Exists(draftPath) ? new FileInfo(draftPath).Length : 1_800L << 20;
+        return GpuPlanner.DrafterMib(bytes, info.NEmbd);
+    }
+
+    /// <summary>v9.6: Gemma 4's own small drafting model ("mtp-gemma-4-12b-it.gguf"), which shares the KV cache of the model it was made for.</summary>
+    public static bool IsAssistant(GgufModelInfo info, string? draftPath) => info.Arch == "gemma4" && !string.IsNullOrWhiteSpace(draftPath)
+        && Path.GetFileName(draftPath).StartsWith("mtp-", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Speed with the assistant: gemma-4-12B in VRAM 52.4 -> 102.7 tok/s, gemma-4-26B-A4B UD-Q3_K_XL in the expert cache
+    /// 85.1 -> 117.1. gemma-4-12B with 27 of 48 blocks on the card: 27.4 chatting, 20 after a long text.</summary>
+    public const double AssistantGain = 1.85, AssistantMecGain = 1.34, AssistantPartGain = 3.0;
+
+    /// <summary>The tokens a DFlash2 drafter proposes at once: its block but for the first one.</summary>
+    public static int DrafterTokens(string draftPath)
+    {
+        int block = LocalGgufs.DrafterBlock(draftPath);
+        return block > 1 ? Math.Clamp(block - 1, 3, 15) : 7;
+    }
 
     /// <summary>Partial generate is offered only when it forecasts at least this much more than the CPU path.</summary>
     public const double PartialDenseMinGain = 1.10;
@@ -2437,7 +2607,7 @@ public static class RunPlanCalculator
     {
         double f = Math.Clamp(gpuExpertFrac, 0.0, 1.0);
         double memGbs = GpuPlanner.EstimateMemGbs(tflops);
-        double activeRoutedGib = info.RoutedBytes * (info.KTrain / (double)Math.Max(1, info.NExperts)) / (1024.0 * 1024 * 1024);
+        double activeRoutedGib = info.RoutedBytes * info.ActiveExpertShare / (1024.0 * 1024 * 1024);
         double cpuRoutedMs = (1.0 - f) * (activeRoutedGib / Math.Max(1.0, hostBwGbs * baseArchEff)) * 1000.0;
         double handoffMs = (1.0 - f) * GpuPlanner.HandoffMsPerLayer * Math.Max(1, info.NLayer);
         double denseGpuMs = GpuPlanner.DenseGpuMib(info) / 1024.0 / memGbs * 1000.0;
@@ -2482,6 +2652,26 @@ public static class RunPlanCalculator
 public static class EngineCapabilities
 {
     private static readonly Dictionary<string, bool> Cache = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>v9.6: the engine's version as its build writes it ("mnemonic-engine 1.0.6"); its size and date for another build.</summary>
+    public static string VersionOf(string exePath)
+    {
+        try
+        {
+            if (string.IsNullOrEmpty(exePath) || !File.Exists(exePath)) return "";
+            var f = new FileInfo(exePath);
+            string key = exePath + "|" + f.LastWriteTimeUtc.Ticks;
+            lock (Versions) if (Versions.TryGetValue(key, out string? known)) return known;
+            byte[] data = File.ReadAllBytes(exePath);
+            int at = data.AsSpan().IndexOf("mnemonic-engine "u8);
+            string v = at < 0 ? $"{f.Length}" : new string(System.Text.Encoding.ASCII.GetString(data, at, Math.Min(32, data.Length - at))
+                .TakeWhile(c => c is >= ' ' and <= '~' and not '(').ToArray()).Trim();
+            lock (Versions) Versions[key] = v;
+            return v;
+        }
+        catch { return ""; }
+    }
+    private static readonly Dictionary<string, string> Versions = new(StringComparer.OrdinalIgnoreCase);
 
     public static bool SupportsCacheDisk(string serverExePath) => HasAsciiFlag(serverExePath, "--cache-disk-min-new");
 

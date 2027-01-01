@@ -49,9 +49,27 @@ the CPU and nothing waits for it.
 - **Cost.** All routed experts stay pinned (Qwen4 `UD-Q4_K_XL`: 20.4 GB) and Windows lets a process pin about half the
   RAM, so 16 GB PCs keep the Safe plans.
 
+- **Any MoE model (v9.6).** The planner reads the experts, their size in every layer, the attention windows and the draft block from the
+  file, so a model needs no rules of its own. If the engine does not start with that plan, the app starts it with llama.cpp's own split.
+
 Engine variables: `LLAMA_MEC_MIB`, `LLAMA_MEC_PROF` / `LLAMA_MEC_PROF_OUT`, `LLAMA_MEC_WINDOW` (8),
 `LLAMA_MEC_SWAPS_LAYER` (8), `LLAMA_MEC_SWAPS` (128), `LLAMA_MEC_PROMPT_COPY` (128); the ones of engine 1.0.5 are in
 [its notes](../engine/README.md). Measurements: [Benchmarks](BENCHMARKS.md), [Updates](../UPDATES.md).
+
+## Models without experts (v9.6)
+
+Every weight of such a model is needed for every token, so there is nothing to cache: speed is where the layers are.
+
+- **It fits:** all layers, the KV cache and the head are in VRAM.
+- **It does not:** the card takes the head and as many of the last layers as fit, with their KV cache; the CPU computes the first ones. What
+  a layer costs in VRAM and in time on each side comes from the file and from the measured speed of this PC's RAM.
+- **In Safe** the card keeps nothing but a small buffer: it reads the prompt, the layers' weights streaming through it, and the CPU answers.
+
+## Draft models
+
+A small model guesses the next few tokens and the big one checks them in one pass, so the answer stays the same and comes faster. The app uses,
+by itself: the draft block inside the file (Qwen4, Qwen3.6), Gemma 4's assistant (`mtp-gemma-4-...gguf`) and a DFlash drafter (`dflash-...gguf`)
+when they lie next to the model, which is where the Hub puts them. How many tokens are drafted depends on where the model runs.
 
 ## Modes
 

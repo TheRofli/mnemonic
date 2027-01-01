@@ -2086,8 +2086,10 @@ html.stage .ctx-row { grid-area: ctx; align-self: center; }
 html.stage .ram-section { grid-area: ram; align-self: center; }
 html.stage .ov-vram-row { grid-area: vram; align-self: center; }
 html.stage .ov-vram-row.ov-ssd-row { grid-area: ssd; }
-html.stage .m3-deck:not(:has(.ov-ssd-row:not(.hidden):not(.is-vacant))) .ctx-row,
-html.stage .m3-deck:not(:has(.ov-ssd-row:not(.hidden):not(.is-vacant))) .ram-section { grid-row: 1 / span 2; }
+html.stage .m3-deck:not(:has(.ov-ssd-row:not(.hidden):not(.is-vacant))) .ctx-row { grid-row: 1 / span 2; }
+/* v9.6: a model with no RAM to choose (whole in VRAM, or without experts) has no SSD line but keeps its VRAM slider: the RAM line
+   must not take the slider's row */
+html.stage .m3-deck:not(:has(.ov-vram-row:not(.hidden):not(.is-vacant))) .ram-section { grid-row: 1 / span 2; }
 html.stage .metrics-strip { grid-area: metrics; }
 html.stage .live-strip { grid-area: live; }
 

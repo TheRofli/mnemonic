@@ -3,6 +3,33 @@
 Every number in the [README](../README.md) and where it comes from. All runs on one PC: AMD Ryzen 7 5800XT (8 cores),
 80 GB DDR4-3200, Samsung 970 EVO Plus NVMe, NVIDIA RTX 4070 SUPER 12 GB (Vulkan), Windows 11. Tokens per second.
 
+## v9.6.0: models the app had never seen
+
+The same PC and client as the README numbers below, on 2 January 2027: models the planner had no rules for, downloaded from
+[unsloth](https://huggingface.co/unsloth) and [NVIDIA](https://huggingface.co/nvidia) and started by the app as they are. OVERLOAD, Exact,
+16K context, tokens per second. *v9.5.5, short test*: what the previous version gave them, two texts of 2,000 tokens with 160 tokens of
+answer each. *llama.cpp `-fit`*: the same engine with llama.cpp's own placement and no draft model, one round.
+
+| Model | File | v9.5.5, short test | llama.cpp `-fit`, generation / prompt | v9.6.0, generation, median (range, replies) | Prompt, median (runs) | After the prompt | How it runs |
+|---|---|---:|---:|---:|---:|---:|---|
+| Gemma 4 12B | `UD-Q4_K_XL` 7.4 GB | 3.9 | 56.5 / 2,241 | 115.4 (83.9–134.4, 16) | 2,543 (4) | 104.6 | all in VRAM, its assistant drafts 3 tokens |
+| Gemma 4 26B-A4B | `UD-Q3_K_XL` 12.9 GB | crashed | 59.8 / 2,259 | 129.1 (119.8–143.8, 16) | 3,860 (4) | 120.5 | expert cache, its assistant drafts 2 |
+| Qwen3.6-35B-A3B | `UD-Q3_K_XL` 17.2 GB | 91.1 | 55.8 / 1,621 | 128.5 (124.6–136.2, 16) | 3,637 (4) | 125.9 | expert cache, its own draft block, 1 token |
+| Nemotron 3.5 Bolt 74B-A9B | `24GB` 22.0 GB | crashed | 29.4 / 762 | 46.9 (43.8–48.8, 16) | 1,412 (4) | 45.2 | expert cache |
+| Qwen3.8-27B | `UD-Q3_K_XL` 13.1 GB | 1.9 | 7.6 / 538 | 8.4 (7.0–8.6, 8) | 443 (2) | 7.4 | 49 of 65 layers in VRAM |
+| Muse-Glimmer 1.5 30B | `UD-Q4_K_XL` 15.7 GB | 2.8 | 5.0 / 358 | 8.9 (7.3–11.8, 16) | 252 (4) | 13.5 | 24 of 52 layers in VRAM, its DFlash drafter |
+
+- The two models that are larger than the card read their last layers in RAM: Qwen3.8 has 49 of its 65 layers in VRAM, Muse 24 of 52 and its drafter.
+  A reply that repeats much of its prompt, a summary or a list of quotes, comes faster: Muse 13.5 tok/s after the documents.
+- **Draft models do not change the answer**: every drafted token is checked by the model. How many to draft was measured, tok/s:
+  Gemma 4 12B 52 without, 79 / 99 / 103 / 59 with 1 / 2 / 3 / 4 tokens; Gemma 4 26B-A4B 85 without, 107 / 117 / 105 with 1 / 2 / 3;
+  Qwen3.6-35B-A3B 91 without, 126 / 124 / 116 with 1 / 2 / 3.
+- **A gate on the drafts.** Where the CPU computes a part of the layers, a draft ends at the first token its drafter gives less than 50%. Muse, chat
+  replies: 5.7 tok/s without the gate, 7.1 at 30%, 8.9 at 50%, 8.8 at 70%. With every layer on the card it gains nothing (Qwen4 132 -> 122).
+- **The expert cache and Gemma 4.** Its experts carry a scale of their own. With the cache and without it the KL divergence is 0.000000 over
+  4,096 tokens (largest 0.000068).
+- **Qwen4's prompt.** Its draft block read the prompt in steps of 64 tokens; with 512 a prompt of 11,000 tokens goes from 1,368 to 3,013 tok/s.
+
 ## v9.5.0: the README numbers
 
 RTX 4070 SUPER 12 GB, Ryzen 7 5800XT, 80 GB DDR4-3200, Samsung 970 EVO Plus, Windows 11; mnemonic v9.5.0 (engine
@@ -27,16 +54,16 @@ Qwen4 thinks before it answers; its reasoning tokens count as generated tokens.
 | Qwen4-35B-A3B | `Q3_K` 28.0 GB | 131.9 (103.5–150.6, 24) | 2,859 (6) | 139.3 |
 | Qwen4-35B-A3B | `UD-Q3_K_XL` 30.9 GB | 108.6 (96.8–138.1, 24) | 2,770 (6) | 122.1 |
 | Qwen4-35B-A3B | `UD-Q4_K_XL` 36.2 GB | 95.1 (80.0–114.9, 24) | 2,494 (6) | 99.4 |
-| NemoChonk-Nano-95B-A7B Preview | `UD-Q2_K_XL` 38.3 GB | 55.6 (47.3–61.0, 16) | 1,685 (4) | 56.3 |
+| NemoChonk-Nano-95B-A7B Preview | `UD-Q2_K_XL` 38.3 GB | 60.2 (55.1–62.3, 24) | 1,793 (6) | 60.8 |
 | NemoChonk-Nano-95B-A7B Preview | `UD-Q4_K_XL` 53.4 GB | 42.5 (40.8–44.9, 16) | 1,568 (4) | 44.3 |
 
 Sizes are bytes on disk in GB (10^9), every part of the file; the Qwen4 files hold an 11.5 GB per-layer embedding table
 in their second part. In the first round the Qwen4 `Q3_K` file read its two
 documents at 1,735 and 1,829 tok/s, in the other two at 2,851 to 2,914.
 
-NemoChonk `UD-Q2_K_XL` came later the same day, with v9.5.2 (the same engine) and other programs open on the PC: 59.5 tok/s and
-1,421 on the prompt in the first round, 50.9 and 1,685 in the second. Beside the second one `UD-Q4_K_XL` ran at 40.6 and 1,416,
-against 42.5 and 1,568 on the idle PC. To be measured again on an idle PC.
+NemoChonk `UD-Q2_K_XL` was measured on 2 January 2027 with v9.6.0 on the idle PC, three rounds: 60.2, 60.6 and 60.1 tok/s. The engine of
+v9.5.5 in the same hour gave 60.1, 59.9 and 60.2. With other work on the PC it is
+slower: 53.2 to 54.0 in three starts an hour earlier, 59.5 and 50.9 on 23 December.
 
 **Under a VRAM limit.** The same client, v9.5.2's plans with OVERLOAD's VRAM slider set lower, one round each in the same
 daytime hours, so these are rough:
@@ -85,7 +112,7 @@ The same PC and client as above, 16K context, 23 December unless noted. Each eng
 
 | Engine | Version | Weights | Set-up |
 |---|---|---|---|
-| mnemonic | v9.5.0 (NemoChonk `UD-Q2_K_XL`: v9.5.2), engine 1.0.5, Vulkan | `UD-Q2_K_XL`, `UD-Q3_K_XL`, `UD-Q4_K_XL` | the app's plan: expert cache (`-ot exps=Vulkan0_Sysmem`), `-ub 8192`, f16 KV cache, MTP drafts of 2 on Qwen4, `-t 4` |
+| mnemonic | v9.5.0, engine 1.0.5 (NemoChonk `UD-Q2_K_XL`: v9.6.0, engine 1.0.6), Vulkan | `UD-Q2_K_XL`, `UD-Q3_K_XL`, `UD-Q4_K_XL` | the app's plan: expert cache (`-ot exps=Vulkan0_Sysmem`), `-ub 8192`, f16 KV cache, MTP drafts of 2 on Qwen4, `-t 4` |
 | llama.cpp | b13559 (`6a72ead81`), the official Windows CUDA 13.5 and Vulkan builds | the same files | `-c 16384 -fa on --moe-cache-fit`, on Qwen4 also `--spec-type draft-mtp --spec-draft-n-max 2` |
 | Strata | 0.2.36 desktop, CUDA 13 | its Compact packs: Qwen4 15.3 GB and its `Q8_0` per-layer embedding table 21.8 GB; NemoChonk 38.2 GB | the arguments its app writes for this card |
 
@@ -100,7 +127,7 @@ The same PC and client as above, 16K context, 23 December unless noted. Each eng
 | mnemonic | NemoChonk `UD-Q4_K_XL` | 42.5 (40.8–44.9, 16) | 1,568 (4) | 44.3 |
 | llama.cpp, CUDA | NemoChonk `UD-Q4_K_XL` | 37.2 (34.8–37.8, 16) | 1,054 (4) | 37.5 |
 | llama.cpp, Vulkan | NemoChonk `UD-Q4_K_XL` | 15.4 (13.6–16.6, 8) | 135 (2) | 13.0 |
-| mnemonic | NemoChonk `UD-Q2_K_XL` | 55.6 (47.3–61.0, 16) | 1,685 (4) | 56.3 |
+| mnemonic | NemoChonk `UD-Q2_K_XL` | 60.2 (55.1–62.3, 24) | 1,793 (6) | 60.8 |
 | Strata | NemoChonk Compact pack | 50.1 (48.0–51.3, 16) | 2,609 (4) | 50.7 |
 
 **The files are not the same size.** Bits a weight, the file over the model's 95.2 billion weights: NemoChonk `UD-Q4_K_XL` 53.4 GB 4.5,

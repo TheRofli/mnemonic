@@ -3,6 +3,44 @@
 What changed in each version of `mnemonic`, newest first. Installers and checksums for every version are on the
 [Releases](https://github.com/TheRofli/mnemonic/releases) page; the app updates itself from there (Settings → *Updates*).
 
+## v9.6.0 - Any model, planned by its shape
+
+*2027-01-02*
+
+The planner reads the shape of a model from its file - layers, experts, attention windows, its own draft block - instead of
+knowing models by name. Six models it had never seen, RTX 4070 SUPER 12 GB, OVERLOAD, 16K context, tokens per second:
+
+| Model | v9.5.5 | llama.cpp `-fit`, no drafts | v9.6.0 |
+|---|---:|---:|---:|
+| Gemma 4 12B `UD-Q4_K_XL` | 3.9 | 56.5 | **115.4** |
+| Gemma 4 26B-A4B `UD-Q3_K_XL` | crashed | 59.8 | **129.1** |
+| Qwen3.6-35B-A3B `UD-Q3_K_XL` | 91.1 | 55.8 | **128.5** |
+| Nemotron 3.5 Bolt 74B-A9B `24GB` | crashed | 29.4 | **46.9** |
+| Qwen3.8-27B `UD-Q3_K_XL` | 1.9 | 7.6 | **8.4** |
+| Muse-Glimmer 1.5 30B `UD-Q4_K_XL` | 2.8 | 5.0 | **8.9** |
+
+<sub>Median of 16 chat replies (8 for Qwen3.8); v9.5.5: a shorter test.</sub>
+
+- **Models without experts run on the graphics card.** They ran on the CPU alone. A model that fits is all in VRAM; a bigger one
+  puts as many layers there as fit, with its KV cache. In Safe the card reads their prompts.
+- **Small draft models are used on their own.** Gemma 4's assistant (`mtp-gemma-4-...gguf`) and DFlash drafters
+  (`dflash-...gguf`) beside a model are found and started with it, and the Hub downloads them with the model. Qwen3.6's built-in
+  draft block is on. Drafts never change the answer: the model checks every token.
+- **A draft ends where the drafter is unsure** when the CPU computes a part of the model, where every wrong guess costs time: Muse-Glimmer 1.5
+  30B, half of it in VRAM, answers at 8.9 tokens per second with it and 5.7 without.
+- **Qwen4 reads long prompts twice as fast**: 11K tokens at 3,013 instead of 1,368 tokens per second. Its draft block read the
+  prompt in steps of 64 tokens, now 512.
+- **Going back to an earlier long chat no longer ends in an error** with Qwen4 and other models that draft with their own block, in
+  one session or after a restart of the app (`failed to process speculative batch`).
+- **Two crashes are gone** (engine 1.0.6): Gemma 4 26B-A4B with the expert cache at the first token, and Nemotron 3.5 Bolt 74B after
+  the first prompt. The cache gives Gemma 4 the same output as without it (KLD 0.000000).
+- **If the engine does not start with the app's plan, it starts with llama.cpp's own split**, and the app remembers that for the
+  model. A crash now leaves its address in the log.
+- Long layer lists, experts that differ by layer, sliding attention windows and tied embeddings are counted as they are, so memory and
+  speed forecasts hold for new models too.
+- The Hub shows models with a draft block inside (`...-MTP-Q4_K_M.gguf`), which it took for side files, and no longer lists LoRAs as models.
+- The RAM line no longer covers the VRAM slider when a model has no RAM to choose.
+
 ## v9.5.5 - Every model in your folder
 
 *2026-12-23*

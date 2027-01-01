@@ -77,9 +77,9 @@ public sealed class ModelProfile
 
 public sealed class AppSettings
 {
-    public const string AppVersion = "v9.5.5";
+    public const string AppVersion = "v9.6.0";
     // the engine the app ships: our core (expert cache, layer hybrid, mnemo-kv, MTP drafting) on llama.cpp
-    public const string EngineName = "mnemonic (engine) 1.0.5";
+    public const string EngineName = "mnemonic (engine) 1.0.6";
     /// <summary>v9.3.1: the upstream llama.cpp commit the engine is built on, and its date.</summary>
     public const string EngineBase = "llama.cpp 752103e95";
     public const string EngineBaseDate = "2026-12-18";
@@ -107,6 +107,9 @@ public sealed class AppSettings
     public bool StartMinimized { get; set; } = true;
     public int? ThreadsOverride { get; set; } = null;
     public List<string> CustomGgufPaths { get; set; } = new();
+
+    /// <summary>v9.6: models (with the engine version and the mode) that start only with llama.cpp's own placement.</summary>
+    public HashSet<string> PlainModels { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public bool MnemoKvEnabled { get; set; } = true;
     public double MnemoKvRamFraction { get; set; } = 0.20; // 0.20 = 20% RAM / 80% NVMe; 1.0 = Pure-RAM Sparse
     public bool SetupCompleted { get; set; } = false;
@@ -354,6 +357,7 @@ public sealed class AppSettings
             SelectedModelId = "minicpm5";
         }
         CustomGgufPaths ??= new List<string>();
+        PlainModels = new HashSet<string>((PlainModels ?? new()).Where(p => !string.IsNullOrWhiteSpace(p)).TakeLast(100), StringComparer.OrdinalIgnoreCase);
         CustomGgufPaths = CustomGgufPaths.Where(p => !string.IsNullOrWhiteSpace(p)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         var normQ = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         if (ModelQuants != null)

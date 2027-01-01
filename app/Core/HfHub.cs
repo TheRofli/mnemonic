@@ -164,8 +164,20 @@ public sealed class HfHubClient
     public static bool IsSidecar(string path)
     {
         string n = System.IO.Path.GetFileName(path).ToLowerInvariant();
-        return n.StartsWith("mmproj") || n.Contains("mmproj-") || n.StartsWith("mtp-") || n.Contains("-mtp-") || n.Contains("dflash") ||
+        return n.StartsWith("mmproj") || n.Contains("mmproj-") || n.StartsWith("mtp-") || n.Contains("-mtp-") || n.Contains("dflash") || n.Contains("dspark") ||
                n.Contains("imatrix") || n.Contains("draft");
+    }
+
+    /// <summary>
+    /// The same with the sizes of the repository known: a model with its draft block inside ("...-MTP-Q4_K_M.gguf") is a quant, a LoRA or a
+    /// lookup table ("ngram/...") is not.
+    /// </summary>
+    public static bool IsSidecar(HfFile f, long largest)
+    {
+        string n = System.IO.Path.GetFileName(f.Path).ToLowerInvariant();
+        if (f.Path.StartsWith("ngram/", StringComparison.OrdinalIgnoreCase)) return true;
+        if (Regex.IsMatch(n, @"(?:^|[-_.])lora(?:[-_.]|$)") && f.Size < largest / 10) return true;
+        return IsSidecar(f.Path) && !(n.Contains("-mtp-") && !IsSidecar(n.Replace("-mtp-", "-")) && f.Size > largest / 4);
     }
 
     public static string QuantLabelOf(string path)
@@ -188,9 +200,10 @@ public sealed class HfHubClient
     public static (IReadOnlyList<HfQuant> Quants, IReadOnlyList<HfFile> Sidecars) GroupQuants(IEnumerable<HfFile> files, HfHost host, bool moe)
     {
         var ggufs = files.Where(f => f.Path.EndsWith(".gguf", StringComparison.OrdinalIgnoreCase)).ToList();
-        var sidecars = ggufs.Where(f => IsSidecar(f.Path)).OrderBy(f => f.Path, StringComparer.OrdinalIgnoreCase).ToList();
+        long largest = ggufs.Count > 0 ? ggufs.Max(f => f.Size) : 0;
+        var sidecars = ggufs.Where(f => IsSidecar(f, largest)).OrderBy(f => f.Path, StringComparer.OrdinalIgnoreCase).ToList();
         var groups = new Dictionary<string, List<HfFile>>(StringComparer.OrdinalIgnoreCase);
-        foreach (var f in ggufs.Where(f => !IsSidecar(f.Path)))
+        foreach (var f in ggufs.Where(f => !IsSidecar(f, largest)))
         {
             string key = SplitRx.Replace(f.Path, ".gguf");
             if (!groups.TryGetValue(key, out var g)) groups[key] = g = new List<HfFile>();

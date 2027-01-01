@@ -1,4 +1,4 @@
-// mnemonic v9.5.5 — Seamless Liquid Glass × Summer Vibe × Google Material 3 Expressive
+// mnemonic v9.6.0 — Seamless Liquid Glass × Summer Vibe × Google Material 3 Expressive
 // Zero external dependencies, safe DOM APIs only, full C# WebView2 bridge integration.
 
 const post = (payload) => {
@@ -142,11 +142,11 @@ window.mnemonicEmblem = (id, size, floating, overload) => createLiquidGlassEmble
 window.mnemonicSelectedModel = () => state.settings?.selectedModelId || "";
 
 const GLASS_PNG_ICONS = {
-  mneme1: "icons/mneme1.png?v=9.5.5",
-  minicpm5: "icons/minicpm5.png?v=9.5.5",
-  nanbeige43: "icons/nanbeige43.png?v=9.5.5",
-  "mnemonic-safe": "icons/mnemonic-safe.png?v=9.5.5",
-  "mnemonic-overload": "icons/mnemonic-overload.png?v=9.5.5",
+  mneme1: "icons/mneme1.png?v=9.6.0",
+  minicpm5: "icons/minicpm5.png?v=9.6.0",
+  nanbeige43: "icons/nanbeige43.png?v=9.6.0",
+  "mnemonic-safe": "icons/mnemonic-safe.png?v=9.6.0",
+  "mnemonic-overload": "icons/mnemonic-overload.png?v=9.6.0",
 };
 
 // Preload all sculpted glass PNGs so OVERLOAD toggle and disc scrolling never flash a blank frame.
@@ -1127,6 +1127,15 @@ function formatVram(mib) {
   return mib >= 1000 ? `~${(mib / 1024).toFixed(1)} GB` : `~${Math.round(mib)} MB`;
 }
 
+/** v9.6: models without experts: how many of their blocks the card holds (Nanbeige's 22 blocks run twice). */
+function partBlocks(p) { return !p.isMoe && p.gpu?.denseLayers > 0; }
+function blocksOnGpu(p) {
+  return partBlocks(p) ? `${p.gpu.denseLayers} of ${p.nLayer} layers` : p.arch === "nanbeige" ? "22L" : `All ${p.nLayer} layers`;
+}
+function gpuBlocksNote(p) {
+  return p.arch === "nanbeige" ? "22\u00d72 Looped in VRAM" : partBlocks(p) ? `${Math.round(100 * p.gpu.denseLayers / p.nLayer)}% of the model on the GPU` : "100% in VRAM";
+}
+
 $("btn-reset-gpu-cap").addEventListener("click", () => post({ cmd: "clear_gpu_cap" }));
 
 $("gpu-presets").addEventListener("click", (e) => {
@@ -1771,7 +1780,9 @@ function renderGpuBudget(p) {
     const pShort = GPU_PILL_SHORT[g.preset] || "GPU";
     const vCompact = g.estVramMib >= 1000 ? `${(g.estVramMib / 1024).toFixed(1)}G` : `${Math.round(g.estVramMib)}M`;
     $("hero-gpu-chip-lbl").textContent = on
-      ? (g.mode === "mec"
+      ? (g.mode === "fit"
+        ? `Auto split \u00b7 ${vCompact}`
+        : g.mode === "mec"
         ? `Expert cache \u00b7 ${vCompact}`
         : g.mode === "hybrid" && g.gpuExpertLayers > 0
         ? `Hybrid ${g.gpuExpertLayers}L \u00b7 ${vCompact}`
@@ -2035,7 +2046,13 @@ function renderPlan() {
   if (state.ramLocked) {
     const inGpu = p.gpu && p.gpu.enabled && (p.gpu.mode === "dense" || p.gpu.mode === "hybrid" || p.gpu.mode === "mec");
     if (p.overload) {
-      if (p.gpu && p.gpu.mode === "mec") {
+      if (p.gpu && p.gpu.mode === "fit") {
+        $("sl-locked-title").textContent = `llama.cpp's own split \u00b7 ${formatVram(p.gpu.estVramMib)} VRAM + RAM`;
+        $("sl-locked-sub").textContent = "Our plan did not start or was slower";
+        $("ram-min-lbl").textContent = "llama.cpp -fit";
+        $("ram-break").textContent = "As much on the GPU as fits";
+        $("ram-plateau-lbl").textContent = "0 GB SSD I/O";
+      } else if (p.gpu && p.gpu.mode === "mec") {
         const cacheGib = Number(p.gpu.cacheMib) > 0 ? `${(p.gpu.cacheMib / 1024).toFixed(1)} GB ` : "";
     $("sl-locked-title").textContent = `OVERLOAD Auto \u00b7 Expert cache ${cacheGib}VRAM (${formatVram(p.gpu.estVramMib)}) + ${p.ramTargetGib.toFixed(1)} GB RAM`;
         $("sl-locked-sub").textContent = "Zero SSD I/O \u00b7 exact";
@@ -2056,17 +2073,17 @@ function renderPlan() {
         $("ram-plateau-lbl").textContent = "0 GB SSD I/O";
       } else if (!p.isMoe) {
         $("sl-locked-title").textContent = inGpu
-          ? (p.gpu.kvOnGpu
-            ? `OVERLOAD Auto \u00b7 22L + KV in VRAM (${formatVram(p.gpu.estVramMib)})`
-            : `OVERLOAD Auto \u00b7 22L VRAM (${formatVram(p.gpu.estVramMib)}) + ${p.ramTargetGib.toFixed(1)} GB RAM`)
+          ? (p.gpu.kvOnGpu && !partBlocks(p)
+            ? `OVERLOAD Auto \u00b7 ${blocksOnGpu(p)} + KV in VRAM (${formatVram(p.gpu.estVramMib)})`
+            : `OVERLOAD Auto \u00b7 ${blocksOnGpu(p)} in VRAM (${formatVram(p.gpu.estVramMib)}) + ${p.ramTargetGib.toFixed(1)} GB RAM`)
           : `OVERLOAD Auto \u00b7 Pure CPU (${p.ramTargetGib.toFixed(1)} GB RAM)`;
         $("sl-locked-sub").textContent = inGpu
-          ? (p.gpu.kvOnGpu ? "Full VRAM KV" : (p.gpu.kvGpuSparse ? "C4 GPU Sparse" : "Zero SSD I/O"))
+          ? (partBlocks(p) ? "The rest on the CPU" : p.gpu.kvOnGpu ? "Full VRAM KV" : (p.gpu.kvGpuSparse ? "C4 GPU Sparse" : "Zero SSD I/O"))
           : "Zero SSD I/O";
-        $("ram-min-lbl").textContent = inGpu ? "22\u00d72 Looped in VRAM" : "Pure CPU kq256";
+        $("ram-min-lbl").textContent = inGpu ? gpuBlocksNote(p) : "Pure CPU kq256";
         $("ram-break").textContent = inGpu
           ? (p.gpu.kvOnGpu ? `KV in VRAM (${(p.gpu.kvType || "q8_0").toUpperCase()})` : (p.gpu.kvGpuSparse ? "C4 GPU KV active" : "KV in RAM"))
-          : "Dense 3B in RAM";
+          : "The whole model in RAM";
         $("ram-plateau-lbl").textContent = "0 GB SSD I/O";
       } else {
         const pctStr = p.poolMb <= 0 ? "100% in RAM" : `${p.cachePct.toFixed(0)}% hot MoE`;
@@ -2087,15 +2104,15 @@ function renderPlan() {
     } else {
       const gpuLockTag = (!inGpu && p.gpu && !p.gpu.available && p.gpu.lockReason) ? ` (${p.gpu.lockReason})` : "";
       $("sl-locked-title").textContent = inGpu
-        ? `22L in GPU (${formatVram(p.gpu.estVramMib)}) \u00b7 ${p.ramTargetGib.toFixed(1)} GB RAM`
+        ? `${blocksOnGpu(p)} on the GPU (${formatVram(p.gpu.estVramMib)}) \u00b7 ${p.ramTargetGib.toFixed(1)} GB RAM`
         : `Pure CPU dense${gpuLockTag} \u00b7 ${p.ramTargetGib.toFixed(1)} GB fixed`;
       $("sl-locked-sub").textContent = inGpu
-        ? (p.gpu.kvOnGpu ? "Full VRAM KV" : (p.gpu.kvGpuSparse ? "C4 GPU Sparse" : "No SSD streaming"))
+        ? (partBlocks(p) ? "The rest on the CPU" : p.gpu.kvOnGpu ? "Full VRAM KV" : (p.gpu.kvGpuSparse ? "C4 GPU Sparse" : "No SSD streaming"))
         : "No SSD streaming";
-      $("ram-min-lbl").textContent = inGpu ? "22\u00d72 Looped in VRAM" : "Pure CPU kq256";
+      $("ram-min-lbl").textContent = inGpu ? gpuBlocksNote(p) : "Pure CPU kq256";
       $("ram-break").textContent = inGpu
         ? (p.gpu.kvOnGpu ? `KV in VRAM (${(p.gpu.kvType || "q8_0").toUpperCase()})` : (p.gpu.kvGpuSparse ? "C4 GPU KV active" : "KV in RAM"))
-        : "Dense 3B in RAM";
+        : "The whole model in RAM";
       $("ram-plateau-lbl").textContent = "0 GB SSD I/O";
     }
   } else {
@@ -2199,7 +2216,9 @@ function renderEngineStatus() {
   } else if (state.settings?.overloadMode) {
     const g = state.plan?.gpu;
     const gpuTag = g && g.enabled
-      ? (g.mode === "mec"
+      ? (g.mode === "fit"
+        ? `llama.cpp split (${formatVram(g.estVramMib)})`
+        : g.mode === "mec"
         ? `Expert cache (${formatVram(g.estVramMib)})`
         : g.mode === "hybrid" && g.gpuExpertLayers > 0
         ? `Hybrid ${g.gpuExpertLayers}L (${formatVram(g.estVramMib)})`

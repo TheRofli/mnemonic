@@ -6,6 +6,16 @@ using Xunit;
 
 namespace Mnemonic.Tests;
 
+/// <summary>
+/// A window made on a test thread leaves its message-loop context there; nothing pumps it, and an async test that ran on that thread
+/// later waited for ever.
+/// </summary>
+internal static class NoWindowContext
+{
+    [System.Runtime.CompilerServices.ModuleInitializer]
+    internal static void Init() => System.Windows.Forms.WindowsFormsSynchronizationContext.AutoInstall = false;
+}
+
 public sealed class TrayAndBridgeTests
 {
     [Fact]
