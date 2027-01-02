@@ -72,7 +72,10 @@ public sealed partial class BridgeController
         try
         {
             int ctx = _settings.ContextSize;
-            EngineRunPlan? PlanWith(PlanOverrides? o) => BuildPlanFor(modelId, _settings.RamTargetGib, _settings.Mode, ctx, tune: o, useRecipe: false);
+            // v9.8.1: a model that is not the selected one is tuned with its own RAM target, not with the selected model's
+            double ram = string.Equals(modelId, _settings.SelectedModelId, StringComparison.OrdinalIgnoreCase)
+                ? _settings.RamTargetGib : _settings.GetProfile(modelId, _settings.OverloadMode)?.RamTargetGib ?? 0.0;
+            EngineRunPlan? PlanWith(PlanOverrides? o) => BuildPlanFor(modelId, ram, _settings.Mode, ctx, tune: o, useRecipe: false);
             var plan = await Task.Run(() => PlanWith(null), cts.Token).ConfigureAwait(false);
             if (plan == null) { summary = "Install or select a local model before tuning."; PushToast("error", summary); return; }
             string key = RecipeKeyOf(plan.Info, GetLiveGpuInfo(), ctx);

@@ -361,7 +361,11 @@ public sealed partial class BridgeController
         }
         string main = HfHubClient.LocalPath(dir, info.Id, quant.Files[0]);
         _settings.CustomGgufPaths.RemoveAll(p => string.Equals(p, main, StringComparison.OrdinalIgnoreCase));
-        if (string.Equals(_settings.SelectedModelId, main, StringComparison.OrdinalIgnoreCase)) _settings.SelectedModelId = "minicpm5";
+        if (string.Equals(_settings.SelectedModelId, main, StringComparison.OrdinalIgnoreCase))
+        {
+            _settings.SelectedModelId = "minicpm5";
+            ApplyProfileFor("minicpm5");
+        }
         _settings.Save(_settingsPath);
         _hardware = HardwareProbe.Probe(_settings.ModelsDir, _settings.SecondaryModelsDir);
         PushHfRepo(info);

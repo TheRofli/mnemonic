@@ -100,8 +100,10 @@ public sealed partial class BridgeController : IDisposable
         // v9.0: the last Analyze system result of this machine feeds the planner (measured RAM bandwidth)
         RunPlanCalculator.MeasuredRig = RigStore.Current;
         // Preserve v7.x RamTargetGib on first upgrade when no scoped ModelProfile exists yet
-        if (_settings.GetProfile(_settings.SelectedModelId, _settings.OverloadMode) != null)
+        if (_settings.GetProfile(_settings.SelectedModelId, _settings.OverloadMode) is { } own)
         {
+            // v9.8.1: the VRAM slider was one for all models until now: what was set stays with the model it was set for
+            if (_settings.OverloadMode) own.OverloadVramCapMib ??= _settings.OverloadVramCapMib;
             ApplyProfileFor(_settings.SelectedModelId);
         }
         RefreshCatalog();
@@ -204,6 +206,7 @@ public sealed partial class BridgeController : IDisposable
                         {
                             SaveActiveToProfile(_settings.SelectedModelId);
                             _settings.SelectedModelId = nextId;
+                            _sessionGpuVramCapMib = 0; // what the last model's launch was cut to says nothing about this one
                             ApplyProfileFor(nextId);
                             _settings.Save(_settingsPath);
                             RefreshCatalog();
@@ -258,6 +261,7 @@ public sealed partial class BridgeController : IDisposable
                     _sessionGpuVramCapMib = 0;
                     // v9.2.4: the OVERLOAD slider's ceiling too (a ceiling below the model's need locked GPU Assist)
                     _settings.OverloadVramCapMib = 0;
+                    SaveActiveToProfile(_settings.SelectedModelId);
                     _settings.Save(_settingsPath);
                     PushFullState();
                     PushToast("ok", "GPU VRAM cap reset — using full detected VRAM.");
@@ -333,7 +337,7 @@ public sealed partial class BridgeController : IDisposable
                         qProf.Quant = qv;
                         qProf.RamTargetGib = 0; // re-auto-fit when switching Q4 <-> Q3 or GPU <-> CPU
                         qProf.OverloadRamGib = 0;
-                        _settings.SelectedModelId = qid;
+                        SelectForUse(qid);
                         _settings.RamTargetGib = 0;
                         _settings.OverloadRamGib = 0;
                         _settings.Save(_settingsPath);
@@ -536,6 +540,7 @@ public sealed partial class BridgeController : IDisposable
                     {
                         int mib = root.TryGetProperty("mib", out var vEl) && vEl.TryGetInt32(out int v) ? v : 0;
                         _settings.OverloadVramCapMib = Math.Clamp(mib, 0, 1 << 20);
+                        SaveActiveToProfile(_settings.SelectedModelId);
                         try { _settings.Save(_settingsPath); } catch { }
                         PushFullState();
                     }
@@ -621,15 +626,38 @@ public sealed partial class BridgeController : IDisposable
         if (string.IsNullOrWhiteSpace(modelId)) return;
         var p = _settings.GetOrCreateProfile(modelId, _settings.OverloadMode);
         p.RamTargetGib = _settings.RamTargetGib;
-        if (_settings.OverloadMode) p.OverloadRamGib = _settings.OverloadRamGib;
+        if (_settings.OverloadMode) (p.OverloadRamGib, p.OverloadVramCapMib) = (_settings.OverloadRamGib, _settings.OverloadVramCapMib);
         p.Mode = _settings.Mode;
         p.ContextSize = _settings.ContextSize;
         p.Quant = _settings.GetModelQuant(modelId);
     }
 
+    /// <summary>OVERLOAD's two sliders of a model: the ones shown for the selected model, its profile's for any other, 0 where they were
+    /// never moved. Until v9.8.1 the VRAM slider was one for all: a ceiling of 6 GB set for one model also held for the next one
+    /// (Muse Glimmer 30B at IQ3_XXS: 5 tok/s in place of 42).</summary>
+    private (double RamGib, int VramCapMib) OverloadSlidersOf(string modelId)
+    {
+        if (!_settings.OverloadMode) return (0.0, 0);
+        if (string.Equals(modelId, _settings.SelectedModelId, StringComparison.OrdinalIgnoreCase)) return (_settings.OverloadRamGib, _settings.OverloadVramCapMib);
+        var p = _settings.GetProfile(modelId, true);
+        return (p?.OverloadRamGib ?? 0.0, p?.OverloadVramCapMib ?? 0);
+    }
+
+    /// <summary>A launch or a plan of another model than the one shown: that one becomes the selected model, with its own sliders.</summary>
+    private void SelectForUse(string modelId)
+    {
+        if (string.Equals(modelId, _settings.SelectedModelId, StringComparison.OrdinalIgnoreCase)) return;
+        SaveActiveToProfile(_settings.SelectedModelId);
+        var (ram, vram) = OverloadSlidersOf(modelId);
+        _settings.SelectedModelId = modelId;
+        _sessionGpuVramCapMib = 0;
+        if (_settings.OverloadMode) (_settings.OverloadRamGib, _settings.OverloadVramCapMib) = (ram, vram);
+    }
+
     private void ApplyProfileFor(string modelId)
     {
         var p = _settings.GetProfile(modelId, _settings.OverloadMode);
+        if (_settings.OverloadMode) _settings.OverloadVramCapMib = p?.OverloadVramCapMib ?? 0;
         if (p != null)
         {
             _settings.RamTargetGib = p.RamTargetGib;
@@ -988,18 +1016,20 @@ public sealed partial class BridgeController : IDisposable
             else draftPath = LocalGgufs.FindDrafter(mainPath!, info.Arch, info.IsMoe);
             var (effectiveGpuEnabled, effectiveGpuPreset) = ResolveEffectiveGpu(modelId, info, cat);
             int savedCap = _settings.ActiveGpuVramCapMib(DateTime.UtcNow);
-            int effCapMib = capOverrideMib ?? (_sessionGpuVramCapMib > 0 ? _sessionGpuVramCapMib : savedCap);
-            if (_settings.OverloadMode && _settings.OverloadVramCapMib > 0)
+            bool selected = string.Equals(modelId, _settings.SelectedModelId, StringComparison.OrdinalIgnoreCase);
+            int effCapMib = capOverrideMib ?? (selected && _sessionGpuVramCapMib > 0 ? _sessionGpuVramCapMib : savedCap);
+            var sliders = OverloadSlidersOf(modelId);
+            if (sliders.VramCapMib > 0)
             {
                 // v9.0 OVERLOAD VRAM slider: the user's own ceiling under what Windows gives the engine
-                effCapMib = effCapMib > 0 ? Math.Min(effCapMib, _settings.OverloadVramCapMib) : _settings.OverloadVramCapMib;
+                effCapMib = effCapMib > 0 ? Math.Min(effCapMib, sliders.VramCapMib) : sliders.VramCapMib;
             }
             var liveGpu = GetLiveGpuInfo();
             // v9.7: what this PC measured for this model, mode and context
             if (useRecipe) tune = Recipes.Find(RecipeKeyOf(info, liveGpu, ctxSize))?.Overrides;
             lock (_settings.PlainModels) if (tune == null && _settings.PlainModels.Contains(PlainKey(modelId))) tune = new PlanOverrides(Fit: true);
             // v9.4.4: OVERLOAD plans take OVERLOAD's own RAM slider (0 = the planner's choice), never Safe's RAM target
-            double ramArg = _settings.OverloadMode ? _settings.OverloadRamGib : ramTargetGib;
+            double ramArg = _settings.OverloadMode ? sliders.RamGib : ramTargetGib;
             return RunPlanCalculator.Compute(
                 info, _hardware, ramArg, AppSettings.EffectiveMode(mode), ctxSize, draftPath, _engineDir, _settings.ThreadsOverride,
                 _settings.MnemoKvEnabled, _settings.MnemoKvRamFraction, _settings.ModelsDir, isInstalled,
@@ -1021,7 +1051,7 @@ public sealed partial class BridgeController : IDisposable
         int ctx = root.TryGetProperty("ctxSize", out var cx) ? AppSettings.ValidateContextSize(cx.GetInt32()) : _settings.ContextSize;
         if (root.TryGetProperty("gpuPreset", out var gp)) _settings.GpuPreset = AppSettings.ValidateGpuPreset(gp.GetInt32());
 
-        _settings.SelectedModelId = modelId;
+        SelectForUse(modelId);
         _settings.RamTargetGib = ramTarget;
         _settings.Mode = mode;
         _settings.ContextSize = ctx;
@@ -1404,7 +1434,7 @@ public sealed partial class BridgeController : IDisposable
         int ctx = root.TryGetProperty("ctxSize", out var cx) ? AppSettings.ValidateContextSize(cx.GetInt32()) : _settings.ContextSize;
         if (root.TryGetProperty("gpuPreset", out var gp)) _settings.GpuPreset = AppSettings.ValidateGpuPreset(gp.GetInt32());
 
-        _settings.SelectedModelId = modelId;
+        SelectForUse(modelId);
         _settings.RamTargetGib = ramTarget;
         _settings.Mode = mode;
         _settings.ContextSize = ctx;

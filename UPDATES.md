@@ -3,6 +3,22 @@
 What changed in each version of `mnemonic`, newest first. Installers and checksums for every version are on the
 [Releases](https://github.com/TheRofli/mnemonic/releases) page; the app updates itself from there (Settings → *Updates*).
 
+## v9.8.1 - Ready sooner, and each model with its own sliders
+
+*2027-01-02*
+
+- **Each model has its own VRAM slider in OVERLOAD.** The ceiling set for one model also held for the next one and for a model just downloaded: with a
+  6 GB ceiling left from another model, Muse Glimmer 30B at `IQ3_XXS` ran at 5 tokens per second instead of 40. A model whose slider was never moved
+  gets the whole card. A ceiling you have set now stays with the model that is selected.
+- **Faster starts on NVIDIA cards.** The driver keeps compiled shaders in one cache for all programs and stores nothing more once that is full
+  (1 GB); a model it has no room for compiled its shaders again at every start. The app notices that and gives such a model a folder of its
+  own. Muse Glimmer 30B at `IQ3_XXS`, from the third start on: ready in 8 seconds instead of 43, the first reply in 4 instead of 19.
+- **Qwen4 reads a new document about 60% faster.** It looks a part of every token up in an 11.5 GB table on the SSD. The app now reads that table into
+  free RAM in the seconds after a start, as far as it fits with 4 GB to spare; Windows gives the memory to any program that asks for it. Documents
+  of 6-7K tokens, read for the first time: 1,327, 1,883 and 1,952 tokens per second before, 2,801, 3,165 and 3,230 now.
+- **A drafter gets room on the card only where that pays.** When a model fits but for a layer or two, the plan gave its DFlash drafter the place of 15
+  more layers. Muse Glimmer 30B at `IQ3_XXS` with 10.7 GB free: 33 tokens per second without it, 5 to 7 with it.
+
 ## v9.8.0 - The speed before the download
 
 *2027-01-02*

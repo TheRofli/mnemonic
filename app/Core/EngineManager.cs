@@ -193,7 +193,7 @@ public sealed class EngineManager : IDisposable
 
             var job = new Win32JobObject();
             // v9.3.4: -lv 4 makes the engine name its model buffers (VRAM / host), which the VRAM guard reads
-            var psi = CreateCleanProcessStartInfo(plan.BinaryServerPath, plan.BuildServerArgs("127.0.0.1", port).Concat(new[] { "-lv", "4" }).ToList(), plan.EnvVars);
+            var psi = CreateCleanProcessStartInfo(plan.BinaryServerPath, plan.BuildServerArgs("127.0.0.1", port).Concat(new[] { "-lv", "4" }).ToList(), plan.EnvVars, plan.Info.Path);
             var proc = Process.Start(psi) ?? throw new InvalidOperationException("Failed to start llama-server process.");
             ApplyZeroLagProcessPolicy(proc, plan);
             job.AssignProcess(proc);
@@ -280,6 +280,8 @@ public sealed class EngineManager : IDisposable
             _ = Task.Run(() => MonitorLoopAsync(proc, monCts.Token));
             // lift the zero-lag mask + EcoQoS while nobody is using the PC (see IdleBoost)
             _ = Task.Run(() => IdleBoost.RunAsync(proc, plan, () => IdleBoostEnabled, null, monCts.Token));
+            // v9.8.1: a model with a lookup table on the SSD reads it from RAM after a few seconds (see TableWarmup)
+            _ = Task.Run(() => TableWarmup.RunAsync(plan.Info, monCts.Token));
             // GPU Assist: give the GPU back to games / other apps while the user works there (see GpuIdleBoost)
             if (plan.GpuIdleBoostApplies)
             {
@@ -302,7 +304,10 @@ public sealed class EngineManager : IDisposable
             string prompt = string.Join(" ", Enumerable.Repeat("warm up gpu kernels now", Math.Max(6, warmTokens / 5)));
             string body = JsonSerializer.Serialize(new { prompt, n_predict = 1, temperature = 0, cache_prompt = false });
             using var content = new StringContent(body, Encoding.UTF8, "application/json");
+            var sw = Stopwatch.StartNew();
             using var resp = await _gateHttp.PostAsync($"http://127.0.0.1:{port}/completion", content, ct).ConfigureAwait(false);
+            // nothing streams from the SSD: the seconds went into compiling (see DriverShaderCache)
+            if (resp.IsSuccessStatusCode && plan.PoolMb <= 0) DriverShaderCache.NoteWarmUp(plan.Info.Path, sw.Elapsed.TotalSeconds);
         }
         catch
         {
@@ -572,7 +577,7 @@ public sealed class EngineManager : IDisposable
 
         using var job = new Win32JobObject();
         using var jitter = new UiJitterMonitor();
-        var psi = CreateCleanProcessStartInfo(plan.BinaryServerPath, serverArgs, plan.EnvVars);
+        var psi = CreateCleanProcessStartInfo(plan.BinaryServerPath, serverArgs, plan.EnvVars, plan.Info.Path);
 
         var moeHead = new List<string>();
         var moeTail = new Queue<string>();
@@ -670,6 +675,9 @@ public sealed class EngineManager : IDisposable
                 onProgress?.Invoke("Warming up GPU kernels...");
                 await WarmUpGpuAsync(port, plan, ct).ConfigureAwait(false);
             }
+            // v9.8.1: as in use, where the table is in RAM soon after the start; with it cold, the first plan tried would look the slowest
+            if (await TableWarmup.RunAsync(plan.Info, ct).ConfigureAwait(false) is { Bytes: > 0 } table)
+                onProgress?.Invoke(string.Create(CultureInfo.InvariantCulture, $"Lookup table: {table.Bytes / 1073741824.0:F1} GiB read into RAM in {table.Sec:F0} s"));
             // where Windows put the GPU allocations: shared MiB well above the plan's host weights means VRAM overflowed into RAM
             (double DedicatedMib, double SharedMib)? gpuMem = plan.GpuMode != "off" ? GpuMemoryProbe.ReadProcess(proc.Id) : null;
 
@@ -995,7 +1003,8 @@ public sealed class EngineManager : IDisposable
     private static ProcessStartInfo CreateCleanProcessStartInfo(
         string fileName,
         IReadOnlyList<string> args,
-        IReadOnlyDictionary<string, string> envOverrides)
+        IReadOnlyDictionary<string, string> envOverrides,
+        string modelPath)
     {
         var psi = new ProcessStartInfo
         {
@@ -1027,6 +1036,7 @@ public sealed class EngineManager : IDisposable
         if (envOverrides.TryGetValue(RunPlanCalculator.ShaderCacheVar, out var shaderDir) && !string.IsNullOrWhiteSpace(shaderDir))
         {
             try { Directory.CreateDirectory(shaderDir); } catch { }
+            DriverShaderCache.Apply(psi.Environment, modelPath);
         }
         return psi;
     }

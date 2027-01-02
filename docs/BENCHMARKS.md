@@ -3,6 +3,40 @@
 Every number in the [README](../README.md) and where it comes from. All runs on one PC: AMD Ryzen 7 5800XT (8 cores),
 80 GB DDR4-3200, Samsung 970 EVO Plus NVMe, NVIDIA RTX 4070 SUPER 12 GB (Vulkan), Windows 11. Tokens per second.
 
+## v9.8.1: the first minutes after a start
+
+The same PC, 2 January 2027. **Qwen4's lookup table.** A part of every token is looked up in an 11.5 GB table that stays on the SSD: 16 rows a token,
+about 100,000 reads of 4 KB for a document of 6K tokens. Three different documents, each read twice, `Q3_K`, OVERLOAD, 16K, tokens per second
+of the prompt. *From the SSD*: the table dropped from Windows' file cache before the start. *Read before*: as the app does it now after every start
+(6 s on this drive).
+
+| Document | From the SSD | Read before | The same document again |
+|---|---:|---:|---:|
+| 6,030 tokens | 1,327 | 2,766 | 3,164-3,268 |
+| 6,033 tokens | 1,883 | 3,042 | 3,066-3,187 |
+| 6,885 tokens | 1,952 | 3,056 | 3,243-3,302 |
+
+**The driver's shader cache.** The NVIDIA driver keeps what it compiles in one cache for every OpenGL and Vulkan program, and stores nothing more when
+that is full (1 GB here). v9.8.1 gives a model that compiles at every start a folder of its own. Muse Glimmer 1.5 30B at `IQ3_XXS`, seconds after the start of the engine:
+
+| | Shared cache, full, every start | Own folder, first start | Own folder, next starts |
+|---|---:|---:|---:|
+| Loaded | 15.2 | 6.2 | 6.4 |
+| First prompt, 126 tokens | 21.8 | 47.3 | 0.3 |
+| First chat reply, 128 tokens | 18.0 | 43.7 | 3.7 |
+
+**Muse Glimmer 1.5 30B, [GSQ-RCO](https://huggingface.co/ISTA-DASLab/Muse-Glimmer-1.5-30B-GSQ-RCO-GGUF) `IQ3_XXS`** (12.6 GB), the client of the README
+numbers, OVERLOAD, Exact, 16K, two starts unless it says otherwise:
+
+| Plan | Forecast | Generation, median (range, replies) | Prompt, median (runs) | After the prompt |
+|---|---:|---:|---:|---:|
+| All in VRAM, no drafter | 42 | 40.0 (38.8-43.3, 16) | 1,337 (4) | 127.9 |
+| 51 of 52 layers in VRAM (10.7 GB free), no drafter, one start | 33 | 33.1 (32.0-35.6, 8) | 934 (2) | 91.1 |
+| 35 of 52 layers and its DFlash drafter in VRAM, two replies | 20 | 5.0 and 7.3 | - | - |
+
+At `UD-Q4_K_XL` the same model gives 8.9 (below): 15.7 GB do not fit, and there the drafter pays, because at 4.8 bits the layers on the CPU wait for the
+RAM and check several drafted tokens at the cost of one. At 2.9 bits they wait for the cores.
+
 ## v9.8.0: forecasts before the download
 
 The Hub's forecast for a new chat, made from the file's header on the Hub, and what the same file then gave on this PC: the client of the
@@ -78,7 +112,7 @@ Qwen4 thinks before it answers; its reasoning tokens count as generated tokens.
 
 Sizes are bytes on disk in GB (10^9), every part of the file; the Qwen4 files hold an 11.5 GB per-layer embedding table
 in their second part. In the first round the Qwen4 `Q3_K` file read its two
-documents at 1,735 and 1,829 tok/s, in the other two at 2,851 to 2,914.
+documents at 1,735 and 1,829 tok/s, in the other two at 2,851 to 2,914: the first time the table's rows came from the SSD (see v9.8.1).
 
 NemoChonk `UD-Q2_K_XL` was measured on 2 January 2027 with v9.6.0 on the idle PC, three rounds: 60.2, 60.6 and 60.1 tok/s. The engine of
 v9.5.5 in the same hour gave 60.1, 59.9 and 60.2. With other work on the PC it is

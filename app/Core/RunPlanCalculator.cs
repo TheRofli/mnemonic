@@ -1703,7 +1703,7 @@ public static class RunPlanCalculator
             // v9.6: a model without experts, on the card whole or in part, or on the CPU with llama.cpp's own attention
             double tf = gpuPlan.ResidentLayers ? GpuPlanner.EstimateTflops(gpuPlan.DeviceName, gpuPlan.TotalMib) : 1.0;
             int blocks = !gpuPlan.ResidentLayers ? 0 : gpuPlan.PartialDense ? gpuPlan.DenseLayers : info.NLayer;
-            double draftGain = selfMtp ? SelfMtpGain(info.Arch) : assistant ? (gpuPlan.PartialDense ? AssistantPartGain : AssistantGain) : resolvedDraft != null ? (gpuPlan.PartialDense ? DrafterPartGain : DrafterGain) : 1.0;
+            double draftGain = selfMtp ? SelfMtpGain(info.Arch) : assistant ? (gpuPlan.PartialDense ? AssistantPartGain : AssistantGain) : resolvedDraft != null ? (gpuPlan.PartialDense ? (info.BlockBits is > 0 and < LowBitWeights ? 1.0 : DrafterPartGain) : DrafterGain) : 1.0;
             double b = Math.Round(draftGain * 1000.0 / GpuPlanner.EstimateModelDecodeMs(info, blocks, tf, hostBwGbs, Math.Min(ctxSize, 2048)), 1);
             double n = Math.Round(draftGain * 1000.0 / GpuPlanner.EstimateModelDecodeMs(info, blocks, tf, hostBwGbs, ctxSize), 1);
             double t = Math.Round(draftGain * 1000.0 / GpuPlanner.EstimateModelDecodeMs(info, blocks, tf, Math.Max(turboBwGbs, hostBwGbs), ctxSize), 1);
@@ -1925,6 +1925,16 @@ public static class RunPlanCalculator
             {
                 return noCache;
             }
+        }
+
+        if (gpuPlan.PartialDense && gpuPlan.Enabled && resolvedDraft != null && !info.IsMoe && tune is null or { Draft: null })
+        {
+            // v9.8.1: a drafter's room on the card is blocks the CPU then computes. Where nearly the whole model fits without it, the
+            // model alone is faster: Muse Glimmer 30B IQ3_XXS with 10.7 GB free, 51 of 52 blocks 33 tok/s, 35 and the drafter 5-7
+            var alone = ComputeCore(info, host, ramTargetGib, mode, ctxSize, null, engineDir, threadsOverride, mnemoKvEnabled,
+                mnemoKvRamFrac, mnemoKvDir, isInstalled, gpu, gpuEnabled, gpuPreset, gpuCapMib, presetForecasts, lockedPresets,
+                overload: overload, secondaryModelsDir: secondaryModelsDir, fastKv: fastKv, tune: tune);
+            if (alone.EstimatedTokPerSec > result.EstimatedTokPerSec) return alone;
         }
 
         if (gpuPlan.PartialDense && gpuPlan.Enabled)
@@ -2508,7 +2518,10 @@ public static class RunPlanCalculator
     /// from the tuner only.</summary>
     public static double SelfMtpGain(string arch) => arch switch { "qwen35moe" => 1.34, "qwen35" => 1.25, _ => 1.0 };
 
-    /// <summary>v9.6: speed with a DFlash2 drafter on the card. Muse-Glimmer 1.5 30B, half on the card: text 4.4 -> 7.3 tok/s, code 4.6 -> 19.7.</summary>
+    /// <summary>v9.6: speed with a DFlash2 drafter on the card. Muse-Glimmer 1.5 30B, half on the card: text 4.4 -> 7.3 tok/s, code 4.6 -> 19.7.
+    /// v9.8.1: that is at 4.8 bits, where the CPU blocks wait for the RAM and check several drafted tokens at the cost of one. Below
+    /// <see cref="LowBitWeights"/> they wait for the cores, and every drafted token costs its full time: IQ3_XXS with 35 of 52 blocks on
+    /// the card and the drafter 5.0-7.3 tok/s, half of the drafts accepted.</summary>
     public const double DrafterGain = 1.6, DrafterPartGain = 2.6;
 
     /// <summary>

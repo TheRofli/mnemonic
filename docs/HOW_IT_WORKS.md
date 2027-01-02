@@ -71,6 +71,16 @@ A small model guesses the next few tokens and the big one checks them in one pas
 by itself: the draft block inside the file (Qwen4, Qwen3.6), Gemma 4's assistant (`mtp-gemma-4-...gguf`) and a DFlash drafter (`dflash-...gguf`)
 when they lie next to the model, which is where the Hub puts them. How many tokens are drafted depends on where the model runs.
 
+## After the start
+
+- **Lookup tables (v9.8.1).** Qwen4 and a few others look a part of every token up in a large table (10.7 GiB) that stays on the SSD. The engine reads
+  only the rows it needs. In the seconds after a start the app reads the table once from start to end, so Windows holds it in its file cache and a new
+  document no longer waits for the drive. It takes free memory only, leaves 4 GB of it, and Windows hands it to any program that asks.
+  `MNEMONIC_TABLE_WARMUP=0` turns it off.
+- **Shaders.** The first start of a new model or engine version compiles its Vulkan shaders, later ones read them: the engine's from
+  `%LOCALAPPDATA%\mnemonic\shader-cache`, what the NVIDIA driver makes of them from the driver's own cache. Where that one is full (1 GB, shared by
+  every OpenGL and Vulkan program) and a model compiled all the same, the driver gets the folder `driver` there for this model (v9.8.1).
+
 ## Forecast and tuning
 
 - **Before a download (v9.8).** The Hub reads the beginning of one file of the repository (its header, 5-25 MB) and runs the same planner on it

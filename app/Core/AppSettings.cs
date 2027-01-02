@@ -31,6 +31,7 @@ public sealed class ModelProfile
     public string? Quant { get; set; }
     public double RamTargetGib { get; set; }
     public double OverloadRamGib { get; set; } // v9.4.4: OVERLOAD's RAM slider (0 = the planner's choice)
+    public int? OverloadVramCapMib { get; set; } // v9.8.1: OVERLOAD's VRAM slider (0 = the whole card, null = from before this version)
     public string? Mode { get; set; }
     public int ContextSize { get; set; }
     public bool? GpuEnabled { get; set; }
@@ -56,6 +57,10 @@ public sealed class ModelProfile
         {
             OverloadRamGib = 0.0;
         }
+        if (OverloadVramCapMib is < 0 or > 1 << 20)
+        {
+            OverloadVramCapMib = 0;
+        }
         if (!string.IsNullOrWhiteSpace(Mode))
         {
             Mode = AppSettings.ValidateUserMode(Mode);
@@ -77,7 +82,7 @@ public sealed class ModelProfile
 
 public sealed class AppSettings
 {
-    public const string AppVersion = "v9.8.0";
+    public const string AppVersion = "v9.8.1";
     // the engine the app ships: our core (expert cache, layer hybrid, mnemo-kv, MTP drafting) on llama.cpp
     public const string EngineName = "mnemonic (engine) 1.0.7";
     /// <summary>v9.3.1: the upstream llama.cpp commit the engine is built on, and its date.</summary>
