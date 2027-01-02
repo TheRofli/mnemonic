@@ -95,4 +95,12 @@ public sealed class V981Tests : IDisposable
         DriverShaderCache.Apply(set, "m.gguf", root);
         Assert.Equal("E:\\gl", set[DriverShaderCache.PathVar]);
     }
+
+    [Theory]
+    [InlineData("nemotron_h_moe", 0.70)]    // v9.8.2: Nemotron 3.5 Lightning and Bolt, both with 32% of their experts in the cache
+    [InlineData("granitehybrid", 0.70)]
+    [InlineData("lfm2moe", 0.76)]
+    [InlineData("qwen35moe", 0.84)]
+    public void Recurrent_Hybrids_Find_Fewer_Of_Their_Experts_In_The_Cache(string arch, double hits) =>
+        Assert.Equal(hits, GpuPlanner.MecHitRate(V935Tests.NemoChonk() with { Arch = arch }, 0.3185), 2);
 }

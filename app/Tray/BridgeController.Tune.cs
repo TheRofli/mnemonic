@@ -10,6 +10,7 @@ public sealed partial class BridgeController
     private RecipeStore? _recipes;
     private RecipeStore Recipes => _recipes ??= new RecipeStore(Path.Combine(Path.GetDirectoryName(Path.GetFullPath(_settingsPath)) ?? ".", "recipes.json"));
     private (int Step, int Of, double Best, string Model)? _tuning;
+    private volatile bool _tuneOn;    // from the first moment of a tuning on, before it has a step to show
 
     /// <summary>The recipe key of a model in the mode and context shown now.</summary>
     private string RecipeKeyOf(GgufModelInfo info, GpuInfo? gpu, int ctx)
@@ -54,9 +55,11 @@ public sealed partial class BridgeController
         {
             if (_isBenchmarking) return;
             _isBenchmarking = true;
+            _tuneOn = true;
             _benchLog.Clear();
             cts = _benchCts = new CancellationTokenSource();
         }
+        HoldMemory(engineRuns: _engine.Current.State is "ready" or "loading");
         void Log(string line)
         {
             lock (_benchLock) _benchLog.Add(line);
@@ -102,10 +105,11 @@ public sealed partial class BridgeController
         catch (Exception ex) { summary = $"Tuning failed: {ex.Message}"; PushToast("error", summary); }
         finally
         {
+            await ReleaseMemoryAsync().ConfigureAwait(false);
             _tuning = null;
             lock (_benchLock)
             {
-                _isBenchmarking = false;
+                _isBenchmarking = _tuneOn = false;
                 if (summary.Length > 0) _benchLog.Add(summary);
                 if (_benchCts == cts) _benchCts = null;
             }
@@ -128,9 +132,9 @@ public sealed partial class BridgeController
     /// <summary>The user starts a model while a tuning runs: the tuning gives way, two engines never share the PC.</summary>
     private async Task EndTuningAsync()
     {
-        if (_tuning == null) return;
+        if (!_tuneOn) return;
         try { _benchCts?.Cancel(); } catch (ObjectDisposedException) { }
-        for (int i = 0; i < 150 && _isBenchmarking; i++) await Task.Delay(100).ConfigureAwait(false);
+        for (int i = 0; i < 300 && _tuneOn; i++) await Task.Delay(100).ConfigureAwait(false);
     }
 
     private void HandleTuneReset()

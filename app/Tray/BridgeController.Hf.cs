@@ -252,7 +252,7 @@ public sealed partial class BridgeController
         {
             _hfDownloads.TryRemove(key, out _);
             cts.Dispose();
-            _hardware = HardwareProbe.Probe(_settings.ModelsDir, _settings.SecondaryModelsDir);
+            _hardware = KeepRam(HardwareProbe.Probe(_settings.ModelsDir, _settings.SecondaryModelsDir));
             PushHfRepo(info);
             PushFullState();
         }
@@ -367,7 +367,7 @@ public sealed partial class BridgeController
             ApplyProfileFor("minicpm5");
         }
         _settings.Save(_settingsPath);
-        _hardware = HardwareProbe.Probe(_settings.ModelsDir, _settings.SecondaryModelsDir);
+        _hardware = KeepRam(HardwareProbe.Probe(_settings.ModelsDir, _settings.SecondaryModelsDir));
         PushHfRepo(info);
         PushFullState();
         PushToast("ok", $"Removed {info.Id} {quant.Label} ({freed / 1073741824.0:F1} GB freed)");

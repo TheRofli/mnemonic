@@ -3,6 +3,22 @@
 What changed in each version of `mnemonic`, newest first. Installers and checksums for every version are on the
 [Releases](https://github.com/TheRofli/mnemonic/releases) page; the app updates itself from there (Settings → *Updates*).
 
+## v9.8.2 - A launch during the tuning
+
+*2027-01-02*
+
+- **A launch while a model is being tuned gets the whole PC.** After a download the app tunes a model for some minutes. A launch in that time was planned
+  for the memory the tuning's own engine had left: a small part of the card, and for a large model too little RAM. The tuning now ends first and its
+  memory is back before the plan is made.
+- **The tuning compares plans fairly for large models.** Its second and later plans were made while the engine of the one before still held its memory:
+  Ornith 1.5 122B, with 38 GB of experts in RAM, ran its second plan at 8 tokens per second instead of 26. It also no longer starts the same plan
+  twice under another name.
+- The page no longer shows a slower forecast for a large model while it runs.
+- **Forecasts of recurrent hybrids.** Nemotron 3.5 and LFM2.5 find fewer of their experts in the expert cache than the forecast assumed. Nemotron 3.5
+  Lightning 30B-A3B at `UD-Q4_K_XL`: forecast 50 tokens per second (67 before), measured 51.
+- **Two more models checked**, downloaded and tuned through the app on an RTX 4070 SUPER with 80 GB of RAM: Nemotron 3.5 Lightning 30B-A3B, and Ornith 1.5 122B
+  at `UD-Q2_K_XL` (44.5 GB) at 29 tokens per second in a new chat. In the tuning it ran at 26.5, llama.cpp's own split at 13.1.
+
 ## v9.8.1 - Ready sooner, and each model with its own sliders
 
 *2027-01-02*

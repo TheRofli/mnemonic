@@ -125,6 +125,9 @@ public sealed class AutoTuner
         static bool Wins(double[] a, double[] b) => a.Length == b.Length && a.Zip(b).All(x => x.First * MinGain <= x.Second);
 
         var candidates = CandidatesFor(basePlan);
+        // v9.8.2: a candidate the planner answers with a plan already measured (no room for the draft block) is not run again
+        static string Print(EngineRunPlan p) => string.Join(' ', p.BuildServerArgs("", 0)) + "|" + string.Join(';', p.EnvVars.OrderBy(e => e.Key, StringComparer.Ordinal).Select(e => e.Key + "=" + e.Value));
+        var measured = new HashSet<string>(StringComparer.Ordinal) { Print(basePlan) };
         onProgress?.Invoke(1, candidates.Count + 1, 0);
         var first = await Measure("the planner's plan", basePlan).ConfigureAwait(false);
         PlanOverrides? plainBase = null;
@@ -151,7 +154,7 @@ public sealed class AutoTuner
             // what won so far stays: threads are judged with the draft already chosen
             var o = Merge(merged, c.Overrides);
             var plan = _plan(o);
-            if (plan == null) continue;
+            if (plan == null || !measured.Add(Print(plan))) continue;
             onProgress?.Invoke(i + 2, candidates.Count + 1, best?.M.GenTps ?? first.Value.M.GenTps);
             var r = await Measure(c.Name, plan).ConfigureAwait(false);
             if (r == null) continue;

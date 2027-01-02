@@ -136,6 +136,7 @@ public sealed partial class BridgeController : IDisposable
     private GpuInfo? GetLiveGpuInfo(bool forceRefresh = false)
     {
         if (_gpu == null || _gpu.IsIntegrated) return _gpu;
+        if (_held is { Gpu: { } before }) return before;
         var now = DateTime.UtcNow;
         if (forceRefresh || _liveFreeVramCacheMib < 0 || (now - _liveFreeVramCacheUtc).TotalSeconds >= 2.0)
         {
@@ -144,6 +145,46 @@ public sealed partial class BridgeController : IDisposable
             _liveFreeVramCacheUtc = now;
         }
         return _gpu with { FreeMib = _liveFreeVramCacheMib };
+    }
+
+    /// <summary>
+    /// v9.8.2: what was free before the engine of a benchmark or a tuning took its part. Every plan made meanwhile is a plan for the PC
+    /// without that engine: the tuner's next candidate, the page, and a launch that ends the tuning. Before, Ornith 122B (41 GB of
+    /// experts in RAM) tuned its second plan for what the first one's engine had left, and a launch during a tuning got such a plan.
+    /// </summary>
+    private (GpuInfo? Gpu, double RamGib)? _held;
+
+    private bool OwnEngineRuns => _isBenchmarking || _engine.Current.State is "ready" or "loading";
+
+    /// <summary>The free RAM a plan is made for: an engine of ours has its model in RAM, and the next start gets that back.</summary>
+    public static double FreeRamToPlanWith(bool ownEngineRuns, double beforeGib, double nowGib) =>
+        ownEngineRuns ? Math.Max(beforeGib, nowGib) : nowGib;
+
+    private HardwareInfo KeepRam(HardwareInfo now) =>
+        now with { AvailRamGib = FreeRamToPlanWith(OwnEngineRuns, _hardware.AvailRamGib, now.AvailRamGib) };
+
+    private void HoldMemory(bool engineRuns)
+    {
+        var gpu = GetLiveGpuInfo(forceRefresh: true);
+        double ram = FreeRamToPlanWith(engineRuns, _hardware.AvailRamGib, HardwareProbe.ReadMemoryNow().AvailGib);
+        if (ram > 0) _hardware = _hardware with { AvailRamGib = ram };
+        _held = (gpu, ram);
+    }
+
+    /// <summary>Waits until Windows has freed what the benchmark's engine held (8 s at most), then reads the PC again.</summary>
+    private async Task ReleaseMemoryAsync()
+    {
+        if (_held is not { } h) return;
+        for (int i = 0; i < 80; i++)
+        {
+            int? vram = h.Gpu is { IsIntegrated: false } g ? GpuMemoryProbe.ReadLiveFreeVramMib(g.TotalMib, _engine.RunningPid) : null;
+            if ((vram == null || vram >= h.Gpu!.FreeMib - 384) && HardwareProbe.ReadMemoryNow().AvailGib >= h.RamGib - 2.0) break;
+            await Task.Delay(100).ConfigureAwait(false);
+        }
+        _held = null;
+        _liveFreeVramCacheMib = -1;
+        double now = HardwareProbe.ReadMemoryNow().AvailGib;
+        if (now > 0) _hardware = _hardware with { AvailRamGib = now };
     }
 
     private void ProbeGpu()
@@ -193,7 +234,7 @@ public sealed partial class BridgeController : IDisposable
             {
                 case "get_state":
                     _lastPushedChatSig = null; // a (re)loaded page has no chat yet
-                    _hardware = HardwareProbe.Probe(_settings.ModelsDir, _settings.SecondaryModelsDir);
+                    _hardware = KeepRam(HardwareProbe.Probe(_settings.ModelsDir, _settings.SecondaryModelsDir));
                     RefreshCatalog();
                     PushFullState();
                     break;
@@ -290,7 +331,7 @@ public sealed partial class BridgeController : IDisposable
                         {
                             _settings.SecondaryModelsDir = secDir.Trim();
                             _settings.Save(_settingsPath);
-                            _hardware = HardwareProbe.Probe(_settings.ModelsDir, _settings.SecondaryModelsDir);
+                            _hardware = KeepRam(HardwareProbe.Probe(_settings.ModelsDir, _settings.SecondaryModelsDir));
                             RefreshCatalog();
                             PushFullState();
                             PushToast("ok", $"Secondary NVMe folder set to {secDir}");
@@ -308,7 +349,7 @@ public sealed partial class BridgeController : IDisposable
                 case "clear_secondary_models_dir":
                     _settings.SecondaryModelsDir = "";
                     _settings.Save(_settingsPath);
-                    _hardware = HardwareProbe.Probe(_settings.ModelsDir, _settings.SecondaryModelsDir);
+                    _hardware = KeepRam(HardwareProbe.Probe(_settings.ModelsDir, _settings.SecondaryModelsDir));
                     RefreshCatalog();
                     PushFullState();
                     PushToast("ok", "Secondary NVMe folder cleared");
@@ -368,7 +409,7 @@ public sealed partial class BridgeController : IDisposable
                         {
                             _settings.Save(_settingsPath);
                         }
-                        _hardware = HardwareProbe.Probe(_settings.ModelsDir);
+                        _hardware = KeepRam(HardwareProbe.Probe(_settings.ModelsDir));
                         RefreshCatalog();
                         PushFullState();
                         PushToast("ok", $"Models folder set to {chosenDir}");
@@ -383,7 +424,7 @@ public sealed partial class BridgeController : IDisposable
                         Directory.CreateDirectory(defDir);
                         _settings.Save(_settingsPath);
                     }
-                    _hardware = HardwareProbe.Probe(_settings.ModelsDir);
+                    _hardware = KeepRam(HardwareProbe.Probe(_settings.ModelsDir));
                     RefreshCatalog();
                     PushFullState();
                     PushToast("ok", _settings.SetupCompleted ? $"Created & switched to {defDir}" : $"Selected default {defDir}");
@@ -596,6 +637,7 @@ public sealed partial class BridgeController : IDisposable
 
     public async Task StartQuickFromTrayAsync()
     {
+        await EndTuningAsync().ConfigureAwait(false);
         _sessionGpuVramCapMib = 0;
         _ = GetLiveGpuInfo(forceRefresh: true);
         var plan = BuildPlanFor(_settings.SelectedModelId, _settings.RamTargetGib, _settings.Mode, _settings.ContextSize);
@@ -1177,7 +1219,7 @@ public sealed partial class BridgeController : IDisposable
         _settings.SetupCompleted = true;
         Directory.CreateDirectory(_settings.ModelsDir);
         _settings.Save(_settingsPath);
-        _hardware = HardwareProbe.Probe(_settings.ModelsDir, _settings.SecondaryModelsDir);
+        _hardware = KeepRam(HardwareProbe.Probe(_settings.ModelsDir, _settings.SecondaryModelsDir));
         // Preserve v7.x RamTargetGib on first upgrade when no scoped ModelProfile exists yet
         if (_settings.GetProfile(_settings.SelectedModelId, _settings.OverloadMode) != null)
         {
@@ -1283,7 +1325,7 @@ public sealed partial class BridgeController : IDisposable
         {
             await dlTask.ConfigureAwait(false);
             _activeDownloadProgress.TryRemove(id, out _);
-            _hardware = HardwareProbe.Probe(_settings.ModelsDir);
+            _hardware = KeepRam(HardwareProbe.Probe(_settings.ModelsDir));
             if (!string.Equals(_settings.SelectedModelId, spec.Id, StringComparison.OrdinalIgnoreCase))
             {
                 SaveActiveToProfile(_settings.SelectedModelId);
@@ -1299,7 +1341,7 @@ public sealed partial class BridgeController : IDisposable
         {
             _activeDownloadProgress.TryRemove(id, out _);
             PostObject(new { @event = "download_progress", data = new DownloadProgress(id, 0, spec.Files.Count, "", 0, 1, 0, "cancelled", "Paused (resumable)") });
-            _hardware = HardwareProbe.Probe(_settings.ModelsDir);
+            _hardware = KeepRam(HardwareProbe.Probe(_settings.ModelsDir));
             RefreshCatalog();
             PushFullState();
         }
@@ -1357,7 +1399,7 @@ public sealed partial class BridgeController : IDisposable
 
         long freed = ModelDownloader.DiscardPartialDownloads(spec, _settings.ModelsDir);
         _activeDownloadProgress.TryRemove(id, out _);
-        _hardware = HardwareProbe.Probe(_settings.ModelsDir, _settings.SecondaryModelsDir);
+        _hardware = KeepRam(HardwareProbe.Probe(_settings.ModelsDir, _settings.SecondaryModelsDir));
         // Preserve v7.x RamTargetGib on first upgrade when no scoped ModelProfile exists yet
         if (_settings.GetProfile(_settings.SelectedModelId, _settings.OverloadMode) != null)
         {
@@ -1389,7 +1431,7 @@ public sealed partial class BridgeController : IDisposable
             var (deleted, otherKept) = ModelDownloader.DeleteQuantFiles(spec, _settings.ModelsDir, quant);
             if (deleted)
             {
-                _hardware = HardwareProbe.Probe(_settings.ModelsDir);
+                _hardware = KeepRam(HardwareProbe.Probe(_settings.ModelsDir));
                 RefreshCatalog();
                 PushFullState();
                 string qLabel = quant.ToUpperInvariant();
@@ -1404,7 +1446,7 @@ public sealed partial class BridgeController : IDisposable
         if (Directory.Exists(targetDir))
         {
             Directory.Delete(targetDir, recursive: true);
-            _hardware = HardwareProbe.Probe(_settings.ModelsDir);
+            _hardware = KeepRam(HardwareProbe.Probe(_settings.ModelsDir));
             RefreshCatalog();
             PushFullState();
             PushToast("ok", $"Deleted {id} from {_settings.ModelsDir}");
@@ -1434,6 +1476,8 @@ public sealed partial class BridgeController : IDisposable
         int ctx = root.TryGetProperty("ctxSize", out var cx) ? AppSettings.ValidateContextSize(cx.GetInt32()) : _settings.ContextSize;
         if (root.TryGetProperty("gpuPreset", out var gp)) _settings.GpuPreset = AppSettings.ValidateGpuPreset(gp.GetInt32());
 
+        // v9.8.2: a running tuning ends first, and its engine's memory is back before the plan is made
+        await EndTuningAsync().ConfigureAwait(false);
         SelectForUse(modelId);
         _settings.RamTargetGib = ramTarget;
         _settings.Mode = mode;
@@ -1622,6 +1666,7 @@ public sealed partial class BridgeController : IDisposable
             cts = new CancellationTokenSource();
             _benchCts = cts;
         }
+        HoldMemory(engineRuns: _engine.Current.State is "ready" or "loading");
 
         string modelId = (root.HasValue && root.Value.TryGetProperty("modelId", out var m) && !string.IsNullOrWhiteSpace(m.GetString()))
             ? m.GetString()! : _settings.SelectedModelId;
@@ -1632,6 +1677,7 @@ public sealed partial class BridgeController : IDisposable
         var plan = BuildPlanFor(modelId, ramTarget, mode, _settings.ContextSize);
         if (plan == null)
         {
+            _held = null;
             lock (_benchLock) { _isBenchmarking = false; _benchCts = null; }
             cts.Dispose();
             PostObject(new { @event = "bench_progress", running = false, line = "Install or select a local model before running benchmark." });
@@ -1708,6 +1754,7 @@ public sealed partial class BridgeController : IDisposable
         }
         finally
         {
+            await ReleaseMemoryAsync().ConfigureAwait(false);
             lock (_benchLock)
             {
                 _isBenchmarking = false;
@@ -2173,7 +2220,7 @@ public sealed partial class BridgeController : IDisposable
     private void CheckFreeRam()
     {
         var p = _shownPlan;
-        if (p is not { Overload: true } || _engine.Current.State is not ("stopped" or "error")) return;
+        if (p is not { Overload: true } || OwnEngineRuns) return;
         double need = p.Info.IsMoe ? RunPlanCalculator.MecRamNeedGib(p.Info, _hardware) : double.PositiveInfinity;
         double now = HardwareProbe.ReadMemoryNow().AvailGib;
         bool ram = RamPlanChanges(p.GpuMode == "mec", p.CacheRamNeedGib > 0, need, _hardware.AvailRamGib, now);

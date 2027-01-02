@@ -1299,6 +1299,9 @@ public static class GpuPlanner
     /// Qwen4 UD-Q4_K_XL 89.5 / 88.7% of the picks with 30% of the experts in the banks, UD-Q3_K_XL 93.3 / 93.4 (40%), Q3 E6 96.1 / 96.1
     /// (50%), gpt-oss-20b 98.6 / 98.6, Qwen3-30B-A3B 92.9 / 92.8, GLM-4.7-Flash 86.0 / 86.1, granite-4.0-h-small 77.7 / 77.6,
     /// NemoChonk (512 experts, the hottest core) 66.5 / 67.3 with 9%, 53.4 / 51.8 with 4.5%, 33.6 / 34.0 with 1.8%.
+    /// v9.8.2, from the speed alone (chat replies of 256 tokens, engine 1.0.7): the recurrent hybrids spread their picks wider than the others.
+    /// Nemotron 3.5 Lightning 30B-A3B UD-Q4_K_XL 50.7 tok/s / 50 and Bolt 74B-A9B 46.9 / 47 with granite's constant (67 and 52 with the
+    /// default one), LFM2.5-24B-A2B UD-Q4_K_XL 114.5 / 117.
     /// </summary>
     public static double MecHitRate(GgufModelInfo info, double f)
     {
@@ -1309,7 +1312,8 @@ public static class GpuPlanner
             "qwen3moe" => (5.5, 0.76),
             "gpt-oss" => (5.8, 0.76),
             "deepseek2" => (4.4, 0.76),
-            "granitehybrid" => (2.85, 0.76),
+            "granitehybrid" or "nemotron_h_moe" => (2.85, 0.76),
+            "lfm2moe" => (3.4, 0.76),
             "nemochonk" => (4.7, 0.60),
             _ => (4.4, 0.76),
         };

@@ -73,4 +73,11 @@ public sealed class V981BridgeTests : IDisposable
             s.GetOrCreateProfile("mneme1", true).ContextSize = 16384;
         });
     }
+
+    [Theory]
+    [InlineData(false, 50.0, 12.0, 12.0)]   // another program took the RAM: plan for what is left
+    [InlineData(true, 50.0, 12.0, 50.0)]    // v9.8.2: our own engine holds it (Ornith 122B, 41 GB): the next start gets it back
+    [InlineData(true, 50.0, 55.0, 55.0)]
+    public void Plans_Count_The_Ram_Of_Our_Own_Engine_As_Free(bool ownEngine, double before, double now, double planned) =>
+        Assert.Equal(planned, BridgeController.FreeRamToPlanWith(ownEngine, before, now));
 }

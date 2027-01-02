@@ -141,6 +141,19 @@ public sealed class V960RecipeTests : IDisposable
     }
 
     [Fact]
+    public async Task Tuner_StartsNoPlanTwiceUnderAnotherName()
+    {
+        // v9.8.2: Ornith 122B's draft block found no room: "own draft, 2 tokens" and "1 token" were the planner's plan again, a minute each
+        int starts = 0;
+        var info = Moe();
+        var one = Plan(info, new(Draft: "ngram"));
+        var t = new AutoTuner((p, _) => { starts++; return Task.FromResult(Replies(60, 60)); }, o => o is { Fit: true } ? Plan(info, o) : one, s => _out.WriteLine(s), () => TimeSpan.Zero);
+        var r = await t.RunAsync("k", AutoTuner.DefaultBudget, null, CancellationToken.None);
+        Assert.Equal(r.Recipe!.Tried!.Count, starts);
+        Assert.True(starts <= 2, $"{starts} starts");    // the plan itself, and llama.cpp's own split
+    }
+
+    [Fact]
     public async Task Tuner_KeepsThePlanner_WhenTheWinDoesNotRepeat_OrComesOnOneTextOnly()
     {
         bool Own(EngineRunPlan p) => p.SelfMtp == Plan(Moe()).SelfMtp && p.DraftNMax == Plan(Moe()).DraftNMax;
