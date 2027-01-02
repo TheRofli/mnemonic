@@ -12,9 +12,9 @@ of the prompt. *From the SSD*: the table dropped from Windows' file cache before
 
 | Document | From the SSD | Read before | The same document again |
 |---|---:|---:|---:|
-| 6,030 tokens | 1,327 | 2,766 | 3,164-3,268 |
-| 6,033 tokens | 1,883 | 3,042 | 3,066-3,187 |
-| 6,885 tokens | 1,952 | 3,056 | 3,243-3,302 |
+| 6,030 tokens | 1,327 | 2,766 | 3,164–3,268 |
+| 6,033 tokens | 1,883 | 3,042 | 3,066–3,187 |
+| 6,885 tokens | 1,952 | 3,056 | 3,243–3,302 |
 
 **The driver's shader cache.** The NVIDIA driver keeps what it compiles in one cache for every OpenGL and Vulkan program, and stores nothing more when
 that is full (1 GB here). v9.8.1 gives a model that compiles at every start a folder of its own. Muse Glimmer 1.5 30B at `IQ3_XXS`, seconds after the start of the engine:
@@ -30,8 +30,8 @@ numbers, OVERLOAD, Exact, 16K, two starts unless it says otherwise:
 
 | Plan | Forecast | Generation, median (range, replies) | Prompt, median (runs) | After the prompt |
 |---|---:|---:|---:|---:|
-| All in VRAM, no drafter | 42 | 40.0 (38.8-43.3, 16) | 1,337 (4) | 127.9 |
-| 51 of 52 layers in VRAM (10.7 GB free), no drafter, one start | 33 | 33.1 (32.0-35.6, 8) | 934 (2) | 91.1 |
+| All in VRAM, no drafter | 42 | 40.0 (38.8–43.3, 16) | 1,337 (4) | 127.9 |
+| 51 of 52 layers in VRAM (10.7 GB free), no drafter, one start | 33 | 33.1 (32.0–35.6, 8) | 934 (2) | 91.1 |
 | 35 of 52 layers and its DFlash drafter in VRAM, two replies | 20 | 5.0 and 7.3 | - | - |
 
 At `UD-Q4_K_XL` the same model gives 8.9 (below): 15.7 GB do not fit, and there the drafter pays, because at 4.8 bits the layers on the CPU wait for the
@@ -48,10 +48,14 @@ README numbers below, OVERLOAD, Exact, 16K context, tokens per second, 2 January
 | LFM2.5-24B-A2B | `UD-Q4_K_XL` 14.9 GB | 130 | 114.5 (105.1–126.7, 16) | 4,612 (4) | 110.0 | expert cache |
 | Gemma 4 E4B | `UD-Q4_K_XL` 5.1 GB | 230 | 202.1 (164.6–239.9, 16) | 8,855 (4) | 191.7 | all in VRAM, its assistant drafts 3 tokens |
 | Inkling-2-Mini | `UD-Q3_K_XL` 13.6 GB | 51 | 49.1 (44.7–51.5, 16) | 1,092 (4) | 42.9 | expert cache, 48 passes of 24 layers |
+| Nemotron 3.5 Lightning 30B-A3B | `UD-Q4_K_XL` 25.5 GB | 67, v9.8.2: 50 | 51.0 (47.8–54.9, 16) | 2,863 (4) | 42.8 | expert cache, 32% of the experts in it |
+| Ornith 1.5 122B | `UD-Q2_K_XL` 44.5 GB | 36 | 29.4 (27.6–30.8, 16) | 1,641 (4) | 28.8 | expert cache, 12% of the experts in it |
 
 - **Inkling 2.** Its experts are stored as NVFP4 and 12 of its 24 layers run three times. The expert cache of engine 1.0.6 did not take them: 11.0 tok/s.
   Engine 1.0.7 runs them from the cache; llama.cpp's own `-fit` split on the same engine gives 32.9 and 771 on the prompt. Its DSpark drafter does not
   pay on 12 GB (47.4 with 3 tokens, 47.3 with up to 6), because its memory leaves the cache.
+- **Ornith's own draft block** does not pay on 12 GB: 25.9 tok/s with one drafted token, 29.4 without (one start, 8 replies). Its experts are `Q8_0`.
+  llama.cpp's own split gave 13.1 in the app's tuning, where the planner's plan gave 26.5.
 - **NemoChonk's separate draft head** (`mtp-...-Q8_0.gguf`, 3.5 GB) does not pay either: 75% of its tokens are accepted, but a step takes longer
   than it saves, 37.0 tok/s instead of 59.7.
 - **Tuning** these models in the app found no faster plan than the planner's.
