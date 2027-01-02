@@ -2609,7 +2609,7 @@ public static class RunPlanCalculator
         double memGbs = GpuPlanner.EstimateMemGbs(tflops);
         double activeRoutedGib = info.RoutedBytes * info.ActiveExpertShare / (1024.0 * 1024 * 1024);
         double cpuRoutedMs = (1.0 - f) * (activeRoutedGib / Math.Max(1.0, hostBwGbs * baseArchEff)) * 1000.0;
-        double handoffMs = (1.0 - f) * GpuPlanner.HandoffMsPerLayer * Math.Max(1, info.NLayer);
+        double handoffMs = (1.0 - f) * GpuPlanner.HandoffMsPerLayer * info.LayerRuns;
         double denseGpuMs = GpuPlanner.DenseGpuMib(info) / 1024.0 / memGbs * 1000.0;
         // v8.1 recalibration after the ReBAR spill fix (device-local VRAM, RTX 4070 SUPER, 512-token prompt, no drafts):
         // mneme-1 Q3 all 27 layers 151-157 tok/s (model 157), Q4 all 161-166 (162), Q3 26/27 127 (138), Q4 23/27 92 (98),
@@ -2618,7 +2618,7 @@ public static class RunPlanCalculator
         // v9.5.2: with every expert layer in VRAM the fused kernels of engine 1.0.5 leave 0.052 ms a layer (16K, new chat: LFM2-8B-A1B
         // 325.6 tok/s, mneme-1 Q4 191.2; the 5 ms floor of the forecast capped the first at 200)
         bool allInVram = f >= 0.999;
-        double kernelFloorMs = (allInVram ? 0.052 : 0.09) * Math.Max(1, info.NLayer);
+        double kernelFloorMs = (allInVram ? 0.052 : 0.09) * info.LayerRuns;
         double minMs = allInVram ? 2.0 : 5.0;
         // v9.2.3: the scan costs the same whatever the cache type (the x2.5 was fitted on q8_0/q4_0 cells): mneme-1 Q4, all 27
         // layers, 30K of 32K filled, q8_0 131.0 tok/s and q8_0/q4_0 131.1 (two runs each), where the byte count forecast 115.4

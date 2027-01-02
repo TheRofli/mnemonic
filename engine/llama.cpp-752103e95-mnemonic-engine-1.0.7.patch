@@ -99,7 +99,7 @@ index aace5054..fdafed6d 100644
          {"--numa"}, "TYPE",
          "attempt optimizations that help on some NUMA systems\n"
 diff --git a/common/build-info.cpp.in b/common/build-info.cpp.in
-index f194348c..cc9c04d0 100644
+index f194348c..4e4af121 100644
 --- a/common/build-info.cpp.in
 +++ b/common/build-info.cpp.in
 @@ -29,7 +29,13 @@ const char * llama_build_info(void) {
@@ -108,7 +108,7 @@ index f194348c..cc9c04d0 100644
  
 +// the mnemonic engine and the llama.cpp release it sits on
 +const char * mnemonic_engine_version(void) {
-+    return "mnemonic-engine 1.0.6 (llama.cpp 752103e95)";
++    return "mnemonic-engine 1.0.7 (llama.cpp 752103e95)";
 +}
 +
  void llama_print_build_info(const char * llama_version, FILE * stream) {
@@ -11658,7 +11658,7 @@ index 7d6d3268..8b0b320d 100644
      ggml_backend_buffer_ptr buf_output;
  
 diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
-index 167a1368..76586c55 100644
+index 167a1368..7fde49d2 100644
 --- a/src/llama-graph.cpp
 +++ b/src/llama-graph.cpp
 @@ -1,8 +1,10 @@
@@ -11784,7 +11784,15 @@ index 167a1368..76586c55 100644
  
      res &= inp_rs->s_copy->ne[0] == mctx->get_recr()->get_n_rs();
  
-@@ -2011,15 +2056,56 @@ ggml_tensor * llm_graph_context::build_lora_mm_id(
+@@ -2005,21 +2050,69 @@ ggml_tensor * llm_graph_context::build_lora_mm_id(
+           ggml_tensor * ids,
+           ggml_tensor * slots,
+                  bool   cached,
+-                  int   il) const {
++                  int   il,
++         ggml_tensor ** scale_out) const {
+     ggml_tensor * w_s = get_weight_scale(w);
+     ggml_tensor * x_s = get_input_scale(w);
      // as in build_lora_mm: the folded weight reads the transformed input, the LoRA delta reads `cur`
      ggml_tensor * cur_mm = build_hadamard_input(w, cur);
      // the experts in the MoE cache are selected by their slots
@@ -11793,6 +11801,8 @@ index 167a1368..76586c55 100644
 -        ggml_mul_mat_id_ext(ctx0, cached ? moe_cache->get_experts(w, il) : w, cur_mm, slots,
 -            w_s ? (cached ? moe_cache->get_scales(w, LLAMA_MOE_CACHE_SCALE_WEIGHT, il) : w_s) : nullptr,
 -            x_s ? (cached ? moe_cache->get_scales(w, LLAMA_MOE_CACHE_SCALE_INPUT,  il) : x_s) : nullptr);
+-
+-    set_prec_mm_id(res, w);
 +    ggml_tensor * res = nullptr;
 +    if (moe_cache == nullptr && x_s == nullptr) {
 +        // mnemonic expert cache (llama-mec): the miss side gathers the missed experts from system memory, a large prompt
@@ -11800,7 +11810,7 @@ index 167a1368..76586c55 100644
 +        auto * mec = llama_mec_get(model);
 +        const auto fetched = slots != nullptr && !cached ? mec_fetched.find(w) : mec_fetched.end();
 +        if (fetched != mec_fetched.end()) {
-+            res = ggml_mul_mat_id(ctx0, fetched->second, cur_mm, slots);
++            res = llama_mec_mul_mat_bank(mec, ctx0, fetched->second, cur_mm, slots);
 +        } else if (slots != nullptr && !cached) {
 +            res = llama_mec_mul_mat_miss(mec, ctx0, w, cur_mm, slots);
 +        } else if (slots == nullptr) {
@@ -11817,7 +11827,10 @@ index 167a1368..76586c55 100644
 +                ggml_build_forward_expand(mec_expand, res);
 +            }
 +        } else {
-+            res = ggml_mul_mat_id(ctx0, llama_mec_bank(mec, w), cur_mm, slots);
++            res = llama_mec_mul_mat_bank(mec, ctx0, llama_mec_bank(mec, w), cur_mm, slots);
++        }
++        if (res != nullptr) {
++            set_prec_mm_id(res, w); // before the scale: it is the product's
 +        }
 +        if (res != nullptr && w_s != nullptr) {
 +            // the scale of each selected expert (gemma 4: one per expert of ffn_down_exps), by its own id, not by its slot
@@ -11829,7 +11842,11 @@ index 167a1368..76586c55 100644
 +                        ggml_reshape_1d(ctx0, ggml_is_contiguous(ids) ? ids : ggml_cont(ctx0, ids), n_ids));
 +                sel = ggml_reshape_3d(ctx0, sel, n_row, ids->ne[0], ids->ne[1]);
 +            }
-+            res = ggml_mul(ctx0, res, sel);
++            if (scale_out != nullptr && sel->ne[0] == 1 && sel->ne[1] == ids->ne[0] && sel->ne[2] == ids->ne[1] && loras->empty()) {
++                *scale_out = sel;
++            } else {
++                res = ggml_mul(ctx0, res, sel);
++            }
 +        }
 +    }
 +    if (res == nullptr) {
@@ -11838,16 +11855,15 @@ index 167a1368..76586c55 100644
 +            ggml_mul_mat_id_ext(ctx0, cached ? moe_cache->get_experts(w, il) : w, cur_mm, slots,
 +                w_s ? (cached ? moe_cache->get_scales(w, LLAMA_MOE_CACHE_SCALE_WEIGHT, il) : w_s) : nullptr,
 +                x_s ? (cached ? moe_cache->get_scales(w, LLAMA_MOE_CACHE_SCALE_INPUT,  il) : x_s) : nullptr);
++        set_prec_mm_id(res, w);
 +    }
- 
-     set_prec_mm_id(res, w);
  
 -    if (slots != nullptr && cached) {
 +    if (slots != nullptr && cached && moe_cache != nullptr) {
          moe_cache->set_matmul_backend(*this, res, w, il);
      }
  
-@@ -2046,6 +2132,12 @@ ggml_tensor * llm_graph_context::build_lora_mm_id(
+@@ -2046,6 +2139,12 @@ ggml_tensor * llm_graph_context::build_lora_mm_id(
      return res;
  }
  
@@ -11860,7 +11876,7 @@ index 167a1368..76586c55 100644
  ggml_tensor * llm_graph_context::build_norm(
           ggml_tensor * cur,
           ggml_tensor * mw,
-@@ -2578,9 +2670,25 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
+@@ -2578,9 +2677,25 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
      }
  
      if (norm_w) {
@@ -11887,7 +11903,7 @@ index 167a1368..76586c55 100644
          cb(weights_sum, "ffn_moe_weights_sum", il);
  
          if (arch == LLM_ARCH_DEEPSEEK41) {
-@@ -2604,6 +2712,178 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
+@@ -2604,6 +2719,178 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
          cb(weights, "ffn_moe_weights_scaled", il);
      }
  
@@ -12066,7 +12082,7 @@ index 167a1368..76586c55 100644
      //call early so that topk-moe can be used
      ggml_build_forward_expand(gf, weights);
  
-@@ -2628,6 +2908,49 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
+@@ -2628,6 +2915,49 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
      const llama_moe_cache_lookup cache = moe_cache == nullptr ? llama_moe_cache_lookup{} :
          moe_cache->build_lookup(*this, { il, up_exps, gate_exps, down_exps, gate_up_exps, weight_before_ffn, up_exps_b || gate_exps_b || gate_up_exps_b }, selected_experts);
  
@@ -12116,7 +12132,19 @@ index 167a1368..76586c55 100644
      cur = ggml_reshape_3d(ctx0, cur, n_embd, 1, n_tokens);
  
      if (weight_before_ffn) {
-@@ -2774,8 +3097,22 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
+@@ -2637,6 +2967,11 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
+         cb(cur, "ffn_moe_weighted", il);
+     }
+ 
++    // the scale of the selected experts' down projection, when it goes into their routing weights: the product, the weighting and
++    // the sum stay neighbours in the graph, which the backend computes in one shader
++    ggml_tensor * down_scale = nullptr;
++    const bool fold_down_scale = use_mec_gpu && !weight_before_ffn && down_exps_b == nullptr && post_exp_norm == nullptr;
++
+     // the experts selected by mm_ids, up to the down projection, from the MoE cache if cached
+     // ids are the selected experts, for the biases and scales
+     auto build_experts = [&](ggml_tensor * cur, ggml_tensor * ids, ggml_tensor * mm_ids, bool cached) {
+@@ -2774,11 +3109,26 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
          llm_graph_amax_src1 amax_src1 = { nullptr, nullptr };
  
          if (use_amax) {
@@ -12140,8 +12168,13 @@ index 167a1368..76586c55 100644
 +            }
          }
  
-         ggml_tensor * experts = build_lora_mm_id(down_exps, cur, ids, mm_ids, cached, il); // [n_embd, n_expert_used, n_tokens]
-@@ -2788,13 +3125,26 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
+-        ggml_tensor * experts = build_lora_mm_id(down_exps, cur, ids, mm_ids, cached, il); // [n_embd, n_expert_used, n_tokens]
++        ggml_tensor * experts = build_lora_mm_id(down_exps, cur, ids, mm_ids, cached, il, // [n_embd, n_expert_used, n_tokens]
++                fold_down_scale && !amax_src1.scale_s && mm_ids == mec_all ? &down_scale : nullptr);
+         cb(experts, "ffn_moe_down", il);
+ 
+         if (amax_src1.scale_s) {
+@@ -2788,13 +3138,26 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
          return experts;
      };
  
@@ -12169,7 +12202,20 @@ index 167a1368..76586c55 100644
      if (down_exps_b) {
          experts = ggml_add_id(ctx0, experts, down_exps_b, selected_experts);
          cb(experts, "ffn_moe_down_biased", il);
-@@ -3343,6 +3693,20 @@ ggml_tensor * llm_graph_context::build_attn_mha(
+@@ -2817,6 +3180,12 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
+         cb(experts, "ffn_moe_post_exp_norm", il);
+     }
+ 
++    if (down_scale != nullptr) {
++        weights = ggml_mul(ctx0, weights, down_scale);
++        cb(weights, "ffn_moe_weights_scaled", il);
++        ggml_build_forward_expand(gf, weights); // before the product, not between it and the weighting
++    }
++
+     if (!weight_before_ffn) {
+         experts = ggml_mul(ctx0, experts, weights);
+         cb(experts, "ffn_moe_weighted", il);
+@@ -3343,6 +3712,20 @@ ggml_tensor * llm_graph_context::build_attn_mha(
          if (v_scale) {
              cur = ggml_mul(ctx0, cur, v_scale);
          }
@@ -12190,7 +12236,7 @@ index 167a1368..76586c55 100644
      } else {
          // add the bias to the mask
          if (bias) {
-@@ -3420,8 +3784,9 @@ ggml_tensor * llm_graph_context::build_attn_mha(
+@@ -3420,8 +3803,9 @@ ggml_tensor * llm_graph_context::build_attn_mha(
          // recombine streams
          cur = ggml_cont_2d(ctx0, cur, cur->ne[0]*cur->ne[1], cur->ne[2]*cur->ne[3]);
  
@@ -12201,7 +12247,7 @@ index 167a1368..76586c55 100644
              ggml_backend_sched_set_tensor_backend(sched, cur, backend_cpu);
          }
      }
-@@ -3532,6 +3897,11 @@ static std::unique_ptr<llm_graph_input_attn_kv> build_attn_inp_kv_impl(
+@@ -3532,6 +3916,11 @@ static std::unique_ptr<llm_graph_input_attn_kv> build_attn_inp_kv_impl(
          inp->self_v_idxs = mctx_cur->build_input_v_idxs(ctx0, ubatch);
  
          inp->self_attn_mask = build_attn_inp_attn_mask(ctx0, mctx_cur, ubatch, cparams);
@@ -12213,7 +12259,7 @@ index 167a1368..76586c55 100644
      }
  
      inp->self_k_rot = mctx_cur->get_k_rot();
-@@ -3602,34 +3972,43 @@ ggml_tensor * llm_graph_context::build_attn(
+@@ -3602,34 +3991,43 @@ ggml_tensor * llm_graph_context::build_attn(
      ggml_build_forward_expand(gf, v_cur);
      ggml_build_forward_expand(gf, k_cur);
  
@@ -12279,7 +12325,7 @@ index 167a1368..76586c55 100644
  
      if (inp->self_v_rot[il]) {
          cur = llama_mul_mat_hadamard(ctx0, cur, inp->self_v_rot[il]);
-@@ -3893,34 +4272,44 @@ static ggml_tensor * build_attn_iswa_impl(
+@@ -3893,34 +4291,44 @@ static ggml_tensor * build_attn_iswa_impl(
          ggml_build_forward_expand(gf, v_cur);
      }
  
@@ -12345,7 +12391,7 @@ index 167a1368..76586c55 100644
  
      if (v_rot) {
          cur = llama_mul_mat_hadamard(ctx0, cur, v_rot);
-@@ -4176,6 +4565,11 @@ llm_graph_input_attn_kv_iswa * llm_graph_context::build_attn_inp_kv_iswa() const
+@@ -4176,6 +4584,11 @@ llm_graph_input_attn_kv_iswa * llm_graph_context::build_attn_inp_kv_iswa() const
          inp->self_v_idxs = mctx_cur->get_base()->build_input_v_idxs(ctx0, ubatch);
  
          inp->self_attn_mask = build_attn_inp_attn_mask(ctx0, mctx_cur->get_base(), ubatch, cparams);
@@ -12358,7 +12404,7 @@ index 167a1368..76586c55 100644
  
      {
 diff --git a/src/llama-graph.h b/src/llama-graph.h
-index c4cf62d3..b73a3cd1 100644
+index c4cf62d3..3b60b525 100644
 --- a/src/llama-graph.h
 +++ b/src/llama-graph.h
 @@ -5,13 +5,19 @@
@@ -12424,6 +12470,16 @@ index c4cf62d3..b73a3cd1 100644
      const llama_model & model;
  
      const llama_hparams & hparams;
+@@ -1243,7 +1271,8 @@ struct llm_graph_context {
+               ggml_tensor * ids,
+               ggml_tensor * slots  = nullptr,
+                      bool   cached = true,
+-                      int   il     = -1) const;
++                      int   il     = -1,
++             ggml_tensor ** scale_out = nullptr) const; // gets the scale of the selected experts [1, n_used, n_tokens] when the product is left without it
+ 
+     // set the precisions of a MUL_MAT_ID with the experts w
+     void set_prec_mm_id(ggml_tensor * res, const ggml_tensor * w) const;
 diff --git a/src/llama-kv-cache.cpp b/src/llama-kv-cache.cpp
 index 129bb6da..7af670d4 100644
 --- a/src/llama-kv-cache.cpp
@@ -12907,10 +12963,10 @@ index bf14ad6f..83afa070 100644
  
 diff --git a/src/llama-mec.cpp b/src/llama-mec.cpp
 new file mode 100644
-index 00000000..85e36fcb
+index 00000000..406d2cf8
 --- /dev/null
 +++ b/src/llama-mec.cpp
-@@ -0,0 +1,1506 @@
+@@ -0,0 +1,1534 @@
 +#include "llama-mec.h"
 +
 +#include "llama-impl.h"
@@ -12950,6 +13006,11 @@ index 00000000..85e36fcb
 +    };
 +
 +    std::vector<layer> layers;
++    // the layer whose banks a layer reads: itself, or the first one with the same weights (a looped model runs its core several
++    // times, and every pass is a layer of its own here: Inkling 2, 24 layers in 48 passes)
++    std::vector<int32_t> owner;
++    const layer & of(size_t il) const { return layers[(size_t) owner[il]]; }
++    ggml_tensor * one = nullptr; // F32 [1]: 1.0, the scale of a product whose type needs one (see mec_mm_id)
 +    std::unordered_map<const ggml_tensor *, ggml_tensor *> bank_of;
 +    std::unordered_map<const ggml_tensor *, ggml_tensor *> alias_of; // I32 [nb2/4, n_expert] alias of the bytes of w
 +    ggml_context_ptr ctx_alias;
@@ -13113,6 +13174,12 @@ index 00000000..85e36fcb
 +    }
 +    fclose(f);
 +    return res;
++}
++
++// the product with experts of a bank, a copy or the ring. A type like NVFP4 cannot be multiplied without a scale: it gets 1, the
++// graph applies the scale of each selected expert afterwards, as it does for every other type (build_lora_mm_id)
++static ggml_tensor * mec_mm_id(const llama_mec * mec, ggml_context * ctx, ggml_tensor * as, ggml_tensor * b, ggml_tensor * ids) {
++    return ggml_mul_mat_id_ext(ctx, as, b, ids, ggml_needs_scale(as->type) ? mec->one : nullptr, nullptr);
 +}
 +
 +static void mec_copy_expert(ggml_context * vctx, ggml_tensor * w, int32_t e, ggml_tensor * bank, int32_t s, int32_t n) {
@@ -13312,10 +13379,12 @@ index 00000000..85e36fcb
 +
 +    const size_t n_layer = model.layers.size();
 +    mec->layers.resize(n_layer);
++    std::unordered_map<const ggml_tensor *, int32_t> first_with;
 +    ggml_backend_buffer_type_t dev_buft = nullptr;
 +    int64_t n_expert = 0;
 +    size_t  host_copy = 0; // the largest expert tensor of the layers on the CPU, which a prompt copies to the device
 +    for (size_t il = 0; il < n_layer; ++il) {
++        mec->owner.push_back((int32_t) il);
 +        const llama_layer & L = model.layers[il];
 +        std::vector<ggml_tensor *> w;
 +        for (ggml_tensor * t : { L.ffn_gate_up_exps, L.ffn_gate_exps, L.ffn_up_exps, L.ffn_down_exps }) {
@@ -13331,10 +13400,16 @@ index 00000000..85e36fcb
 +            }
 +            continue;
 +        }
++        if (const auto it = first_with.find(w[0]); it != first_with.end()) {
++            mec->owner[il] = it->second;
++            continue;
++        }
++        first_with[w[0]] = (int32_t) il;
 +        bool ok = true;
 +        for (ggml_tensor * t : w) {
-+            // an input scale, or a type whose product needs its scale, is not computed from a bank
-+            ok = ok && ggml_is_contiguous(t) && t->ne[2] == w[0]->ne[2] && !ggml_needs_scale(t->type) && model.w_scales.get_input(t) == nullptr;
++            // an input scale is not computed from a bank
++            ok = ok && ggml_is_contiguous(t) && t->ne[2] == w[0]->ne[2] && model.w_scales.get_input(t) == nullptr &&
++                (!ggml_needs_scale(t->type) || model.w_scales.get(t) != nullptr);
 +        }
 +        if (!ok) {
 +            continue;
@@ -13549,7 +13624,7 @@ index 00000000..85e36fcb
 +        LLAMA_LOG_WARN("%s: budget %.0f MiB holds no expert, cache is off\n", __func__, budget/1048576.0);
 +        return nullptr;
 +    }
-+    ggml_init_params ip = { (n_tensors + 3)*ggml_tensor_overhead(), nullptr, true };
++    ggml_init_params ip = { (n_tensors + 4)*ggml_tensor_overhead(), nullptr, true };
 +    mec->ctx.reset(ggml_init(ip));
 +    mec->ctx_borrow.reset(ggml_init(ip));
 +    for (size_t il = 0; il < n_layer; ++il) {
@@ -13581,6 +13656,8 @@ index 00000000..85e36fcb
 +    ggml_set_name(mec->arange, "mec.arange");
 +    mec->no_slots = ggml_new_tensor_2d(mec->ctx.get(), GGML_TYPE_I32, 1, n_expert);
 +    ggml_set_name(mec->no_slots, "mec.no_slots");
++    mec->one = ggml_new_tensor_1d(mec->ctx.get(), GGML_TYPE_F32, 1);
++    ggml_set_name(mec->one, "mec.one");
 +    if (mec->ring_slot_bytes > 0) {
 +        mec->ring = ggml_new_tensor_1d(mec->ctx.get(), GGML_TYPE_I32, (int64_t) (mec->ring_slot_bytes*llama_mec::ring_slots/4));
 +        ggml_set_name(mec->ring, "mec.ring");
@@ -13601,6 +13678,8 @@ index 00000000..85e36fcb
 +        ggml_backend_tensor_set(mec->arange, ar.data(), 0, ar.size()*sizeof(int32_t));
 +        std::fill(ar.begin(), ar.end(), -1);
 +        ggml_backend_tensor_set(mec->no_slots, ar.data(), 0, ar.size()*sizeof(int32_t));
++        const float one = 1.0f;
++        ggml_backend_tensor_set(mec->one, &one, 0, sizeof(one));
 +    }
 +    if (mec->borrow_bytes > 0) {
 +        size_t n_borrowed = 0;
@@ -13948,7 +14027,7 @@ index 00000000..85e36fcb
 +    if (upd_log != nullptr) {
 +        *upd_log = nullptr;
 +    }
-+    if (mec == nullptr || il < 0 || (size_t) il >= mec->layers.size() || !mec->layers[il].cached) {
++    if (mec == nullptr || il < 0 || (size_t) il >= mec->layers.size() || !mec->of(il).cached) {
 +        return false;
 +    }
 +    const int64_t n_used   = selected_experts->ne[0];
@@ -13956,7 +14035,7 @@ index 00000000..85e36fcb
 +    if (n_tokens < 1) {
 +        return false;
 +    }
-+    if (mec->layers[il].borrowed && mec->graph_tokens > mec->max_tokens && n_tokens <= mec->max_tokens) {
++    if (mec->of(il).borrowed && mec->graph_tokens > mec->max_tokens && n_tokens <= mec->max_tokens) {
 +        return false; // the last layer of a large ubatch runs for its few outputs only
 +    }
 +    if (n_tokens > mec->max_tokens) {
@@ -13969,14 +14048,15 @@ index 00000000..85e36fcb
 +        }
 +        return false;
 +    }
-+    const auto & ml = mec->layers[il];
++    const auto & ml = mec->of(il);
 +    ggml_tensor * ids = ggml_is_contiguous(selected_experts) ? selected_experts : ggml_cont(ctx, selected_experts);
 +    ids = ggml_reshape_1d(ctx, ids, n_used*n_tokens);
 +    *slots = ggml_reshape_2d(ctx, ggml_get_rows(ctx, ml.slot_map, ids), n_used, n_tokens);
 +    *miss  = ggml_reshape_2d(ctx, ggml_get_rows(ctx, ml.miss_map, ids), n_used, n_tokens);
 +    if (mec->dynamic) {
 +        // last_used[il][e] = clock for every selected expert e
-+        ggml_tensor * dst  = ggml_view_2d(ctx, mec->last_used, 1, mec->n_expert, mec->last_used->nb[1], (size_t) il*mec->n_expert*mec->last_used->nb[1]);
++        ggml_tensor * dst  = ggml_view_2d(ctx, mec->last_used, 1, mec->n_expert, mec->last_used->nb[1],
++            (size_t) mec->owner[il]*mec->n_expert*mec->last_used->nb[1]);
 +        ggml_tensor * rows = ggml_repeat_4d(ctx, mec->clock, 1, n_used*n_tokens, 1, 1);
 +        *upd = ggml_set_rows(ctx, dst, rows, ids);
 +        // a split prompt ubatch also logs its selected experts, as a prompt read in system memory does, for the prompt
@@ -14145,11 +14225,11 @@ index 00000000..85e36fcb
 +    ggml_backend_tensor_get(log, mec->plog_host.data(), 0, ggml_nbytes(log));
 +    const int64_t row = log->ne[0];
 +    for (size_t il = 0; il < mec->layers.size(); ++il) {
-+        if (!mec->layers[il].cached) {
++        if (!mec->of(il).cached) {
 +            continue;
 +        }
-+        const float * ids = mec->plog_host.data() + il*row;
-+        auto & cnt = mec->prompt_count[il];
++        const float * ids = mec->plog_host.data() + il*row; // every pass of a looped layer has a log of its own
++        auto & cnt = mec->prompt_count[(size_t) mec->owner[il]];
 +        for (int64_t i = 0; i < mec->plog_pending; ++i) {
 +            const int e = (int) ids[i];
 +            if (e >= 0 && e < (int) cnt.size()) {
@@ -14312,11 +14392,11 @@ index 00000000..85e36fcb
 +}
 +
 +bool llama_mec_manages(const llama_mec * mec, int il, int64_t n_used, int64_t n_tokens) {
-+    if (mec == nullptr || !mec->gpu || mec->split_active || il < 0 || (size_t) il >= mec->layers.size() || !mec->layers[il].cached ||
-+            (mec->layers[il].borrowed && mec->graph_tokens > mec->max_tokens)) {
++    if (mec == nullptr || !mec->gpu || mec->split_active || il < 0 || (size_t) il >= mec->layers.size() || !mec->of(il).cached ||
++            (mec->of(il).borrowed && mec->graph_tokens > mec->max_tokens)) {
 +        return false;
 +    }
-+    return n_tokens >= 1 && n_tokens <= mec->gpu_max_tokens && n_used*n_tokens <= 64 && n_used*n_tokens <= mec->layers[il].n_slots;
++    return n_tokens >= 1 && n_tokens <= mec->gpu_max_tokens && n_used*n_tokens <= 64 && n_used*n_tokens <= mec->of(il).n_slots;
 +}
 +
 +bool llama_mec_manage(const llama_mec * mec, ggml_context * ctx, int il, ggml_tensor * selected_experts, ggml_tensor ** hit, ggml_tensor ** in,
@@ -14327,7 +14407,7 @@ index 00000000..85e36fcb
 +    if (!llama_mec_manages(mec, il, n_used, n_tokens)) {
 +        return false;
 +    }
-+    const auto & ml = mec->layers[il];
++    const auto & ml = mec->of(il);
 +    ggml_tensor * ids = ggml_is_contiguous(selected_experts) ? selected_experts : ggml_cont(ctx, selected_experts);
 +    ggml_tensor * man = mec_op_manage(ctx, ml, ggml_reshape_1d(ctx, ids, n_ids), mec->decay);
 +    *hit        = ggml_view_2d(ctx, man, n_used, n_tokens, n_used*sizeof(int32_t), 0);
@@ -14339,6 +14419,10 @@ index 00000000..85e36fcb
 +
 +ggml_tensor * llama_mec_fetch(const llama_mec * mec, ggml_context * ctx, ggml_tensor * w, ggml_tensor * fetch_list) {
 +    return mec_op_fetch(ctx, mec->bank_of.at(w), mec->alias_of.at(w), fetch_list);
++}
++
++ggml_tensor * llama_mec_mul_mat_bank(const llama_mec * mec, ggml_context * ctx, ggml_tensor * bank, ggml_tensor * cur, ggml_tensor * slots) {
++    return mec_mm_id(mec, ctx, bank, cur, slots);
 +}
 +
 +ggml_tensor * llama_mec_bank(const llama_mec * mec, const ggml_tensor * w) {
@@ -14383,7 +14467,7 @@ index 00000000..85e36fcb
 +    if (need != nullptr && mec->ring != nullptr) {
 +        ggml_tensor * bank = mec->bank_of.at(w);
 +        const int64_t n = (int64_t) (ggml_nbytes(mec->ring)/w->nb[2]);
-+        ggml_tensor * res = ggml_mul_mat_id(ctx, ggml_view_as_type_3d(ctx, mec->ring, w->type, w->ne[0], w->ne[1], n, 0), cur,
++        ggml_tensor * res = mec_mm_id(mec, ctx, ggml_view_as_type_3d(ctx, mec->ring, w->type, w->ne[0], w->ne[1], n, 0), cur,
 +            ggml_is_contiguous(ids) ? ids : ggml_cont(ctx, ids));
 +        res->src[5] = it->second;
 +        res->src[6] = bank != nullptr && need->src[1] != mec->no_slots ? bank : nullptr;
@@ -14398,7 +14482,7 @@ index 00000000..85e36fcb
 +    ggml_tensor * raw = need != nullptr ? mec_op_gather(ctx, it->second, mec->bank_of.at(w), need) :
 +        ggml_get_rows(ctx, it->second, mec->arange); // I32 [nb2/4, n_expert]
 +    ggml_tensor * g   = ggml_view_as_type_3d(ctx, raw, w->type, w->ne[0], w->ne[1], w->ne[2], 0);
-+    return ggml_mul_mat_id(ctx, g, cur, ids);
++    return mec_mm_id(mec, ctx, g, cur, ids);
 +}
 +
 +ggml_tensor * llama_mec_mul_mat_miss(const llama_mec * mec, ggml_context * ctx, ggml_tensor * w, ggml_tensor * cur, ggml_tensor * miss) {
@@ -14413,16 +14497,16 @@ index 00000000..85e36fcb
 +    ggml_tensor * flat = ggml_reshape_1d(ctx, ggml_is_contiguous(miss) ? miss : ggml_cont(ctx, miss), n_ids);
 +    ggml_tensor * raw  = ggml_get_rows(ctx, it->second, flat); // I32 [nb2/4, n_ids]: the bytes of the missed experts
 +    ggml_tensor * g    = ggml_view_as_type_3d(ctx, raw, w->type, w->ne[0], w->ne[1], n_ids, 0);
-+    ggml_tensor * res  = ggml_mul_mat_id(ctx, g, cur, miss);
++    ggml_tensor * res  = mec_mm_id(mec, ctx, g, cur, miss);
 +    res->op_params[15] = LLAMA_MEC_POS_IDS_MAGIC;
 +    return res;
 +}
 diff --git a/src/llama-mec.h b/src/llama-mec.h
 new file mode 100644
-index 00000000..ad586e7d
+index 00000000..9a0f896e
 --- /dev/null
 +++ b/src/llama-mec.h
-@@ -0,0 +1,78 @@
+@@ -0,0 +1,80 @@
 +#pragma once
 +
 +// mnemo expert cache (MEC): the routed experts stay in pinned system memory that the GPU reads over PCIe (Vulkan0_Sysmem,
@@ -14487,6 +14571,8 @@ index 00000000..ad586e7d
 +
 +// the bank of expert tensor w, nullptr if w is not cached
 +ggml_tensor * llama_mec_bank(const llama_mec * mec, const ggml_tensor * w);
++// the product with a bank, or with a bank that llama_mec_fetch has written to
++ggml_tensor * llama_mec_mul_mat_bank(const llama_mec * mec, ggml_context * ctx, ggml_tensor * bank, ggml_tensor * cur, ggml_tensor * slots);
 +
 +// the miss side of an expert matmul: the missed experts are first gathered from system memory into device memory with
 +// wide contiguous reads (a get_rows of the raw expert bytes, -1 rows skipped), then multiplied with positional ids.

@@ -3,6 +3,25 @@
 Every number in the [README](../README.md) and where it comes from. All runs on one PC: AMD Ryzen 7 5800XT (8 cores),
 80 GB DDR4-3200, Samsung 970 EVO Plus NVMe, NVIDIA RTX 4070 SUPER 12 GB (Vulkan), Windows 11. Tokens per second.
 
+## v9.8.0: forecasts before the download
+
+The Hub's forecast for a new chat, made from the file's header on the Hub, and what the same file then gave on this PC: the client of the
+README numbers below, OVERLOAD, Exact, 16K context, tokens per second, 2 January 2027, two starts of the engine each.
+
+| Model | File | Forecast | Generation, median (range, replies) | Prompt, median (runs) | After the prompt | How it runs |
+|---|---|---:|---:|---:|---:|---|
+| Qwen3-Coder-30B-A3B | `UD-Q3_K_XL` 13.8 GB | 132 | 140.4 (117.5–149.6, 16) | 4,846 (4) | 117.0 | expert cache |
+| LFM2.5-24B-A2B | `UD-Q4_K_XL` 14.9 GB | 130 | 114.5 (105.1–126.7, 16) | 4,612 (4) | 110.0 | expert cache |
+| Gemma 4 E4B | `UD-Q4_K_XL` 5.1 GB | 230 | 202.1 (164.6–239.9, 16) | 8,855 (4) | 191.7 | all in VRAM, its assistant drafts 3 tokens |
+| Inkling-2-Mini | `UD-Q3_K_XL` 13.6 GB | 51 | 49.1 (44.7–51.5, 16) | 1,092 (4) | 42.9 | expert cache, 48 passes of 24 layers |
+
+- **Inkling 2.** Its experts are stored as NVFP4 and 12 of its 24 layers run three times. The expert cache of engine 1.0.6 did not take them: 11.0 tok/s.
+  Engine 1.0.7 runs them from the cache; llama.cpp's own `-fit` split on the same engine gives 32.9 and 771 on the prompt. Its DSpark drafter does not
+  pay on 12 GB (47.4 with 3 tokens, 47.3 with up to 6), because its memory leaves the cache.
+- **NemoChonk's separate draft head** (`mtp-...-Q8_0.gguf`, 3.5 GB) does not pay either: 75% of its tokens are accepted, but a step takes longer
+  than it saves, 37.0 tok/s instead of 59.7.
+- **Tuning** these models in the app found no faster plan than the planner's.
+
 ## v9.6.0: models the app had never seen
 
 The same PC and client as the README numbers below, on 2 January 2027: models the planner had no rules for, downloaded from

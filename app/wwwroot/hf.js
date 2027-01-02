@@ -47,6 +47,7 @@ const FIT = {
   ssd: ["pill-amber", "Experts from SSD"],
   too_big: ["pill-red", "Too large"],
   no_disk: ["pill-red", "Not enough disk"],
+  no_model: ["pill-red", "Does not run here"],
 };
 const LEVEL_WORD = { great: "great", good: "good", ok: "works", slow: "slow", no: "won't run" };
 const LEVEL_RANK = { great: 4, good: 3, ok: 2, slow: 1, no: 0 };
@@ -63,6 +64,9 @@ export function fmtCount(n) {
   return String(n);
 }
 const gib = (x) => `${Number(x || 0).toFixed(1)} GB`;
+
+/** A forecast is good to some tens of percent: whole numbers up to 20 tok/s, then steps of 5. */
+const aboutTps = (t) => `${t < 1 ? "<1" : `~${t < 20 ? Math.round(t) : 5 * Math.round(t / 5)}`} t/s`;
 
 /** "Safe" / "OVERLOAD" chip: a dot coloured by how well it runs, the forecast or the word, the best mode filled. */
 function modeChip(mode, level, text, note, best) {
@@ -363,18 +367,21 @@ function renderRepoPane(pane) {
   fact("license", r.license);
   if (r.isMoe) facts.append(el("span", "pill pill-cyan", "MoE"));
   if (r.gated) facts.append(el("span", "pill pill-amber", "Needs an account: download on the website"));
-  if (r.archSupported === false) facts.append(el("span", "pill pill-red", "Architecture the engine does not run yet"));
+  if (r.archSupported === false) facts.append(el("span", "pill pill-red", r.whyNot || "Architecture the engine does not run yet"));
   pane.append(facts);
   if (!r.quants?.length) { pane.append(el("div", "hub-empty", "This repository has no complete GGUF quant.")); return; }
   // the best quant: the best mode verdict, then among those as good the usual sweet spot (4 bits, then 5, 6, 3, 8)
   const bitsPref = (q) => { const m = /(?:^|[^0-9])Q(\d)/i.exec(q.label || ""); return m ? ({ 4: 5, 5: 4, 6: 3, 3: 2, 8: 1 }[m[1]] || 0) : 0; };
-  const best = bestOf(r.quants, (q) => Math.max(LEVEL_RANK[q.safe] || 0, LEVEL_RANK[q.overload] || 0),
-    (a, b) => bitsPref(a) > bitsPref(b) || (bitsPref(a) === bitsPref(b) && a.totalBytes > b.totalBytes));
+  const planned = r.forecast === "planner";
+  const best = r.archSupported === false ? null : planned ? r.quants.find((q) => q.pick)
+    : bestOf(r.quants, (q) => Math.max(LEVEL_RANK[q.safe] || 0, LEVEL_RANK[q.overload] || 0),
+      (a, b) => bitsPref(a) > bitsPref(b) || (bitsPref(a) === bitsPref(b) && a.totalBytes > b.totalBytes));
   if (best && best.best) {
-    const lvl = best.best === "overload" ? best.overload : best.safe;
+    const ov = best.best === "overload";
+    const tps = ov ? best.overloadTps : best.safeTps;
     const sum = el("div", "hub-verdict");
-    sum.append(el("span", "hub-verdict-k", "Best on this PC"), el("span", "hub-verdict-v", `${best.label} in ${best.best === "overload" ? "OVERLOAD" : "Safe"}`),
-      el("span", "hub-verdict-n mono", `runs ${LEVEL_WORD[lvl]}, ${fmtBytes(best.totalBytes)}`));
+    sum.append(el("span", "hub-verdict-k", "Best on this PC"), el("span", "hub-verdict-v", `${best.label} in ${ov ? "OVERLOAD" : "Safe"}`),
+      el("span", "hub-verdict-n mono", `${tps > 0 ? `${aboutTps(tps)} forecast` : `runs ${LEVEL_WORD[ov ? best.overload : best.safe]}`}, ${fmtBytes(best.totalBytes)}`));
     pane.append(sum);
   }
   const list = el("div", "hub-quants");
@@ -388,8 +395,8 @@ function renderRepoPane(pane) {
     const modes = el("div", "hub-q-modes");
     if (q.safe) {
       modes.append(
-        modeChip("safe", q.safe, LEVEL_WORD[q.safe], q.safeNote, q.best === "safe"),
-        modeChip("overload", q.overload, LEVEL_WORD[q.overload], q.overloadNote, q.best === "overload"),
+        modeChip("safe", q.safe, q.safeTps > 0 ? aboutTps(q.safeTps) : LEVEL_WORD[q.safe], q.safeNote, q.best === "safe"),
+        modeChip("overload", q.overload, q.overloadTps > 0 ? aboutTps(q.overloadTps) : LEVEL_WORD[q.overload], q.overloadNote, q.best === "overload"),
       );
     }
     row.append(name, fit, hfQuantAction(q), modes);
@@ -410,7 +417,10 @@ function renderRepoPane(pane) {
     list.append(row);
   }
   pane.append(list);
-  pane.append(el("div", "hub-foot", "Verdicts here come from the file sizes and this PC's RAM, VRAM and disk; after the download Control shows the real forecast."));
+  pane.append(el("div", "hub-foot", planned
+    ? `Speeds are forecasts for a new chat on this PC, from the model's own header, planned at ${Math.round((r.forecastContext || 16384) / 1024)}K context. Best: the most precise quant that is still fast here.`
+    : r.forecast === "reading" ? "Reading the model's header for a speed forecast\u2026"
+      : "Verdicts here come from the file sizes and this PC's RAM, VRAM and disk; after the download Control shows the real forecast."));
 }
 
 // ---------------- render ----------------

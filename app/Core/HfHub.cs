@@ -11,7 +11,7 @@ namespace Mnemonic.App.Core;
 public sealed record HfRepoSummary(string Id, long Downloads, long Likes, string? LastModified, bool Gated, IReadOnlyList<string> Tags);
 
 /// <summary>One file of a repository: its path in the repo, size and SHA-256 (from the LFS pointer; null when unknown).</summary>
-public sealed record HfFile(string Path, long Size, string? Sha256);
+public sealed record HfFile(string Path, long Size, string? Sha256, string? SaveAs = null);
 
 /// <summary>One quant of a repository: its files (split parts in order) and the sidecars that run with it.</summary>
 public sealed record HfQuant(string Key, string Label, IReadOnlyList<HfFile> Files, long TotalBytes, string Fit, string FitNote);
@@ -177,6 +177,8 @@ public sealed class HfHubClient
         string n = System.IO.Path.GetFileName(f.Path).ToLowerInvariant();
         if (f.Path.StartsWith("ngram/", StringComparison.OrdinalIgnoreCase)) return true;
         if (Regex.IsMatch(n, @"(?:^|[-_.])lora(?:[-_.]|$)") && f.Size < largest / 10) return true;
+        // a drafter under a name of its own, beside a model many times its size; the first part of a split model can be as small
+        if (f.Size > 0 && f.Size < largest / 40 && !SplitRx.IsMatch(f.Path)) return true;
         return IsSidecar(f.Path) && !(n.Contains("-mtp-") && !IsSidecar(n.Replace("-mtp-", "-")) && f.Size > largest / 4);
     }
 
@@ -215,7 +217,14 @@ public sealed class HfHubClient
             var parts = g.OrderBy(f => f.Path, StringComparer.OrdinalIgnoreCase).ToList();
             // a split set is complete only with every part
             var m = SplitRx.Match(parts[0].Path);
-            if (m.Success && int.TryParse(m.Groups[2].Value, out int nParts) && parts.Count != nParts) continue;
+            if (m.Success && int.TryParse(m.Groups[2].Value, out int nParts) && parts.Count != nParts)
+            {
+                // v9.8: one lookup table for every quant of the repository ("ngram/...-Q8_0.gguf"): it is the last part of each, under its name
+                var table = ggufs.Where(f => f.Path.StartsWith("ngram/", StringComparison.OrdinalIgnoreCase)).OrderBy(f => f.Size).FirstOrDefault();
+                string last = SplitRx.Replace(System.IO.Path.GetFileName(parts[0].Path), $"-{nParts:D5}-of-{nParts:D5}.gguf");
+                if (table == null || parts.Count != nParts - 1 || parts.Any(p => p.Path.EndsWith(last, StringComparison.OrdinalIgnoreCase))) continue;
+                parts.Add(table with { SaveAs = last });
+            }
             long total = parts.Sum(p => Math.Max(0, p.Size));
             var (fit, note) = FitOf(total, host, moe);
             quants.Add(new HfQuant(key, QuantLabelOf(parts[0].Path), parts, total, fit, note));
@@ -284,6 +293,9 @@ public sealed class HfHubClient
         return (safe.L, safe.N, ov.L, ov.N, best);
     }
 
+    /// <summary>v9.8: the start of a repository file, read as it is needed (its GGUF header).</summary>
+    public Stream OpenHeader(string repoId, string path, long size, CancellationToken ct) => new HttpRangeStream(_http, ResolveUrl(repoId, path), size, ct);
+
     /// <summary>The download URL of a repository file (each path segment escaped).</summary>
     public static string ResolveUrl(string repoId, string path) =>
         $"{Host}/{repoId}/resolve/main/{string.Join('/', path.Split('/').Select(Uri.EscapeDataString))}";
@@ -296,6 +308,7 @@ public sealed class HfHubClient
     {
         string part = destPath + ".part";
         Directory.CreateDirectory(System.IO.Path.GetDirectoryName(destPath)!);
+        if (LinkShared(destPath, file)) return;
         if (File.Exists(destPath) && (file.Size <= 0 || new FileInfo(destPath).Length == file.Size)) return;
         long existing = File.Exists(part) ? new FileInfo(part).Length : 0L;
         if (file.Size > 0 && existing > file.Size) { File.Delete(part); existing = 0; }
@@ -363,7 +376,24 @@ public sealed class HfHubClient
         System.IO.Path.Combine(modelsDir, "hf", repoId.Replace('/', System.IO.Path.DirectorySeparatorChar));
 
     public static string LocalPath(string modelsDir, string repoId, HfFile f) =>
-        System.IO.Path.Combine(LocalDir(modelsDir, repoId), System.IO.Path.GetFileName(f.Path));
+        System.IO.Path.Combine(LocalDir(modelsDir, repoId), f.SaveAs ?? System.IO.Path.GetFileName(f.Path));
+
+    /// <summary>
+    /// v9.8: a part that several quants share and another one already brought: the same file under this quant's name too (a hard link,
+    /// no second copy on the disk). False: there is none, it has to be downloaded.
+    /// </summary>
+    public static bool LinkShared(string dest, HfFile f)
+    {
+        if (f.SaveAs == null || f.Size <= 0 || File.Exists(dest) || File.Exists(dest + ".part")) return false;
+        string tail = SplitRx.Match(f.SaveAs).Value;
+        string? twin = tail.Length == 0 ? null : Directory.EnumerateFiles(System.IO.Path.GetDirectoryName(dest)!, "*" + tail)
+            .FirstOrDefault(p => new FileInfo(p).Length == f.Size);
+        return twin != null && OperatingSystem.IsWindows() && CreateHardLinkW(dest, twin, IntPtr.Zero);
+    }
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
+    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    private static extern bool CreateHardLinkW(string link, string target, IntPtr security);
 
     private static string? Str(JsonElement e, string name) =>
         e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;

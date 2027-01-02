@@ -1249,7 +1249,7 @@ public static class GpuPlanner
 
     public static double MecPromptGain(GgufModelInfo info) => info.Arch switch
     {
-        "qwen3moe" => 9.4, "deepseek2" => 4.9, "granitehybrid" => 7.0, "gpt-oss" => 7.2, "qwen4exp" => 7.6, "nemochonk" => 12.2, _ => 7.0,
+        "qwen3moe" => 9.4, "deepseek2" => 4.9, "granitehybrid" => 7.0, "gpt-oss" => 7.2, "qwen4exp" => 7.6, "nemochonk" => 12.2, "inkling2" or "inkling2_loop" => 2.6, _ => 7.0,
     };
 
     /// <summary>
@@ -1319,11 +1319,13 @@ public static class GpuPlanner
     /// <summary>
     /// v9.5.2: what a layer of the model costs on the GPU beyond reading its weights (routing, norms, recurrent and attention
     /// kernels), ms on an RTX 4070 SUPER: what the measured replies leave after the weights, the banks and the misses.
-    /// granite's Mamba layers and GLM's latent attention take the most.
+    /// granite's Mamba layers and GLM's latent attention take the most. Inkling 2: a layer mixes the blocks before it and its activation
+    /// is nine small kernels (v9.8, 2-Mini UD-Q3_K_XL, 48 passes a token: 49.4 tok/s, a 6.7K-token prompt at 1,058).
     /// </summary>
     public static double MecLayerMs(GgufModelInfo info) => info.Arch switch
     {
-        "gpt-oss" => 0.052, "qwen3moe" => 0.081, "deepseek2" => 0.130, "granitehybrid" => 0.280, "qwen4exp" => 0.097, "nemochonk" => 0.085, _ => 0.09,
+        "gpt-oss" => 0.052, "qwen3moe" => 0.081, "deepseek2" => 0.130, "granitehybrid" => 0.280, "qwen4exp" => 0.097, "nemochonk" => 0.085,
+        "inkling2" or "inkling2_loop" => 0.21, _ => 0.09,
     };
 
     /// <summary>
@@ -1376,13 +1378,13 @@ public static class GpuPlanner
             cpuMs = cpuTokMib / 1024.0 / (bw * 0.5 / 1.073741824) * 1000.0 + MecCpuLayerHandoffMs * cpuLayers;
         }
         double memGibs = EstimateMemGbs(tflops) / 1.073741824;
-        double denseMs = DenseGpuMib(info) / 1024.0 / memGibs * 1000.0;
+        double denseMs = DenseGpuMib(info) * info.LayerRuns / Math.Max(1, info.NLayer) / 1024.0 / memGibs * 1000.0;
         double bankMs = h * perTokMib / 1024.0 / memGibs * 1000.0;
         double missMs = MecMissWait(h) * (1.0 - h) * perTokMib / 1024.0 / MecPcieGibs(tflops) * 1000.0;
         // v9.2.3: at the q8_0 cost whatever the cache type (the type did not change decode speed where it was measured, see
         // RunPlanCalculator.PredictHybridGpuTps): a smaller cache pays only by the banks it frees
         double kvMs = MecKvCost(info) * KvMib(info, ctxSize, "q8_0") / 1024.0 / memGibs * 1000.0;
-        double opsMs = MecLayerMs(info) * Math.Max(1, info.NLayer) * Math.Clamp(35.5 / Math.Max(1.0, tflops), 1.0, 3.0);
+        double opsMs = MecLayerMs(info) * info.LayerRuns * Math.Clamp(35.5 / Math.Max(1.0, tflops), 1.0, 3.0);
         return new MecDecodeSplit(denseMs, bankMs, missMs, kvMs, opsMs, cpuMs, h);
     }
 
@@ -1401,6 +1403,6 @@ public static class GpuPlanner
     {
         double denseGpuMs = DenseGpuMib(info) / 1024.0 / EstimateMemGbs(tflops) * 1000.0;
         double kvGpuMs = KvScanCalib * KvMib(info, ctxSize, kvType) / 1024.0 / EstimateMemGbs(tflops) * 1000.0;   // the cache as stored
-        return routedMs + ssdWaitMs + HandoffMsPerLayer * Math.Max(1, info.NLayer) + denseGpuMs + kvGpuMs;
+        return routedMs + ssdWaitMs + HandoffMsPerLayer * info.LayerRuns + denseGpuMs + kvGpuMs;
     }
 }

@@ -42,6 +42,7 @@ public sealed partial class BridgeController
                     var info = await _hf.GetRepoAsync(id, CurrentHfHost(), null, CancellationToken.None).ConfigureAwait(false);
                     _hfRepos[info.Id] = info;
                     PushHfRepo(info);
+                    StartHfForecast(info);
                     break;
                 }
                 case "hf_download":
@@ -64,11 +65,85 @@ public sealed partial class BridgeController
         }
     }
 
+    /// <summary>v9.8: the passport read from a repository's own file header, kept while the app runs (null: it could not be read).</summary>
+    private readonly ConcurrentDictionary<string, GgufModelInfo?> _hfPassports = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>v9.8: files of a repository that no llama.cpp runs beside ones it does, by <see cref="HfAdvisor.StemOf"/>, with the reason.</summary>
+    private readonly ConcurrentDictionary<string, string> _hfNotModels = new(StringComparer.OrdinalIgnoreCase);
+    private CancellationTokenSource? _hfForecastCts;
+
+    /// <summary>
+    /// v9.8: reads one quant's header from the Hub in the background (5-25 MB) and shows the repository again with the planner's own
+    /// forecasts. Opening another repository stops it; without a header the verdicts by file size stay.
+    /// </summary>
+    private void StartHfForecast(HfRepoInfo info)
+    {
+        var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        var old = Interlocked.Exchange(ref _hfForecastCts, cts);
+        try { old?.Cancel(); } catch { }
+        if (info.Gated || _hfPassports.ContainsKey(info.Id)) return;
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                var tried = new List<HfQuant>();
+                for (var q = HfAdvisor.Reference(info.Quants); q != null && tried.Count < 3; q = HfAdvisor.NextReference(info.Quants, tried))
+                {
+                    if (q.Files.Count > 12) { tried.Add(q); continue; }
+                    var sizes = q.Files.ToDictionary(f => f.Path, f => f.Size);
+                    var head = GgufInspector.InspectRemote(q.Files.Select(f => f.Path).ToList(), n => _hf.OpenHeader(info.Id, n, sizes[n], cts.Token));
+                    // a repository may hold tables and other parts beside its models: the first one that is a model speaks for it
+                    if (tried.Count == 0 || head.Unsupported.Length == 0) _hfPassports[info.Id] = head;
+                    if (head.Unsupported.Length == 0) break;
+                    _hfNotModels[$"{info.Id}::{HfAdvisor.StemOf(q)}"] = head.Unsupported;
+                    tried.Add(q);
+                }
+            }
+            catch (OperationCanceledException) { return; }
+            catch (Exception) { _hfPassports[info.Id] = null; }
+            if (!cts.IsCancellationRequested) PushHfRepo(info);
+        });
+    }
+
+    /// <summary>The planner's forecasts for every quant of a repository whose header has been read, as Control would plan them after the download.</summary>
+    private Dictionary<string, (HfForecast Forecast, EngineRunPlan Safe, EngineRunPlan Overload)> HfForecasts(HfRepoInfo repo)
+    {
+        var map = new Dictionary<string, (HfForecast, EngineRunPlan, EngineRunPlan)>();
+        if (!_hfPassports.TryGetValue(repo.Id, out var head) || head == null) return map;
+        bool gpu = _gpu != null && !_gpu.IsIntegrated && _gpu.TotalMib >= 3800;
+        int ctx = AppSettings.ValidateContextSize(_settings.ContextSize);
+        // the drafter that is downloaded with the model counts, where it will lie
+        string? draft = HfAdvisor.DrafterOf(head.Arch, head.IsMoe, repo.Sidecars) is { } d ? HfHubClient.LocalPath(HfModelsDir(), repo.Id, d) : null;
+        foreach (var q in repo.Quants)
+        {
+            if (head.Unsupported.Length == 0 && _hfNotModels.ContainsKey($"{repo.Id}::{HfAdvisor.StemOf(q)}")) continue;
+            try
+            {
+                var info = HfAdvisor.Scale(head, q.TotalBytes);
+                EngineRunPlan Plan(bool ov) => RunPlanCalculator.Compute(
+                    info, _hardware, 0.0, AppSettings.EffectiveMode("balanced"), ctx, draft, _engineDir, _settings.ThreadsOverride,
+                    _settings.MnemoKvEnabled, _settings.MnemoKvRamFraction, _settings.ModelsDir, false,
+                    _gpu, gpu, 3, gpuCapMib: 0, overload: ov, secondaryModelsDir: _settings.SecondaryModelsDir);
+                var safe = Plan(false);
+                var ovp = Plan(true);
+                map[q.Key] = (new HfForecast(q.Key, q.Label, q.TotalBytes, HfAdvisor.NewChatTps(safe), HfAdvisor.NewChatTps(ovp), HfAdvisor.WholeInVram(ovp)), safe, ovp);
+            }
+            catch { }
+        }
+        return map;
+    }
+
     /// <summary>The repository with, for each quant, whether it is on disk, partly downloaded or downloading.</summary>
     private void PushHfRepo(HfRepoInfo info)
     {
         string dir = HfModelsDir();
         var host = CurrentHfHost();
+        var fc = HfForecasts(info);
+        bool diskOk(HfQuant q) => host.FreeDiskGib <= 0 || q.TotalBytes / 1073741824.0 + 1.0 <= host.FreeDiskGib;
+        var pick = HfAdvisor.Pick(info.Quants.Where(q => fc.ContainsKey(q.Key) && diskOk(q)).Select(q => fc[q.Key].Forecast).ToList(), info.ParamCount);
+        string arch = _hfPassports.TryGetValue(info.Id, out var head) && head != null ? head.Arch : info.Architecture ?? "";
+        // every engine build of a release knows the same architectures: the one of any of the plans tells
+        string? whyNot = fc.Count == 0 ? null : HfAdvisor.WhyNot(head!, fc.Values.First().Overload.BinaryServerPath);
+        if (whyNot != null) { fc.Clear(); pick = null; }
         var quants = info.Quants.Select(q =>
         {
             long have = 0;
@@ -86,11 +161,24 @@ public sealed partial class BridgeController
             string state = _hfDownloads.ContainsKey(HfKey(info.Id, q.Key)) ? "downloading"
                 : all ? "installed" : have > 0 ? "partial" : "none";
             var mf = HfHubClient.ModeFitOf(q.TotalBytes, host, info.IsMoe);
+            string fit = q.Fit, fitNote = q.FitNote;
+            double safeTps = 0, overloadTps = 0;
+            if (fc.TryGetValue(q.Key, out var f2) && (all || diskOk(q)))
+            {
+                (safeTps, overloadTps) = (f2.Forecast.SafeTps, f2.Forecast.OverloadTps);
+                mf = (HfAdvisor.LevelOf(safeTps), HfAdvisor.NoteOf(f2.Safe), HfAdvisor.LevelOf(overloadTps), HfAdvisor.NoteOf(f2.Overload),
+                    overloadTps > safeTps * 1.18 ? "overload" : safeTps > 0 ? "safe" : "");
+                fit = HfAdvisor.FitOf(f2.Overload);
+                fitNote = HfAdvisor.NoteOf(f2.Overload);
+            }
+            else if (fc.Count > 0 && _hfNotModels.TryGetValue($"{info.Id}::{HfAdvisor.StemOf(q)}", out var why))
+                (fit, fitNote, mf) = ("no_model", why, ("no", why, "no", why, ""));
             return new
             {
                 key = q.Key, label = q.Label, totalBytes = q.TotalBytes, parts = q.Files.Count,
-                fit = q.Fit, fitNote = q.FitNote, state, haveBytes = have,
+                fit, fitNote, state, haveBytes = have,
                 safe = mf.Safe, safeNote = mf.SafeNote, overload = mf.Overload, overloadNote = mf.OverloadNote, best = mf.Best,
+                safeTps = Math.Round(safeTps, 1), overloadTps = Math.Round(overloadTps, 1), pick = pick != null && pick.Key == q.Key,
             };
         }).ToList();
         PostObject(new
@@ -98,8 +186,10 @@ public sealed partial class BridgeController
             @event = "hf_repo",
             data = new
             {
-                id = info.Id, gated = info.Gated, license = info.License, architecture = info.Architecture,
-                paramCount = info.ParamCount, archSupported = info.ArchSupported, isMoe = info.IsMoe, quants,
+                id = info.Id, gated = info.Gated, license = info.License, architecture = head is { Arch.Length: > 0, Unsupported.Length: 0 } ? head.Arch : info.Architecture,
+                paramCount = info.ParamCount, archSupported = info.ArchSupported && whyNot == null, whyNot, isMoe = head?.IsMoe ?? info.IsMoe, quants,
+                forecast = fc.Count > 0 ? "planner" : info.Gated || _hfPassports.ContainsKey(info.Id) ? "size" : "reading",
+                forecastContext = AppSettings.ValidateContextSize(_settings.ContextSize),
                 sidecars = info.Sidecars.Select(s => new { path = s.Path, size = s.Size }).ToList(),
             },
         });
@@ -120,11 +210,9 @@ public sealed partial class BridgeController
         // the files to fetch: the quant's parts, then the vision projector the repo ships (small, optional)
         var files = quant.Files.ToList();
         files.AddRange(info.Sidecars.Where(s => s.Path.Contains("mmproj", StringComparison.OrdinalIgnoreCase) && s.Size < 2L << 30).Take(1));
-        // v9.6: the small model that drafts for this one (the smallest): Gemma 4's assistant, or the DFlash drafter of a model without experts
-        string? drafts = (info.Architecture ?? "").StartsWith("gemma4", StringComparison.OrdinalIgnoreCase) ? "mtp-" : info.IsMoe ? null : "dflash-";
-        if (drafts != null)
-            files.AddRange(info.Sidecars.Where(s => !s.Path.Contains('/') && s.Path.StartsWith(drafts, StringComparison.OrdinalIgnoreCase) && s.Size is > 0 and < 3L << 30)
-                .OrderBy(s => s.Size).Take(1));
+        // v9.6: the small model that drafts for this one
+        var head = _hfPassports.TryGetValue(info.Id, out var hp) ? hp : null;
+        if (HfAdvisor.DrafterOf(head?.Arch ?? info.Architecture, head?.IsMoe ?? info.IsMoe, info.Sidecars) is { } drafter) files.Add(drafter);
         long total = files.Sum(f => Math.Max(0, f.Size));
         void Report(string stage, long done, double mbps, string file, int index, string? message = null) =>
             PostObject(new
@@ -220,9 +308,10 @@ public sealed partial class BridgeController
             bool diskOk = onDisk || maxFree >= needGib;
             bool fullVram = ovp.Gpu is { Enabled: true, Mode: "hybrid" } g && g.GpuExpertLayers >= g.MoeLayers;
             string fit = !diskOk ? "no_disk" : fullVram ? "gpu" : ovp.PoolMb <= 0 ? (ovp.Gpu is { Enabled: true } ? "overload" : "ram") : "ssd";
-            string safeLvl = diskOk ? Level(safe.EstimatedTokPerSec) : "no";
-            string ovLvl = diskOk ? Level(ovp.EstimatedTokPerSec) : "no";
-            string best = !diskOk ? "" : ovp.EstimatedTokPerSec > safe.EstimatedTokPerSec * 1.18 ? "overload" : "safe";
+            double safeTps = HfAdvisor.NewChatTps(safe), ovTps = HfAdvisor.NewChatTps(ovp);
+            string safeLvl = diskOk ? Level(safeTps) : "no";
+            string ovLvl = diskOk ? Level(ovTps) : "no";
+            string best = !diskOk ? "" : ovTps > safeTps * 1.18 ? "overload" : "safe";
             string ovVram = ovp.Gpu is { Enabled: true } og ? $"{og.EstVramMib / 1024.0:F1} GB VRAM + " : "";
             quants.Add(new
             {
@@ -238,11 +327,11 @@ public sealed partial class BridgeController
                 buildsLocally = q == "q3" && !directQ3,
                 fit,
                 safe = safeLvl,
-                safeTps = Math.Round(safe.EstimatedTokPerSec, 1),
-                safeNote = diskOk ? $"~{safe.EstimatedTokPerSec:F0} t/s \u00b7 {safe.RamTargetGib:F1} GB RAM{(safe.PoolMb > 0 ? ", experts from the SSD" : "")}" : $"needs ~{needGib:F0} GB free disk",
+                safeTps = Math.Round(safeTps, 1),
+                safeNote = diskOk ? $"{HfAdvisor.SpeedOf(safe)} \u00b7 {safe.RamTargetGib:F1} GB RAM{(safe.PoolMb > 0 ? ", experts from the SSD" : "")}" : $"needs ~{needGib:F0} GB free disk",
                 overload = ovLvl,
-                overloadTps = Math.Round(ovp.EstimatedTokPerSec, 1),
-                overloadNote = diskOk ? $"~{ovp.EstimatedTokPerSec:F0} t/s \u00b7 {ovVram}{ovp.RamTargetGib:F1} GB RAM" : $"needs ~{needGib:F0} GB free disk",
+                overloadTps = Math.Round(ovTps, 1),
+                overloadNote = diskOk ? $"{HfAdvisor.SpeedOf(ovp)} \u00b7 {ovVram}{ovp.RamTargetGib:F1} GB RAM" : $"needs ~{needGib:F0} GB free disk",
                 best,
             });
         }

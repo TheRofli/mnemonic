@@ -3,6 +3,25 @@
 What changed in each version of `mnemonic`, newest first. Installers and checksums for every version are on the
 [Releases](https://github.com/TheRofli/mnemonic/releases) page; the app updates itself from there (Settings → *Updates*).
 
+## v9.8.0 - The speed before the download
+
+*2027-01-02*
+
+- **The Hub forecasts a model's speed before you download it.** The app reads the beginning of one file of the repository (5-25 MB), plans the
+  model as if it were here and shows tokens per second of a new chat for every quant, in Safe and in OVERLOAD.
+- **Best on this PC** names the quant to get: the most precise one that still answers at 30 tokens per second or more, else the fastest. Above
+  4 bits only when the whole model stays in VRAM.
+- The model's small draft model counts in the forecast and comes with the download.
+- **A model the engine cannot run says why** before the download, and at the launch of a file you already have: an unknown architecture, a part
+  of a model, experts packed for another program.
+- **Inkling 2 runs from the expert cache** (engine 1.0.7): Inkling-2-Mini `UD-Q3_K_XL` 49 tokens per second instead of 11, llama.cpp's own
+  split 33. Its experts are stored as NVFP4, which the cache did not take, and 12 of its 24 layers run three times. The output is the same as
+  without the cache (KLD 0.000000).
+- Repositories that keep one shared table next to their quants (ISTA-DASLab's Qwen4) download it with each quant. Small drafters and tables are
+  no longer listed as models.
+- Checked with the headers of 31 popular repositories, and on the PC with four new models. Forecast and measured speed of a new chat on an RTX 4070
+  SUPER, tokens per second: Qwen3-Coder-30B 132 and 140, LFM2.5-24B 130 and 115, Gemma 4 E4B 230 and 202, Inkling-2-Mini 51 and 49.
+
 ## v9.7.0 - Tuned on this PC
 
 *2027-01-02*

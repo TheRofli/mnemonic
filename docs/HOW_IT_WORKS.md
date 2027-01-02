@@ -71,6 +71,16 @@ A small model guesses the next few tokens and the big one checks them in one pas
 by itself: the draft block inside the file (Qwen4, Qwen3.6), Gemma 4's assistant (`mtp-gemma-4-...gguf`) and a DFlash drafter (`dflash-...gguf`)
 when they lie next to the model, which is where the Hub puts them. How many tokens are drafted depends on where the model runs.
 
+## Forecast and tuning
+
+- **Before a download (v9.8).** The Hub reads the beginning of one file of the repository (its header, 5-25 MB) and runs the same planner on it
+  as on a model on disk. The other quants have the same shape, so their weights are taken in proportion to their files. Each quant gets a
+  speed for Safe and for OVERLOAD, and one is marked as the best for this PC: the most precise that still answers at 30 tokens per second,
+  above 4 bits only when the whole model stays in VRAM; where none is that fast, the fastest.
+- **After it (v9.7).** The app runs the planner's plan, the same with other draft lengths and, where the CPU computes, other thread counts, and
+  llama.cpp's own split on two short texts. Another plan replaces the planner's only when it is at least 3% faster on both, and again in a second start. It takes one to
+  four minutes, can be stopped, and runs again from Bench; what it finds is kept for the model, the context and the VRAM limit.
+
 ## Modes
 
 All modes run on the same file. Since v9.3.0 the app runs every model in Exact and has no switch; Balanced and Turbo

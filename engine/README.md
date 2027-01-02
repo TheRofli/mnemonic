@@ -3,12 +3,25 @@
 The inference engine of `mnemonic`: `llama.cpp` with the MoE expert streaming, the expert cache, `mnemo-kv` and the
 models and kernels below. `llama-server --version` and the server's `/props` (`engine`) name the build.
 
+## 1.0.7 (app v9.8.0): NVFP4 experts and looped models in the expert cache
+
+- `llama.cpp-752103e95-mnemonic-engine-1.0.7.patch` - the whole engine as one `git diff --binary` against upstream
+  `llama.cpp` `752103e95`, every source file included; it replaces the 1.0.6 patch. Apply it alone: the patches and
+  files further down are the v9 engine on `401563f` (`b12499`).
+- `--version`: `mnemonic-engine 1.0.7 (llama.cpp 752103e95)`.
+- **Experts stored as NVFP4** (Inkling 2). Vulkan multiplies this type only together with a scale, so its layers stayed out of the
+  cache and every token read their experts over PCIe. The cache now multiplies with a scale of 1 and applies each selected
+  expert's own scale to the result. Inkling-2-Mini `UD-Q3_K_XL`, RTX 4070 SUPER: 11.0 -> 48.1 tok/s, llama.cpp's own split 32.9.
+- **A looped core.** Inkling 2 runs 12 of its 24 layers three times. The passes of a layer share its banks and its use counts
+  instead of a bank for every pass.
+- **The precision a weight asks for reaches the product** when a scale follows it. Against the same engine without the cache the
+  KL divergence is 0.000000 over 4,096 tokens (largest 0.000054); without this it was 0.0098.
+- **The scale of the down projection goes into the routing weights**, so the product, the weighting and the sum stay one shader:
+  Inkling-2-Mini 48.1 -> 49.4 tok/s, Gemma 4 26B-A4B stays within the noise (122.6, then 130.4 and 124.1).
+
 ## 1.0.6 (app v9.6.0): more models in the expert cache
 
-- `llama.cpp-752103e95-mnemonic-engine-1.0.6.patch` - the whole engine as one `git diff --binary` against upstream
-  `llama.cpp` `752103e95`, every source file included; it replaces the 1.0.5 patch. Apply it alone: the patches and
-  files further down are the v9 engine on `401563f` (`b12499`).
-- `--version`: `mnemonic-engine 1.0.6 (llama.cpp 752103e95)`.
+- Based on upstream `llama.cpp` `752103e95`; part of the 1.0.7 patch above.
 - **Experts with a scale of their own** (Gemma 4 26B-A4B keeps one factor per expert): the cached and the copied experts are
   multiplied by it in the order the cache holds them. Before, the cache crashed at the first token. Against the same engine
   without the cache the KL divergence is 0.000000 over 4,096 tokens (largest 0.000068), the perplexity is the same.
@@ -23,7 +36,7 @@ models and kernels below. `llama-server --version` and the server's `/props` (`e
 
 ## 1.0.5 (app v9.5.0): the expert cache runs on the GPU
 
-- Based on upstream `llama.cpp` `752103e95`; part of the 1.0.6 patch above.
+- Based on upstream `llama.cpp` `752103e95`; part of the 1.0.7 patch above.
 - **The device runs the cache** (`LLAMA_MEC_GPU=0`: the host, as before). One small shader per layer looks the selected
   experts up, gives every missed one the slot of the coldest cached expert and updates the use counts; the missed
   experts are then copied straight into their slots. Before, the host counted the experts between steps and swapped a
@@ -156,7 +169,7 @@ apart with the unfused kernels, which round differently (0.01-0.04 on a token's 
 
 ## 1.0.0 (app v9.3.0): rebased onto `llama.cpp` `752103e95`
 
-- The engine became one patch against upstream `llama.cpp` `752103e95` (now the 1.0.6 patch above).
+- The engine became one patch against upstream `llama.cpp` `752103e95` (now the 1.0.7 patch above).
 - `--version`: `mnemonic-engine 1.0.0 (llama.cpp 752103e95)`.
 - Deferred MTP catch-up (`LLAMA_MTP_DEFER`, default on, `0` restores the old order): the rows of a verify batch that
   the MTP head still has to see are kept on the host and decoded inside the next draft step instead of a step of their
@@ -184,7 +197,7 @@ apart with the unfused kernels, which round differently (0.01-0.04 on a token's 
 git clone https://github.com/ggml-org/llama.cpp
 cd llama.cpp
 git checkout 752103e95
-git apply --whitespace=nowarn ..\engine\llama.cpp-752103e95-mnemonic-engine-1.0.6.patch
+git apply --whitespace=nowarn ..\engine\llama.cpp-752103e95-mnemonic-engine-1.0.7.patch
 cmake -S . -B build-clang-vulkan -G Ninja -DCMAKE_BUILD_TYPE=Release `
   -DCMAKE_C_COMPILER=clang-cl.exe -DCMAKE_CXX_COMPILER=clang-cl.exe -DCMAKE_LINKER=lld-link.exe `
   -DBUILD_SHARED_LIBS=OFF -DGGML_NATIVE=OFF -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON -DGGML_BMI2=ON `
@@ -199,7 +212,7 @@ and `-DGGML_OPENMP=OFF` (`llama-server-noomp.exe`).
 
 ## v9: the engine on `llama.cpp` `401563f` (`b12499`)
 
-This section and the build steps at the end describe the engine before 1.0.0. The current engine is the 1.0.6
+This section and the build steps at the end describe the engine before 1.0.0. The current engine is the 1.0.7
 patch above; it carries mnemo-kv 6.0 (v9.2).
 
 Source files and patches implementing Win32 Direct I/O IOCP MoE expert streaming, Cache-Aware Runtime Turbo Tail-Skip, Prefill-LFU warmup, `MiniCPM5-15B-A2.5B` (`minicpm5_moe`), `Nanbeige4.3-3B` + `DFlash2` CMR + Speculative Cascades, `kq256` (`Q4_K`/`Q3_K`/`Q6_K`), and integrated `mnemo-kv v5.2` (generalized Vulkan GPU Sparse Attention across 5 head-group profiles, multi-token `n=1..8` speculative verification, per-layer `HostStore` slices up to 256K, `K8V4`, Score-Adaptive pruning, Native QSA + MTP) atop `llama.cpp` (`b12499`).

@@ -65,7 +65,10 @@ Intel. OVERLOAD as the app plans it, exact output, 16K context, tokens per secon
 | mneme-1 Preview (15B-A2.5B) | `Q4_K` 8.6 GB | **191.2** | 7,172 |
 | gpt-oss-20b | `MXFP4` 12.1 GB | **129.5** | 4,295 |
 | Qwen3-30B-A3B-Instruct-2507 | `UD-Q4_K_XL` 17.7 GB | **108.7** | 4,464 |
+| Qwen3-Coder-30B-A3B | `UD-Q3_K_XL` 13.8 GB | **140.4** | 4,846 |
+| LFM2.5-24B-A2B | `UD-Q4_K_XL` 14.9 GB | **114.5** | 4,612 |
 | GLM-4.7-Flash | `UD-Q4_K_XL` 17.5 GB | **72.3** | 2,210 |
+| Gemma 4 E4B | `UD-Q4_K_XL` 5.1 GB | **202.1** | 8,855 |
 | Gemma 4 12B | `UD-Q4_K_XL` 7.4 GB | **115.4** | 2,543 |
 | Gemma 4 26B-A4B | `UD-Q3_K_XL` 12.9 GB | **129.1** | 3,860 |
 | Qwen3.6-35B-A3B | `UD-Q3_K_XL` 17.2 GB | **128.5** | 3,637 |
@@ -74,11 +77,12 @@ Intel. OVERLOAD as the app plans it, exact output, 16K context, tokens per secon
 |  | `UD-Q3_K_XL` 30.9 GB | **108.6** | 2,770 |
 |  | `UD-Q4_K_XL` 36.2 GB | **95.1** | 2,494 |
 |  | `UD-Q4_K_XL`, 128K filled to 123K | **75.8** | 1,331 |
+| Inkling-2-Mini | `UD-Q3_K_XL` 13.6 GB | **49.1** | 1,092 |
 | Nemotron 3.5 Bolt 74B-A9B | `24GB` 22.0 GB | **46.9** | 1,412 |
 | NemoChonk-Nano-95B-A7B Preview | `UD-Q2_K_XL` 38.3 GB | **60.2** | 1,793 |
 |  | `UD-Q4_K_XL` 53.4 GB | **42.5** | 1,568 |
 
-<sub>v9.5.0; Gemma 4, Qwen3.6, Nemotron and NemoChonk `UD-Q2_K_XL` v9.6.0. *Generation*: median of 16 chat replies of 256 tokens (8 different prompts, two rounds; three for
+<sub>v9.5.0; Gemma 4 12B and 26B, Qwen3.6, Nemotron and NemoChonk `UD-Q2_K_XL` v9.6.0; Gemma 4 E4B, Qwen3-Coder, LFM2.5 and Inkling v9.8.0. *Generation*: median of 16 chat replies of 256 tokens (8 different prompts, two rounds; three for
 NemoChonk `UD-Q2_K_XL` and the Qwen4 files). *Prompt*: a 6K-token document read from scratch, median of 4 (6). The 128K row: one 123K-token prompt and 256
 tokens, median of 2. Every run: [Benchmarks](docs/BENCHMARKS.md).</sub>
 
@@ -115,9 +119,9 @@ checks every token it drafts, so the answer stays the same. More in [How it work
 ## Use it
 
 One installer: curated models to download from the **Hub** and any GGUF model from Hugging Face through its search,
-with how each quant runs here in Safe and in OVERLOAD, a chat, a benchmark that reports the median of three runs and
-keeps your last runs, a machine passport with live graphs that measures your RAM and drives, a planner that fits each
-model to this PC, and a tuning that tries a few launch plans here and keeps the fastest. **Ctrl+K** reaches everything.
+with a forecast of each quant's speed on this PC before you download it, a chat, a benchmark that reports the median of
+three runs and keeps your last runs, a machine passport with live graphs that measures your RAM and drives, a planner
+that fits each model to this PC, and a tuning that tries a few launch plans here and keeps the fastest. **Ctrl+K** reaches everything.
 
 An OpenAI-compatible API runs on **`http://127.0.0.1:11435/v1`** for Continue, Cline, Roo Code, OpenCode, Open WebUI and
 Cursor.
@@ -126,8 +130,8 @@ Cursor.
 
 | File | Size | |
 |---|---:|---|
-| [`mnemonic-setup-v9.7.0.exe`](https://github.com/TheRofli/mnemonic/releases/latest) | 146 MB | Installer for Windows 10 and 11, x64 |
-| [`mnemonic-win64-v9.7.0.zip`](https://github.com/TheRofli/mnemonic/releases/latest) | 98 MB | Portable, nothing to install |
+| [`mnemonic-setup-v9.8.0.exe`](https://github.com/TheRofli/mnemonic/releases/latest) | 146 MB | Installer for Windows 10 and 11, x64 |
+| [`mnemonic-win64-v9.8.0.zip`](https://github.com/TheRofli/mnemonic/releases/latest) | 98 MB | Portable, nothing to install |
 
 [SHA-256 checksums](https://github.com/TheRofli/mnemonic/releases/latest) · [Build from source](engine/README.md) · [mnemo-kv](https://github.com/TheRofli/mnemo-kv), its long-context KV cache
 

@@ -52,9 +52,14 @@ public sealed record GgufModelInfo(
     long TokEmbdBytes = 0,  // token_embd.weight, part of DenseBytes (0 = unknown)
     bool HasMtpTensors = false,   // the draft block's own weights are in the file (some quants name the block and leave it out)
     double BlockBits = 0.0,       // bits a weight of the blocks' dense matrices, on average (3.6 in a UD-Q3_K_XL, 4.8 in a UD-Q4_K_XL)
-    string Fingerprint = ""       // of every tensor's name, shape and type: the same model and quant under any file name
+    string Unsupported = "",      // v9.8: why no llama.cpp runs this file, "" = nothing speaks against it
+    string Fingerprint = "",      // of every tensor's name, shape and type: the same model and quant under any file name
+    int LayerPasses = 0           // v9.8: the layers one token runs through when a part of the model is a loop (Inkling 2: 48 passes of 24 layers), 0 = NLayer
 )
 {
+    /// <summary>v9.8: the layers one token runs through. The bytes per token and the KV cache count every pass already.</summary>
+    public int LayerRuns => LayerPasses > 0 ? LayerPasses : Math.Max(1, NLayer);
+
     /// <summary>v9.6: share of the routed expert bytes that one token reads.</summary>
     public double ActiveExpertShare => RoutedShare > 0.0 ? RoutedShare : NExperts > 0 ? Math.Max(1, KTrain) / (double)NExperts : 0.0;
 
@@ -191,6 +196,7 @@ public static class GgufInspector
         [41] = (128, 18),  // Q1_0
         [42] = (64, 18),   // Q2_0
         [43] = (1, 1),     // F8_E4M3
+        [143] = (128, 28), // PTQ1_0
     };
 
     /// <summary>The model, with its MTP sidecar when one sits beside it (see <see cref="WithMtpSidecar"/>).</summary>
@@ -351,12 +357,23 @@ public static class GgufInspector
             if (discovered.Count > 0) splitFiles = discovered;
         }
 
+        return Passport(fullPath, splitFiles, f => new FileStream(f, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 65536));
+    }
+
+    /// <summary>
+    /// v9.8: the passport of a model that is not on this PC: `open` gives the file of each name, read from its start as far as the
+    /// header goes (Core/HttpRangeStream).
+    /// </summary>
+    public static GgufModelInfo InspectRemote(IReadOnlyList<string> names, Func<string, Stream> open) => Passport(names[0], names, open);
+
+    private static GgufModelInfo Passport(string fullPath, IReadOnlyList<string> splitFiles, Func<string, Stream> open)
+    {
         var kv = new Dictionary<string, object>(StringComparer.Ordinal);
         var tensors = new List<(string Name, ulong[] Dims, uint GType)>();
 
         for (int si = 0; si < splitFiles.Count; si++)
         {
-            using var fs = new FileStream(splitFiles[si], FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 65536);
+            using var fs = open(splitFiles[si]);
             using var br = new BinaryReader(fs, Encoding.UTF8, leaveOpen: false);
 
             var magic = br.ReadBytes(4);
@@ -406,13 +423,16 @@ public static class GgufInspector
         string name = NameOf(GetString(kv, "general.name", ""), fullPath);
         int nLayer = GetInt(kv, $"{arch}.block_count", 0);
         int nLoops = Math.Max(1, GetInt(kv, $"{arch}.num_loops", 1));
+        // v9.8: a core of layers that runs several times, each time with a KV cache of its own
+        int[] passes = Passes(kv, arch, nLayer);
+        int layerPasses = passes.Sum();
         int nEmbd = GetInt(kv, $"{arch}.embedding_length", 0);
         // v9.6: these may be one value per layer; the largest stands for the model, the sums below go layer by layer
         int nExperts = GetIntMax(kv, $"{arch}.expert_count", 0);
         int kTrain = GetIntMax(kv, $"{arch}.expert_used_count", 0);
         int ffnExpDim = GetIntMax(kv, $"{arch}.expert_feed_forward_length", 0);
         var (nKvHeads, nAttnLayers) = GetKvHeadsAndAttnLayers(kv, $"{arch}.attention.head_count_kv", nLayer, 4);
-        nAttnLayers *= nLoops;
+        nAttnLayers = (int)Math.Round(nAttnLayers * nLoops * (layerPasses / (double)Math.Max(1, nLayer)));
         int nHead = GetIntMax(kv, $"{arch}.attention.head_count", 16);
         int headDim = GetInt(kv, $"{arch}.attention.key_length", nHead > 0 && nEmbd > 0 ? Math.Max(64, nEmbd / nHead) : 128);
         int maxCtx = GetInt(kv, $"{arch}.context_length", 131072);
@@ -427,7 +447,7 @@ public static class GgufInspector
         using var print = System.Security.Cryptography.IncrementalHash.CreateHash(System.Security.Cryptography.HashAlgorithmName.SHA256);
         print.AppendData(Encoding.UTF8.GetBytes(arch));
 
-        double blockB = 0, blockN = 0;
+        double blockB = 0, blockN = 0, againB = 0;
         foreach (var (tname, dims, gtype) in tensors)
         {
             long sz = TensorNBytes(dims, gtype);
@@ -459,7 +479,7 @@ public static class GgufInspector
                 if (il >= 0) moeLayerIds.Add(il);
                 int used = LayerInt(kv, $"{arch}.expert_used_count", il, kTrain);
                 ulong inLayer = dims.Length >= 3 ? dims[2] : (ulong)Math.Max(1, nExperts);
-                if (used > 0 && inLayer > 0) activeRouted += sz * Math.Min(1.0, used / (double)inLayer);
+                if (used > 0 && inLayer > 0) activeRouted += sz * Math.Min(1.0, used / (double)inLayer) * (il >= 0 && il < passes.Length ? passes[il] : 1);
                 if (ffnExpDim == 0 && dims.Length >= 2)
                 {
                     ffnExpDim = (int)Math.Min(dims[0], dims[1]);
@@ -468,6 +488,7 @@ public static class GgufInspector
             else
             {
                 denseB += sz;
+                if (mBlk.Success && int.Parse(mBlk.Groups[1].Value) is var ib && ib < passes.Length) againB += sz * (double)(passes[ib] - 1);
                 if (mBlk.Success && dims.Length == 2)
                 {
                     blockB += sz;
@@ -477,7 +498,7 @@ public static class GgufInspector
         }
 
         long layerDenseB = Math.Max(0L, denseB - tokEmbdB - outputB);
-        long activeDenseB = layerDenseB * nLoops + outputB;
+        long activeDenseB = layerDenseB * nLoops + (long)againB + outputB;
         // a model with the same experts in every layer keeps the plain ratio (and its plans)
         double plainShare = nExperts > 0 && kTrain > 0 ? kTrain / (double)nExperts : 0.0;
         double share = routedB > 0 && activeRouted > 0 ? activeRouted / routedB : 0.0;
@@ -485,7 +506,7 @@ public static class GgufInspector
         long activeRoutedB = (long)(routedB * (routedShare > 0 ? routedShare : plainShare));
         long activeB = activeDenseB + activeRoutedB;
 
-        var (kvFull, kvWindow, window) = KvPerToken(kv, arch, nLayer, nHead, nEmbd, nLoops);
+        var (kvFull, kvWindow, window) = KvPerToken(kv, arch, nLayer, nHead, nEmbd, nLoops, passes);
         double kv4k = kvFull + kvWindow > 0 ? (kvFull * 4096.0 + kvWindow * Math.Min(4096, window + 2048)) * 0.54
             : 2.0 * Math.Max(1, nAttnLayers) * Math.Max(1, nKvHeads) * Math.Max(64, headDim) * 4096.0 * 2.0 * 0.54;
         long kvQ84k = (long)kv4k;
@@ -530,7 +551,9 @@ public static class GgufInspector
             TokEmbdBytes: tokEmbdB,
             HasMtpTensors: hasMtp,
             BlockBits: blockN > 0 ? Math.Round(8.0 * blockB / blockN, 2) : 0.0,
-            Fingerprint: Convert.ToHexString(print.GetHashAndReset())[..24]
+            Unsupported: WhyNot(tensors, kv),
+            Fingerprint: Convert.ToHexString(print.GetHashAndReset())[..24],
+            LayerPasses: layerPasses > nLayer ? layerPasses : 0
         );
     }
 
@@ -693,7 +716,7 @@ public static class GgufInspector
     /// and linear-attention blocks) or a sliding-window pattern. Gemma 4 12B: 8 layers of 1 x 512 over the whole context and 40
     /// of 8 x 256 over 1024 tokens; one size for all had planned 10.8 GB at 16K instead of 0.5. (0, 0, 0) for uniform models.
     /// </summary>
-    private static (double Full, double Window, int Size) KvPerToken(Dictionary<string, object> kv, string arch, int nLayer, int nHead, int nEmbd, int nLoops)
+    private static (double Full, double Window, int Size) KvPerToken(Dictionary<string, object> kv, string arch, int nLayer, int nHead, int nEmbd, int nLoops, int[] passes)
     {
         string a = $"{arch}.attention.";
         int window = GetIntMax(kv, a + "sliding_window", 0);
@@ -710,9 +733,18 @@ public static class GgufInspector
         {
             int heads = LayerInt(kv, a + "head_count_kv", i, nHead);
             bool w = windowed && i < pattern!.Count && pattern[i] != 0.0;
-            if (w) win += heads * (keyW + valW) * 2.0; else full += heads * (key + val) * 2.0;
+            if (w) win += heads * (keyW + valW) * 2.0 * passes[i]; else full += heads * (key + val) * 2.0 * passes[i];
         }
         return (full * nLoops, win * nLoops, windowed ? window : 0);
+    }
+
+    /// <summary>How many times one token runs through each layer ({arch}.loop.start / end / count: the layers of a looped core, Inkling 2).</summary>
+    private static int[] Passes(Dictionary<string, object> kv, string arch, int nLayer)
+    {
+        int start = GetInt(kv, $"{arch}.loop.start", 0), end = GetInt(kv, $"{arch}.loop.end", 0), count = GetInt(kv, $"{arch}.loop.count", 1);
+        var p = Enumerable.Repeat(1, Math.Max(0, nLayer)).ToArray();
+        if (count is > 1 and <= 64 && start >= 0 && end > start && end <= nLayer) Array.Fill(p, count, start, end - start);
+        return p;
     }
 
     private static (int KvHeads, int AttnLayers) GetKvHeadsAndAttnLayers(Dictionary<string, object> kv, string key, int nLayer, int fallback)
@@ -751,6 +783,20 @@ public static class GgufInspector
             attnLayers = Math.Max(1, nLayer / faInterval);
         }
         try { return (Convert.ToInt32(v), attnLayers); } catch { return (fallback, attnLayers); }
+    }
+
+    /// <summary>
+    /// What makes a GGUF file useless for llama.cpp, whatever its architecture: no layers (a lookup table or an adapter), weights in a format
+    /// of another program, experts packed for one.
+    /// </summary>
+    private static string WhyNot(List<(string Name, ulong[] Dims, uint GType)> tensors, Dictionary<string, object> kv)
+    {
+        if (!tensors.Any(t => ReBlk.IsMatch(t.Name))) return "This file has no layers: it is a part of a model, not a model.";
+        var odd = tensors.Where(t => !GgmlTypeInfo.ContainsKey(t.GType)).Select(t => t.GType).Distinct().ToList();
+        if (odd.Count > 0) return $"Its weights are in a format llama.cpp does not have (type {string.Join(", ", odd)}): it needs the program it was made for.";
+        if (tensors.Any(t => t.Name.Contains("_exps_packed", StringComparison.Ordinal)) || kv.Keys.Any(k => k.EndsWith(".moe.requires", StringComparison.Ordinal)))
+            return "Its experts are packed for another program: llama.cpp cannot read them.";
+        return "";
     }
 
     /// <summary>The name to show: the one in the file, unless it says nothing of the model (a converter's "Hf Packed 6226"); then the file's own.</summary>

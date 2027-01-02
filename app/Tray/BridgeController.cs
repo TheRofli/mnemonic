@@ -1439,6 +1439,7 @@ public sealed partial class BridgeController : IDisposable
     private async Task StartEngineWithVramGuardAsync(EngineRunPlan plan, string modelId, double ramTarget, string mode, int ctx)
     {
         await EndTuningAsync().ConfigureAwait(false);
+        if (HfAdvisor.WhyNot(plan.Info, plan.BinaryServerPath, sure: true) is { } whyNot) { PushToast("error", whyNot); return; }
         var preLaunchGpu = GetLiveGpuInfo(forceRefresh: true);
         int liveFreeMib = preLaunchGpu?.FreeMib ?? 0;
         try
